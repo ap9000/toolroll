@@ -154,7 +154,9 @@ final class LeadChatModel {
         ensureBook()
         let ticket = fence.ticket()
         if app.isDemoMode {
-            directAccess.setDemoEmpty()
+            let list = (try? await app.chatFetch(scope: scope) { try await $0.directList() }) ?? []
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            directAccess.setDemoList(list)
             syncDirectAccessState()
             directFailure = nil
             return

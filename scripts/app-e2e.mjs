@@ -51,7 +51,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
+  "direct-chat": { journeys: 2, about: "The Direct Chat pickers on a laptop install, and One Session Two Views (Chat ⇄ Terminal with fake interactive Claude, pendingPrompt, disabled state, light and dark)" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -5125,6 +5125,256 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
   await on.emulateMedia({ colorScheme: "light" });
   await on.setViewportSize({ width: 1440, height: 900 });
 }
+
+await journey("direct-chat", SCRIPTED, "Direct Chat ⇄ Terminal on the same session: switches to fake interactive Claude, types in terminal, switches back with draft preserved and both messages once and in order, handles permission prompt, and disables terminal on non-Claude chats", [], async () => {
+  const distDir = dirname(w.bin);
+  const { writeFakeClaudeBinary } = await import(pathToFileURL(join(distDir, "session-view.test-kit.js")).href);
+  const dualShotDir = process.env.TOOLROLL_DUALUI_SHOTS || null;
+  if (dualShotDir !== null) mkdirSync(dualShotDir, { recursive: true });
+  let fakeConfigPath = null;
+  const dualAgents = ({ bin, home }) => {
+    const fake = writeFakeClaudeBinary(bin, { mode: "normal", replyDelayMs: 40 });
+    fakeConfigPath = join(bin, "fake-claude-config.json");
+    const dispatcher = join(bin, "fake-claude-dispatch.mjs");
+    writeFileSync(dispatcher, `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+const argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v")) {
+  process.stdout.write("2.1.0 (Claude Code)\\n");
+  process.exit(0);
+}
+if (argv[0] === "auth" && argv[1] === "status") {
+  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", email: "alex@example.com" }) + "\\n");
+  process.exit(0);
+}
+if (argv.includes("-p")) {
+  const argAfter = flag => { const i = argv.indexOf(flag); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null; };
+  const sep = argv.indexOf("--");
+  const rawPrompt = sep >= 0 && sep + 1 < argv.length ? argv[sep + 1] : (argv[argv.length - 1] ?? "");
+  const prompt = rawPrompt.split("\\n").map(line => line.trim()).filter(Boolean).pop() ?? rawPrompt;
+  const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? randomUUID();
+  const reply = "Chat answer: " + prompt;
+  const emit = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
+  emit({ type: "system", subtype: "init", session_id: sessionId, model: argAfter("--model") ?? "claude-sonnet-4-6" });
+  emit({ type: "assistant", session_id: sessionId, message: { id: "msg-" + randomUUID(), role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: reply }], usage: { input_tokens: 40, output_tokens: 16 } } });
+  emit({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: reply, total_cost_usd: 0.001, usage: { input_tokens: 40, output_tokens: 16 } });
+  process.exit(0);
+}
+const child = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(fake.scriptPath)}, ...argv], { stdio: "inherit" });
+process.exit(child.status ?? 0);
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(dispatcher)} "$@"\n`, { mode: 0o755 });
+    chmodSync(join(bin, "claude"), 0o755);
+
+    const codexScript = join(bin, "fake-codex.mjs");
+    writeFileSync(codexScript, `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v")) { process.stdout.write("codex-cli 0.120.0\\n"); process.exit(0); }
+if (argv[0] === "login" && argv[1] === "status") { process.stdout.write("Logged in using ChatGPT\\n"); process.exit(0); }
+const sep = argv.indexOf("--");
+const prompt = sep >= 0 && sep + 1 < argv.length ? argv[sep + 1] : "";
+process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "codex-dual-1" }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "Codex reply: " + prompt } }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, output_tokens: 10 } }) + "\\n");
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(codexScript)} "$@"\n`, { mode: 0o755 });
+    chmodSync(join(bin, "codex"), 0o755);
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "models_cache.json"), JSON.stringify({ models: [
+      { slug: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", supported_reasoning_levels: ["low", "medium", "high"], default_reasoning_level: "high", context_window: 500_000 },
+    ] }, null, 2));
+  };
+  const install = fresh.dualView = await freshInstall("dual-view", { claude: false, laptop: true, agents: dualAgents });
+  const saveDualShot = async (on, stem, viewport = { width: 1440, height: 900 }) => {
+    await on.setViewportSize(viewport);
+    for (const colorScheme of ["light", "dark"]) {
+      await on.emulateMedia({ colorScheme });
+      await settle(on);
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`${stem} (${colorScheme} ${viewport.width}) scrolls sideways by ${overflow}px`);
+      const name = `${stem}-${colorScheme}.png`;
+      await on.screenshot({ path: join(w.out, name) });
+      if (dualShotDir !== null) await on.screenshot({ path: join(dualShotDir, name) });
+    }
+    await on.emulateMedia({ colorScheme: "light" });
+    await on.setViewportSize({ width: 1440, height: 900 });
+  };
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`dual-view on ${on.url()}: ${String(error)}`); });
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Claude Code and Codex signed in", async () => {
+      const ready = on.locator('[data-agent="claude"][data-state="signed-in"], [data-agent="codex"][data-state="signed-in"]');
+      if (await ready.count() === 2) return true;
+      const checkRes = await on.request.post(`${install.base}/engine/agents/check`, {
+        form: { csrf: await csrfOf(on) },
+        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+        maxRedirects: 0,
+      });
+      if (!checkRes.ok()) throw new Error(`Check again returned HTTP ${checkRes.status()}`);
+      await on.reload();
+      return await ready.count() === 2;
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    // 1. Start a Claude Direct Chat with message 1.
+    const msg1 = "Check the discount helper";
+    const msg2 = "Add a note from terminal";
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-agent-select"), "new chat picker", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await on.selectOption("#dc-agent-select", "claude");
+    await on.fill("#dc-new-prompt", msg1);
+    await Promise.all([
+      on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }),
+      on.locator("[data-direct-chat-new-composer] button[type=submit]").click(),
+    ]);
+    const threadId = /\/direct-chats\/([0-9a-f]{32})$/.exec(on.url())[1];
+    await until("Turn 1 answer in Chat", async () => (await on.locator("[data-turn]", { hasText: `Chat answer: ${msg1}` }).count()) > 0, { timeoutMs: 60_000, everyMs: 300, seen: () => saysNow(on) });
+
+    // Wait for sessionView segmented control to hydrate with Terminal enabled.
+    const switchWrap = on.locator("[data-direct-chat-view-switch]");
+    const chatSeg = switchWrap.locator("button", { hasText: "Chat" });
+    const termSeg = switchWrap.locator("button", { hasText: "Terminal" });
+    await until("Chat / Terminal switch enabled", async () => (await termSeg.count()) > 0 && await termSeg.isEnabled(), { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
+
+    // Type a half-written draft that must survive switching to Terminal and back.
+    const draftText = "Half-written note kept across switch";
+    await on.fill("#direct-chat-reply", draftText);
+
+    // 2. Switch to Terminal on the SAME session.
+    await termSeg.click();
+    const termPane = on.locator("[data-direct-chat-terminal]");
+    await waitFor(termPane, "embedded Direct Chat terminal", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("fake interactive Claude running in terminal", async () => {
+      const stateRes = await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } });
+      const body = await stateRes.json().catch(() => null);
+      if (body?.sessionView?.open !== true) return false;
+      const connected = await termPane.locator("[data-direct-chat-terminal-status]").innerText().catch(() => "");
+      return /Live|Running/.test(connected);
+    }, { timeoutMs: 30_000, everyMs: 250, seen: () => saysNow(on) });
+    // Let xterm render the initial fake Claude prompt before typing.
+    await until("xterm helper textarea mounted", async () => (await termPane.locator(".xterm-helper-textarea").count()) > 0, { timeoutMs: 15_000, everyMs: 150 });
+    await saveDualShot(on, "web-terminal");
+
+    // 3. Type message 2 directly in the terminal.
+    await termPane.locator("[data-direct-chat-terminal-screen]").click();
+    await on.keyboard.type(msg2);
+    await on.keyboard.press("Enter");
+
+    // Wait for fake interactive Claude to record turn 2 into the Direct Chat transcript.
+    await until("Turn 2 ingested from terminal", async () => {
+      const detailRes = await on.request.get(`${install.base}/engine/direct-chats/${threadId}`, { headers: { accept: "application/json" } });
+      const detail = await detailRes.json().catch(() => null);
+      const turns = detail?.turns ?? [];
+      return turns.some(t => t.userPrompt === msg2 && typeof t.assistantText === "string" && t.assistantText.includes(`Echo(1): ${msg2}`));
+    }, { timeoutMs: 30_000, everyMs: 250 });
+
+    // 4. Switch back to Chat: draft preserved, terminal still open, BOTH messages once and in order.
+    await chatSeg.click();
+    await waitFor(on.locator("[data-direct-chat-chat-pane]"), "Chat pane back", { timeoutMs: 10_000 });
+    if (await on.inputValue("#direct-chat-reply") !== draftText) {
+      throw new Error(`Half-written draft lost on switch back: got ${JSON.stringify(await on.inputValue("#direct-chat-reply"))}`);
+    }
+    const afterBackState = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json();
+    if (afterBackState?.sessionView?.open !== true) {
+      throw new Error(`Switching back to Chat ended the terminal: ${JSON.stringify(afterBackState?.sessionView)}`);
+    }
+    await until("Both turns rendered in Chat", async () => (await on.locator("[data-turn]").count()) === 2, { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
+    const renderedPrompts = await on.locator("[data-turn]").evaluateAll(nodes => nodes.map(n => n.textContent ?? ""));
+    const msg1Matches = renderedPrompts.filter(t => t.includes(msg1)).length;
+    const msg2Matches = renderedPrompts.filter(t => t.includes(msg2)).length;
+    if (msg1Matches !== 1 || msg2Matches !== 1) {
+      throw new Error(`Expected each message once (got msg1=${msg1Matches}, msg2=${msg2Matches}): ${JSON.stringify(renderedPrompts)}`);
+    }
+    if (!renderedPrompts[0].includes(msg1) || !renderedPrompts[1].includes(msg2) || !renderedPrompts[1].includes(`Echo(1): ${msg2}`)) {
+      throw new Error(`Messages out of order: ${JSON.stringify(renderedPrompts)}`);
+    }
+    await saveDualShot(on, "web-chat");
+    await saveDualShot(on, "web-chat-phone", { width: 390, height: 844 });
+
+    // 5. Instant return to Terminal and explicit End terminal act.
+    await termSeg.click();
+    await waitFor(termPane, "instant return to Terminal", { timeoutMs: 5_000 });
+    await termPane.locator("[data-direct-chat-end-terminal]").click();
+    await on.locator('[role="dialog"] button, .k-pop button', { hasText: "End terminal" }).first().click();
+    await until("terminal ended cleanly", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.open === false;
+    }, { timeoutMs: 15_000, everyMs: 200 });
+
+    // 6. pendingPrompt: permission prompt in terminal -> row in Chat ("Answer in terminal") + "Needs you" in chat list.
+    writeFileSync(fakeConfigPath, JSON.stringify({ mode: "permission", editFile: null, toolCall: null, secretReply: null, probePaths: null, replyDelayMs: 40 }), { mode: 0o644 });
+    await termSeg.click();
+    await until("pendingPrompt detected by engine", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.pendingPrompt?.kind === "permission";
+    }, { timeoutMs: 30_000, everyMs: 250 });
+    await chatSeg.click();
+    const promptRow = on.locator('[data-direct-chat-pending-prompt="permission"]');
+    await waitFor(promptRow, "pendingPrompt row in Chat", { timeoutMs: 10_000, seen: () => saysNow(on) });
+    const promptText = await promptRow.innerText();
+    if (!promptText.includes("asking for permission") || !promptText.includes("Answer in terminal")) {
+      throw new Error(`Unexpected pendingPrompt row text: ${promptText}`);
+    }
+    if ((await promptRow.locator("button").count()) !== 1) {
+      throw new Error(`pendingPrompt row must have only "Answer in terminal", found ${await promptRow.locator("button").count()} buttons`);
+    }
+    await saveDualShot(on, "web-pending-prompt");
+
+    // Verify the chat list also shows Needs you for this chat.
+    const listPage = await context.newPage();
+    w.openPages.push(listPage);
+    await listPage.goto(`${install.base}/direct-chats`);
+    await until("chat list shows Needs you", async () => {
+      const row = listPage.locator(`[data-direct-chat="${threadId}"]`);
+      if (await row.count() === 0) return false;
+      return (await row.innerText()).includes("Needs you");
+    }, { timeoutMs: 15_000, everyMs: 250 });
+    await listPage.close();
+
+    // Click "Answer in terminal", press "1" inside terminal, switch back, and confirm pendingPrompt clears.
+    await promptRow.locator("button", { hasText: "Answer in terminal" }).click();
+    await waitFor(termPane, "switched to terminal to answer", { timeoutMs: 5_000 });
+    await termPane.locator("[data-direct-chat-terminal-screen]").click();
+    await on.keyboard.type("1");
+    await until("pendingPrompt cleared after answering in terminal", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.pendingPrompt === null || st?.sessionView?.pendingPrompt === undefined;
+    }, { timeoutMs: 15_000, everyMs: 250 });
+    await chatSeg.click();
+    await until("pendingPrompt banner removed from Chat", async () => (await promptRow.count()) === 0, { timeoutMs: 10_000, everyMs: 200 });
+
+    // 7. Non-Claude (Codex) chat: Terminal segment is disabled with the engine's own reason as help text.
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-agent-select"), "new chat picker for codex", { timeoutMs: 20_000 });
+    await on.selectOption("#dc-agent-select", "codex");
+    await on.fill("#dc-new-prompt", "Summarize the readme");
+    await Promise.all([
+      on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }),
+      on.locator("[data-direct-chat-new-composer] button[type=submit]").click(),
+    ]);
+    await until("Codex terminal segment disabled with engine reason", async () => {
+      const btn = on.locator("[data-direct-chat-view-switch] button", { hasText: "Terminal" });
+      if (await btn.count() === 0) return false;
+      const disabled = await btn.isDisabled();
+      const title = await btn.getAttribute("title");
+      return disabled && typeof title === "string" && title.includes("Codex");
+    }, { timeoutMs: 20_000, everyMs: 250, seen: () => saysNow(on) });
+
+    return { threadId, turns: 2 };
+  } finally {
+    await install.stop();
+  }
+});
 
 // ------------------------------------------------------------------ live-adoption update (c6-update-journey)
 

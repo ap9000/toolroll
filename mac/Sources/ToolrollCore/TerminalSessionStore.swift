@@ -645,7 +645,10 @@ public final class TerminalSessionStore {
     }
 
     public func terminalId(forChatThreadId threadId: String) -> String? {
-        boundTerminalId(forThreadKey: Self.chatThreadKey(threadId))
+        if let bound = boundTerminalId(forThreadKey: Self.chatThreadKey(threadId)) {
+            return bound
+        }
+        return summaries.first(where: { $0.threadId == threadId && $0.endedAt == nil })?.id
     }
 
     public func terminalState(forTerminalId terminalId: String) -> ThreadTerminalLiveState? {

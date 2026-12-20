@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DirectChatDetailView, DirectChatsListView } from "./views/agent-threads-view.js";
+import { FormToken, Passwordless } from "./ui/index.js";
 import type { BrowserDirectChatDetailView } from "./views/extra-types.js";
 
 let host: HTMLElement, root: Root;
@@ -108,4 +109,169 @@ test("a rate-limited message can return to the draft without sending or replacin
   expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ text: prompt });
   expect(restore()).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+test("chat-only sessionView disables Terminal with the engine's own reason and never posts /term/start", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const reason = "Live terminal view isn't available for Codex chats yet.";
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "codex-chat", title: "Inspect pricing", project: "Shop",
+    provider: "codex", providerLabel: "Codex", modelId: "gpt-6-astra", running: false, isLegacy: false,
+    turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "3".repeat(32),
+    sessionView: { views: ["chat"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: reason },
+  };
+  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+  const buttons = host.querySelectorAll<HTMLButtonElement>("[data-direct-chat-view-switch] button");
+  expect(buttons.length).toBe(2);
+  expect(buttons[0]!.textContent).toBe("Chat");
+  expect(buttons[1]!.textContent).toBe("Terminal");
+  expect(buttons[1]!.disabled).toBe(true);
+  expect(buttons[1]!.title).toBe(reason);
+  await act(async () => { buttons[1]!.click(); });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+test("switching while a reply runs shows 'Waiting for the current reply to finish' and Cancel aborts it", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "busy-chat", title: "Fix rounding", project: "Shop",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: true, isLegacy: false,
+    turns: [{ id: "t1", userPrompt: "Check totals", assistantText: "", statusLabel: "Working", errorText: null }],
+    diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "4".repeat(32),
+    sessionView: { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null },
+  };
+  await act(async () => root.render(createElement(Passwordless.Provider, { value: true }, createElement(DirectChatDetailView, { view }))));
+  const termBtn = host.querySelectorAll<HTMLButtonElement>("[data-direct-chat-view-switch] button")[1]!;
+  expect(termBtn.disabled).toBe(false);
+  await act(async () => { termBtn.click(); });
+  const banner = host.querySelector("[data-direct-chat-switching-terminal]")!;
+  expect(banner).not.toBeNull();
+  expect(banner.textContent).toContain("Waiting for the current reply to finish");
+  const cancelBtn = banner.querySelector<HTMLButtonElement>("button")!;
+  expect(cancelBtn.textContent).toBe("Cancel");
+  await act(async () => { cancelBtn.click(); });
+  expect(host.querySelector("[data-direct-chat-switching-terminal]")).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+test("pendingPrompt shows one row above the composer with only 'Answer in terminal' and lists as Needs you", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const termId = "e".repeat(32);
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "prompt-chat", title: "Run migrations", project: "Shop",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: true, isLegacy: false,
+    turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "5".repeat(32),
+    sessionView: {
+      views: ["chat", "terminal"], driver: "terminal", open: true, terminalId: termId, terminalUnavailableReason: null,
+      pendingPrompt: { kind: "permission", answerIn: "terminal", message: "Answer this in the terminal" },
+    },
+  };
+  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+  const row = host.querySelector("[data-direct-chat-pending-prompt='permission']")!;
+  expect(row).not.toBeNull();
+  expect(row.textContent).toContain("Claude is asking for permission");
+  const rowButtons = Array.from(row.querySelectorAll("button"));
+  expect(rowButtons.map(b => b.textContent)).toEqual(["Answer in terminal"]);
+  await act(async () => { rowButtons[0]!.click(); });
+  expect(host.querySelector("[data-direct-chat-chat-pane]")?.hasAttribute("hidden")).toBe(true);
+
+  // List view shows the same state as "Needs you".
+  await act(async () => root.render(createElement(DirectChatsListView, { view: {
+    kind: "direct-chats-list", problem: null, requestId: "6".repeat(32),
+    threads: [{
+      id: "prompt-chat", title: "Run migrations", project: "Shop", provider: "claude", providerLabel: "Claude",
+      running: true, statusLabel: "Working", changedFilesCount: 0,
+      sessionView: view.sessionView,
+    }],
+  } })));
+  const item = host.querySelector("[data-direct-chat='prompt-chat']")!;
+  expect(item.getAttribute("data-direct-chat-needs-you")).toBe("permission");
+  expect(item.textContent).toContain("Needs you");
+});
+
+test("starting a terminal asks for password when not passwordless and preserves draft across switches; queued sends show as waiting", async () => {
+  const termId = "f".repeat(32);
+  const calls: Array<{ url: string; body: string }> = [];
+  const fetcher = vi.fn(async (url: string, init?: { body?: unknown }) => {
+    const body = String(init?.body ?? "");
+    calls.push({ url, body });
+    if (url === "/term/start") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          id: termId,
+          sessionView: { views: ["chat", "terminal"], driver: "terminal", open: true, terminalId: termId, terminalUnavailableReason: null },
+        }),
+      };
+    }
+    if (url.endsWith("/messages")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          queued: true,
+          queuedFollowUp: { requestId: "9".repeat(32), prompt: "Check edge cases", queuedAt: "2026-12-20T12:00:00Z" },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "pw-chat", title: "Fix checkout", project: "Shop",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: false, isLegacy: false,
+    turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "7".repeat(32),
+    agents: [{ id: "claude", label: "Claude", ready: true, mark: null, reason: null, fix: null }],
+    sessionView: { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null },
+  };
+  await act(async () => root.render(
+    createElement(FormToken.Provider, { value: "csrf-tok" },
+      createElement(Passwordless.Provider, { value: false },
+        createElement(DirectChatDetailView, { view }))),
+  ));
+  // Write a draft in Chat before switching.
+  const reply = host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reply, "Half-written note");
+    reply.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // Clicking Terminal opens the password confirmation popover, never calling /term/start without password.
+  const [chatBtn, termBtn] = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-direct-chat-view-switch] button"));
+  await act(async () => { termBtn!.click(); });
+  expect(calls.length).toBe(0);
+  const pwInput = document.querySelector<HTMLInputElement>('input[type="password"][name="token"]')!;
+  expect(pwInput).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(pwInput, "secret-pw");
+    pwInput.dispatchEvent(new Event("input", { bubbles: true }));
+    pwInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(calls[0]!.url).toBe("/term/start");
+  expect(calls[0]!.body).toContain("thread=pw-chat");
+  expect(calls[0]!.body).toContain("password=secret-pw");
+  expect(calls[0]!.body).not.toContain("repo=");
+  expect(host.querySelector("[data-direct-chat-chat-pane]")?.hasAttribute("hidden")).toBe(true);
+
+  // Switching back to Chat preserves the half-written draft and never closes the terminal.
+  await act(async () => { chatBtn!.click(); });
+  expect(host.querySelector("[data-direct-chat-chat-pane]")?.hasAttribute("hidden")).toBe(false);
+  expect(host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!.value).toBe("Half-written note");
+  expect(calls.some(c => c.url.includes("/close"))).toBe(false);
+
+  // Submitting while terminal is open queues and displays the waiting state with Chat's existing wording.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reply, "Check edge cases");
+    reply.dispatchEvent(new Event("input", { bubbles: true }));
+    reply.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  const queued = host.querySelector("[data-direct-chat-queued-followup]")!;
+  expect(queued).not.toBeNull();
+  expect(queued.textContent).toContain("Sends when the agent finishes:");
+  expect(queued.textContent).toContain("Check edge cases");
 });

@@ -1053,3 +1053,43 @@ details.result-request-open > summary::marker { content: ""; }
   .so-workspace[data-hide-inspector]:not([data-hide-sidebar]) { grid-template-columns: 208px minmax(0, 1fr); }
   .so-workspace[data-hide-sidebar]:is([data-hide-inspector],:not(:has(.so-supporting-panel))) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Direct Chat: Chat / Terminal session view (Requirement 8). */
+.k-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.dc-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.dc-head-title { min-width: 0; flex: 1 1 240px; }
+.dc-head-title h1 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.dc-head-title .k-note { margin: 0; }
+.dc-head-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.dc-row-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tr-text-secondary); white-space: nowrap; }
+.dc-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 12px; margin-bottom: 10px; border-radius: var(--tr-radius-card); background: var(--tr-surface-raised); }
+.dc-banner--prompt { background: var(--tr-surface-question, var(--tr-surface-raised)); }
+.dc-banner-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: var(--tr-text-primary); }
+.dc-term { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.dc-term[hidden] { display: none; }
+.dc-term-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dc-term-meta { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--tr-text-secondary); }
+.dc-term-actions { display: inline-flex; align-items: center; gap: 6px; }
+.dc-term-find { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dc-term-find input { flex: 1 1 140px; min-width: 0; }
+.dc-term-find [role="status"] { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--tr-text-secondary); }
+.dc-term-screen { position: relative; min-height: 420px; height: min(62dvh, 640px); padding: 10px 12px; border-radius: var(--tr-radius-card); background: var(--tr-terminal-background); color: var(--tr-terminal-foreground); font: var(--tr-type-terminal); overflow: hidden; }
+.dc-term-screen .xterm { position: relative; height: 100%; cursor: text; user-select: none; -webkit-user-select: none; }
+.dc-term-screen .xterm.focus, .dc-term-screen .xterm:focus { outline: none; }
+.dc-term-screen .xterm .xterm-helpers { position: absolute; top: 0; z-index: 5; }
+.dc-term-screen .xterm .xterm-helper-textarea { position: absolute; opacity: 0; left: -9999em; top: 0; width: 0; height: 0; z-index: -5; white-space: nowrap; overflow: hidden; resize: none; }
+.dc-term-screen .xterm .composition-view { background: var(--tr-terminal-background); color: var(--tr-terminal-foreground); display: none; position: absolute; white-space: nowrap; z-index: 1; }
+.dc-term-screen .xterm .composition-view.active { display: block; }
+.dc-term-screen .xterm .xterm-viewport { background-color: var(--tr-terminal-background); overflow-y: scroll; cursor: default; position: absolute; right: 0; left: 0; top: 0; bottom: 0; }
+.dc-term-screen .xterm .xterm-screen { position: relative; }
+.dc-term-screen .xterm .xterm-screen canvas { position: absolute; left: 0; top: 0; }
+.dc-term-screen .xterm .xterm-scroll-area { visibility: hidden; }
+.dc-term-screen .xterm-char-measure-element { display: inline-block; visibility: hidden; position: absolute; top: 0; left: -9999em; line-height: normal; }
+.dc-term-screen .xterm .xterm-rows { position: absolute; left: 0; top: 0; }
+.dc-term-screen .xterm .xterm-rows > div { white-space: pre; }
+.dc-term-keys { display: none; gap: 6px; overflow-x: auto; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.dc-term-key { min-width: 44px; font-family: var(--tr-font-mono); flex: none; touch-action: manipulation; }
+@media (max-width: 760px) {
+  .dc-term-screen { min-height: 300px; height: min(56dvh, 480px); padding: 6px; border-radius: var(--tr-radius-md); }
+  .dc-term-keys { display: flex; }
+}

@@ -103,6 +103,8 @@ public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
     public let agentId: String?
     public let agentName: String?
     public let agentConfirmCommand: String?
+    public let directChatThreadId: String?
+    public let directChatTargetMode: ChatThreadViewMode?
 
     public init(
         taskId: String?,
@@ -121,7 +123,9 @@ public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
         agentSetupKind: String? = nil,
         agentId: String? = nil,
         agentName: String? = nil,
-        agentConfirmCommand: String? = nil
+        agentConfirmCommand: String? = nil,
+        directChatThreadId: String? = nil,
+        directChatTargetMode: ChatThreadViewMode? = nil
     ) {
         self.taskId = taskId
         self.project = project
@@ -140,6 +144,8 @@ public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
         self.agentId = agentId
         self.agentName = agentName
         self.agentConfirmCommand = agentConfirmCommand
+        self.directChatThreadId = directChatThreadId
+        self.directChatTargetMode = directChatTargetMode
     }
 }
 
@@ -420,6 +426,9 @@ public final class WorkbenchStore {
     public private(set) var activeAgentSetupTitle: String? = nil
     public private(set) var activeAgentSetupTerminalId: String? = nil
     public var pendingTerminalStart: PendingTerminalStart? = nil
+    public var directChatSessionViews: [String: SessionView] = [:]
+    public var waitingToOpenChatTerminal: [String: ChatThreadViewMode] = [:]
+    public var queuedTerminalMessagesByThread: [String: String] = [:]
     public private(set) var missingRuntimeInstallCommand: String? = nil
     private var attemptedAutoBootstrap: Bool = false
     public private(set) var localSessionCookie: (name: String, value: String, origin: String)? = nil
@@ -494,7 +503,7 @@ public final class WorkbenchStore {
     public private(set) var isRefreshingUsage: Bool = false
     public private(set) var lastUsageRefreshAt: Date? = nil
     private var didAutoRefreshUsage: Bool = false
-    public private(set) var chatThreads: [AgentChatThread] = []
+    public internal(set) var chatThreads: [AgentChatThread] = []
     public var selectedChatThreadId: String? = nil
     public private(set) var runningChatThreadIds: Set<String> = []
     public private(set) var chatThreadDiffs: [String: AgentChatGitDiff] = [:]
@@ -619,9 +628,12 @@ public final class WorkbenchStore {
                 if isTerminalSplitOpen, let split = terminalStore.splitTerminalId, split != selectedTerm {
                     ids.insert(split)
                 }
-            } else if let chatId = selectedChatThreadId, chatThreadViewMode != .chat {
-                if let bound = terminalStore.terminalId(forChatThreadId: chatId) {
+            } else if let chatId = selectedChatThreadId {
+                if chatThreadViewMode != .chat, let bound = terminalStore.terminalId(forChatThreadId: chatId) {
                     ids.insert(bound)
+                } else if let sv = sessionView(for: chatId), let openId = sv.activeTerminalId {
+                    // Keep an open Direct Chat session terminal attached while viewing Chat so switching back is instant and keeps terminal state.
+                    ids.insert(openId)
                 }
             } else if selectedChatThreadId == nil, let taskId = selectedTaskId, taskViewMode != .activity {
                 if let bound = taskTerminalId(taskId) {
@@ -662,6 +674,9 @@ public final class WorkbenchStore {
             .union(terminalStore.paneOwnedTerminalIds)
 
         for summary in terminalStore.summaries {
+            if summary.threadId != nil {
+                continue
+            }
             if activeTaskIds.contains(summary.id) || summary.id == activeAgentSetupTerminalId {
                 continue
             }
@@ -2561,8 +2576,48 @@ public final class WorkbenchStore {
             if let sel = selectedChatThreadId, !sel.hasPrefix("pending-"), !newlyFinished.contains(sel) {
                 await refreshDirectChatDetail(threadId: sel)
             }
+            await refreshOpenDirectChatSessionViews()
             ensureDirectChatPolling()
         } catch {
+        }
+    }
+
+    public func sessionView(for chatThreadId: String) -> SessionView? {
+        directChatSessionViews[chatThreadId] ?? chatThreads.first(where: { $0.id == chatThreadId })?.sessionView
+    }
+
+    public func isWaitingToOpenDirectChatTerminal(_ threadId: String) -> Bool {
+        waitingToOpenChatTerminal[threadId] != nil || sessionView(for: threadId)?.isWaitingToSwitch == true
+    }
+
+    public func cancelWaitingToOpenDirectChatTerminal(_ threadId: String) {
+        waitingToOpenChatTerminal.removeValue(forKey: threadId)
+        ensureDirectChatPolling()
+    }
+
+    public func refreshOpenDirectChatSessionViews() async {
+        guard !activeProfile.isDemo, isLocalSession, let boundClient = client else { return }
+        let liveThreadIds = Array(Set(terminalStore.summaries.compactMap { summary -> String? in
+            guard summary.endedAt == nil, let tid = summary.threadId, ToolrollClient.isHex32ThreadId(tid) else { return nil }
+            return tid
+        })).prefix(8)
+        for tid in liveThreadIds {
+            guard self.client === boundClient else { return }
+            if let state = try? await boundClient.fetchDirectChatTermState(threadId: tid),
+               let sv = state.sessionView {
+                directChatSessionViews[tid] = sv
+                if let openId = sv.activeTerminalId {
+                    _ = terminalStore.bind(terminalId: openId, toThreadKey: TerminalSessionStore.chatThreadKey(tid), project: nil)
+                }
+            }
+        }
+        // Clear stale open markers for chats whose terminal has ended.
+        let openSet = Set(liveThreadIds)
+        for (tid, sv) in directChatSessionViews where sv.open && !openSet.contains(tid) {
+            if let state = try? await boundClient.fetchDirectChatTermState(threadId: tid),
+               let refreshed = state.sessionView {
+                directChatSessionViews[tid] = refreshed
+            }
         }
     }
 
@@ -2588,6 +2643,18 @@ public final class WorkbenchStore {
                 chatThreads.insert(updated, at: 0)
             }
             chatThreadDiffs[threadId] = AgentChatGitDiff(dto: detail.diff)
+            if let sv = detail.sessionView {
+                directChatSessionViews[threadId] = sv
+                if let openId = sv.activeTerminalId {
+                    _ = terminalStore.bind(terminalId: openId, toThreadKey: TerminalSessionStore.chatThreadKey(threadId), project: nil)
+                } else if !sv.open {
+                    queuedTerminalMessagesByThread.removeValue(forKey: threadId)
+                }
+            }
+            if let queuedText = queuedTerminalMessagesByThread[threadId],
+               detail.turns.contains(where: { $0.userPrompt.trimmingCharacters(in: .whitespacesAndNewlines) == queuedText.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                queuedTerminalMessagesByThread.removeValue(forKey: threadId)
+            }
             if chatDiffScope == .turn, let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn) {
                 chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
             }
@@ -2596,6 +2663,9 @@ public final class WorkbenchStore {
                 runningChatThreadIds.insert(threadId)
             } else {
                 runningChatThreadIds.remove(threadId)
+                if let targetMode = waitingToOpenChatTerminal.removeValue(forKey: threadId) {
+                    Task { await self.openDirectChatTerminal(threadId: threadId, targetMode: targetMode) }
+                }
                 if let queued, queued == chatReplyDrafts[threadId]?.queueID,
                    let sent = chatReplyDrafts[threadId]?.turnEnded(
                        running: updated.running, turn: detail.turns.last?.id, status: detail.turns.last?.status,
@@ -2626,8 +2696,19 @@ public final class WorkbenchStore {
         }
     }
 
+    private var hasOpenDirectChatTerminal: Bool {
+        directChatSessionViews.values.contains(where: \.open)
+            || terminalStore.summaries.contains(where: { $0.threadId != nil && $0.endedAt == nil })
+    }
+
     private func ensureDirectChatPolling() {
-        let shouldPoll = !activeProfile.isDemo && isLocalSession && (!runningChatThreadIds.isEmpty || !queuedChatIDs.isEmpty)
+        let shouldPoll = !activeProfile.isDemo && isLocalSession && (
+            !runningChatThreadIds.isEmpty
+            || !queuedChatIDs.isEmpty
+            || !waitingToOpenChatTerminal.isEmpty
+            || !queuedTerminalMessagesByThread.isEmpty
+            || hasOpenDirectChatTerminal
+        )
         if !shouldPoll {
             directChatPollTask?.cancel()
             directChatPollTask = nil
@@ -2637,17 +2718,31 @@ public final class WorkbenchStore {
         directChatPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 let connected = self?.sseConnected ?? false
-                try? await Task.sleep(for: .milliseconds(connected ? 1500 : 350))
+                let fastPoll = self.map { !$0.waitingToOpenChatTerminal.isEmpty || $0.hasOpenDirectChatTerminal || !$0.queuedTerminalMessagesByThread.isEmpty } ?? false
+                let intervalMs = fastPoll ? 450 : (connected ? 1500 : 350)
+                try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard let self, !Task.isCancelled else { break }
                 let queued = self.queuedChatIDs
                 for id in queued {
                     await self.refreshDirectChatDetail(threadId: id)
                 }
-                if self.runningChatThreadIds.isEmpty && self.queuedChatIDs.isEmpty { break }
+                for id in Array(self.waitingToOpenChatTerminal.keys) where !queued.contains(id) {
+                    await self.refreshDirectChatDetail(threadId: id)
+                }
+                if self.hasOpenDirectChatTerminal {
+                    await self.refreshOpenDirectChatSessionViews()
+                }
+                let stillActive = !self.runningChatThreadIds.isEmpty
+                    || !self.queuedChatIDs.isEmpty
+                    || !self.waitingToOpenChatTerminal.isEmpty
+                    || !self.queuedTerminalMessagesByThread.isEmpty
+                    || self.hasOpenDirectChatTerminal
+                if !stillActive { break }
                 if let sel = self.selectedChatThreadId, queued.contains(sel) { continue }
-                if let sel = self.selectedChatThreadId, self.runningChatThreadIds.contains(sel) {
+                if let sel = self.selectedChatThreadId,
+                   self.runningChatThreadIds.contains(sel) || self.sessionView(for: sel)?.open == true || self.queuedTerminalMessagesByThread[sel] != nil {
                     await self.refreshDirectChatDetail(threadId: sel)
-                } else {
+                } else if !self.runningChatThreadIds.isEmpty {
                     await self.refreshDirectChats()
                 }
             }
@@ -2876,10 +2971,21 @@ public final class WorkbenchStore {
                 guard self.client === client, !deletingChatThreadIds.contains(threadId) else {
                     throw ToolrollClientError.refused("The chat is no longer connected.")
                 }
-                _ = try await client.sendDirectChatMessage(threadId: threadId, prompt: prompt, requestId: sent.key, expectedPredecessor: sent.expectedPredecessor)
+                let queueForTerminal = sessionView(for: threadId)?.open == true
+                let reply = try await client.sendDirectChatMessage(
+                    threadId: threadId,
+                    prompt: prompt,
+                    requestId: sent.key,
+                    expectedPredecessor: sent.expectedPredecessor,
+                    queueIfRunning: queueForTerminal
+                )
                 chatReplyDrafts[threadId]?.finish(sent, error: nil)
                 guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
-                runningChatThreadIds.insert(threadId)
+                if reply.queued == true {
+                    queuedTerminalMessagesByThread[threadId] = reply.queuedFollowUp?.prompt ?? prompt
+                } else {
+                    runningChatThreadIds.insert(threadId)
+                }
                 ensureDirectChatPolling()
                 await refreshDirectChatDetail(threadId: threadId)
             } catch {
@@ -5972,6 +6078,59 @@ public final class WorkbenchStore {
                 return error.localizedDescription
             }
         }
+        if let threadId = pending.directChatThreadId {
+            let targetMode = pending.directChatTargetMode ?? .terminal
+            let thread = chatThreads.first(where: { $0.id == threadId })
+            do {
+                let result = try await boundClient.startDirectChatTerminal(
+                    threadId: threadId,
+                    waitForTurn: false,
+                    password: password
+                )
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                    pendingTerminalStart = nil
+                    return nil
+                }
+                pendingTerminalStart = nil
+                switch result {
+                case .started(let termId, let sv):
+                    if let sv { directChatSessionViews[threadId] = sv }
+                    _ = try await terminalStore.attach(
+                        client: boundClient,
+                        terminalId: termId,
+                        taskId: nil,
+                        project: thread?.projectName ?? "",
+                        program: "claude",
+                        branch: thread?.branch ?? "",
+                        makeActive: true,
+                        expectedGeneration: generation
+                    )
+                    guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return nil }
+                    _ = terminalStore.bind(terminalId: termId, toThreadKey: TerminalSessionStore.chatThreadKey(threadId), project: nil)
+                    applyChatViewModeDirect(targetMode, for: threadId)
+                    if let fresh = try? await boundClient.fetchTerminals(),
+                       terminalStore.isCurrent(generation: generation, client: boundClient) {
+                        terminalsResponse = fresh
+                    }
+                    ensureDirectChatPolling()
+                    return nil
+                case .waiting(_, let sv):
+                    if let sv { directChatSessionViews[threadId] = sv }
+                    waitingToOpenChatTerminal[threadId] = targetMode
+                    ensureDirectChatPolling()
+                    return nil
+                }
+            } catch TerminalSessionStoreError.staleSession {
+                pendingTerminalStart = nil
+                return nil
+            } catch {
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                    pendingTerminalStart = nil
+                    return nil
+                }
+                return error.localizedDescription
+            }
+        }
         let resolvedPath = pending.project
         if let task = pending.taskId, isLocalSession, pending.runId == nil || pending.runId != taskBuildRun(task) {
             return "The selected build changed. Reopen the terminal."
@@ -6202,12 +6361,22 @@ public final class WorkbenchStore {
         }
         guard let boundClient = client else { return }
         let generation = terminalStore.sessionGeneration
+        let closingChatThreadId = terminalStore.summariesById[id]?.threadId
+            ?? directChatSessionViews.first(where: { $0.value.terminalId == id })?.key
         do {
             try await boundClient.closeTerminal(terminalId: id)
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             if let fresh = try? await boundClient.fetchTerminals(),
                terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
+            }
+            if let tid = closingChatThreadId {
+                queuedTerminalMessagesByThread.removeValue(forKey: tid)
+                terminalStore.unbind(threadKey: TerminalSessionStore.chatThreadKey(tid))
+                if chatMode(for: tid) != .chat {
+                    applyChatViewModeDirect(.chat, for: tid)
+                }
+                await refreshDirectChatDetail(threadId: tid)
             }
         } catch {
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
@@ -6247,12 +6416,131 @@ public final class WorkbenchStore {
         selectedChatThreadId == id ? chatThreadViewMode : otherChatModes[id] ?? .chat
     }
 
-    public func setChatThreadViewMode(_ mode: ChatThreadViewMode, for thread: String? = nil) {
-        guard let id = thread ?? selectedChatThreadId else { return }
+    private func applyChatViewModeDirect(_ mode: ChatThreadViewMode, for id: String) {
         drawerFocused = false
         if selectedChatThreadId == id { chatThreadViewMode = mode }
         else { otherChatModes[id] = mode }
         detachHiddenTerminals()
+    }
+
+    public func openDirectChatTerminal(threadId: String, targetMode: ChatThreadViewMode = .terminal) async {
+        let mode: ChatThreadViewMode = targetMode == .chat ? .terminal : targetMode
+        if let sv = sessionView(for: threadId), !sv.offersTerminal {
+            return
+        }
+        if activeProfile.isDemo {
+            applyChatViewModeDirect(mode, for: threadId)
+            return
+        }
+        guard !isSetupOpen, let boundClient = client, isLocalSession else { return }
+        let placement = TerminalSessionStore.chatThreadKey(threadId)
+        if let sv = sessionView(for: threadId), let openId = sv.activeTerminalId {
+            _ = terminalStore.bind(terminalId: openId, toThreadKey: placement, project: nil)
+            applyChatViewModeDirect(mode, for: threadId)
+            if terminalStore.session(for: openId)?.isAttached != true {
+                await reattachTerminal(id: openId, makeActive: true)
+            }
+            return
+        }
+        let thread = chatThreads.first(where: { $0.id == threadId })
+        if runningChatThreadIds.contains(threadId) || thread?.running == true || sessionView(for: threadId)?.isWaitingToSwitch == true {
+            waitingToOpenChatTerminal[threadId] = mode
+            ensureDirectChatPolling()
+            return
+        }
+        guard pendingTerminalStart == nil else { return }
+        guard terminalStartInFlight.insert(placement).inserted else { return }
+        defer { terminalStartInFlight.remove(placement) }
+        let generation = terminalStore.sessionGeneration
+        let bound = connectionBinding
+        do {
+            let result = try await boundClient.startDirectChatTerminal(
+                threadId: threadId,
+                waitForTurn: false,
+                password: nil
+            )
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            switch result {
+            case .started(let termId, let sv):
+                if let sv { directChatSessionViews[threadId] = sv }
+                _ = try await terminalStore.attach(
+                    client: boundClient,
+                    terminalId: termId,
+                    taskId: nil,
+                    project: thread?.projectName ?? "",
+                    program: "claude",
+                    branch: thread?.branch ?? "",
+                    makeActive: true,
+                    expectedGeneration: generation
+                )
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+                _ = terminalStore.bind(terminalId: termId, toThreadKey: placement, project: nil)
+                applyChatViewModeDirect(mode, for: threadId)
+                if let fresh = try? await boundClient.fetchTerminals(),
+                   terminalStore.isCurrent(generation: generation, client: boundClient) {
+                    terminalsResponse = fresh
+                }
+                ensureDirectChatPolling()
+            case .waiting(_, let sv):
+                if let sv { directChatSessionViews[threadId] = sv }
+                waitingToOpenChatTerminal[threadId] = mode
+                ensureDirectChatPolling()
+            }
+        } catch TerminalSessionStoreError.staleSession {
+            return
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            pendingTerminalStart = PendingTerminalStart(
+                taskId: nil,
+                project: thread?.projectName,
+                runId: nil,
+                program: "claude",
+                openDrawer: false,
+                reuseExisting: false,
+                threadKey: placement,
+                inSplitPane: false,
+                selectAsStandalone: false,
+                message: msg,
+                connectionGeneration: generation,
+                origin: bound.origin,
+                account: bound.account,
+                directChatThreadId: threadId,
+                directChatTargetMode: mode
+            )
+        } catch ToolrollClientError.fullSignInNeeded {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            isSignInSheetOpen = true
+        } catch ToolrollClientError.passwordNotSet {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            isSetPasswordOpen = true
+        } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func setChatThreadViewMode(_ mode: ChatThreadViewMode, for thread: String? = nil) {
+        guard let id = thread ?? selectedChatThreadId else { return }
+        if mode == .chat {
+            applyChatViewModeDirect(.chat, for: id)
+            return
+        }
+        if let sv = sessionView(for: id), !sv.offersTerminal {
+            return
+        }
+        if !activeProfile.isDemo && ToolrollClient.isHex32ThreadId(id) {
+            if let sv = sessionView(for: id), let openId = sv.activeTerminalId {
+                _ = terminalStore.bind(terminalId: openId, toThreadKey: TerminalSessionStore.chatThreadKey(id), project: nil)
+                applyChatViewModeDirect(mode, for: id)
+                if terminalStore.session(for: openId)?.isAttached != true {
+                    Task { await self.reattachTerminal(id: openId, makeActive: true) }
+                }
+            } else {
+                Task { await self.openDirectChatTerminal(threadId: id, targetMode: mode) }
+            }
+            return
+        }
+        applyChatViewModeDirect(mode, for: id)
     }
 
     private var focusedChatId: String? {
@@ -6291,7 +6579,9 @@ public final class WorkbenchStore {
         if let id = focusedChatId {
             let next: ChatThreadViewMode = chatMode(for: id) == .terminal ? .chat : .terminal
             setChatThreadViewMode(next, for: id)
-            if next == .terminal, terminalStore.terminalId(forChatThreadId: id) == nil,
+            if next == .terminal,
+               (activeProfile.isDemo || !ToolrollClient.isHex32ThreadId(id)),
+               terminalStore.terminalId(forChatThreadId: id) == nil,
                let chat = chatThreads.first(where: { $0.id == id }) {
                 autoStartShellIfReady(project: chat.projectName, threadKey: TerminalSessionStore.chatThreadKey(id))
             }
