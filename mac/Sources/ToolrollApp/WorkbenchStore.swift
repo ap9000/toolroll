@@ -7027,7 +7027,6 @@ public final class WorkbenchStore {
         guard leadCanStop else { return }
         do {
             let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
-            // Fetch the saved stopped message before clearing the live turn so kept work does not flash away.
             if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }

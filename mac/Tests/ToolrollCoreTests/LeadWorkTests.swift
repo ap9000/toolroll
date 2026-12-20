@@ -137,11 +137,9 @@ struct LeadWorkTests {
         #expect(follow.following && !follow.showsJumpButton)
         #expect(send())
 
-        // Slight upward scroll (12 pt): disengages follow, but end is still visible (<= 24 pt).
         #expect(!step(588, 1000, 400))
         #expect(!follow.following && !follow.showsJumpButton)
 
-        // Scroll further up (80 pt off screen > 24 pt): jump button appears and sending does NOT yank back.
         #expect(!step(520, 1000, 400))
         #expect(follow.showsJumpButton && !follow.newReply)
         #expect(!send())
@@ -185,13 +183,11 @@ struct LeadWorkTests {
             sending: nil,
             pendingWaiting: pending
         )
-        // Message 11 is already joined in live -> omitted everywhere; message 12 and p2 sit at the end after live!
         #expect(liveLayout.beforeLive.map(\.id) == [10])
         #expect(liveLayout.afterLive.map(\.message.text) == ["Include releases as well", "One more follow-up"])
         #expect(liveLayout.afterLive.map(\.delivery.shown) == ["Will be read next", "Sending…"])
         #expect(liveLayout.afterLive.allSatisfy { !$0.delivery.isProblem })
 
-        // Once saved: message 11 stays omitted with live cleared (no flicker).
         let savedAnswer = LeadMessage(
             id: 13, role: "assistant", text: "Done.",
             work: LeadWork(v: 1, ms: 9_000, parts: [
@@ -209,7 +205,6 @@ struct LeadWorkTests {
         #expect(savedLayout.beforeLive.map(\.id) == [10, 13])
         #expect(savedLayout.afterLive.isEmpty)
 
-        // Guard: an assistant message is never omitted even if a malformed part references its id.
         let bad = LeadMessage(id: 14, role: "assistant", text: "Guard", work: LeadWork(v: 1, ms: 100, parts: [.message(id: "bad", message: 13, text: "bad")]))
         let guarded = LeadTranscriptLayout.build(messages: [messages[0], savedAnswer, bad], queued: [], live: nil, isWorking: false, sending: nil)
         #expect(guarded.beforeLive.map(\.id) == [10, 13, 14])

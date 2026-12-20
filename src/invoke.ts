@@ -2567,7 +2567,7 @@ export function readKeychainSecret(service: string, keychain?: string): string |
 }
 
 /** Non-blocking keychain lookup bounded by `timeoutMs` and an optional Stop signal so slow keychain reads never freeze the event loop. */
-export async function readKeychainSecretAsync(
+async function readKeychainSecretAsync(
   service: string,
   options: { keychain?: string; timeoutMs?: number; signal?: AbortSignal; binary?: string } = {},
 ): Promise<string | null> {
@@ -2586,6 +2586,7 @@ export async function readKeychainSecretAsync(
     let settled = false;
     let stdout = "";
     let child: ReturnType<typeof spawn> | undefined;
+    // oxlint-disable-next-line prefer-const -- finish() reads it, and Stop can call finish() before it is set
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (value: string | null): void => {
       if (settled) return;

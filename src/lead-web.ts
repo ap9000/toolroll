@@ -54,7 +54,7 @@ export type LeadWebToolDeps = {
 };
 
 /** Re-check the caller's standing (same check as lead-dispatch recheck) and that the turn/thread still stand. */
-export function leadWebStillAllowed(
+function leadWebStillAllowed(
   ctx: Pick<LeadWebToolContext, "store" | "who" | "thread" | "turn">,
   options: { expectedTurnGeneration?: number | null; signal?: AbortSignal } = {},
 ): boolean {
