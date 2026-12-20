@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import type { CustodyIO, ProcRow } from "../agent-thread/custody.js";
+import { FakeCustody } from "../agent-thread/_test-kit.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -19,18 +19,6 @@ const GIT_ENV = {
 };
 const cleanups: Array<() => Promise<void>> = [];
 
-class FakeCustody implements CustodyIO {
-  readonly platform: NodeJS.Platform = "darwin";
-  readonly self = 1;
-  readonly identityBound = false;
-  readonly rows = new Map<number, ProcRow>();
-  add(pid: number, pgid = pid, start = "s1764028800"): void {
-    this.rows.set(pid, { pid, ppid: 1, pgid, uid: 501, start, zombie: false });
-  }
-  table(): ProcRow[] { return [...this.rows.values()]; }
-  signal() { return { ok: true as const }; }
-  spawnedAt(pid: number) { return this.rows.get(pid)?.start ?? null; }
-}
 
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
@@ -51,7 +39,7 @@ async function openWorld() {
   const store = openStore(join(dir, "orders.db"));
   const approver = addApprover(store, "alex", T0);
   if (!approver.ok) throw new Error(approver.reason);
-  declareNewInstallSolo(store, T0);
+  declareNewInstallSolo(store, "alex", T0);
   const custody = new FakeCustody();
   let nextPid = 9100;
   const server = createDecisionServer({
