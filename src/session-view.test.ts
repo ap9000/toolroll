@@ -38,7 +38,7 @@ function makeUnitFence(tempRoot: string): DirectChatFenceFn {
     const temp = join(tempRoot, "fence-tmp");
     mkdirSync(temp, { recursive: true });
     const fence: DirectChatTurnFence = {
-      launch: { fence: [], fenceGrants: { readOnly: [], readable: [], lookup: [] } },
+      launch: { kind: "build", confinement: "required", fence: [], fenceGrants: { readOnly: [], readable: [], lookup: [] } },
       env: {},
       temp,
       close: async () => {},

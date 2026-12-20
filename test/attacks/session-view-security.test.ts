@@ -53,7 +53,7 @@ function makeUnitFence(tempRoot: string) {
     const temp = join(tempRoot, "fence-tmp");
     mkdirSync(temp, { recursive: true });
     return {
-      launch: { fence: [], fenceGrants: { readOnly: [], readable: [], lookup: [] } },
+      launch: { kind: "build", confinement: "required", fence: [], fenceGrants: { readOnly: [], readable: [], lookup: [] } },
       env: {},
       temp,
       close: async () => {},
