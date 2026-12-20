@@ -135,6 +135,7 @@ const TICK_FAILURE_REASONS = new Set([
   // races.
   "provider-unattested",
   "provider-protocol",
+  "tool-denied",
 ]);
 
 /** The standalone road's historical "broke" list — narrower, deliberately. */

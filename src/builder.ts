@@ -433,6 +433,8 @@ type BuildRefusal =
   // its own terminal or identity contract on a zero exit.
   | "provider-unattested"
   | "provider-protocol"
+  // The harness's own policy refused a tool the agent asked for (provider.ts softDenial), exit 0 or not.
+  | "tool-denied"
   // The runner gate's spawn leg (MCP spec v6): custody lapsed between the
   // claim and the spawn — same no-spend, no-strike disposal.
   | "runner-custody"

@@ -803,6 +803,20 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     store.close();
   });
 
+  test("a tool Gemini's policy refused fails the run on exit 0, naming the tool; stderr's refusal line does too", async () => {
+    fakeGemini("0.57.0");
+    const success = JSON.stringify({ type: "result", status: "success", stats: { input_tokens: 5, output_tokens: 5 } });
+    const init = JSON.stringify({ type: "init", session_id: "s-d1", model: "m" });
+    const structural = await invokeAgent(store, geminiRun("g-d1"), GEMINI, ASK, {
+      runner: async () => ({ ...OK, stdout: [init, JSON.stringify({ type: "toolroll.denied", tools: ["run_shell_command"] }), success].join("\n") }),
+    });
+    expect(structural).toMatchObject({ kind: "refused", reason: "tool-denied", diagnostic: expect.stringContaining('"run_shell_command"') });
+    const fromStderr = await invokeAgent(store, geminiRun("g-d2"), GEMINI, ASK, {
+      runner: async () => ({ ...OK, stdout: [JSON.stringify({ type: "init", session_id: "s-d2", model: "m" }), success].join("\n"), stderr: 'Tool execution for "write_file" denied by policy.' }),
+    });
+    expect(fromStderr).toMatchObject({ kind: "refused", reason: "tool-denied", diagnostic: expect.stringContaining('"write_file"') });
+  });
+
   test("out of range: refused as a VALUE, version stamped, provider_started_at honestly NULL", async () => {
     fakeGemini("0.58.9");
     const runId = geminiRun("g-1");

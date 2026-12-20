@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { adapterFor } from "./provider.js";
 import { ACP_LINE_CAP, acpParse, createAcpConversation, permissionAnswer, type AcpConversation } from "./acp-client.js";
 
 // Real transcripts, recorded 2026-10-19 (docs/plans/acp-adapter.md § Evidence).
@@ -228,6 +229,15 @@ describe("what the plane answers the agent", () => {
     return conversation;
   };
   const ask = (id: number, options: unknown[]) => JSON.stringify({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "t1", title: "rm", kind: "execute" }, options } });
+
+  test("a tool refused while the prompt runs is kept for the gateway (softDenial); a granted one is not", () => {
+    const conversation = ready();
+    conversation.receive(ask(5, [{ optionId: "once", kind: "allow_once", name: "Once" }]));
+    expect(acpParse(conversation.retained()).denied).toEqual([]);
+    conversation.receive(ask(6, [{ optionId: "no", kind: "reject_once", name: "No" }]));
+    expect(acpParse(conversation.retained()).denied).toEqual(["rm"]);
+    expect(adapterFor("opencode").parse(conversation.retained()).deniedTools).toEqual(["rm"]);
+  });
 
   test("a permission request is granted once — never always — and refused when only refusal is offered", () => {
     const conversation = ready();
