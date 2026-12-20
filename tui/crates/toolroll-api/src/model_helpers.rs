@@ -42,13 +42,52 @@ impl From<FalseOnly> for bool {
     }
 }
 
+/// Live work snapshot (`LeadWorkNow`) carried on `event: turn` frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTurnWork {
+    #[serde(default)]
+    pub v: i64,
+    #[serde(default)]
+    pub parts: Vec<crate::models::LeadWorkPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+}
+
+fn deserialize_live_work<'de, D>(deserializer: D) -> Result<Option<LiveTurnWork>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(serde_json::Value::Object(map)) = raw else {
+        return Ok(None);
+    };
+    let v = map.get("v").and_then(|x| x.as_i64()).unwrap_or(1);
+    let now = map
+        .get("now")
+        .and_then(|x| x.as_str())
+        .map(str::to_owned);
+    let parts = map
+        .get("parts")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|one| serde_json::from_value::<crate::models::LeadWorkPart>(one.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Some(LiveTurnWork { v, parts, now }))
+}
+
 /// A live reply snapshot carried on `GET /live?room=chat` as `event: turn`.
 /// When no turn is running, the server sends `{"room":"chat","state":"idle"}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<i64>,
     #[serde(default)]
@@ -65,6 +104,16 @@ pub struct LiveTurn {
     pub done: bool,
     #[serde(default)]
     pub ok: bool,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_live_work"
+    )]
+    pub work: Option<LiveTurnWork>,
 }
 
 impl LiveTurn {
@@ -75,7 +124,13 @@ impl LiveTurn {
                 && self.phase.is_empty()
                 && self.status.is_empty()
                 && self.text.is_empty()
-                && self.steps.is_empty())
+                && self.steps.is_empty()
+                && self.work.is_none())
+    }
+
+    /// True when this turn ended because the person stopped it.
+    pub fn is_stopped(&self) -> bool {
+        self.done && (self.stopped || self.reason.as_deref() == Some("stopped"))
     }
 }
 

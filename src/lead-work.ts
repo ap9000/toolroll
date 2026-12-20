@@ -24,7 +24,9 @@ function fitting(calls: readonly Call[]): readonly Call[] {
 }
 
 type Call = { id: string; words: LeadCallWords; state: "running" | "succeeded" | "failed"; reason?: string };
-type Step = { raw: string; final: boolean; calls: Call[]; reason?: "repair" | "shorten" };
+type StepEntry = { kind: "step"; stepNo: number; raw: string; final: boolean; calls: Call[]; reason?: "repair" | "shorten" };
+type MessageEntry = { kind: "message"; id: string; message: number; text: string };
+type Entry = StepEntry | MessageEntry;
 
 export type LeadWorkLog = {
   push(event: LeadProgress): void;
@@ -32,12 +34,22 @@ export type LeadWorkLog = {
   live(): LeadWorkNow;
   /** The finished answer's work, its final words left out (they are the message). */
   saved(ms: number): LeadWork;
+  /** Everything finished or settled so far, including any in-progress reply text and excluding still-running tool calls (saved on Stop). */
+  checkpoint(ms: number): LeadWork;
 };
 
 export function createLeadWorkLog(shape: ShapeOptions = {}): LeadWorkLog {
-  const steps: Step[] = [];
+  const entries: Entry[] = [];
+  let stepCount = 0;
+  let currentShape: ShapeOptions = { ...shape };
   let blocked = false;
-  const current = (): Step => steps.at(-1) ?? (steps.push({ raw: "", final: false, calls: [] }), steps.at(-1)!);
+  const currentStep = (): StepEntry => {
+    const last = entries.at(-1);
+    if (last?.kind === "step") return last;
+    const next: StepEntry = { kind: "step", stepNo: ++stepCount, raw: "", final: false, calls: [] };
+    entries.push(next);
+    return next;
+  };
   const workPart = (id: string, calls: readonly Call[]): Extract<LeadWorkPart, { kind: "work" }> => ({
     kind: "work", id, summary: phrase(calls.filter(call => call.state === "succeeded").map(call => call.words), "did"),
     calls: fitting(calls).map(call => ({
@@ -46,43 +58,78 @@ export function createLeadWorkLog(shape: ShapeOptions = {}): LeadWorkLog {
       ...(call.state === "failed" ? { state: "failed" as const, reason: call.reason === undefined || call.reason.startsWith("That step didn't work") ? CARRIED_ON : call.reason } : { state: call.state }),
     })),
   });
-  const sayOf = (step: Step): string => {
+  const sayOf = (step: StepEntry, trimToSayCap: boolean): string => {
     if (blocked || step.raw.trim() === "") return "";
-    const shown = partialDisplay(step.raw, step.final || step.calls.length > 0, shape);
+    const shown = partialDisplay(step.raw, step.final || step.calls.length > 0, currentShape);
     const text = shown.kind === "shown" ? shown.text.trim() : "";
-    // Only a sentence beside its tools is cut; the answer itself is shown whole.
-    return step.calls.length > 0 && text.length > SAY_CHARS ? `${text.slice(0, SAY_CHARS - 1).trimEnd()}…` : text;
+    // Only a sentence beside its tools (or before a joined message) is cut; the answer itself is shown whole.
+    return trimToSayCap && text.length > SAY_CHARS ? `${text.slice(0, SAY_CHARS - 1).trimEnd()}…` : text;
   };
-  /** `upTo`: how many steps; a group the live row still names is left for that row. */
-  const partsOf = (upTo: number): LeadWorkPart[] => {
+  /** `upTo`: how many entries; a group the live row still names is left for that row. */
+  const partsOf = (upTo: number, options: { includeFinalSay?: boolean; finishedCallsOnly?: boolean } = {}): LeadWorkPart[] => {
+    const { includeFinalSay = false, finishedCallsOnly = false } = options;
     const parts: LeadWorkPart[] = [];
     let group: { id: string; calls: Call[] } | null = null;
     const fold = (): void => { if (group !== null) { parts.push(workPart(group.id, group.calls)); group = null; } };
-    for (const [index, step] of steps.slice(0, upTo).entries()) {
-      if (step.calls.length === 0) continue;
-      const said = sayOf(step);
-      if (said !== "") { fold(); parts.push({ kind: "say", id: `s${index + 1}`, text: said }); }
-      group ??= { id: `w${index + 1}`, calls: [] };
-      group.calls.push(...step.calls);
+    const slice = entries.slice(0, upTo);
+    for (let idx = 0; idx < slice.length; idx++) {
+      const entry = slice[idx]!;
+      if (entry.kind === "message") {
+        fold();
+        parts.push({ kind: "message", id: entry.id, message: entry.message, text: entry.text });
+        continue;
+      }
+      const next = slice[idx + 1];
+      const visibleCalls = finishedCallsOnly ? entry.calls.filter(call => call.state !== "running") : entry.calls;
+      const followedByMessage = next?.kind === "message";
+      const isLast = idx === slice.length - 1;
+      if (visibleCalls.length === 0) {
+        if (followedByMessage || (includeFinalSay && (isLast || entry.calls.length > 0))) {
+          const said = sayOf(entry, entry.calls.length > 0 || followedByMessage);
+          if (said !== "") { fold(); parts.push({ kind: "say", id: `s${entry.stepNo}`, text: said }); }
+        }
+        continue;
+      }
+      const said = sayOf(entry, true);
+      if (said !== "") { fold(); parts.push({ kind: "say", id: `s${entry.stepNo}`, text: said }); }
+      group ??= { id: `w${entry.stepNo}`, calls: [] };
+      group.calls.push(...visibleCalls);
     }
     fold();
     return parts;
   };
   const trimmed = (parts: LeadWorkPart[]): LeadWorkPart[] => {
-    // A secret cut across two sentences is still a secret: the whole narration is checked together, not only each part.
-    const says = parts.filter(part => part.kind === "say").map(part => part.text);
-    const clean = scanForSecrets(says.join("")).length > 0 || scanForSecrets(says.join("\n")).length > 0 ? parts.filter(part => part.kind !== "say") : parts;
+    // A secret cut across two sentences (or across narration and a joined message) is still a secret: check whole.
+    const checked = parts.filter(part => part.kind !== "message" || scanForSecrets(part.text).length === 0);
+    const says = checked.filter(part => part.kind === "say").map(part => part.text);
+    const afterSay = scanForSecrets(says.join("")).length > 0 || scanForSecrets(says.join("\n")).length > 0
+      ? checked.filter(part => part.kind !== "say")
+      : checked;
+    const texts = afterSay.filter(part => part.kind === "say" || part.kind === "message").map(part => part.text);
+    const clean = scanForSecrets(texts.join("")).length > 0 || scanForSecrets(texts.join("\n")).length > 0
+      ? afterSay.filter(part => part.kind !== "say" && part.kind !== "message")
+      : afterSay;
     return clean.slice(-MAX_PARTS);
+  };
+  const finalize = (ms: number, parts: LeadWorkPart[]): LeadWork => {
+    const kept = [...parts];
+    while (kept.length > 0 && Buffer.byteLength(JSON.stringify(kept), "utf8") > LEAD_WORK_BYTES) kept.shift();
+    return { v: 1, ms: Math.max(0, Math.round(ms)), parts: kept };
   };
   return {
     push(event) {
       switch (event.kind) {
         case "started": break;
-        case "step": steps.push({ raw: "", final: false, calls: [], ...(event.reason === undefined ? {} : { reason: event.reason }) }); break;
-        case "tool": current().calls.push({ id: event.id, words: event.words ?? callWords(""), state: "running" }); break;
+        case "step":
+          entries.push({ kind: "step", stepNo: ++stepCount, raw: "", final: false, calls: [], ...(event.reason === undefined ? {} : { reason: event.reason }) });
+          break;
+        case "tool":
+          currentStep().calls.push({ id: event.id, words: event.words ?? callWords(""), state: "running" });
+          break;
         case "tool-result":
-          for (const step of steps) {
-            const call = step.calls.find(one => one.id === event.id);
+          for (const entry of entries) {
+            if (entry.kind !== "step") continue;
+            const call = entry.calls.find(one => one.id === event.id);
             if (call === undefined) continue;
             call.state = event.outcome.state;
             if (event.outcome.state === "failed") call.reason = event.outcome.reason;
@@ -90,38 +137,58 @@ export function createLeadWorkLog(shape: ShapeOptions = {}): LeadWorkLog {
             break;
           }
           break;
-        case "text": { const step = current(); step.raw = event.text; step.final = event.final === true; break; }
+        case "text": {
+          const step = currentStep();
+          step.raw = event.text;
+          step.final = event.final === true;
+          break;
+        }
+        case "message": {
+          if (!Number.isSafeInteger(event.message) || event.message <= 0) break;
+          const text = event.text.trim();
+          if (text === "" || scanForSecrets(text).length > 0) break;
+          if (entries.some(one => one.kind === "message" && one.message === event.message)) break;
+          entries.push({ kind: "message", id: `m${event.message}`, message: event.message, text });
+          currentShape = { ...currentShape, asked: currentShape.asked ? `${currentShape.asked}\n${text}` : text };
+          break;
+        }
         case "blocked": blocked = true; break;
       }
     },
     live() {
-      const last = steps.at(-1);
-      // What the model is reading now: the last answered group, until the next step says or does something.
-      const at = last === undefined ? 0 : last.calls.length > 0 ? steps.length : steps.length - 1;
-      const step = steps[at - 1];
-      const writing = last !== undefined && last.calls.length === 0 ? sayOf(last) : "";
-      const named = step === undefined ? [] : step.calls.filter(call => call.state !== "failed");
+      const last = entries.at(-1);
+      if (last === undefined) return { v: 1, parts: [], now: "Thinking" };
+      if (last.kind === "message") return { v: 1, parts: trimmed(partsOf(entries.length)), now: "Thinking" };
+      const writing = last.calls.length === 0 ? sayOf(last, false) : "";
       if (writing !== "") {
-        const parts = trimmed([...partsOf(steps.length), { kind: "say", id: `s${steps.length}`, text: writing }]);
+        const parts = trimmed([...partsOf(entries.length), { kind: "say", id: `s${last.stepNo}`, text: writing }]);
         return { v: 1, parts, now: null };
       }
-      const now = last?.reason === "repair" ? "Checking the answer" : last?.reason === "shorten" ? "Shortening the answer"
+      // What the model is reading now: the last answered group, until a joined message or next step says/does something.
+      const at = last.calls.length > 0 ? entries.length : entries.length - 1;
+      const candidate = at > 0 ? entries[at - 1] : undefined;
+      const step = candidate?.kind === "step" ? candidate : undefined;
+      const named = step === undefined ? [] : step.calls.filter(call => call.state !== "failed");
+      const now = last.reason === "repair" ? "Checking the answer" : last.reason === "shorten" ? "Shortening the answer"
         : named.length > 0 ? phrase(named.map(call => call.words), "doing") : "Thinking";
       // The live row names that group, so it isn't also a finished row yet; what failed in it shows at once.
-      const held = step !== undefined && named.length > 0 && last?.reason === undefined ? step : null;
-      if (held === null) return { v: 1, parts: trimmed(partsOf(steps.length)), now };
+      const held = step !== undefined && named.length > 0 && last.reason === undefined ? step : null;
+      if (held === null) return { v: 1, parts: trimmed(partsOf(entries.length)), now };
       const all = held.calls;
       held.calls = all.filter(call => call.state === "failed");
       let parts = partsOf(at);
       held.calls = all;
-      const said = sayOf(held);
-      if (said !== "" && !parts.some(part => part.kind === "say" && part.id === `s${at}`)) parts = [...parts, { kind: "say", id: `s${at}`, text: said }];
+      const said = sayOf(held, true);
+      if (said !== "" && !parts.some(part => part.kind === "say" && part.id === `s${held.stepNo}`)) {
+        parts = [...parts, { kind: "say", id: `s${held.stepNo}`, text: said }];
+      }
       return { v: 1, parts: trimmed(parts), now };
     },
     saved(ms) {
-      const parts = trimmed(partsOf(steps.length));
-      while (parts.length > 0 && Buffer.byteLength(JSON.stringify(parts), "utf8") > LEAD_WORK_BYTES) parts.shift();
-      return { v: 1, ms: Math.max(0, Math.round(ms)), parts };
+      return finalize(ms, trimmed(partsOf(entries.length)));
+    },
+    checkpoint(ms) {
+      return finalize(ms, trimmed(partsOf(entries.length, { includeFinalSay: true, finishedCallsOnly: true })));
     },
   };
 }

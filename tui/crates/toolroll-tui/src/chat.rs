@@ -13,7 +13,109 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use toolroll_api::{ChatCard, ChatCardBlock, LeadCard, LeadCardPrimary, LeadChat, LiveTurn};
+use std::collections::HashSet;
+use toolroll_api::{
+    ChatCard, ChatCardBlock, LeadCard, LeadCardPrimary, LeadChat, LeadWorkPart, LiveTurn,
+    LiveTurnWork,
+};
+
+const STOPPED_ANSWER: &str = "You stopped this answer.";
+const OLD_WAITING_WORDS: &str = "Waiting for this answer to finish";
+
+fn joined_message_ids(chat: Option<&LeadChat>, live: Option<&LiveTurn>) -> HashSet<i64> {
+    let mut ids = HashSet::new();
+    if let Some(work) = live.and_then(|t| t.work.as_ref()) {
+        for part in &work.parts {
+            if let LeadWorkPart::Message { message, .. } = part {
+                ids.insert(*message);
+            }
+        }
+    }
+    if let Some(chat) = chat {
+        for msg in &chat.messages {
+            if let Some(work) = &msg.work {
+                for part in &work.parts {
+                    if let LeadWorkPart::Message { message, .. } = part {
+                        ids.insert(*message);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn is_stopped_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == STOPPED_ANSWER || trimmed == "You stopped this answer"
+}
+
+fn split_stopped_notice(text: &str) -> (&str, bool) {
+    let trimmed = text.trim_end();
+    if is_stopped_line(trimmed) {
+        return ("", true);
+    }
+    if let Some((head, tail)) = trimmed.rsplit_once('\n') {
+        if is_stopped_line(tail) {
+            return (head.trim_end(), true);
+        }
+    }
+    (text, false)
+}
+
+fn live_status_label(raw: &str, fallback: &str) -> String {
+    let cleaned = clean(raw);
+    let trimmed = cleaned.trim();
+    let bare = trimmed.trim_end_matches('…').trim_end_matches('.').trim();
+    if bare.is_empty() || bare.eq_ignore_ascii_case("working on it") {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn waiting_delivery_words(detail: Option<&str>, busy: bool) -> Option<String> {
+    let cleaned = detail.map(clean);
+    let trimmed = cleaned.as_deref().map(str::trim).unwrap_or("");
+    if trimmed == "Will be read next"
+        || trimmed
+            .to_ascii_lowercase()
+            .starts_with("the lead is still answering")
+    {
+        return Some("Will be read next".into());
+    }
+    if !trimmed.is_empty() && trimmed != OLD_WAITING_WORDS {
+        return Some(trimmed.to_string());
+    }
+    if busy {
+        Some("Will be read next".into())
+    } else {
+        None
+    }
+}
+
+fn failure_delivery_words(detail: Option<&str>) -> (bool, String) {
+    let cleaned = detail.map(clean).unwrap_or_default();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return (true, "Not sent.".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("not sent") {
+        let rest = trimmed["not sent".len()..]
+            .trim_start_matches([':', '·', '—', '-', ' ']);
+        let words = if rest.is_empty() {
+            "Not sent.".into()
+        } else {
+            format!("Not sent: {rest}")
+        };
+        return (true, words);
+    }
+    if lower.contains("not sent") {
+        return (true, trimmed.to_string());
+    }
+    (false, trimmed.to_string())
+}
 
 /// Which side holds keyboard focus when Lead Chat and a Peeked Task are docked side by side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -203,13 +305,21 @@ impl LeadChatState {
             self.live_turn = None;
         }
         if let Some(opt) = &self.optimistic_sent {
+            let opt_trimmed = opt.trim();
             if chat
                 .messages
                 .iter()
                 .rev()
                 .take(4)
-                .any(|m| m.role == "operator" && m.text.trim() == opt.trim())
-                || chat.queued.iter().any(|q| q.text.trim() == opt.trim())
+                .any(|m| m.role == "operator" && m.text.trim() == opt_trimmed)
+                || chat.queued.iter().any(|q| q.text.trim() == opt_trimmed)
+                || chat.messages.iter().rev().take(4).any(|m| {
+                    m.work.as_ref().is_some_and(|w| {
+                        w.parts.iter().any(|p| {
+                            matches!(p, LeadWorkPart::Message { text, .. } if text.trim() == opt_trimmed)
+                        })
+                    })
+                })
             {
                 self.optimistic_sent = None;
             }
@@ -221,12 +331,45 @@ impl LeadChatState {
         self.rebuild_items(was_empty);
     }
 
-    pub fn apply_turn(&mut self, turn: LiveTurn) {
+    pub fn apply_turn(&mut self, mut turn: LiveTurn) {
         if turn.is_idle() {
             self.live_turn = None;
             return;
         }
+        if let Some(prev) = self.live_turn.as_ref() {
+            if let (Some(pt), Some(nt)) = (prev.turn, turn.turn) {
+                if nt < pt {
+                    return;
+                }
+            }
+            let same_turn = prev.turn.is_some() && prev.turn == turn.turn;
+            if same_turn && turn.done && (turn.ok || turn.is_stopped()) {
+                if turn.text.is_empty() {
+                    turn.text = prev.text.clone();
+                }
+                if turn.work.is_none() {
+                    turn.work = prev.work.as_ref().map(|w| LiveTurnWork {
+                        v: w.v,
+                        parts: w.parts.clone(),
+                        now: None,
+                    });
+                } else if let Some(w) = turn.work.as_mut() {
+                    w.now = None;
+                }
+            }
+        }
+        if let Some(opt) = &self.optimistic_sent {
+            let opt_trimmed = opt.trim();
+            if turn.work.as_ref().is_some_and(|w| {
+                w.parts.iter().any(|p| {
+                    matches!(p, LeadWorkPart::Message { text, .. } if text.trim() == opt_trimmed)
+                })
+            }) {
+                self.optimistic_sent = None;
+            }
+        }
         self.live_turn = Some(turn);
+        self.rebuild_items(false);
         if self.follow {
             self.scroll = usize::MAX;
         }
@@ -274,8 +417,9 @@ impl LeadChatState {
                     }
                 }
             }
+            let joined = joined_message_ids(Some(chat), self.live_turn.as_ref());
             for q in &chat.queued {
-                if q.status == "queued" {
+                if q.status == "queued" && !joined.contains(&q.id) {
                     items.push(ChatHit::RemoveQueued(q.id));
                 }
             }
@@ -462,9 +606,18 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             .chat
             .live_turn
             .as_ref()
-            .filter(|t| !t.done && !t.is_idle() && !t.status.trim().is_empty())
-            .map(|t| clean(&t.status))
-            .unwrap_or_else(|| "Working…".into());
+            .filter(|t| !t.done && !t.is_idle())
+            .map(|t| {
+                if let Some(work) = &t.work {
+                    match work.now.as_deref() {
+                        Some(label) => live_status_label(label, "Thinking"),
+                        None => "Writing".into(),
+                    }
+                } else {
+                    live_status_label(&t.status, "Thinking…")
+                }
+            })
+            .unwrap_or_else(|| "Thinking…".into());
         let mark = crate::view::live_mark(app);
         head_spans.push(sheet::badge(&format!("{mark} {status}"), Role::Running));
     } else {
@@ -642,11 +795,30 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             failed(),
         ))));
     } else if let Some(chat) = app.chat.data.clone() {
+        let joined_ids = joined_message_ids(Some(&chat), app.chat.live_turn.as_ref());
+        let active_queued: Vec<_> = chat
+            .queued
+            .iter()
+            .filter(|q| !joined_ids.contains(&q.id))
+            .collect();
+        let queued_ids: HashSet<i64> = active_queued.iter().map(|q| q.id).collect();
+        let last_saved_stopped = chat
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !(m.role == "operator" && (joined_ids.contains(&m.id) || queued_ids.contains(&m.id))))
+            .is_some_and(|m| m.role != "operator" && split_stopped_notice(&m.text).1);
         if let Some(prob) = &chat.problem {
-            for l in wrap(&clean(prob), w.saturating_sub(2).max(10)) {
-                rows.push(ChatRow::plain(Line::from(Span::styled(l, failed()))));
+            let suppress_stopped = last_saved_stopped
+                && (prob.to_ascii_lowercase().contains("was stopped before it finished")
+                    || is_stopped_line(prob));
+            if !suppress_stopped {
+                let style = if is_stopped_line(prob) { dim() } else { failed() };
+                for l in wrap(&clean(prob), w.saturating_sub(2).max(10)) {
+                    rows.push(ChatRow::plain(Line::from(Span::styled(l, style))));
+                }
+                rows.push(ChatRow::plain(Line::raw("")));
             }
-            rows.push(ChatRow::plain(Line::raw("")));
         }
         if chat.messages.is_empty()
             && app.chat.optimistic_sent.is_none()
@@ -689,17 +861,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
         }
         for msg in &chat.messages {
             if msg.role == "operator" {
-                let text = clean(&msg.text);
-                for (i, wrapped) in wrap(&text, w.saturating_sub(2).max(10))
-                    .into_iter()
-                    .enumerate()
-                {
-                    let prefix = if i == 0 { "› " } else { "  " };
-                    rows.push(ChatRow::plain(Line::from(vec![
-                        Span::styled(prefix, dim()),
-                        Span::styled(wrapped, ink().add_modifier(Modifier::BOLD)),
-                    ])));
+                if joined_ids.contains(&msg.id) || queued_ids.contains(&msg.id) {
+                    continue;
                 }
+                push_operator_text(&mut rows, &msg.text, w, false);
                 rows.push(ChatRow::plain(Line::raw("")));
                 continue;
             }
@@ -717,7 +882,21 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                     dim(),
                 ))));
             }
-            if let Some(activity) = msg.activity.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(work) = &msg.work {
+                if let Some(fold) = work.fold.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let tri = if tools_expanded { "▾" } else { "▸" };
+                    rows.push(ChatRow::plain(Line::from(Span::styled(
+                        fit(&format!("{tri} {}", clean(fold)), w),
+                        dim(),
+                    ))));
+                    if !tools_expanded {
+                        rows.push(ChatRow::plain(Line::raw("")));
+                        continue;
+                    }
+                } else {
+                    push_work_parts(&mut rows, &work.parts, w, tools_expanded);
+                }
+            } else if let Some(activity) = msg.activity.as_deref().filter(|s| !s.is_empty()) {
                 let mut lines = activity.lines();
                 let act = clean(lines.next().unwrap_or_default());
                 let tri = if tools_expanded { "▾" } else { "▸" };
@@ -733,7 +912,8 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                     }
                 }
             }
-            for para in msg.text.split('\n') {
+            let (body_text, stopped) = split_stopped_notice(&msg.text);
+            for para in body_text.split('\n') {
                 let cleaned = clean(para);
                 if cleaned.trim().is_empty() {
                     continue;
@@ -741,6 +921,12 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                 for l in wrap(&cleaned, w.max(10)) {
                     rows.push(ChatRow::plain(Line::from(Span::styled(l, ink()))));
                 }
+            }
+            if stopped {
+                rows.push(ChatRow::plain(Line::from(Span::styled(
+                    STOPPED_ANSWER,
+                    dim(),
+                ))));
             }
             for card in &msg.cards {
                 rows.push(ChatRow::plain(Line::raw("")));
@@ -765,27 +951,20 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             }
             rows.push(ChatRow::plain(Line::raw("")));
         }
-        // Optimistic sent message immediately shown until server echoes it in GET /engine/chat
-        if let Some(opt) = app.chat.optimistic_sent.clone() {
-            let text = clean(&opt);
-            for (i, wrapped) in wrap(&text, w.saturating_sub(2).max(10))
-                .into_iter()
-                .enumerate()
-            {
-                let prefix = if i == 0 { "› " } else { "  " };
-                rows.push(ChatRow::plain(Line::from(vec![
-                    Span::styled(prefix, dim()),
-                    Span::styled(wrapped, ink().add_modifier(Modifier::BOLD)),
-                ])));
+        let busy_now = app.chat.is_busy();
+        // When idle, optimistic sent message shows before the upcoming reply.
+        if !busy_now {
+            if let Some(opt) = app.chat.optimistic_sent.clone() {
+                push_operator_text(&mut rows, &opt, w, false);
+                rows.push(ChatRow::plain(Line::raw("")));
             }
-            rows.push(ChatRow::plain(Line::raw("")));
         }
-        // Live streaming turn at bottom (only when genuinely active, never for `state: "idle"`)
+        // Live streaming turn (kept briefly on done+ok or done+stopped until GET /engine/chat replaces it)
         if let Some(turn) = app
             .chat
             .live_turn
             .clone()
-            .filter(|t| !t.done && !t.is_idle())
+            .filter(|t| !t.is_idle() && (!t.done || t.ok || t.is_stopped()))
         {
             push_live_turn(&mut rows, app, &turn, w);
             rows.push(ChatRow::plain(Line::raw("")));
@@ -797,38 +976,75 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             ])));
             rows.push(ChatRow::plain(Line::raw("")));
         }
-        // Queued follow-up messages
-        for q in &chat.queued {
+        // Waiting messages sit at the very end, AFTER the live row.
+        if busy_now {
+            if let Some(opt) = app.chat.optimistic_sent.clone() {
+                push_operator_text(&mut rows, &opt, w, true);
+                rows.push(ChatRow::plain(Line::from(Span::styled(
+                    "  Will be read next",
+                    dim(),
+                ))));
+                rows.push(ChatRow::plain(Line::raw("")));
+            }
+        }
+        let waiting_count = active_queued.iter().filter(|q| q.status == "queued").count();
+        for q in &active_queued {
             let text = clean(&q.text);
-            let status_word = match q.status.as_str() {
-                "queued" => "Queued",
-                "starting" => "Starting",
-                "uncertain" => "Not confirmed",
-                _ => "Not sent",
-            };
             let hit = (q.status == "queued").then_some(ChatHit::RemoveQueued(q.id));
             let is_sel = hit.is_some() && active_hit.as_ref() == hit.as_ref();
-            let line_text = if q.status == "queued" {
-                if is_sel && chat.queued.len() > 1 {
-                    format!("Alt+↑/↓ move  [Remove]  {text}")
-                } else {
-                    format!("{status_word}: {text}  [Remove]")
+            let style = if is_sel { selected() } else { dim() };
+            match q.status.as_str() {
+                "queued" => {
+                    if let Some(words) = waiting_delivery_words(q.detail.as_deref(), busy_now) {
+                        push_operator_text(&mut rows, &q.text, w, true);
+                        let line_text = if is_sel && waiting_count > 1 {
+                            format!("  Alt+↑/↓ move  {words}  [Remove]")
+                        } else {
+                            format!("  {words}  [Remove]")
+                        };
+                        rows.push(ChatRow::clickable(
+                            Line::from(Span::styled(fit(&line_text, w), style)),
+                            ChatHit::RemoveQueued(q.id),
+                        ));
+                        rows.push(ChatRow::plain(Line::raw("")));
+                    } else {
+                        let line_text = if is_sel && waiting_count > 1 {
+                            format!("Alt+↑/↓ move  [Remove]  {text}")
+                        } else {
+                            format!("Queued: {text}  [Remove]")
+                        };
+                        rows.push(ChatRow::clickable(
+                            Line::from(Span::styled(fit(&line_text, w), style)),
+                            ChatHit::RemoveQueued(q.id),
+                        ));
+                    }
                 }
-            } else {
-                format!(
-                    "{status_word}: {text}{}",
-                    q.detail
+                "starting" => {
+                    push_operator_text(&mut rows, &q.text, w, true);
+                    rows.push(ChatRow::plain(Line::from(Span::styled("  Starting", dim()))));
+                    rows.push(ChatRow::plain(Line::raw("")));
+                }
+                "uncertain" => {
+                    let tail = q
+                        .detail
                         .as_deref()
                         .map(|d| format!(" · {}", clean(d)))
-                        .unwrap_or_default()
-                )
-            };
-            let style = if is_sel { selected() } else { dim() };
-            let line_obj = Line::from(Span::styled(fit(&line_text, w), style));
-            if let Some(h) = hit {
-                rows.push(ChatRow::clickable(line_obj, h));
-            } else {
-                rows.push(ChatRow::plain(line_obj));
+                        .unwrap_or_default();
+                    rows.push(ChatRow::plain(Line::from(Span::styled(
+                        fit(&format!("Not confirmed: {text}{tail}"), w),
+                        dim(),
+                    ))));
+                }
+                _ => {
+                    let (is_not_sent, reason) = failure_delivery_words(q.detail.as_deref());
+                    if !text.is_empty() {
+                        push_operator_text(&mut rows, &q.text, w, true);
+                    }
+                    rows.push(ChatRow::plain(Line::from(Span::styled(
+                        fit(&format!("  {reason}"), w),
+                        if is_not_sent { failed() } else { dim() },
+                    ))));
+                }
             }
         }
     } else {
@@ -857,8 +1073,11 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             .as_ref()
             .and_then(|hit| rows.iter().position(|r| r.hit.as_ref() == Some(hit)))
         {
-            if target < app.chat.scroll || target >= app.chat.scroll + view_h {
-                app.chat.scroll = target.saturating_sub(view_h / 2).min(max_scroll);
+            if target < app.chat.scroll {
+                app.chat.scroll = target.min(max_scroll);
+                app.chat.follow = app.chat.scroll == max_scroll;
+            } else if target >= app.chat.scroll + view_h {
+                app.chat.scroll = target.saturating_add(1).saturating_sub(view_h).min(max_scroll);
                 app.chat.follow = app.chat.scroll == max_scroll;
             }
         }
@@ -945,26 +1164,47 @@ fn draw_chatbox(
     let can_send = app.chat.data.as_ref().is_none_or(|d| d.can_send);
     let busy = app.chat.is_busy();
 
-    // Top border: ╭─ Message Lead ───────────────────────╮
+    // Top border: ╭─ Message Lead ───────────────────────╮ (plus New reply cue when end is off screen)
     let title = if !can_send {
         " Read-only ".to_string()
     } else {
         format!(" Message {lead_name} ")
     };
+    let end_off_screen = !app.chat.follow
+        && app.chat.total_lines > app.chat.scroll.saturating_add(app.chat.view_height);
+    let jump_cue = " New reply (G) ";
     let title_fit = fit(&title, inner_w.saturating_sub(2));
-    let top_fill = inner_w.saturating_sub(1 + width(&title_fit));
-    let top = Line::from(vec![
-        Span::styled("╭─", border_style),
-        Span::styled(
-            title_fit,
-            if typing {
-                ink().add_modifier(Modifier::BOLD)
-            } else {
-                dim()
-            },
-        ),
-        Span::styled(format!("{}╮", "─".repeat(top_fill)), border_style),
-    ]);
+    let top = if end_off_screen && inner_w >= 1 + width(&title_fit) + width(jump_cue) + 2 {
+        let mid = inner_w - 1 - width(&title_fit) - width(jump_cue) - 1;
+        Line::from(vec![
+            Span::styled("╭─", border_style),
+            Span::styled(
+                title_fit,
+                if typing {
+                    ink().add_modifier(Modifier::BOLD)
+                } else {
+                    dim()
+                },
+            ),
+            Span::styled("─".repeat(mid), border_style),
+            Span::styled(jump_cue, running()),
+            Span::styled("─╮", border_style),
+        ])
+    } else {
+        let top_fill = inner_w.saturating_sub(1 + width(&title_fit));
+        Line::from(vec![
+            Span::styled("╭─", border_style),
+            Span::styled(
+                title_fit,
+                if typing {
+                    ink().add_modifier(Modifier::BOLD)
+                } else {
+                    dim()
+                },
+            ),
+            Span::styled(format!("{}╮", "─".repeat(top_fill)), border_style),
+        ])
+    };
 
     // Body rows (1..=4 lines)
     let body_h = usize::from(area.height.saturating_sub(2)).max(1);
@@ -986,7 +1226,7 @@ fn draw_chatbox(
             } else if !can_send {
                 "Start a Lead session in the browser"
             } else if busy {
-                "Lead is working — type to queue a follow-up…"
+                "Lead is working — type a follow-up (Enter sends, Esc stops)…"
             } else {
                 "Ask Lead anything across all projects…"
             };
@@ -1106,30 +1346,181 @@ fn draw_chatbox(
     f.render_widget(Paragraph::new(box_lines).style(crate::theme::field()), area);
 }
 
+fn push_operator_text(rows: &mut Vec<ChatRow>, raw: &str, w: usize, quiet: bool) {
+    let text = clean(raw);
+    let body_style = if quiet {
+        dim()
+    } else {
+        ink().add_modifier(Modifier::BOLD)
+    };
+    for (i, wrapped) in wrap(&text, w.saturating_sub(2).max(10))
+        .into_iter()
+        .enumerate()
+    {
+        let prefix = if i == 0 { "› " } else { "  " };
+        rows.push(ChatRow::plain(Line::from(vec![
+            Span::styled(prefix, dim()),
+            Span::styled(wrapped, body_style),
+        ])));
+    }
+}
+
+fn push_work_parts(rows: &mut Vec<ChatRow>, parts: &[LeadWorkPart], w: usize, tools_expanded: bool) {
+    let m = marks();
+    for part in parts {
+        match part {
+            LeadWorkPart::Say { text, .. } => {
+                for para in text.split('\n') {
+                    let cleaned = clean(para);
+                    if cleaned.trim().is_empty() {
+                        continue;
+                    }
+                    for l in wrap(&cleaned, w.max(10)) {
+                        rows.push(ChatRow::plain(Line::from(Span::styled(l, ink()))));
+                    }
+                }
+            }
+            LeadWorkPart::Message { text, .. } => {
+                if !rows.is_empty() {
+                    rows.push(ChatRow::plain(Line::raw("")));
+                }
+                push_operator_text(rows, text, w, false);
+                rows.push(ChatRow::plain(Line::raw("")));
+            }
+            LeadWorkPart::Work { summary, calls, .. } => {
+                let failed_calls: Vec<_> =
+                    calls.iter().filter(|c| c.state == "failed").collect();
+                let worked: Vec<_> = calls.iter().filter(|c| c.state != "failed").collect();
+                let more = worked.len() > 1 || worked.iter().any(|c| c.found.is_some());
+                let sum = clean(summary);
+                if !sum.trim().is_empty() {
+                    let prefix = if more {
+                        if tools_expanded { "▾ " } else { "▸ " }
+                    } else {
+                        "· "
+                    };
+                    rows.push(ChatRow::plain(Line::from(Span::styled(
+                        fit(&format!("{prefix}{sum}"), w),
+                        dim(),
+                    ))));
+                    if more && tools_expanded {
+                        for call in &worked {
+                            let tail = call
+                                .found
+                                .as_deref()
+                                .map(|f| format!(" · {}", clean(f)))
+                                .unwrap_or_default();
+                            for l in wrap(
+                                &format!("  · {}{tail}", clean(&call.label)),
+                                w.max(10),
+                            ) {
+                                rows.push(ChatRow::plain(Line::from(Span::styled(l, dim()))));
+                            }
+                        }
+                    }
+                }
+                for call in failed_calls {
+                    let reason = call
+                        .reason
+                        .as_deref()
+                        .map(clean)
+                        .filter(|r| !r.trim().is_empty())
+                        .unwrap_or_else(|| "Carried on without it.".into());
+                    rows.push(ChatRow::plain(Line::from(vec![
+                        Span::styled(format!("{} ", m.failed), failed()),
+                        Span::styled(
+                            fit(&format!("{}. {reason}", clean(&call.label)), w.saturating_sub(2)),
+                            dim(),
+                        ),
+                    ])));
+                }
+            }
+        }
+    }
+}
+
 fn push_live_turn(rows: &mut Vec<ChatRow>, app: &App, turn: &LiveTurn, w: usize) {
     let mark = crate::view::live_mark(app);
-    let status = if turn.status.trim().is_empty() {
-        "Thinking…".to_string()
-    } else {
-        clean(&turn.status)
-    };
     let clock = turn
-        .step_started_at
+        .started_at
+        .or(turn.step_started_at)
         .and_then(|start| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?;
-            Some(format!(
-                " · {}s",
-                now.as_millis().saturating_sub(start.into()) / 1000
-            ))
+            let secs = now.as_millis().saturating_sub(start.into()) / 1000;
+            Some(if secs < 60 {
+                format!(" · {secs}s")
+            } else {
+                format!(" · {}m {}s", secs / 60, secs % 60)
+            })
         })
         .unwrap_or_default();
-    rows.push(ChatRow::plain(Line::from(vec![
-        Span::styled(format!("{mark} "), running()),
-        Span::styled(fit(&status, w.saturating_sub(2 + width(&clock))), running()),
-        Span::styled(clock, dim()),
-    ])));
+
+    if let Some(work) = &turn.work {
+        let writing_part = match work.parts.last() {
+            Some(LeadWorkPart::Say { text, .. }) if work.now.is_none() => Some(text.as_str()),
+            _ => None,
+        };
+        let prior = if writing_part.is_some() {
+            &work.parts[..work.parts.len().saturating_sub(1)]
+        } else {
+            work.parts.as_slice()
+        };
+        push_work_parts(rows, prior, w, app.chat.tools_expanded);
+
+        let failed = turn.done && !turn.ok && !turn.is_stopped();
+        let words = if failed {
+            ""
+        } else if let Some(w_text) = writing_part {
+            if w_text.is_empty() {
+                turn.text.as_str()
+            } else {
+                w_text
+            }
+        } else if !turn.text.is_empty() {
+            turn.text.as_str()
+        } else {
+            ""
+        };
+        if !words.trim().is_empty() {
+            for para in words.split('\n') {
+                let cleaned = clean(para);
+                if cleaned.trim().is_empty() {
+                    continue;
+                }
+                for l in wrap(&cleaned, w.max(10)) {
+                    rows.push(ChatRow::plain(Line::from(Span::styled(l, ink()))));
+                }
+            }
+        }
+        if turn.is_stopped() {
+            rows.push(ChatRow::plain(Line::from(Span::styled(
+                STOPPED_ANSWER,
+                dim(),
+            ))));
+        } else if !turn.done {
+            let status = match work.now.as_deref() {
+                Some(label) => live_status_label(label, "Thinking"),
+                None => "Writing".into(),
+            };
+            rows.push(ChatRow::plain(Line::from(vec![
+                Span::styled(format!("{mark} "), running()),
+                Span::styled(fit(&status, w.saturating_sub(2 + width(&clock))), running()),
+                Span::styled(clock, dim()),
+            ])));
+        }
+        return;
+    }
+
+    let status = live_status_label(&turn.status, "Thinking…");
+    if !turn.done {
+        rows.push(ChatRow::plain(Line::from(vec![
+            Span::styled(format!("{mark} "), running()),
+            Span::styled(fit(&status, w.saturating_sub(2 + width(&clock))), running()),
+            Span::styled(clock, dim()),
+        ])));
+    }
     let tool_count: usize = turn
         .steps
         .iter()
@@ -1184,7 +1575,7 @@ fn push_live_turn(rows: &mut Vec<ChatRow>, app: &App, turn: &LiveTurn, w: usize)
             }
         }
     }
-    if !turn.text.trim().is_empty() {
+    if !(turn.done && !turn.ok && !turn.is_stopped()) && !turn.text.trim().is_empty() {
         for para in turn.text.split('\n') {
             let cleaned = clean(para);
             if cleaned.trim().is_empty() {
@@ -1194,6 +1585,12 @@ fn push_live_turn(rows: &mut Vec<ChatRow>, app: &App, turn: &LiveTurn, w: usize)
                 rows.push(ChatRow::plain(Line::from(Span::styled(l, ink()))));
             }
         }
+    }
+    if turn.is_stopped() {
+        rows.push(ChatRow::plain(Line::from(Span::styled(
+            STOPPED_ANSWER,
+            dim(),
+        ))));
     }
 }
 

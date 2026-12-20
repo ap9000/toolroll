@@ -21,6 +21,7 @@ struct RootTabs: View {
     @SceneStorage("companion.tab") private var savedTab = RootTab.work.rawValue
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollThemeColors) private var colors
 
     init(appState: CompanionAppState) {
         self.appState = appState
@@ -291,6 +292,7 @@ struct LeadChatView: View {
     /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
     @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollThemeColors) private var colors
 
     static let handoffActivity = "dev.toolroll.ios.chat"
     fileprivate static let bottomID = "bottom"
@@ -886,12 +888,27 @@ struct LeadChatView: View {
         }
     }
 
+    private var showsLiveFooter: Bool {
+        guard !chat.stale else { return false }
+        if let live = chat.live, live.work == nil {
+            return !live.done
+        }
+        return chat.live.map { !$0.done || $0.ok || !$0.workParts.isEmpty } ?? chat.isWorking
+    }
+
     private var conversation: some View {
         let items = chat.timeline
-        let asked = items.firstIndex { $0.sendKey != nil && $0.sendKey == chat.asked?.key }
-        let turn = asked ?? items.lastIndex(where: \.isQuestion) ?? 0
+        let layout = ChatTimeline.partition(
+            items: items,
+            hasLive: showsLiveFooter,
+            askedKey: chat.asked?.key,
+            waitingIDs: Set(chat.chat?.waiting ?? [])
+        )
+        let before = layout.beforeLive
+        let asked = before.firstIndex { $0.sendKey != nil && $0.sendKey == chat.asked?.key }
+        let turn = asked ?? before.lastIndex(where: \.isQuestion) ?? 0
         // The last line has nothing below it to hold still: staying at the end shows what it opened.
-        let lastRow = items.last.map { "\(chat.thread.key):\($0.id)" }
+        let lastRow = layout.afterLive.isEmpty ? before.last.map { "\(chat.thread.key):\($0.id)" } : nil
         let rowOpened = { [folds] in folds.justOpened != nil && folds.justOpened != lastRow }
         return ScrollViewReader { proxy in
             ScrollView {
@@ -910,17 +927,18 @@ struct LeadChatView: View {
                     if items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
                         startHint
                     }
-                    ForEach(items[..<turn]) { row($0) }
+                    ForEach(before[..<turn]) { row($0) }
                     LeadTurn(room: asked != nil, answering: chat.live != nil) {
-                        ForEach(items[turn...]) { row($0) }
+                        ForEach(before[turn...]) { row($0) }
                         ending
+                        ForEach(layout.afterLive) { row($0) }
                     }
                     Color.clear
                         .frame(height: LeadSpacing.end)
                         .id(Self.bottomID)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
+                .padding(.top, 20)
                 .environment(\.workFolds, folds)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "leadChatScroll"))
@@ -942,7 +960,7 @@ struct LeadChatView: View {
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
             // stays in view above the composer.
-            .modifier(KeepsEndInView { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
+            .modifier(KeepsEndInView(following: scrollFollow.followingBottom) { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             .onAppear {
                 Self.signposter.emitEvent("LeadThreadOpen")
                 if scrollFollow.followingBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
@@ -960,9 +978,24 @@ struct LeadChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.manualRefresh() }
-            .overlay(alignment: .bottom) {
-                if !scrollFollow.followingBottom && !items.isEmpty {
+            // Sits in the transcript's bottom safe area inset so the glass control stays clear of the last visible line.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if scrollFollow.showsJumpButton && !items.isEmpty {
                     JumpToLatestButton(newReply: scrollFollow.newReply) { scroll(proxy) }
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                        .frame(maxWidth: .infinity)
+                        .background(colors.surfaceWindow)
+                        .overlay(alignment: .top) {
+                            LinearGradient(
+                                colors: [colors.surfaceWindow.opacity(0), colors.surfaceWindow],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 14)
+                            .offset(y: -14)
+                            .allowsHitTesting(false)
+                        }
                 }
             }
             .background {
@@ -993,6 +1026,7 @@ struct LeadChatView: View {
             canRetry: chat.canRetry,
             onEdit: { chat.edit($0) },
             onRemove: { chat.remove($0) },
+            onRemoveWaiting: { id in Task { await chat.removeWaiting(id) } },
             loader: chat.attachmentLoader,
             onOpenDiff: replyDiff,
             onOpenAttachment: { open($0) },
@@ -1253,10 +1287,12 @@ private final class LeadScrollFollow {
         didSet {
             if followingBottom != state.followingBottom { followingBottom = state.followingBottom }
             if newReply != state.newReply { newReply = state.newReply }
+            if showsJumpButton != state.showsJumpButton { showsJumpButton = state.showsJumpButton }
         }
     }
     private(set) var followingBottom = true
     private(set) var newReply = false
+    private(set) var showsJumpButton = false
 }
 
 /// The newest question and everything after it. Asked from this phone (`room`), it is at least as tall as the screen:
@@ -1274,8 +1310,8 @@ private struct LeadTurn<Content: View>: View {
         ZStack(alignment: .top) {
             if room {
                 Color.clear.containerRelativeFrame(.vertical) { height, _ in
-                    // Below it, the end marker; above it, a little air, less than the gap to the row before.
-                    max(0, height - LeadSpacing.rows - LeadSpacing.end - 8)
+                    // Below it, the end marker; above it, enough room so the question sits cleanly below the top fade.
+                    max(0, height - LeadSpacing.rows - LeadSpacing.end - 20)
                 }
             }
             VStack(alignment: .leading, spacing: LeadSpacing.rows, content: content)
@@ -1312,7 +1348,7 @@ private struct LeadStreamingFooter: View {
         let name = chat.chat?.leadName ?? "Lead"
         if let live = chat.live, live.work == nil {
             if !chat.stale && !live.done { StreamingReply(snapshot: live, leadName: name).id("live") }
-        } else if !chat.stale && (chat.live.map { !$0.done || $0.ok } ?? chat.isWorking) {
+        } else if !chat.stale && (chat.live.map { !$0.done || $0.ok || !$0.workParts.isEmpty } ?? chat.isWorking) {
             LeadLiveReply(snapshot: chat.live, since: chat.askedSince, leadName: name).id("live")
         }
     }
@@ -1402,9 +1438,9 @@ private struct LeadScrollObserver: View {
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
                 }
             }
-            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
+            // Only scroll on send when the person was already at the end; never pull them away from earlier messages.
             .onChange(of: chat.messageTick) { _, _ in
-                follow.jumpToBottom()
+                guard follow.noteUserSend() else { return }
                 throttler.reset()
                 if !reduceMotion {
                     withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
@@ -1520,9 +1556,9 @@ struct JumpToLatestButton: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .padding(.bottom, 4)
         .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
         .accessibilityHint("Scrolls to the newest message")
+        .accessibilityIdentifier("chat.jumpToLatest")
     }
 }
 
@@ -1688,6 +1724,7 @@ private struct EndOvershootFix18: ViewModifier {
 /// The keyboard and the composer either deepen the bottom inset or shrink the visible viewport. When either happens
 /// while the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
 struct KeepsEndInView: ViewModifier {
+    var following = true
     let scrollToEnd: () -> Void
     @State private var keyboardPinned = false
 
@@ -1707,7 +1744,7 @@ struct KeepsEndInView: ViewModifier {
                     )
                 } action: { old, new in
                     let shrank = new.inset > old.inset + 1 || new.viewport < old.viewport - 1
-                    if shrank && (old.gap < 80 || keyboardPinned) {
+                    if shrank && (following || keyboardPinned) && (old.gap < 80 || keyboardPinned) {
                         keyboardPinned = true
                         withAnimation(interactionSpring) { scrollToEnd() }
                     } else if !shrank && new.gap >= 80 && new.content != old.content {
@@ -1726,7 +1763,7 @@ struct KeepsEndInView: ViewModifier {
                 }
         } else {
             content
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = true }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = following }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                     if keyboardPinned { withAnimation(interactionSpring) { scrollToEnd() } }
                     keyboardPinned = false

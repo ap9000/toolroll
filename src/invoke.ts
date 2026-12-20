@@ -55,7 +55,7 @@ import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeA
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
@@ -77,7 +77,7 @@ import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { projectHelpers } from "./project-helpers.js";
-import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
+import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, codexCertificates, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { agentRefusal } from "./policy.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
@@ -389,6 +389,12 @@ export async function invokeAgent(
     throw new Error(
       `run ${runId} already records session ${recordedSessionId} but this invocation neither resumes nor starts under it`,
     );
+  }
+
+  // These agents have no way to review offline (their adapters refuse it too): refused here, before anything is made.
+  if (invocation.phase === "review" && (spec.provider === "gemini" || spec.provider === "pi" || isAcpProvider(spec.provider))) {
+    options.reviewLaunch?.brokerTools?.cleanup();
+    return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: `Toolroll can't confine a dedicated reviewer that runs ${spec.provider}, so nothing was started. Choose Claude or Codex for reviews.` };
   }
 
   // An eval world (eval-gate.ts, docs/plans/evals-nightly.md part C): every dispatch takes one of the attempt's slots,
@@ -1136,6 +1142,7 @@ export async function invokeAgent(
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+    ...(codexHome === null || fence.length === 0 ? {} : codexCertificates()),
     ...(piHome === null ? {} : { PI_CODING_AGENT_DIR: piHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's
@@ -2556,6 +2563,28 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   const read = spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-w", ...keychain === undefined ? [] : [keychain]],
     { encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin", HOME: homedir() }, stdio: ["ignore", "pipe", "ignore"] });
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
+}
+
+/**
+ * Claude Code's current access token for a sandboxed launch that reaches neither the keychain nor the home folder (the
+ * Lead's web search): read here, outside the sandbox, from where Claude keeps it (the keychain on a Mac, its
+ * credentials file elsewhere). The launch gets no refresh token, so it can never renew the sign-in and lose it.
+ * Null when there is none, or when it has expired or is about to.
+ */
+export function claudeAccessToken(now: Date, options: { platform?: NodeJS.Platform; home?: string; read?: (service: string) => string | null } = {}): string | null {
+  const keychain = (options.platform ?? process.platform) === "darwin";
+  if (options.read === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
+  const entry = KEYCHAIN_SIGN_INS.find(one => one.env === "CLAUDE_CODE_OAUTH_TOKEN")!;
+  let secret: string | null = null;
+  try {
+    secret = keychain || options.read !== undefined ? (options.read ?? (service => readKeychainSecret(service)))(entry.service)
+      : readFileSync(join(options.home ?? homedir(), ".claude", ".credentials.json"), "utf8");
+    if (secret === null) return null;
+    const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
+    if (typeof expires === "number" && expires <= now.getTime() + 90_000) return null;
+  } catch { return null; }
+  const token = entry.token(secret);
+  return token !== null && PLAIN_TOKEN.test(token) ? token : null;
 }
 
 /** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */

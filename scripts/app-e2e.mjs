@@ -45,7 +45,7 @@ const GROUPS = {
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 6, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras" },
+  lead: { journeys: 7, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
@@ -1841,6 +1841,214 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
         store.handle.prepare("DELETE FROM thread_read WHERE thread_key = ? AND account = 'alex'").run(threadKey);
       }
     } finally { store.close(); }
+  }
+});
+
+await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered across reload, and Stop keeps the work (desktop and phone, light and dark)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  const shotDir = process.env.TOOLROLL_WEBUI_SHOT_DIR || null;
+  if (shotDir) mkdirSync(shotDir, { recursive: true });
+  const saveShot = async (on, name) => {
+    await settle(on);
+    await on.screenshot({ path: join(w.out, `${name}.png`) }).catch(() => undefined);
+    if (shotDir) await on.screenshot({ path: join(shotDir, `${name}.png`) });
+  };
+  const firstPrompt = "What are the next key improvements we should focus on?";
+  const secondPrompt = "Can you also search the latest GitHub commits for the web UI?";
+  const thirdPrompt = "Audit the retry handler for timeout edge cases.";
+  script(
+    { role: "lead", when: [/What are the next key improvements/], answer: { steps: [
+      { hold: "join-first", text: "I'll check the open tasks and recent release notes first.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "join-second", text: "", calls: [{ name: "list_repos", arguments: {} }] },
+      { text: "I combined both requests: prioritized the checkout fix and reviewed the latest web UI commits.", calls: [] },
+    ] } },
+    { role: "lead", when: [/Audit the retry handler/], answer: { steps: [
+      { text: "Checking the retry handler and timeout bounds.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "stop-turn", text: "Completed full retry audit.", calls: [] },
+    ] } },
+  );
+  const release = name => writeFileSync(join(w.provider.dir, "release-" + name), "");
+  const desk = await signIn("alex", { width: 1440, height: 900 }, "light");
+  try {
+    await watchHydration(desk);
+    await desk.goto(`${base}/chat`);
+    await untilHydrated(desk);
+    const box = desk.locator("#lead-message");
+    await waitFor(box, "the lead chat composer");
+
+    // 1. Send first message (pressing Return).
+    await box.fill(firstPrompt);
+    await box.press("Enter");
+    await until("first turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
+    await waitFor(desk.locator("[data-live-reply] [data-live-row]"), "live row for first answer", { timeoutMs: 15_000 });
+    const firstTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+    const composerCheck = await desk.evaluate(() => {
+      const shown = el => el !== null && getComputedStyle(el).visibility === "visible" && el.getBoundingClientRect().width > 0;
+      const stop = document.querySelector(".k-stop");
+      const send = document.querySelector('.k-send:not(.k-stop)');
+      const status = document.querySelector("[data-live-status]")?.textContent ?? "";
+      return { both: shown(stop) && shown(send), status };
+    });
+    if (!composerCheck.both) throw new Error("Stop and Send are not both visible while working");
+    if (/working on it/i.test(composerCheck.status)) throw new Error(`live row showed forbidden placeholder: ${composerCheck.status}`);
+
+    // 2. Send second message mid-answer with Return: must queue/wait AFTER the live row and never stop the running turn.
+    await box.fill(secondPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for mid-answer follow-up", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await waitFor(desk.locator("[data-waiting-message]"), "waiting message after live row", { timeoutMs: 15_000 });
+    if (rows(`SELECT state FROM mate_turn WHERE id = ${firstTurnId}`)[0]?.state !== "running") {
+      throw new Error("Pressing Return mid-answer stopped the running turn");
+    }
+    const msg2Id = Number(await desk.locator("[data-waiting-message]").first().getAttribute("data-message-id"));
+    const waitingFacts = await desk.evaluate(id => {
+      const live = document.querySelector("[data-live-reply]");
+      const waiting = document.querySelector(`[data-message-id="${id}"]`);
+      const afterLive = live !== null && waiting !== null && Boolean(live.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const delivery = waiting?.querySelector(".lc-delivery")?.textContent ?? "";
+      const hasRemove = waiting?.querySelector(".so-queued-remove") !== null;
+      const nestedBox = waiting?.querySelector(".lc-bubble .so-queued") !== null;
+      return { afterLive, delivery, hasRemove, nestedBox, count: document.querySelectorAll(`[data-message-id="${id}"]`).length };
+    }, msg2Id);
+    if (!waitingFacts.afterLive || !waitingFacts.delivery.includes("Will be read next") || !waitingFacts.hasRemove || waitingFacts.nestedBox || waitingFacts.count !== 1) {
+      throw new Error(`waiting message check failed: ${JSON.stringify(waitingFacts)}`);
+    }
+    await saveShot(desk, "waiting-desktop-light");
+
+    // 3. The first step ends: the same answer reads message #2 and goes on, the message between the work before and after it.
+    release("join-first");
+    await waitFor(desk.locator(`[data-live-reply] [data-joined-message="${msg2Id}"]`), "joined message inside live reply", { timeoutMs: 10_000 });
+    const liveJoinFacts = await desk.evaluate(id => {
+      const live = document.querySelector("[data-live-reply]");
+      const order = [...live.children].map(el => el.getAttribute("data-work-row") ?? el.getAttribute("data-joined-message") ?? (el.hasAttribute("data-live-row") ? "live" : el.className.split(" ")[0]));
+      return {
+        order,
+        count: document.querySelectorAll(`[data-message-id="${id}"]`).length,
+        waitingCount: document.querySelectorAll("[data-waiting-message]").length,
+      };
+    }, msg2Id);
+    if (liveJoinFacts.count !== 1 || liveJoinFacts.waitingCount !== 0 || JSON.stringify(liveJoinFacts.order) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "live"])) {
+      throw new Error(`live join order failed: ${JSON.stringify(liveJoinFacts)}`);
+    }
+
+    // 4. The answer finishes: one turn answered both messages, and a reload shows the same order.
+    release("join-second");
+    await until("first turn to finish and save its answer", async () => {
+      const row = rows(`SELECT state FROM mate_turn WHERE id = ${firstTurnId}`)[0];
+      return row?.state === "answered" && rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant'`).length === 1;
+    }, { timeoutMs: 30_000, everyMs: 250 });
+    const savedReplyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
+    if (rows("SELECT COUNT(*) AS n FROM mate_turn WHERE id > " + firstTurnId)[0].n !== 0) throw new Error("the joined message was answered by a second turn");
+    await watchHydration(desk);
+    await desk.reload();
+    await untilHydrated(desk);
+    await waitFor(desk.locator(`[data-message-id="${savedReplyId}"] [data-joined-message="${msg2Id}"]`), "joined message after reload", { timeoutMs: 15_000 });
+    const reloadFacts = await desk.evaluate(([replyId, joinedId]) => {
+      const reply = document.querySelector(`[data-message-id="${replyId}"]`);
+      const order = [...reply.children].map(el => el.getAttribute("data-work-row") ?? el.getAttribute("data-joined-message") ?? el.className.split(" ")[0]);
+      return { order, count: document.querySelectorAll(`[data-message-id="${joinedId}"]`).length };
+    }, [savedReplyId, msg2Id]);
+    if (reloadFacts.count !== 1 || JSON.stringify(reloadFacts.order.slice(0, 5)) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "w2", "lc-body"])) {
+      throw new Error(`reload order failed: ${JSON.stringify(reloadFacts)}`);
+    }
+
+    // 5. Another answer: its first step ends, then Stop. What it had done stays, with quiet words for the stop.
+    await box.fill(thirdPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for third prompt", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await until("third turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
+    const stopTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+    await waitFor(desk.locator('[data-live-reply] .lc-say'), "the first step's words", { timeoutMs: 15_000 });
+    await until("the first step's work to be saved", async () => /"kind":"work"/.test(String(rows(`SELECT work FROM mate_turn WHERE id = ${stopTurnId}`)[0]?.work ?? "")), { timeoutMs: 15_000, everyMs: 200 });
+    await desk.locator(".k-stop").click();
+    await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer in thread", { timeoutMs: 20_000 });
+    release("stop-turn");
+    await watchHydration(desk);
+    await desk.reload();
+    await untilHydrated(desk);
+    await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer after reload", { timeoutMs: 15_000 });
+    const stopFacts = await desk.evaluate(() => {
+      const stopped = document.querySelector("[data-stopped-answer]");
+      const card = stopped?.closest("article");
+      const allText = document.querySelector("#chat-thread")?.textContent ?? "";
+      return {
+        notice: stopped?.textContent ?? "",
+        quietClass: stopped?.className ?? "",
+        work: card?.querySelector('[data-work-row="w1"]')?.textContent ?? "",
+        say: card?.querySelector(".lc-say")?.textContent ?? "",
+        failedBanner: document.querySelector("[data-lead-failed]") !== null,
+        falseNotSent: /Not sent/i.test(allText),
+      };
+    });
+    if (stopFacts.notice !== "You stopped this answer." || stopFacts.quietClass !== "lc-stopped" || stopFacts.work === "" || !stopFacts.say.includes("retry handler") || stopFacts.failedBanner || stopFacts.falseNotSent) {
+      throw new Error(`stopped answer check failed: ${JSON.stringify(stopFacts)}`);
+    }
+
+    // 6. Desktop light & dark screenshots (1440x900).
+    await saveShot(desk, "desktop-light");
+    await desk.emulateMedia({ colorScheme: "dark" });
+    await saveShot(desk, "desktop-dark");
+    await desk.emulateMedia({ colorScheme: "light" });
+
+    // 7. Verify "New reply" bar never covers words being read (shrink viewport briefly or scroll up if already scrollable).
+    await desk.setViewportSize({ width: 1440, height: 520 });
+    await desk.evaluate(() => {
+      const scroller = document.querySelector(".lc-scroll-body");
+      scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight - 200);
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(desk.locator("[data-jump-latest]"), "New reply button when scrolled up", { timeoutMs: 5_000 });
+    const jumpOverlap = await desk.evaluate(() => {
+      const scroller = document.querySelector(".lc-scroll-body").getBoundingClientRect();
+      const bar = document.querySelector("[data-jump-bar]").getBoundingClientRect();
+      const btn = document.querySelector("[data-jump-latest]").getBoundingClientRect();
+      return {
+        scrollerHeight: Math.round(scroller.height),
+        scrollerBottom: Math.round(scroller.bottom),
+        barTop: Math.round(bar.top),
+        btnTop: Math.round(btn.top),
+        label: document.querySelector("[data-jump-latest]").textContent,
+      };
+    });
+    if (jumpOverlap.scrollerHeight < 150 || jumpOverlap.barTop < jumpOverlap.scrollerBottom - 1 || jumpOverlap.btnTop < jumpOverlap.scrollerBottom - 1 || jumpOverlap.label !== "New reply") {
+      throw new Error(`New reply covered scroll viewport or collapsed height: ${JSON.stringify(jumpOverlap)}`);
+    }
+    await saveShot(desk, "new-reply-desktop-light");
+    await desk.locator("[data-jump-latest]").click();
+    await until("New reply button to hide at bottom", async () => (await desk.locator("[data-jump-latest]").count()) === 0, { timeoutMs: 5_000, everyMs: 100 });
+
+    // 8. Phone light & dark screenshots (390x844) + horizontal overflow and scroll viewport checks.
+    const phone = await alexPhone("light");
+    try {
+      await watchHydration(phone);
+      await phone.goto(`${base}/chat`);
+      await untilHydrated(phone);
+      await waitFor(phone.locator("[data-stopped-answer]"), "stopped answer on phone", { timeoutMs: 15_000 });
+      const phoneFacts = await phone.evaluate(() => ({
+        overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
+        scrollerHeight: Math.round(document.querySelector(".lc-scroll-body").getBoundingClientRect().height),
+      }));
+      if (phoneFacts.overflow || phoneFacts.scrollerHeight < 200) {
+        throw new Error(`phone layout check failed: ${JSON.stringify(phoneFacts)}`);
+      }
+      await saveShot(phone, "phone-light");
+      await phone.emulateMedia({ colorScheme: "dark" });
+      await saveShot(phone, "phone-dark");
+      // Also click "New reply" on phone to show the bottom of the thread (joined message + stopped answer).
+      await phone.emulateMedia({ colorScheme: "light" });
+      if (await phone.locator("[data-jump-latest]").count() > 0) {
+        await phone.locator("[data-jump-latest]").click();
+        await until("phone New reply to hide at end", async () => (await phone.locator("[data-jump-latest]").count()) === 0, { timeoutMs: 5_000, everyMs: 100 });
+      }
+      await saveShot(phone, "phone-bottom-light");
+      await phone.emulateMedia({ colorScheme: "dark" });
+      await saveShot(phone, "phone-bottom-dark");
+    } finally {
+      await putPhoneDown();
+    }
+
+    return { msg2Id, savedReplyId, stopTurnId, waitingFacts, liveJoinFacts, reloadFacts, stopFacts, jumpOverlap };
+  } finally {
+    await desk.close();
   }
 });
 

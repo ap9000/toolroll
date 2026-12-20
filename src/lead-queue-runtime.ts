@@ -8,6 +8,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js";
+import { cancelFallenJoinedPhoneWork, livePersonalTurnFor, waitingDetailForRow, WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
@@ -123,6 +124,15 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // An update is being installed (or the console is stopping): the message waits for the next start, words kept.
       const holding = () => closed || updateAdmissionPaused(store.raw());
       if (holding()) { if (queue.defer(claim, UPDATE_WAIT)) waiting.set(claim.message, stamp(claim)); return; }
+      // Another personal turn of this person is already running: defer synchronously (no await) so the running turn
+      // can join this message cleanly at its next step boundary and the live display is never touched.
+      const liveTurn = livePersonalTurnFor(store, claim.approver);
+      if (liveTurn !== null) {
+        const threadRows = queue.forThread(claim.thread).filter(one => one.status === "queued" || one.message === claim.message);
+        const detail = waitingDetailForRow(store, claim, liveTurn, threadRows, provider.config) ?? WILL_BE_READ_NEXT;
+        if (queue.defer(claim, `Waiting: ${detail}`)) waiting.set(claim.message, stamp(claim));
+        return;
+      }
       let held = false;
       const session = store.getLeadSession(claim.session)!, thread = store.getLeadThread(claim.thread)!;
       const context = leadTurnContext(store, claim.context, options.names);
@@ -138,6 +148,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         ...(attachmentFiles() === null ? {} : { attachments: attachmentFiles()! }),
         ...(message === claim.text ? {} : { queuedText: claim.text }),
         queuedMessageId: claim.message, queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
+        queueContext: claim.context,
         // The live reply display starts only once this message holds the turn: a refused attempt never blanks the display
         // of a turn that is still running in the same conversation.
         onAdmitted: turn => {
@@ -163,12 +174,15 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         else queue.finish(claim, { status: "failed", error: `Not sent: ${outcome.message}` }, clock());
         return;
       }
-      // After admission: settled from the turn's record; an unknown outcome is never sent again.
+      // After admission: settled from the turn's record; a stopped turn's operator message was sent (never "Not sent").
+      const stoppedTurn = "turn" in outcome && store.getLeadTurn(outcome.turn)?.failureReason === "stopped";
+      if (stoppedTurn) { queue.finish(claim, { status: "answered", turnId: outcome.turn }, clock()); return; }
       queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
     } catch {
       queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
     } finally {
       if (progress !== undefined) options.live?.end(claim.thread, outcome?.ok === true, progress);
+      if (!closed && detached !== null) kickNow();
     }
   }
 
@@ -182,6 +196,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
         // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
         cancelFallenPhoneWork(store, clock());
+        cancelFallenJoinedPhoneWork(store, clock());
       }, 25);
       for (;;) {
         if (writerRecentlyBusy(store)) break;
@@ -198,15 +213,17 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     } finally { passing = false; }
   }
 
+  const kickNow = (): void => {
+    const scope = detached;
+    if (scope === null || closed) return;
+    scope.runInAsyncScope(() => { setImmediate(() => { void pass().catch(() => undefined); }); });
+  };
+
   return {
     queue,
     /** Look now (a turn just ended, a message was just queued): the next message of each person may start. Safe to call
      * from a request: the pass runs in the server's own context, never the caller's. Before start, the timer will look. */
-    kick(): void {
-      const scope = detached;
-      if (scope === null || closed) return;
-      scope.runInAsyncScope(() => { setImmediate(() => { void pass().catch(() => undefined); }); });
-    },
+    kick: kickNow,
     /** One pass now, finished: every message it claimed has run (or waits again). For a caller that must know the queue
      * looked (a phone's send answers after its message was offered to the queue) and for tests. */
     async drain(): Promise<void> {

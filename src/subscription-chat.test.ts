@@ -678,6 +678,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     };
     expect(schema.properties.calls.items.properties.name.enum).toEqual(["find_tools", "propose_flow", "recap"]);
     expect(composeSubscriptionFollowUpMessage({ toolResults: [{ callId: "c1", name: "recap", result: "{}" }], newTools: [extraTool] })).toContain("ADDITIONAL HOST TOOLS:");
+    expect(composeSubscriptionFollowUpMessage({ toolResults: [], joinedMessages: ["One follow-up"] })).toBe(
+      "OPERATOR MESSAGE (sent while you were working):\nOne follow-up",
+    );
+    expect(composeSubscriptionFollowUpMessage({ toolResults: [], joinedMessages: ["First", "Second"] })).toBe(
+      "OPERATOR MESSAGES (sent while you were working):\nFirst\n\nSecond",
+    );
   });
 });
 

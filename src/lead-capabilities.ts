@@ -8,6 +8,8 @@
 import { isKeyedProvider } from "./acp-agents.js";
 import { projectBatchChecks } from "./batch-policy.js";
 import type { Store } from "./store.js";
+// Web
+import { leadWebSearchOn } from "./store.js";
 import type { ChatControl } from "./chat-controls.js";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import { authPauseOf, messageCommand, providerName } from "./provider-auth.js";
@@ -19,6 +21,8 @@ import { conversationSkills } from "./project-skills.js";
 import { asReadOnlyRequest } from "./read-only-request.js";
 import { CHECK_LEVEL_WORDS, liveQuickCommand, projectCheckLevel } from "./check-levels.js";
 import { STATE_WORDS, type Integration } from "./integrations.js";
+// Code
+import { codeCapabilityOf } from "./lead-code.js";
 
 /** One thing the lead may depend on: its state in a few words, what it lets the lead do, and when it can't, the next step. */
 export type Capability = { name: string; state: string; ok: boolean; lets: string; next: string | null; link: ChatControl | null };
@@ -30,12 +34,16 @@ type ProjectCapabilities = {
   tools: Capability[];
   skills: Capability[];
   checks: Capability & { level: string; quickCheck: boolean; releaseCheck: boolean };
+  // Code
+  code: Capability;
 };
 
 export type Capabilities = {
   projects: ProjectCapabilities[];
   workers: (Capability & { online: boolean; capacity: number; running: string[] })[];
   integrations: (Capability & { kind: string; account: string | null; usedBy: string[]; lastError: string | null })[];
+  // Web
+  webSearch?: Capability;
 };
 
 const ROLE_WORDS = { plan: "plan", build: "build", repair: "fix failed checks", review: "review" } as const;
@@ -195,13 +203,32 @@ function integrationCapabilities(list: readonly Integration[]): Capabilities["in
   });
 }
 
+// Web
+function webSearchCapability(store: Store): Capability {
+  const on = leadWebSearchOn(store);
+  return {
+    name: "Search the web",
+    state: on ? "On" : "Off",
+    ok: on,
+    lets: "search the public web, read public pages, and read public GitHub repositories",
+    next: on ? null : "Turn on Search the web in Settings → Lead.",
+    link: on ? null : "lead",
+  };
+}
+
 /** Every capability, for one project or every admitted one. Read-only and spends nothing. */
 export function capabilitiesOf(store: Store, input: { repos: readonly string[]; admitted: readonly string[]; actor: string; integrations: readonly Integration[]; authMode?: (provider: ProviderId) => AuthMode; now: Date }): Capabilities {
   const authMode = input.authMode ?? (provider => readAuthMode(provider));
   return {
-    projects: input.repos.map(repo => ({ repo, ...agentsOf(store, repo, input.now, authMode), tools: toolsOf(store, repo), skills: skillsOf(store, repo, input.actor), checks: checksOf(store, repo) })),
+    projects: input.repos.map(repo => ({
+      repo, ...agentsOf(store, repo, input.now, authMode), tools: toolsOf(store, repo), skills: skillsOf(store, repo, input.actor), checks: checksOf(store, repo),
+      // Code
+      code: codeCapabilityOf(store, repo),
+    })),
     workers: workersOf(store, input.admitted, input.now),
     integrations: integrationCapabilities(input.integrations),
+    // Web
+    webSearch: webSearchCapability(store),
   };
 }
 

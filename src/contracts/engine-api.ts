@@ -82,7 +82,7 @@ const liveRecordSchema = z.union([
   z.object({ k: z.literal("say"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
   /** A thread's only: what the person said (their own message, cleaned), never the agent's words. */
   z.object({ k: z.literal("you"), at: iso, t: z.array(z.string()) }),
-  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), once: z.literal(true).optional(),
+  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), webSearch: z.literal(true).optional(), once: z.literal(true).optional(),
     why: z.string().max(120).optional(), item: z.number().int().min(1).max(12).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("done"), at: iso, id: z.string(), ok: z.boolean().nullable(), out: z.array(z.string()).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("cut"), at: iso, s: z.number().int().optional() }),

@@ -994,6 +994,8 @@ export type BrowserDirectChatDetailView = {
     statusLabel: string;
     requestId?: string | null;
     userPrompt: string;
+    /** What its agent searched the web for, one line each. */
+    searches?: readonly string[];
     assistantText: string;
     errorText: string | null;
     providerLabel?: string;

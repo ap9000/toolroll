@@ -143,4 +143,24 @@ describe("the work behind an answer", () => {
     expect(readLeadWork(joined)?.parts).toEqual([joined.parts[0]]);
     for (const bad of ["", "{", "null", "{\"v\":2}", null, undefined]) expect(readLeadWork(bad)).toBeNull();
   });
+  test("checkpoint keeps finished calls, joined messages, and settled streaming text while dropping still-running calls", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step();
+    go.say("Checking first.");
+    go.call("list_repos", { count: 2 });
+    log.push({ kind: "message", turn, message: 12, text: "Also check tests" });
+    go.step();
+    go.say("Checking tests now.");
+    log.push({ kind: "tool", turn, step: 2, id: "running-1", label: "Checking", words: callWords("queue") });
+    // Before running-1 completes: checkpoint omits running-1, keeps prior work, message, and step 2's say.
+    const mid = log.checkpoint(500);
+    expect(mid.parts.map(p => p.kind)).toEqual(["say", "work", "message", "say"]);
+    expect(mid.parts[2]).toEqual({ kind: "message", id: "m12", message: 12, text: "Also check tests" });
+    // Partial streaming text on a no-calls final step is kept in checkpoint (settled words) and omitted in saved.
+    const stream = createLeadWorkLog();
+    stream.push({ kind: "step", turn, step: 1 });
+    stream.push({ kind: "text", turn, step: 1, text: "I checked the build and found " });
+    expect(stream.checkpoint(250).parts).toEqual([{ kind: "say", id: "s1", text: "I checked the build and found" }]);
+    expect(stream.saved(250).parts).toEqual([]);
+  });
 });

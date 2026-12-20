@@ -20,6 +20,8 @@ struct ChatMessageRow: View {
     var canRetry = false
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
+    /// Takes back a message the lead has not read yet.
+    var onRemoveWaiting: ((Int) -> Void)? = nil
     let loader: ChatAttachmentLoader
     var onOpenDiff: ((String) -> Void)? = nil
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
@@ -77,18 +79,30 @@ struct ChatMessageRow: View {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    OperatorBubble(text: message.text, status: liveRowFollows ? nil : DeliveryWords.of(message.delivery))
+                    OperatorBubble(text: message.text, status: liveRowFollows ? nil : DeliveryWords.of(message.delivery),
+                                   onRemove: message.delivery?.state == .waiting ? onRemoveWaiting.map { remove in { remove(message.id) } } : nil)
                         .contextMenu { if !message.text.isEmpty { textMenu(message.text) } }
                 }
             case .message(let message):
+                let split = ChatReplyWords.splitStoppedNotice(message.text)
+                let hasAnswerContent = !split.body.isEmpty || message.truncated || !message.attachments.isEmpty
+                    || !message.visibleCards.isEmpty || message.ask != nil
                 Group {
                     if let work = message.work {
                         VStack(alignment: .leading, spacing: WorkRow.gap) {
                             // An ordinary answer needs no name: the person's bubble and full-width words tell them apart.
                             if message.automatic == true { header(message, counts: false) }
                             WorkParts(parts: work.parts, messageId: textKey)
-                            VStack(alignment: .leading, spacing: 10) { answer(message) }.geometryGroup()
-                            if !work.parts.isEmpty, let ms = work.ms {
+                            if hasAnswerContent {
+                                VStack(alignment: .leading, spacing: 10) { answer(message, bodyText: split.body) }.geometryGroup()
+                            }
+                            if let stopped = split.stoppedNotice {
+                                Text(stopped)
+                                    .font(.subheadline)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("chat.stoppedNotice")
+                            } else if !work.parts.isEmpty, let ms = work.ms {
                                 Text("Worked for \(ChatWork.time(seconds: ms / 1000))")
                                     .font(.subheadline)
                                     .monospacedDigit()
@@ -99,7 +113,16 @@ struct ChatMessageRow: View {
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
                             header(message, counts: true)
-                            answer(message)
+                            if hasAnswerContent {
+                                answer(message, bodyText: split.body)
+                            }
+                            if let stopped = split.stoppedNotice {
+                                Text(stopped)
+                                    .font(.subheadline)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("chat.stoppedNotice")
+                            }
                         }
                     }
                 }
@@ -165,8 +188,10 @@ struct ChatMessageRow: View {
     }
 
     /// The answer's words and what came with them.
-    @ViewBuilder private func answer(_ message: PhoneChatMessage) -> some View {
-        ReplyText(text: message.text, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
+    @ViewBuilder private func answer(_ message: PhoneChatMessage, bodyText: String) -> some View {
+        if !bodyText.isEmpty {
+            ReplyText(text: bodyText, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
+        }
         if message.truncated {
             Text("This reply is too long to show here in full.")
                 .font(.footnote)
@@ -349,14 +374,13 @@ struct DeliveryWords: Equatable {
         case .saved:
             return DeliveryWords(shown: "Saved on your Mac", spoken: "Saved on your Mac")
         case .waiting:
-            let detail = delivery.detail ?? "your earlier message is still running"
-            let words = detail.hasPrefix("Waiting") ? detail : "Waiting: \(detail)"
+            let words = ChatReplyWords.waitingDeliveryWords(delivery.detail)
             return DeliveryWords(shown: words, spoken: words, isWorking: true)
-        case .replying, .answered, .other:
+        case .replying, .answered, .stopped, .other:
             return nil
         case .notSent:
-            let reason = delivery.detail ?? "It was not sent."
-            return DeliveryWords(shown: "Not sent · \(reason)", spoken: "Not sent: \(reason)", isProblem: true)
+            let words = ChatReplyWords.notSentDeliveryWords(delivery.detail)
+            return DeliveryWords(shown: words.shown, spoken: words.spoken, isProblem: true)
         case .uncertain:
             let detail = delivery.detail ?? "Couldn't confirm — check the conversation"
             return DeliveryWords(shown: detail, spoken: detail, isProblem: true)
@@ -370,7 +394,8 @@ struct DeliveryWords: Equatable {
         case .saved(_, let delivery):
             return of(delivery) ?? DeliveryWords(shown: "Saved on your Mac", spoken: "Saved on your Mac")
         case .notSent(let reason):
-            return DeliveryWords(shown: "Not sent · \(reason)", spoken: "Not sent: \(reason)", isProblem: true)
+            let words = ChatReplyWords.notSentDeliveryWords(reason)
+            return DeliveryWords(shown: words.shown, spoken: words.spoken, isProblem: true)
         case .unconfirmed:
             return DeliveryWords(shown: "Couldn't confirm — check the conversation", spoken: "Couldn't confirm. Check the conversation.", isProblem: true)
         }
@@ -380,6 +405,7 @@ struct DeliveryWords: Equatable {
 struct OperatorBubble: View {
     let text: String
     let status: DeliveryWords?
+    var onRemove: (() -> Void)? = nil
     @Environment(\.self) private var env
 
     var body: some View {
@@ -402,6 +428,14 @@ struct OperatorBubble: View {
                     Text(status.shown)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let onRemove {
+                        // The words stay caption-sized; the target around them is 44 points tall.
+                        Button(action: onRemove) {
+                            Text("Remove").fontWeight(.semibold).padding(.leading, 7).padding(.vertical, 15).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -15)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(status.isProblem ? ToolrollTheme.danger : ToolrollTheme.muted)
@@ -409,7 +443,8 @@ struct OperatorBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
-        .accessibilityElement(children: .ignore)
+        // With Remove beside it, VoiceOver reads the words, how the message is doing, and the button in turn.
+        .accessibilityElement(children: onRemove == nil ? .ignore : .contain)
         .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You said: \(text)")
         .accessibilityValue(status?.spoken ?? "")
     }
@@ -651,6 +686,7 @@ private struct WorkFold<Detail: View>: View {
                     words {
                         Text(label)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .truncationMode(.tail)
                             .multilineTextAlignment(.leading)
                         if let time { Text(time, style: .time).monospacedDigit().fixedSize() }
                     }
@@ -699,7 +735,17 @@ private struct WorkParts: View {
                 .geometryGroup()
             case .work(let id, let summary, let calls):
                 WorkGroup(id: id, summary: summary, calls: calls)
-            case .message, .other:
+            case .message(_, let message, let text):
+                OperatorBubble(text: text, status: nil)
+                    .contextMenu {
+                        if !text.isEmpty {
+                            Button { UIPasteboard.general.string = text } label: { Label("Copy", systemImage: "doc.on.doc") }
+                            ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
+                        }
+                    }
+                    .accessibilityIdentifier("chat.joined.\(message)")
+                    .geometryGroup()
+            case .other:
                 EmptyView()
             }
         }
@@ -718,9 +764,8 @@ private struct WorkGroup: View {
         let worked = calls.filter { $0.state != "failed" }
         VStack(alignment: .leading, spacing: 6) {
             if !summary.isEmpty {
-                // One step whose words are already the line has nothing more to open.
-                if worked.count > 1 || worked.contains(where: { $0.found != nil }) {
-                    WorkFold(id: "\(id):\(calls[0].id)", label: summary) {
+                if ChatReplyWords.workGroupIsExpandable(summary: summary, calls: calls) {
+                    WorkFold(id: "\(id):\(calls.first?.id ?? "0")", label: summary) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(worked, id: \.id) { step($0) }
                         }
@@ -730,6 +775,7 @@ private struct WorkGroup: View {
                         .font(.subheadline)
                         .foregroundStyle(ToolrollTheme.muted)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .truncationMode(.tail)
                         .frame(minHeight: WorkRow.height)
                 }
             }
@@ -741,6 +787,7 @@ private struct WorkGroup: View {
                     Text("\(Text("\(call.label).").foregroundStyle(ToolrollTheme.ink)) \(call.reason ?? "")")
                         .font(.subheadline)
                         .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -750,21 +797,49 @@ private struct WorkGroup: View {
     }
 
     private func step(_ call: LeadWorkCall) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return layout {
-            Text(call.label)
-                .foregroundStyle(ToolrollTheme.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let found = call.found {
-                Text(found)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+        Group {
+            if let found = call.found, !found.isEmpty {
+                if typeSize.isAccessibilitySize {
+                    stackedStep(call.label, found: found)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(call.label)
+                                .foregroundStyle(ToolrollTheme.ink)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            Text(found)
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        stackedStep(call.label, found: found)
+                    }
+                }
+            } else {
+                Text(call.label)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .font(.footnote)
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+    }
+
+    private func stackedStep(_ label: String, found: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .foregroundStyle(ToolrollTheme.ink)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(found)
+                .foregroundStyle(ToolrollTheme.muted)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

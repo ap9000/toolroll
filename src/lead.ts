@@ -19,12 +19,27 @@ import type { CommitmentChannel } from "./lead-commitments.js";
 import type { Authority } from "./local-owner.js";
 import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { Buffer } from "node:buffer";
+import { withActor } from "./actor.js";
+import { PHONE_ORIGIN_GONE, phoneOriginStands } from "./companion/chat-origin.js";
 import { createLeadDispatcher } from "./lead-dispatch.js";
+import {
+  markJoinedMessagesSent,
+  notifyPhoneAnswersForTurn,
+  readQueuedMessageContext,
+  registerRunningLeadTurn,
+  requeueUnsentJoinedMessages,
+  stoppedTurnHistoryText,
+  takeJoinableMessages,
+  unregisterRunningLeadTurn,
+  type JoinableContext,
+  type JoinedQueueMessage,
+  type RunningTurnJoinMeta,
+} from "./lead-join.js";
 import { createLeadWorkLog } from "./lead-work.js";
 import { groupedCalls, type LeadProgress } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
-import { briefly, LEAD_FOLLOW_MESSAGE, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import { briefly, LEAD_FOLLOW_MESSAGE, LEAD_STOPPED_NOTICE, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
@@ -160,6 +175,8 @@ export type LeadTurnInput = {
   /** A personal queue claim (lead-queue.ts) this turn runs: with `queuedMessageId`, the queued message of the person's
    * own thread this turn binds; admission lets it through the person's backlog (store.openLeadTurn). */
   queueClaim?: { message: number; runner: string; generation: number };
+  /** Structured send scope (task/project/result/mode/model/channel) so waiting messages only join when their scope matches. */
+  queueContext?: JoinableContext | null;
   /** Safe, server-authored context for this turn only. Kept out of the
    * visible thread so a task-scoped composer still reads like a normal
    * conversation. */
@@ -291,8 +308,13 @@ export const LEAD_CHANNEL_COPY: Record<LeadChannelProblem, string> = {
 
 /** Why a reply did not finish, in the same three parts: what happened, what it means, one next step. */
 export const LEAD_FAILURE_COPY = {
-  stopped: "This reply was stopped before it finished, from another window or by a newer message. Nothing it proposed was kept. Send your message again if you still need an answer.",
-  ended: "Your sign-in or this conversation ended while the lead was answering. Nothing it proposed was kept. Sign in again or start a new chat, then send your message again.",
+  stopped: LEAD_STOPPED_NOTICE,
+  superseded: "A newer conversation replaced this reply before it finished. Nothing it proposed was kept. Send your message again if you still need an answer.",
+  conversationEnded: "This conversation ended before the reply finished. Nothing it proposed was kept. Start a new chat if you still need an answer.",
+  rotated: "Your sign-in changed while the lead was answering, so the reply stopped. Nothing it proposed was kept. Sign in again, then send your message again.",
+  crashed: "Toolroll restarted before this reply finished. Send your message again if you still need an answer.",
+  takenBack: "You took this message back.",
+  ended: "Your access changed while the lead was answering, so the reply stopped. Nothing it proposed was kept. Sign in again or restore access, then send your message again.",
   tooLong: leadTimeoutNotice(false),
   secretRead: "Something the lead read looked like a password or key, so it stopped before sending it anywhere. Nothing was kept. Remove the password or key from that task or note, then ask again.",
   secretReply: "The lead's reply contained something that looked like a password or key, so it was thrown away. Nothing was kept. Ask again, without asking for a password or key.",
@@ -316,14 +338,19 @@ export function leadFailureText(reason: string | null, detail: LeadFailureDetail
   if (reason === "provider-error" && detail === "not-installed") return LEAD_FAILURE_COPY.notInstalled;
   if (reason === "provider-error" && detail === "sign-in") return LEAD_FAILURE_COPY.signIn;
   switch (reason) {
-    case "over-reservation": return LEAD_FAILURE_COPY.overReserved;
-    case "timeout": case "crashed": return LEAD_FAILURE_COPY.tooLong;
+    case "over-reservation": case "over-budget": return LEAD_FAILURE_COPY.overReserved;
+    case "timeout": return LEAD_FAILURE_COPY.tooLong;
+    case "crashed": return LEAD_FAILURE_COPY.crashed;
     case "malformed-reply": return LEAD_FAILURE_COPY.unreadable;
     case "secret-refused": return LEAD_FAILURE_COPY.secretReply;
     case "revoked": return LEAD_FAILURE_COPY.ended;
-    case "stopped": case "superseded": return LEAD_FAILURE_COPY.stopped;
+    case "rotated": return LEAD_FAILURE_COPY.rotated;
+    case "ended": return LEAD_FAILURE_COPY.conversationEnded;
+    case "taken-back": return LEAD_FAILURE_COPY.takenBack;
+    case "stopped": return LEAD_FAILURE_COPY.stopped;
+    case "superseded": return LEAD_FAILURE_COPY.superseded;
     case "provider-error": return LEAD_FAILURE_COPY.refused;
-    case "max-tokens": return LEAD_FAILURE_COPY.cutOff;
+    case "max-tokens": case "over-cap": return LEAD_FAILURE_COPY.cutOff;
     case "refusal": return LEAD_FAILURE_COPY.declined;
     default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
   }
@@ -378,10 +405,17 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
     if (row.id === queuedMessageId) continue;
     // The plain list Toolroll posts when the lead couldn't summarize is task text, never the lead's own words.
     if (row.role === "assistant" && row.turn === null && row.activity?.startsWith(automaticTitle())) continue;
-    bytes += Buffer.byteLength(row.text, "utf8");
+    let text = row.text;
+    if (row.role === "assistant" && row.turn !== null && row.work !== undefined) {
+      const turn = store.getLeadTurn(row.turn);
+      if (turn?.state === "failed" && turn.failureReason === "stopped") {
+        text = stoppedTurnHistoryText(row.work, row.text);
+      }
+    }
+    bytes += Buffer.byteLength(text, "utf8");
     if (bytes > LEAD_HISTORY_CAP_BYTES) break;
     const author = named && row.role === 'operator' && row.turn !== null ? store.getLeadTurn(row.turn)?.approver : undefined;
-    kept.unshift(row.role === "operator" ? { role: "operator", text: author ? `From ${author}:\n${row.text}` : row.text } : { role: "assistant", text: row.text, calls: [] });
+    kept.unshift(row.role === "operator" ? { role: "operator", text: author ? `From ${author}:\n${text}` : text } : { role: "assistant", text, calls: [] });
   }
   // Earlier messages' attachments (history carries no images or files): a short line naming each, so the lead knows.
   const notes = attachmentNotes(store, rows.filter(row => row.role === "operator").map(row => row.id));
@@ -504,6 +538,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const { store, who, session, thread, config } = input;
   const clock = input.clock ?? (() => new Date());
   const fetcher = input.fetcher ?? fetch;
+  const interruptedFor = (id: number): LeadTurnOutcome => {
+    const saved = store.getLeadTurn(id);
+    return {
+      ok: false,
+      turn: id,
+      failed: "superseded",
+      message: leadFailureText(saved?.failureReason ?? "superseded", saved?.failureDetail ?? null),
+      unknownSpend: false,
+    };
+  };
   let handoffCommitted = false;
   let handoffSettled = false;
   const failHandoffQuick = (failed: LeadFailure, messageText: string): LeadTurnOutcome => {
@@ -523,7 +567,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         clock(),
       );
       store.dropLeadAsk(handoff.fromTurn);
-      if (!saved) return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+      if (!saved) return interruptedFor(handoff.fromTurn);
     }
     return { ok: false, turn: handoff.fromTurn, failed, message: messageText, unknownSpend: false };
   };
@@ -868,7 +912,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (!admitted.ok) {
     if (admitted.reason === "superseded" && handoff !== undefined) {
       handoffSettled = true;
-      return { ok: false, turn: handoff.fromTurn, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+      return interruptedFor(handoff.fromTurn);
     }
     return refuse(admitted.reason === "superseded" ? "concurrent" : admitted.reason);
   }
@@ -890,6 +934,38 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const turnId = admitted.turnId;
   const started = { generation: admitted.generation };
   const turnStartedAt = handoff?.startedAtMs ?? now.getTime();
+  const effectiveQueueContext: JoinableContext | null = input.queueContext !== undefined
+    ? input.queueContext
+    : input.queuedMessageId !== undefined
+      ? readQueuedMessageContext(store, input.queuedMessageId)
+      : thread.scope.kind === "task"
+        ? { task: thread.scope.key }
+        : thread.scope.kind === "project"
+          ? { project: thread.scope.key }
+          : null;
+  let activeController: AbortController | null = null;
+  /** Stop also ends a tool still running for this turn (a web search, a page read). */
+  const turnStop = new AbortController();
+  const joinMeta: RunningTurnJoinMeta = {
+    turnId,
+    generation: started.generation,
+    approver: who.name,
+    approverGeneration: who.generation,
+    session: session.id,
+    thread: thread.id,
+    ceilingDigest: who.ceilingDigest,
+    provider: config.provider,
+    model: config.model,
+    stepModel,
+    isQuick,
+    channel: input.channel ?? "console",
+    automatic: input.automatic === true,
+    context: effectiveQueueContext,
+    abort: () => { activeController?.abort(); turnStop.abort(); },
+  };
+  /** Waiting messages this turn took and has not yet put to the model. */
+  const pendingJoinedToSend: JoinedQueueMessage[] = [];
+  if (!sharedThread) registerRunningLeadTurn(joinMeta);
   // Defer telemetry until the reply promise and its callers have settled, including quick-to-main handoffs.
   const pendingLedger: LeadStepInput[] = [];
   const flushStepLedger = (): void => {
@@ -964,10 +1040,23 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const message = leadTimeoutNotice(proposals > 0);
     const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, ...(!input.updateTasks?.length || proposals ? { message: { text: message, activity: withDetails(activitySummary(dispatcher.reads(), proposals, steps)), work: savedWork() } } : {}) }, now);
     store.dropLeadAsk(turnId);
-    if (!saved) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+    if (!saved) return interruptedFor(turnId);
     return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
   };
   const savedWork = (): string => JSON.stringify(work.saved(clock().getTime() - turnStartedAt));
+  const checkpointWork = (): string => JSON.stringify(work.checkpoint(clock().getTime() - turnStartedAt));
+  let lastPersistedWork = "";
+  let lastWorkPersistMs = 0;
+  const persistWork = (force = false): void => {
+    if (input.automatic) return;
+    const wall = Date.now();
+    if (!force && lastWorkPersistMs !== 0 && wall - lastWorkPersistMs < 500) return;
+    const serialized = checkpointWork();
+    if (serialized === lastPersistedWork) return;
+    lastPersistedWork = serialized;
+    lastWorkPersistMs = wall;
+    store.saveLeadTurnWork(turnId, started.generation, serialized);
+  };
   const deadlineLeft = (): number => TURN_WALL_CLOCK_MS - (clock().getTime() - turnStartedAt);
   /** The channel's standing, bounded by the turn's deadline: a lookup that never answers cannot hold the turn open. */
   const revalidated = async (): Promise<{ ok: true } | { ok: false; reason: LeadChannelProblem } | typeof LATE> =>
@@ -977,10 +1066,12 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const row = store.getLeadTurn(turnId);
     return row !== null && row.state === "running" && row.generation === started.generation;
   };
+  let hasJoinedMessage = false;
+  const joinedPhoneMessages: number[] = [];
   // The channel lookup can await external state. Re-read all local authority
   // AFTER it resolves, immediately before sending context or using a tool.
   const guard = (channel: { ok: true } | { ok: false; reason: LeadChannelProblem } | typeof LATE): LeadTurnOutcome | null => {
-    if (!stillOurs()) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+    if (!stillOurs()) return interruptedFor(turnId);
     if (channel === LATE) return timedOut(false);
     if (!channel.ok) return fail("revoked", LEAD_CHANNEL_COPY[channel.reason] ?? LEAD_CHANNEL_COPY["access-changed"], false);
     const standing = reproveApprover(store, who);
@@ -989,17 +1080,23 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (!standing.ok || liveSession === null || liveSession.endedAt !== null || liveThread === null || liveThread.closedAt !== null) {
       return fail("revoked", LEAD_FAILURE_COPY.ended, false);
     }
+    for (const phoneMessageId of joinedPhoneMessages) {
+      if (!phoneOriginStands(store, phoneMessageId)) {
+        return fail("revoked", PHONE_ORIGIN_GONE, false);
+      }
+    }
     return null;
   };
 
-  const dispatcher = createLeadDispatcher<LeadTurnOutcome>({
+  const operatorMessages: string[] = message === LEAD_FOLLOW_MESSAGE ? [] : [message];
+  const dispatchTurn: Parameters<typeof createLeadDispatcher<LeadTurnOutcome>>[0] = {
     turn: turnId, thread: thread.id, view, clock, progress, watched: input.onProgress !== undefined,
-    recheck: async () => guard(await revalidated()),
+    recheck: async () => guard(await revalidated()), signal: turnStop.signal,
     context: {
       store, who, draft, selectEvidence, ask, findTools, thread: thread.id, turn: turnId,
       ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }),
       ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
-      operatorMessage: message === LEAD_FOLLOW_MESSAGE ? null : message,
+      operatorMessage: operatorMessages.length === 0 ? null : operatorMessages.join("\n\n"),
       ...(input.stuckTasks ? { stuckTasks: input.stuckTasks } : {}),
       ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }),
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),
@@ -1012,7 +1109,40 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser })
     },
     ...(input.instantLocal === undefined ? {} : { instantLocal: input.instantLocal }),
-  });
+  };
+  const dispatcher = createLeadDispatcher<LeadTurnOutcome>(dispatchTurn);
+
+  const tryJoinAtBoundary = (): JoinedQueueMessage[] => {
+    if (input.automatic || sharedThread || steps >= maxSteps || deadlineLeft() <= 0) return [];
+    let provisionalBaseBytes = direct
+      ? Buffer.byteLength(composeDirect("", allToolsOrdered, Boolean(turnImages), worstCaseStepBudget).body, "utf8")
+      : 0;
+    let provisionalMaxSteps = maxSteps;
+    const headroom = direct ? Math.max(0, reserved - settled) : 0;
+    const canAfford = direct
+      ? (text: string): boolean => {
+          const nextBaseBytes = provisionalBaseBytes + Buffer.byteLength(text, "utf8") + 64;
+          let fit = provisionalMaxSteps - steps;
+          while (fit >= 1 && leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, nextBaseBytes, { steps: fit, maxOutputTokens, thinkingCap }) > headroom) {
+            fit--;
+          }
+          if (fit < 1) return false;
+          provisionalBaseBytes = nextBaseBytes;
+          provisionalMaxSteps = steps + fit;
+          return true;
+        }
+      : undefined;
+    const taken = takeJoinableMessages(store, {
+      who,
+      meta: joinMeta,
+      now: clock(),
+      ...(canAfford === undefined ? {} : { canAfford }),
+    });
+    if (taken.length > 0 && direct) {
+      maxSteps = provisionalMaxSteps;
+    }
+    return taken;
+  };
 
   let reply: string | null = null;
   let stoppedAtCap = false;
@@ -1037,6 +1167,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let pendingSubToolResults: { callId: string; name: string; result: string }[] = [];
   let pendingSubOperatorFollowUp: string | undefined;
   let pendingSubDataDelta: string | null = null;
+  let pendingSubJoinedMessages: string[] = [];
   while (steps < maxSteps) {
     const blocked = guard(await revalidated());
     if (blocked !== null) return blocked;
@@ -1081,6 +1212,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           toolResults: pendingSubToolResults,
           ...(pendingSubOperatorFollowUp === undefined ? {} : { operatorFollowUp: pendingSubOperatorFollowUp }),
           ...(pendingSubDataDelta === null ? {} : { dataDelta: pendingSubDataDelta }),
+          ...(pendingSubJoinedMessages.length === 0 ? {} : { joinedMessages: pendingSubJoinedMessages }),
           ...(newToolsForSession.length === 0 ? {} : { newTools: newToolsForSession }),
           stepBudget,
         }
@@ -1103,15 +1235,58 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (stepFollowUp !== undefined && scanForSecrets(composeSubscriptionFollowUpMessage(stepFollowUp)).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const step = store.openLeadStep(
-      { leadTurn: turnId, generation: started.generation, approver: who.name, credentialKey, provider: config.provider, model: stepModel, deadlineMs: remainingMs + 10_000 },
-      now,
-    );
-    if (!step.ok) {
-      return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+    class JoinSendRace extends Error {}
+    const toCommitJoin = pendingJoinedToSend.slice();
+    let stepOpen: { ok: true; id: number; generation: number } | { ok: false; kind: "superseded" | "not-started" };
+    try {
+      stepOpen = store.transact(() => {
+        const openedStep = store.openLeadStep(
+          { leadTurn: turnId, generation: started.generation, approver: who.name, credentialKey, provider: config.provider, model: stepModel, deadlineMs: remainingMs + 10_000 },
+          now,
+        );
+        if (!openedStep.ok) return { ok: false as const, kind: "superseded" as const };
+        const startedStep = store.startChatTurn(openedStep.id, now);
+        if (!startedStep.ok) return { ok: false as const, kind: "not-started" as const };
+        if (toCommitJoin.length > 0) {
+          const sent = markJoinedMessagesSent(store, {
+            turnId,
+            generation: started.generation,
+            messages: toCommitJoin.map(one => one.message),
+          });
+          if (!sent) throw new JoinSendRace();
+        }
+        return { ok: true as const, id: openedStep.id, generation: startedStep.generation };
+      });
+    } catch (err) {
+      if (err instanceof JoinSendRace) stepOpen = { ok: false, kind: "superseded" };
+      else throw err;
     }
-    const stepStarted = store.startChatTurn(step.id, now);
-    if (!stepStarted.ok) return fail("provider-error", LEAD_FAILURE_COPY.notStarted, false);
+    if (!stepOpen.ok) {
+      pendingJoinedToSend.length = 0;
+      requeueUnsentJoinedMessages(store, turnId);
+      if (stepOpen.kind === "superseded") return interruptedFor(turnId);
+      return fail("provider-error", LEAD_FAILURE_COPY.notStarted, false);
+    }
+    const step = { id: stepOpen.id };
+    const stepStarted = { generation: stepOpen.generation };
+    if (toCommitJoin.length > 0) {
+      pendingJoinedToSend.length = 0;
+      hasJoinedMessage = true;
+      // Joined queued messages never extend authority: drop local-only capabilities and run tools under machine actor.
+      delete dispatchTurn.instantLocal;
+      delete dispatchTurn.context.view;
+      delete dispatchTurn.context.directChatStop;
+      delete dispatchTurn.context.directChatDiff;
+      delete dispatchTurn.context.publishDirectChat;
+      delete dispatchTurn.context.sharedBrowser;
+      for (const joinedMsg of toCommitJoin) {
+        if (joinedMsg.origin === "phone") joinedPhoneMessages.push(joinedMsg.message);
+        if (joinedMsg.text !== LEAD_FOLLOW_MESSAGE) operatorMessages.push(joinedMsg.text);
+        progress({ kind: "message", turn: turnId, message: joinedMsg.message, text: joinedMsg.text });
+      }
+      dispatchTurn.context.operatorMessage = operatorMessages.length === 0 ? null : operatorMessages.join("\n\n");
+      persistWork(true);
+    }
     steps++;
     progress({ kind: "step", turn: turnId, step: steps, ...(nextReason === undefined ? {} : { reason: nextReason }) });
     nextReason = undefined;
@@ -1187,12 +1362,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     // harness's whole process group, and a provider that still has not settled LEAD_ABORT_GRACE_MS later is left behind.
     // Whatever it says after that is never read; the turn has already ended with its notice.
     const controller = new AbortController();
+    activeController = controller;
     const abortAt = setTimeout(() => controller.abort(), remainingMs);
     const settle = (work: Promise<typeof result>): Promise<typeof result> => settleBy(work, remainingMs + LEAD_ABORT_GRACE_MS)
       // A harness that ended at the deadline still says whether it had written anything (recorded, never shown).
       .then(value => value === LATE ? { ok: false as const, problem: "timeout" } : controller.signal.aborted
         ? { ok: false as const, problem: "timeout", ...(!value.ok && "quiet" in value && typeof value.quiet === "boolean" ? { quiet: value.quiet } : {}) } : value)
-      .finally(() => clearTimeout(abortAt));
+      .finally(() => {
+        clearTimeout(abortAt);
+        if (activeController === controller) activeController = null;
+      });
     let keyFreeGemini = false;
     if (direct) {
       result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
@@ -1218,7 +1397,15 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         ...(turnImages === undefined ? {} : { images: turnImages }),
         // The reply as it is written; text that looks like a secret is
         // never shown (the finished reply is scanned again before saving).
-        ...(input.onProgress === undefined ? {} : { onText: (text: string) => { if (controller.signal.aborted) return; if (scanForSecrets(text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text }); else blockPreview(); } }),
+        ...(input.onProgress === undefined ? {} : { onText: (text: string) => {
+          if (controller.signal.aborted) return;
+          if (scanForSecrets(text).length === 0) {
+            progress({ kind: "text", turn: turnId, step: steps, text });
+            persistWork(false);
+          } else {
+            blockPreview();
+          }
+        } }),
       };
       const useLiveSession = !subSessionFallenBack && (input.subscriptionSessionFactory !== undefined || input.subscriptionRunner === undefined);
       if (useLiveSession && liveSubSession === null) {
@@ -1258,6 +1445,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         pendingSubToolResults = [];
         pendingSubOperatorFollowUp = undefined;
         pendingSubDataDelta = null;
+        pendingSubJoinedMessages = [];
       }
     }
     now = clock();
@@ -1273,6 +1461,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         : fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, cost === null);
     });
     if (!result.ok) {
+      if (!stillOurs()) {
+        finishStep({ state: "failed", failureReason: result.problem === "timeout" ? "timeout" : "provider-error", settledMicrousd: direct ? null : 0, unknownSpend: direct });
+        queueStepLedger(null);
+        return interruptedFor(turnId);
+      }
       if (!direct) {
         // The exact cause, saved (v158): what a later reader shows, and what the next timeout diagnosis reads.
         const quiet = "quiet" in result ? result.quiet : undefined;
@@ -1316,6 +1509,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (!controller.signal.aborted && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens") {
       const said: LeadProgress = scanForSecrets(answer.text).length === 0 ? { kind: "text", turn: turnId, step: steps, text: answer.text, final: true } : { kind: "blocked", turn: turnId };
       if (direct) work.push(said); else if (said.kind === "blocked") blockPreview(); else progress(said);
+      if (said.kind !== "blocked") persistWork(true);
     }
     // Ignore impossible token counts but retain the provider's own bill.
     if (direct && answer.tokensIn > requestBytes) return malformed(answer.reportedCostUsd);
@@ -1372,7 +1566,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
 
     // A quick step that asked for more than a read: discard its calls unrun and hand off atomically to the main model.
     // Quick stays `running` until main durably takes over in one SQLite transaction (never "answered" with no answer).
-    if (isQuick && quickStepEscalates(answer.calls)) {
+    if (isQuick && !hasJoinedMessage && quickStepEscalates(answer.calls)) {
       await closeLiveSubSession();
       return await runLeadTurnOnce(input, {
         fromTurn: turnId,
@@ -1405,6 +1599,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         pendingSubToolResults = [];
         pendingSubOperatorFollowUp = repairPrompt;
         pendingSubDataDelta = null;
+        pendingSubJoinedMessages = [];
         continue;
       }
       const candidate = claim === null ? answer.text : dropDeliverableClaims(answer.text);
@@ -1417,7 +1612,24 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         pendingSubToolResults = [];
         pendingSubOperatorFollowUp = shortenPrompt;
         pendingSubDataDelta = null;
+        pendingSubJoinedMessages = [];
         continue;
+      }
+      // Step boundary (no tool calls): before finishing, take any joinable waiting messages in this thread from this person.
+      if (scanForSecrets(candidate).length === 0) {
+        const beforeJoin = guard(await revalidated());
+        if (beforeJoin !== null) return beforeJoin;
+        const joined = tryJoinAtBoundary();
+        if (joined.length > 0) {
+          history.push(assistantEntry([]));
+          for (const one of joined) history.push({ role: "operator", text: one.text });
+          pendingJoinedToSend.push(...joined);
+          pendingSubToolResults = [];
+          pendingSubOperatorFollowUp = undefined;
+          pendingSubDataDelta = null;
+          pendingSubJoinedMessages = joined.map(one => one.text);
+          continue;
+        }
       }
       reply = candidate;
       break;
@@ -1433,13 +1645,15 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         const changed = guard(await revalidated());
         if (changed !== null) return changed;
       }
-      const handled = await dispatcher.call(call, { step: steps, index, advertised: advertisedNames });
+      const handled = hasJoinedMessage
+        ? await withActor({ account: who.name, lead: true }, () => dispatcher.call(call, { step: steps, index, advertised: advertisedNames }))
+        : await dispatcher.call(call, { step: steps, index, advertised: advertisedNames });
       if ("ended" in handled) return handled.ended;
       const resultJson = handled.result;
       history.push({ role: "tool", callId: call.id, name: call.name, result: resultJson });
       pendingSubToolResults.push({ callId: call.id, name: call.name, result: resultJson });
+      persistWork(true);
     }
-    if (!input.automatic) store.saveLeadTurnWork(turnId, started.generation, savedWork());
     // After tools run, emit a deterministic DATA DELTA only when state actually changed since the last snapshot;
     // Step 1's full DATA stays byte-identical and unchanged steps append zero bytes.
     const freshSnapshot = buildContextSnapshot(clock(), admitted.messageId);
@@ -1451,6 +1665,15 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       history.push({ role: "data_delta", document: stepDelta.document });
       lastDeliveredContextData = freshSnapshot.data;
       pendingSubDataDelta = stepDelta.document;
+    }
+    // Step boundary (after tool results): take any joinable waiting messages in this thread from this person.
+    const beforeJoin = guard(await revalidated());
+    if (beforeJoin !== null) return beforeJoin;
+    const joined = tryJoinAtBoundary();
+    if (joined.length > 0) {
+      for (const one of joined) history.push({ role: "operator", text: one.text });
+      pendingJoinedToSend.push(...joined);
+      pendingSubJoinedMessages.push(...joined.map(one => one.text));
     }
     if (foundBeforeStep !== null) {
       const newlyFound = [...findTools.found]
@@ -1474,7 +1697,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const activity = `${activitySummary(dispatcher.reads(), proposals, steps, cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
   const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity: withDetails(activity), work: savedWork() } }, now);
-  if (!finalized) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+  if (!finalized) return interruptedFor(turnId);
+  if (joinedPhoneMessages.length > 0) {
+    try { notifyPhoneAnswersForTurn(store, turnId, now); } catch { /* notification is advisory */ }
+  }
   try {
     const leadScopeProject = thread.scope.kind === "project"
       ? thread.scope.key
@@ -1491,11 +1717,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   } catch {
     // Advisory cleanup never affects a finalized Lead reply.
   }
-  if (sessionDataKey !== null && nextSessionDataState !== null) {
+  if (sessionDataKey !== null && nextSessionDataState !== null && !hasJoinedMessage) {
     setSessionDataState(store, sessionDataKey, nextSessionDataState);
   }
   return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
   } finally {
+    if (!sharedThread) unregisterRunningLeadTurn(turnId, started.generation);
+    // Only a message taken and never sent needs a write here: an ordinary answer never waits on a busy database to end.
+    if (pendingJoinedToSend.length > 0) requeueUnsentJoinedMessages(store, turnId);
     await closeLiveSubSession();
     flushStepLedger();
   }

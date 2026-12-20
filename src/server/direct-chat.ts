@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { toolActivity, WEB_SEARCH_TOOL_LABEL } from "../agent-thread/direct-progress.js";
 import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread/artifacts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
@@ -500,6 +501,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
             requestId: t.requestId,
             userPrompt: t.userPrompt,
             assistantText: t.assistantText,
+            searches: t.tools.filter(one => one.name === WEB_SEARCH_TOOL_LABEL).map(one => toolActivity(one.name, one.detail)).slice(0, 20),
             errorText: t.errorText,
             providerLabel: directChatProviderLabel(turnProviders[i] ?? thread.provider),
             switchedFromProvider: t.switchedFromProvider,

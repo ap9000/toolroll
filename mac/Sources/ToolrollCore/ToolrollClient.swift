@@ -1935,6 +1935,14 @@ public actor ToolrollClient {
         guard reply.ok else { throw ToolrollClientError.refused("Check the queue and try again.") }
     }
 
+    public func removeQueuedLead(message: Int) async throws {
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        let request = try makeRequest(path: "/engine/chat/queued-remove", method: "POST",
+                                      body: JSONEncoder().encode(["message": String(message)]), contentType: "application/json", includeMutationKey: true)
+        let reply = try await send(request, as: Reply.self)
+        guard reply.ok else { throw ToolrollClientError.refused("That message isn't waiting.") }
+    }
+
     public func takeBackLeadMessage(
         messageId: Int? = nil,
         project: String? = nil

@@ -60,6 +60,7 @@ import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
+import { abortRunningLeadTurn } from "../lead-join.js";
 import type { LeadProgress } from "../lead-progress.js";
 import { createLeadWorkLog } from "../lead-work.js";
 import { createLiveReply } from "../live-reply.js";
@@ -78,7 +79,7 @@ import { loadOrCreateVapidKeys,loadVapidKeys,validatePushEndpoint } from "../pus
 import {
 parseResultTab
 } from "../result-review.js";
-import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread } from "../store.js";
+import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread, LeadTurn } from "../store.js";
 import type { BrowserEarlierConversation } from "../browser-workspace.js";
 import { pastConversation, pastConversations, pastIdOf } from "./past-conversations.js";
 import {
@@ -844,16 +845,32 @@ export function createChatHandlers(
     const back = safeChatReturn(body.get("return"));
     const rawTurn = (body.get("turn") ?? "").trim();
     const wanted = rawTurn === "" ? null : Number(rawTurn);
-    const live = store.liveLeadTurnFor(who.name);
-    if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) {
+    // A stopped direct-API turn is conservatively charged its reserved
+    // worst case: dispatch may already have happened. Membership turns
+    // reserve zero. The conversation itself stays live, and any work already
+    // shown is flushed in the same transaction before stopping.
+    let stoppedTurn: LeadTurn | null = null;
+    const stopped = store.transact(() => {
+      const live = store.liveLeadTurnFor(who.name);
+      if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) return false;
+      const liveView = liveTurns.get(live.thread);
+      if (liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined) {
+        const checkpoint = liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()));
+        if (checkpoint.parts.length > 0) store.saveLeadTurnWork(live.id, live.generation, JSON.stringify(checkpoint));
+      }
+      const ok = store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id) === 1;
+      if (ok) stoppedTurn = live;
+      return ok;
+    });
+    if (!stopped || stoppedTurn === null) {
       noteLead(who.session.csrf, null, "that turn has already finished");
       return redirect(response, chatReturnWithLatest(back));
     }
-    // A stopped direct-API turn is conservatively charged its reserved
-    // worst case: dispatch may already have happened. Membership turns
-    // reserve zero. The conversation itself stays live.
-    store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id);
-    noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
+    const endedTurn: LeadTurn = stoppedTurn;
+    abortRunningLeadTurn(endedTurn.id);
+    endLiveTurn(endedTurn.thread, false);
+    runtime.personalQueue.kick();
+    noteLead(who.session.csrf, endedTurn.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
   async function reorderLead({ who, response, posted, now }: HandlerContext): Promise<void> {
@@ -872,6 +889,21 @@ export function createChatHandlers(
         runtime.personalQueue.queue.reorder(principal, thread.id, ids("expected"), ids("order"));
     });
     respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
+  }
+  /** Remove one's own waiting message from an app (the web's form is leadQueuedRemove): only in a conversation this
+   * person may still read, and only while it waits. */
+  async function removeQueuedLead({ who, response, posted, now }: HandlerContext): Promise<void> {
+    const body = readForm(posted, CONSOLE_FORMS.engineLeadQueuedRemove);
+    const message = Number(body.get("message"));
+    const outcome = store.transact(() => {
+      const principal = leadPrincipal(who);
+      const row = principal === null || !Number.isSafeInteger(message) ? null : runtime.personalQueue.queue.get(message);
+      const thread = row === null ? null : store.getLeadThread(row.thread);
+      if (principal === null || row === null || thread === null || thread.approver !== who.name || !principal.acceptsHistory(thread.ceilingDigest)) return "not-found";
+      return runtime.personalQueue.queue.remove(who.name, message, now);
+    });
+    respond(response, outcome === "removed" ? 200 : outcome === "started" ? 409 : 404, "application/json",
+      JSON.stringify({ ok: outcome === "removed", said: outcome === "removed" ? "Removed. It won't be sent." : outcome === "started" ? "Already sent: it started before it could be removed." : "That message isn't waiting." }));
   }
   async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
     const { who, response, now, posted } = ctx;
@@ -1230,7 +1262,7 @@ export function createChatHandlers(
       const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage,
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage, queueContext,
         revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
           ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
@@ -1874,6 +1906,7 @@ export function createChatHandlers(
     "engine.chat.ask-answer": engineChatAskAnswer,
     "engine.chat.ask-dismiss": engineChatAskDismiss,
     "engine.chat.reorder": reorderLead,
+    "engine.chat.queued-remove": removeQueuedLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
   });
