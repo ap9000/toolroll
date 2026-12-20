@@ -255,6 +255,27 @@ function defaultSpawnTurn(custody: CustodyIO, input: { binary: string; args: str
   } finally { closeSync(outFd); closeSync(errFd); }
 }
 
+export type DirectChatSessionViewHook = {
+  isTerminalDriving(threadId: string): boolean;
+  isSwitchingToTerminal?(threadId: string): boolean;
+  sendMessage?(input: {
+    owner: string;
+    threadId: string;
+    requestId: string;
+    prompt: string;
+    queueIfRunning?: boolean;
+    expectedPredecessor?: string;
+  }): Promise<
+    | { ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false }
+    | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp }
+    | { ok: false; status: number; error: string }
+  >;
+  stopThread?(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string };
+  onTurnSettled?(threadId: string, turnId: string): void;
+  onThreadDeleted?(threadId: string): { ok: true } | { ok: false; status: number; code?: string; error: string };
+  onClose?(): void;
+};
+
 export class DirectChatHost {
   private readonly store: Store; readonly stateRoot: string; private readonly now: () => Date; private readonly custody: CustodyIO;
   private readonly bootId: () => string | null; private readonly stopGraceMs: number; private readonly locateBinary: (provider: DirectChatProvider) => string | null;
@@ -271,6 +292,7 @@ export class DirectChatHost {
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
   private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }>>();
   private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
+  private sessionViewHook: DirectChatSessionViewHook | null = null;
 
   constructor(store: Store, seams: DirectChatHostSeams) {
     this.store = store; this.stateRoot = seams.stateRoot; this.now = seams.now ?? (() => new Date());
@@ -317,7 +339,10 @@ export class DirectChatHost {
     }, intervalMs);
     this.pollTimer.unref?.();
   }
+  setSessionViewHook(hook: DirectChatSessionViewHook | null): void { this.sessionViewHook = hook; }
+  notifyThreadChanged(threadId: string, turnId: string | null = null, event: DirectChatNotification["event"] = "change"): void { this.onNotify({ threadId, turnId, event }); }
   close(): void {
+    this.sessionViewHook?.onClose?.();
     if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const turnId of [...this.turnFences.keys()]) this.closeTurnFence(turnId);
     for (const [turnId, dir] of [...this.turnSkillDirs.entries()]) { this.turnSkillDirs.delete(turnId); try { rmSync(dir, { recursive: true, force: true }); } catch {} }
@@ -542,6 +567,16 @@ export class DirectChatHost {
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
       return { ok: false, status: 400, error: "Check the latest reply before sending your message." };
+    }
+    if (thread !== null && this.sessionViewHook?.isTerminalDriving(thread.id) && this.sessionViewHook.sendMessage !== undefined) {
+      return this.sessionViewHook.sendMessage({
+        owner: input.owner, threadId: thread.id, requestId: input.requestId, prompt: input.prompt,
+        ...(input.queueIfRunning === undefined ? {} : { queueIfRunning: input.queueIfRunning }),
+        ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }),
+      });
+    }
+    if (thread !== null && this.sessionViewHook?.isSwitchingToTerminal?.(thread.id)) {
+      return { ok: false, status: 409, error: "Waiting for the current reply to finish before opening the terminal." };
     }
     // While a turn runs, or a queued message is on its way out, a new message joins the queue.
     if (input.queueIfRunning === true && thread !== null && (this.isTurnRunning(thread.id) || this.dispatchingFollowUps.has(thread.id))) {
@@ -1062,6 +1097,9 @@ export class DirectChatHost {
   }
   stopThread(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string } {
     const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    if (this.sessionViewHook?.isTerminalDriving(threadId) && this.sessionViewHook.stopThread !== undefined) {
+      return this.sessionViewHook.stopThread(owner, threadId);
+    }
     const running = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) ORDER BY seq DESC LIMIT 1", threadId);
     if (!running) {
       const queued = this.queuedFollowUp(threadId);
@@ -1089,6 +1127,8 @@ export class DirectChatHost {
   deleteThread(input: { owner: string; threadId: string; discardChanges?: boolean; keepClone?: boolean }): { ok: true; removedClone: boolean } | { ok: false; status: number; error: string; code?: string } {
     const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
+    const hookDelete = this.sessionViewHook?.onThreadDeleted?.(thread.id);
+    if (hookDelete !== undefined && !hookDelete.ok) return hookDelete;
     if (this.isTurnRunning(thread.id)) { const stopAttempt = this.stopThread(input.owner, thread.id); if (!stopAttempt.ok) return stopAttempt; if (stopAttempt.stopping) return { ok: false, status: 409, code: "turn_stopping", error: "This chat's agent is still stopping. Wait a moment for it to exit, then delete." }; }
     if (!input.keepClone && quarantined(thread.clonePath)) return { ok: false, status: 409, error: "The checkout transfer didn't finish. Keep the branch to delete this chat." };
     if (!input.discardChanges && !input.keepClone && this.hasUnmergedChanges(thread)) return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
@@ -1131,7 +1171,8 @@ export class DirectChatHost {
         }
       }
     }
-    const queuedFollowUp = this.queuedFollowUp(thread.id);
+    const switchingToTerminal = this.sessionViewHook?.isSwitchingToTerminal?.(thread.id) === true;
+    const queuedFollowUp = switchingToTerminal ? null : this.queuedFollowUp(thread.id);
     if (queuedFollowUp !== null && (queuedFollowUp.held === null || queuedFollowUp.held === undefined)) {
       if (heldSwitchReason !== null) {
         this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: `Your queued agent switch was held (${heldSwitchReason}). Review before sending.` });
@@ -1166,6 +1207,7 @@ export class DirectChatHost {
         this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : STOPPED_QUEUE });
       }
     }
+    this.sessionViewHook?.onTurnSettled?.(thread.id, turn.id);
     this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
   }
   // Never serialize a permission. Only this process auto-dispatches a live queue. Restored queues are held.
@@ -1195,7 +1237,7 @@ export class DirectChatHost {
   }
   private runningTurnPairs() {
     return this.qAll("SELECT t.* FROM direct_chat_turn t JOIN direct_chat_thread th ON th.id = t.thread_id WHERE (t.status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = t.id AND c.settled_at IS NULL)) AND th.archived_at IS NULL")
-      .flatMap(rawTurn => { const turn = this.mapTurn(rawTurn), rawThread = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", turn.threadId); return rawThread ? [{ turn, thread: this.mapThread(rawThread) }] : []; });
+      .flatMap(rawTurn => { const turn = this.mapTurn(rawTurn); if (this.sessionViewHook?.isTerminalDriving(turn.threadId)) return []; const rawThread = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", turn.threadId); return rawThread ? [{ turn, thread: this.mapThread(rawThread) }] : []; });
   }
   drainRunningTurnLogs(): void {
     for (const { thread, turn } of this.runningTurnPairs()) {

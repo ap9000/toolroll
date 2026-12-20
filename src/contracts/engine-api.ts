@@ -1955,6 +1955,24 @@ export function checkUpdateResponse<T>(name: keyof typeof ENGINE_UPDATE_RESPONSE
   return payload;
 }
 
+export {
+  directChatSessionViewExtensionSchema,
+  SESSION_VIEW_DRIVERS,
+  SESSION_VIEW_KINDS,
+  SESSION_VIEW_PROMPT_KINDS,
+  sessionViewDriverSchema,
+  sessionViewKindSchema,
+  sessionViewPendingPromptSchema,
+  sessionViewSchema,
+  termSessionThreadExtensionSchema,
+  termStartedSessionViewExtensionSchema,
+  termStateSessionViewExtensionSchema,
+  type SessionViewDriver,
+  type SessionViewKind,
+  type SessionViewPendingPrompt,
+  type SessionViewState,
+} from "./session-view.js";
+
 /** Every schema here as JSON Schema (draft 2020-12), by name: what a client generates its models from. */
 export function engineJsonSchemas(): { responses: Record<string, unknown>; requests: Record<string, unknown> } {
   const json = (schema: z.ZodType) => { const { $schema: _dialect, ...rest } = z.toJSONSchema(schema, { target: "draft-2020-12", unrepresentable: "throw" }) as Record<string, unknown>; return rest; };
