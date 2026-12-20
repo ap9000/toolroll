@@ -77,7 +77,7 @@ import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { projectHelpers } from "./project-helpers.js";
-import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
+import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, codexCertificates, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { agentRefusal } from "./policy.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
@@ -389,6 +389,12 @@ export async function invokeAgent(
     throw new Error(
       `run ${runId} already records session ${recordedSessionId} but this invocation neither resumes nor starts under it`,
     );
+  }
+
+  // These agents have no way to review offline (their adapters refuse it too): refused here, before anything is made.
+  if (invocation.phase === "review" && (spec.provider === "gemini" || spec.provider === "pi" || isAcpProvider(spec.provider))) {
+    options.reviewLaunch?.brokerTools?.cleanup();
+    return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: `Toolroll can't confine a dedicated reviewer that runs ${spec.provider}, so nothing was started. Choose Claude or Codex for reviews.` };
   }
 
   // An eval world (eval-gate.ts, docs/plans/evals-nightly.md part C): every dispatch takes one of the attempt's slots,
@@ -1136,6 +1142,7 @@ export async function invokeAgent(
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+    ...(codexHome === null || fence.length === 0 ? {} : codexCertificates()),
     ...(piHome === null ? {} : { PI_CODING_AGENT_DIR: piHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's

@@ -35,7 +35,7 @@ import { run, terminateOwnedProcesses } from "./exec.js";
 import { claudeAccessToken } from "./invoke.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { authPauseOf } from "./provider-auth.js";
-import { codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
+import { codexCertificates, codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
 import { claudeResultReport, codexUsageReport, reportedModelOf, type ClaudeInitModel, type ProviderReport } from "./reported-usage.js";
 import { connectFirst, isPublicAddress, startScoutProxy, type Lookup, type ScoutProxy } from "./scout-net.js";
@@ -88,10 +88,6 @@ export const CODEX_WEB_SEARCH_ARGS: readonly string[] = Object.freeze([
   ...LEAD_NATIVE_TOOLS_OFF.codex.map(flag => (flag === 'web_search="disabled"' ? 'web_search="live"' : flag)),
   "-",
 ]);
-
-/** macOS's own file of public certificate authorities. Codex otherwise asks the keychain for them, which this fence
- * denies, and then can't connect at all (measured, Codex 0.177.1). */
-const MAC_PUBLIC_AUTHORITIES = "/etc/ssl/cert.pem";
 
 const PROXY_BYPASS_ENV: readonly string[] = ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"];
 const RATE_LIMIT_OUTPUT = /\b(?:rate[ -]?limit|usage[ -]?limit|too many requests|quota exceeded|429)\b/i;
@@ -1152,8 +1148,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
         const env: Record<string, string> = {
           ...proxyEnv,
           ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
-          ...(codexHome !== null && process.platform === "darwin" && existsSync(MAC_PUBLIC_AUTHORITIES)
-            ? { SSL_CERT_FILE: MAC_PUBLIC_AUTHORITIES, CODEX_CA_CERTIFICATE: MAC_PUBLIC_AUTHORITIES } : {}),
+          ...(codexHome === null ? {} : codexCertificates()),
           ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken }),
         };
         const command = binaryPath ?? provider;
