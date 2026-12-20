@@ -42,6 +42,7 @@ import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
 import { FINDINGS_MAX } from "./review-findings.js";
+import { sessionViewSchema } from "./session-view.js";
 import {
   ROADMAP_COLUMN_ROLES,
   ROADMAP_CREATED_VIA,
@@ -629,12 +630,16 @@ export const termStateSchema = z.object({
     id: z.string().regex(/^[0-9a-f]{32}$/), repo: z.string(), project: z.string(), program: z.enum(["claude", "codex", "antigravity", "shell"]), branch: z.string(),
     startedAt: iso, endedAt: iso.nullable(), exit: z.object({ code: z.number().int().nullable(), signal: z.number().int().nullable() }).nullable(),
     cleanup: z.enum(["clean", "uncertain"]).nullable(), task: z.string().nullable(), run: z.number().int().nullable(),
+    /** The Direct Chat this terminal shares its session with. */
+    threadId: z.string().regex(/^[0-9a-f]{32}$/).nullable().optional(),
   })),
+  /** With `?thread=`: what that chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 /** `POST /term/start`: the terminal started (attach at `/term/<id>/socket`), or why not, in words. */
 export const termStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/), threadId: z.string().regex(/^[0-9a-f]{32}$/).optional(), sessionView: sessionViewSchema.nullable().optional() }),
+  z.object({ ok: z.literal(false), error: z.string(), waiting: z.boolean().optional() }),
 ]);
 
 // ---- Central Lead chat ----------------------------------------------------------------------------------------------
@@ -909,6 +914,8 @@ export const directChatDetailSchema = z.object({
      * or none when none was ever read — never "no changes". Absent after a read that worked. */
     unread: z.literal(true).optional(),
   }),
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -1956,7 +1963,6 @@ export function checkUpdateResponse<T>(name: keyof typeof ENGINE_UPDATE_RESPONSE
 }
 
 export {
-  directChatSessionViewExtensionSchema,
   SESSION_VIEW_DRIVERS,
   SESSION_VIEW_KINDS,
   SESSION_VIEW_PROMPT_KINDS,
@@ -1964,9 +1970,6 @@ export {
   sessionViewKindSchema,
   sessionViewPendingPromptSchema,
   sessionViewSchema,
-  termSessionThreadExtensionSchema,
-  termStartedSessionViewExtensionSchema,
-  termStateSessionViewExtensionSchema,
   type SessionViewDriver,
   type SessionViewKind,
   type SessionViewPendingPrompt,

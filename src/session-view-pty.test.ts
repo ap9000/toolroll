@@ -123,6 +123,55 @@ describe("TerminalPromptDriver", () => {
     driver.close();
   });
 
+  // The screens below are what Claude Code 2.1.346 really draws (seen live 2026-12-20), shortened.
+  const RULE = "─".repeat(60);
+  const IDLE = `⏺ done\n${RULE}\n❯ \n${RULE}\n  Sonnet 5.5  (main)  [███░░]  Ctx: 60k\n  ⏸ manual mode on · ← 2 agents`;
+  const PERMISSION = `${RULE}\n Bash command\n touch a.txt\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to this project\n   4. No\n esc to cancel`;
+
+  test("an idle box is ready whatever the person's status line says, and a cleared draft or a cancelled command frees it", () => {
+    expect(detectPromptReady(IDLE)).toBe(true);
+    expect(detectPromptReady(IDLE.replace("❯ ", "❯ half a thought"))).toBe(false);
+    let now = 0, screen = IDLE;
+    const writes: string[] = [];
+    const driver = new TerminalPromptDriver({ writeToPty: data => { writes.push(data); return true; }, isTranscriptBusy: () => false, readScreen: () => screen, returnDelayMs: 0, now: () => now });
+    driver.onPtyOutput("x");
+    driver.noteHumanInput("half");
+    screen = IDLE.replace("❯ ", "❯ half"); driver.onPtyOutput("half");
+    driver.enqueue({ requestId: "1".repeat(32), turnId: "t1", prompt: "Hello" });
+    now = 60_000; driver.tryInjectNext();
+    expect(writes).toEqual([]); // still typed, however long ago
+    driver.noteHumanInput("\x7f\x7f\x7f\x7f");
+    screen = IDLE; driver.onPtyOutput("\b");
+    expect(writes).toEqual([]); // they may be about to type again
+    now += 600; driver.tryInjectNext();
+    expect(writes).toEqual([`${BRACKETED_PASTE_START}Hello${BRACKETED_PASTE_END}`, "\r"]);
+    driver.matchTranscriptUserMessage("Hello", "Hello");
+
+    driver.noteHumanInput("/model\r"); driver.onPtyOutput("menu"); driver.noteHumanInput("\x1b"); driver.onPtyOutput("closed");
+    driver.enqueue({ requestId: "2".repeat(32), turnId: "t2", prompt: "Again" });
+    expect(writes).toHaveLength(2);
+    now += 1_600; driver.tryInjectNext();
+    expect(writes).toHaveLength(4);
+    driver.close();
+  });
+
+  test("a dialog on the drawn screen holds messages even when the raw output never spelled it out", () => {
+    let now = 0, screen = PERMISSION;
+    const writes: string[] = [];
+    const driver = new TerminalPromptDriver({ writeToPty: data => { writes.push(data); return true; }, isTranscriptBusy: () => false, readScreen: () => screen, returnDelayMs: 0, now: () => now });
+    driver.noteHumanInput("run it\r"); driver.onPtyOutput("\x1b[3;1HDo\x1b[3;4Hyou"); now += 60_000;
+    driver.enqueue({ requestId: "1".repeat(32), turnId: "t1", prompt: "Hello" });
+    expect(driver.pendingTerminalPrompt()?.kind).toBe("permission");
+    expect(writes).toEqual([]);
+    screen = `  Ask · Drink\n  Tea or coffee?\n  ❯ 1. Tea\n    2. Coffee\n    3. Type something else\n  ↑/↓ to navigate · enter to select · esc to cancel`; driver.tryInjectNext();
+    expect(driver.pendingTerminalPrompt()?.kind).toBe("question");
+    expect(writes).toEqual([]);
+    screen = IDLE; driver.tryInjectNext();
+    expect(driver.pendingTerminalPrompt()).toBeNull();
+    expect(writes).toHaveLength(2);
+    driver.close();
+  });
+
   test("defers simultaneous human keystrokes during the brief paste->Return gap so lines never collide", async () => {
     const writes: string[] = [];
     const driver = new TerminalPromptDriver({

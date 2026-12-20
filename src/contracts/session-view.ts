@@ -47,23 +47,3 @@ export const sessionViewSchema = z.object({
   pendingPrompt: sessionViewPendingPromptSchema.nullable().optional(),
 });
 export type SessionViewState = z.infer<typeof sessionViewSchema>;
-
-/** Additive optional fields on GET /term/state (including ?thread=<32-hex>) and its sessions[]. */
-export const termStateSessionViewExtensionSchema = z.object({
-  sessionView: sessionViewSchema.optional(),
-});
-export const termSessionThreadExtensionSchema = z.object({
-  threadId: hex32.nullable().optional(),
-});
-
-/** Additive optional field on GET /engine/direct-chats/<id> and list summaries. */
-export const directChatSessionViewExtensionSchema = z.object({
-  sessionView: sessionViewSchema.optional(),
-});
-
-/** Additive optional fields on POST /term/start responses when opening a Direct Chat terminal. */
-export const termStartedSessionViewExtensionSchema = z.object({
-  threadId: hex32.optional(),
-  waiting: z.boolean().optional(),
-  sessionView: sessionViewSchema.optional(),
-});

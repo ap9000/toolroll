@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { SessionViewState } from "../contracts/session-view.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { toolActivity, WEB_SEARCH_TOOL_LABEL } from "../agent-thread/direct-progress.js";
@@ -64,7 +65,9 @@ function directChatChoiceWords(detection: AgentDetection | null, asked: string, 
   const chat = known === undefined ? null : agentUsesOf(known, all, facts).chat;
   return chat !== null && !chat.supported && chat.reason !== null ? `${chat.reason} ${choose}` : choose;
 }
-export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHostSeams>; disableLegacyImport?: boolean };
+export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHostSeams>; disableLegacyImport?: boolean;
+  /** The chat's terminal side (server/terminals.ts), once it exists: what the chat offers and who drives it. */
+  sessionViewOf?: (owner: string, threadId: string) => SessionViewState | null };
 
 export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectChatServerDeps) {
   const { store, liveCeiling, managedRepos } = runtime;
@@ -207,6 +210,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const diffScope = ctx.url.searchParams.get("scope"), turnParam = ctx.url.searchParams.get("turn");
     const responseDiff = diffScope === "turn" || (turnParam !== null && HEX32.test(turnParam))
       ? (host.readTurnDiff(gate.who.name, found.thread.id, turnParam) ?? { changedFiles: [], diffText: "", dirty: false }) : found.diff;
+    const sessionView = deps.sessionViewOf?.(gate.who.name, found.thread.id) ?? null;
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
@@ -216,6 +220,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
+      ...(sessionView === null ? {} : { sessionView }),
     }));
   }
 

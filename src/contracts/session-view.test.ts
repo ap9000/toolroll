@@ -10,12 +10,8 @@ import { describe, expect, test } from "vitest";
 import { CONSOLE_FORMS, readForm } from "./console-api.js";
 import {
   checkEngineResponse,
-  directChatSessionViewExtensionSchema,
   engineContractDigest,
   sessionViewSchema,
-  termSessionThreadExtensionSchema,
-  termStartedSessionViewExtensionSchema,
-  termStateSessionViewExtensionSchema,
 } from "./engine-api.js";
 
 const HEX = "a".repeat(32);
@@ -75,7 +71,7 @@ describe("session-view contracts", () => {
     })).toThrow();
   });
 
-  test("additive fields pass checkEngineResponse unchanged without altering engineContractDigest", () => {
+  test("the terminal's state and start answers carry the chat's view, and the generated clients hold the same contract", () => {
     const reports: string[] = [];
     const payload = {
       available: true,
@@ -109,12 +105,11 @@ describe("session-view contracts", () => {
     expect(checked.sessionView?.terminalId).toBe(TERM_ID);
     expect(checked.sessions[0]?.threadId).toBe(HEX);
 
-    expect(termStateSessionViewExtensionSchema.parse(checked).sessionView?.driver).toBe("terminal");
-    expect(termSessionThreadExtensionSchema.parse(checked.sessions[0]).threadId).toBe(HEX);
-    expect(directChatSessionViewExtensionSchema.parse({ sessionView: payload.sessionView }).sessionView?.open).toBe(true);
-    expect(termStartedSessionViewExtensionSchema.parse({ threadId: HEX, waiting: false, sessionView: payload.sessionView }).threadId).toBe(HEX);
+    const started = checkEngineResponse("termStarted", { ok: true as const, id: TERM_ID, threadId: HEX, sessionView: payload.sessionView }, route => reports.push(route));
+    expect(started).toMatchObject({ threadId: HEX, sessionView: { driver: "terminal", open: true } });
+    expect(reports).toEqual([]);
 
-    // Rust generated digest must still match exactly (no client model regeneration).
+    // The generated clients are in step with it.
     const rustDigest = readFileSync(join(process.cwd(), "tui/crates/toolroll-api/src/contract-digest.txt"), "utf8").trim();
     expect(engineContractDigest()).toBe(rustDigest);
   });

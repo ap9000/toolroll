@@ -142,6 +142,20 @@ const require = createRequire(import.meta.url);
  * cursor, colours, bracketed paste, mouse reporting) — never a replay of raw output cut at an arbitrary byte, which
  * could split an escape sequence or redraw a full-screen program garbled.
  */
+type HintCell = { getChars(): string; isDim(): number; isInverse(): number };
+/** From `from` on, every visible character is dim, but for the first one when the cursor is drawn over it. */
+function onlyHint(line: { getCell(x: number): unknown }, from: number, to: number): boolean {
+  let first = true, dim = 0;
+  for (let x = from; x < to; x += 1) {
+    const cell = line.getCell(x) as HintCell | undefined;
+    if (cell === undefined || cell.getChars().trim() === "" || cell.getChars() === "│") continue;
+    if (cell.isDim()) dim += 1;
+    else if (!(first && cell.isInverse())) return false;
+    first = false;
+  }
+  return dim > 0;
+}
+
 export class ScreenMirror {
   private readonly terminal: HeadlessTerminal;
   private readonly serializer: Serializer;
@@ -217,7 +231,9 @@ export class ScreenMirror {
       done(screen.length <= SNAPSHOT_MAX_CHARS ? screen : "");
     });
   }
-  /** Visible viewport rows as plain text (no scrollback), read synchronously for prompt detection. */
+  /** Visible viewport rows as plain text (no scrollback), read synchronously for prompt detection. A hint the program
+   * draws in an empty prompt (`❯ Try "fix lint errors"`: dim, its first letter under the drawn cursor) isn't typed text,
+   * so a prompt holding only a hint reads as empty. */
   visibleText(): string {
     try {
       const active = this.terminal.buffer.active;
@@ -226,7 +242,10 @@ export class ScreenMirror {
       const out: string[] = [];
       for (let y = start; y < end; y += 1) {
         const line = active.getLine(y);
-        if (line !== undefined) out.push(line.translateToString(true));
+        if (line === undefined) continue;
+        const text = line.translateToString(true);
+        const marker = /^[│\s]*[❯>]\s/.exec(text);
+        out.push(marker !== null && onlyHint(line, marker[0].length, text.length) ? text.slice(0, marker[0].length) : text);
       }
       return out.join("\n");
     } catch { return ""; }

@@ -50,6 +50,7 @@ const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const MAX_SEEN_UUIDS = 20_000;
 const MAX_ASSISTANT_CHARS = 2_000_000;
 
+const INTERRUPTED_NOTE_RE = /^\[Request interrupted by user(?: for tool use)?\]$/;
 const INTERNAL_USER_WRAPPER_RE = /^\s*<(?:local-command-caveat|command-name|command-message|command-args|local-command-stdout|system-reminder)\b/i;
 
 /** Additional variable-length provider token prefixes redacted on top of Toolroll's standard secret scanner. */
@@ -602,8 +603,8 @@ export class ClaudeTranscriptFollower {
     let interrupted = false;
     for (const turnId of targetIds) {
       const updated = this.store.handle
-        .prepare("UPDATE direct_chat_turn SET status = 'interrupted', error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text END, finished_at = ? WHERE id = ? AND status = 'running'")
-        .run(sanitizeDisplay(reason), stamp, turnId);
+        .prepare("UPDATE direct_chat_turn SET status = 'interrupted', error_text = CASE WHEN log_path = 'session-view:pending' THEN ? WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text END, finished_at = ? WHERE id = ? AND status = 'running'")
+        .run("The terminal closed before this message was sent. Send it again.", sanitizeDisplay(reason), stamp, turnId);
       if (Number(updated.changes) > 0) {
         this.store.handle
           .prepare("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'")
@@ -722,6 +723,22 @@ export class ClaudeTranscriptFollower {
     const trimmedRaw = rawText.trim();
     if (trimmedRaw === "" || INTERNAL_USER_WRAPPER_RE.test(trimmedRaw)) {
       return { turnId: touchedTurnId, filesMayHaveChanged, settled: false };
+    }
+
+    // Claude's own note that the person pressed Esc, written as a user line: the turn is over, and nobody said this.
+    if (INTERRUPTED_NOTE_RE.test(trimmedRaw)) {
+      const ended = this.state.activeTurnId;
+      if (ended !== null) {
+        this.store.handle
+          .prepare("UPDATE direct_chat_turn SET status = 'interrupted', error_text = COALESCE(NULLIF(error_text, ''), ?), finished_at = ? WHERE id = ? AND status IN ('running', 'completed')")
+          .run("You stopped this answer.", stamp, ended);
+        this.store.handle.prepare("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'").run(stamp, ended);
+      }
+      this.state.activeTurnId = null;
+      this.state.activeAssistantMessageId = null;
+      this.state.pendingToolUseIds = [];
+      this.state.pendingQuestionToolId = null;
+      return { turnId: ended ?? touchedTurnId, filesMayHaveChanged, settled: true };
     }
 
     const sanitizedPrompt = redactTranscriptDisplay(trimmedRaw);

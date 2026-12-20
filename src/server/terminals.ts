@@ -723,6 +723,17 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       "term.socket": socketWithoutUpgrade,
     }),
     upgrade,
+    /** What a Direct Chat offers and who drives it now (the chat's own page and the apps read it with the chat). */
+    sessionViewOf: (owner: string, threadId: string) => sessionViewsOf()?.describe(owner, threadId, { terminalProblem: deps.problem }) ?? null,
+    /** Once at startup: what a chat's terminal wrote before Toolroll stopped is read into the chat. A chat whose
+     * transcript can't be read safely is named in the log and left alone; it never stops the console starting. */
+    reconcileSessionViews(): void {
+      try {
+        for (const problem of sessionViewsOf()?.reconcileAfterRestart().unsafe ?? []) console.error(`a chat's terminal transcript wasn't read: ${problem}`);
+      } catch (error) {
+        console.error(`chat terminals: couldn't catch up: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
     /** Shutdown: no more attaches, every socket dropped, every program ended (bounded by the host's grace). The problem,
      * when a terminal's processes couldn't be proved stopped. */
     async close(): Promise<Error | null> {

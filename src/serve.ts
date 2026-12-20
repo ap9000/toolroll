@@ -2891,8 +2891,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   phoneActionsByServer.set(server, companionActions);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
+  let terminalHandlersRef: ReturnType<typeof createTerminalHandlers> | null = null;
   const directChatHandlers = createDirectChatHandlers(handlerRuntime, {
     bus: liveBus,
+    sessionViewOf: (owner, threadId) => terminalHandlersRef?.sessionViewOf(owner, threadId) ?? null,
     ...(options.directChatSeams === undefined ? {} : { seams: options.directChatSeams, disableLegacyImport: true }),
   });
   settleInterruptedDirectCards(store, new Date());
@@ -2989,9 +2991,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   liveTurnStarted = thread => { liveHandlers.turnStarted(thread); companionChat.turnStarted(thread); };
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.
   const terminalHandlers = createTerminalHandlers(handlerRuntime, { ...terminals, bus: liveBus, allowedHost, publicOrigin, forwardedSourceOf, server,
+    directChatHost: () => directChatHandlersRef?.host ?? null,
     ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }) });
   terminalClosing.close = terminalHandlers.close;
   directChatHandlersRef = directChatHandlers;
+  // A chat whose terminal was open when Toolroll stopped: what it wrote since is read once, before any page asks.
+  terminalHandlersRef = terminalHandlers;
+  terminalHandlers.reconcileSessionViews();
   const remoteHandlers = createRemoteHandlers(remoteRuntime);
   const registry = createHandlerRegistry([
     ...tasksHandlers.registrations, ...flowsHandlers.registrations, ...chatHandlers.registrations,

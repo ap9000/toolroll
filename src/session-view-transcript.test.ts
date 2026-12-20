@@ -395,6 +395,30 @@ describe("ClaudeTranscriptFollower", () => {
     }
   });
 
+  test("Esc in the terminal ends the turn as stopped, and Claude's own note is never shown as the person's message", async () => {
+    const { stateRoot, configDir, store, host, thread, realClone } = await makeFixture();
+    try {
+      const line = (type: string, uuid: string, message: unknown) => JSON.stringify({ type, uuid, sessionId: "sess-1", message });
+      writeFileSync(join(projectDirFor(configDir, realClone), "sess-1.jsonl"), [
+        line("user", "i-u-1", { role: "user", content: "Make a file" }),
+        line("assistant", "i-a-1", { id: "i-m-1", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "Making it" }, { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "touch a" } }] }),
+        line("user", "i-r-1", { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", is_error: true, content: "The user doesn't want to proceed" }] }),
+        line("user", "i-u-2", { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] }),
+      ].join("\n") + "\n");
+      let settled = 0;
+      const follower = new ClaudeTranscriptFollower({ store, stateRoot, threadId: thread.id, configDir, realClone, sessionId: "sess-1", onTurnSettled: () => { settled += 1; } });
+      follower.poll();
+      const turns = host.getThread("alex", thread.id)!.turns;
+      expect(turns).toHaveLength(2);
+      expect(turns[1]).toMatchObject({ userPrompt: "Make a file", status: "interrupted", assistantText: "Making it", errorText: "You stopped this answer." });
+      expect(follower.isBusy()).toBe(false);
+      expect(settled).toBeGreaterThan(0);
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
   test("tracks AskUserQuestion as terminal-only pending prompt and interrupts active turn cleanly", async () => {
     const { stateRoot, configDir, store, host, thread, realClone } = await makeFixture();
     try {

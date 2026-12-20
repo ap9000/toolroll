@@ -17,6 +17,10 @@ export const ANSWER_IN_TERMINAL_WORDS = "Answer this in the terminal";
 
 /** Maximum recent screen characters kept in the rolling detector buffer. */
 const SCREEN_BUFFER_MAX = 32_768;
+/** How long the person must have stopped typing before an empty prompt on the screen counts as an abandoned draft; a
+ * sent line waits longer, so the turn it starts is in the transcript first. */
+const DRAFT_QUIET_MS = 500;
+const SUBMIT_QUIET_MS = 1_500;
 
 /**
  * Sanitize a chat message before wrapping it in bracketed paste:
@@ -87,6 +91,9 @@ const BUSY_TAIL_RE = /esc to interrupt|ctrl\+c to interrupt|ctrl-c to interrupt|
 /** An empty idle Claude prompt line (plain `>` / `❯` or boxed `│ ❯ │`). */
 const IDLE_PROMPT_LINE_RE = /^(?:│\s*)?[❯>]\s*(?:│)?$/;
 
+/** A full-width rule, as above and below Claude's input box. */
+const RULE_LINE_RE = /^[─━═]{8,}$/;
+
 /** Footer lines Claude Code draws beneath its idle prompt (borders, mode bar, shortcuts). */
 const FOOTER_LINE_RE = /^(?:[─━═╭╮╰╯┌┐└┘├┤┬┴┼│\s]+|\?\s*for shortcuts.*|.*(?:auto mode|shift\+tab|bypass permissions|accept edits|plan mode|ctrl\+o|for shortcuts).*)$/i;
 
@@ -104,6 +111,9 @@ export function detectBlockedTerminalPrompt(screenText: string): SessionViewPend
   }
   if (PERMISSION_PROMPT_RE.test(windowText)) {
     return { kind: "permission", answerIn: "terminal", message: ANSWER_IN_TERMINAL_WORDS };
+  }
+  if (/type something else/i.test(windowText) && MENU_PROMPT_RE.test(windowText)) {
+    return { kind: "question", answerIn: "terminal", message: ANSWER_IN_TERMINAL_WORDS };
   }
   if (MENU_PROMPT_RE.test(windowText) || (NUMBERED_CHOICE_ONE_RE.test(windowText) && NUMBERED_CHOICE_TWO_RE.test(windowText))) {
     return { kind: "menu", answerIn: "terminal", message: ANSWER_IN_TERMINAL_WORDS };
@@ -124,6 +134,9 @@ export function detectPromptReady(screenText: string): boolean {
   if (nonEmpty.length === 0) return false;
   const tail = nonEmpty.slice(-8);
   if (BUSY_TAIL_RE.test(tail.slice(-6).join("\n"))) return false;
+  // Claude's own input box: an empty prompt between two rules. What is under it is the person's status line, in any words.
+  const boxed = nonEmpty.slice(-12);
+  if (boxed.some((line, i) => IDLE_PROMPT_LINE_RE.test(line) && RULE_LINE_RE.test(boxed[i - 1] ?? "") && RULE_LINE_RE.test(boxed[i + 1] ?? ""))) return true;
   let promptIdx = -1;
   for (let i = tail.length - 1; i >= Math.max(0, tail.length - 6); i -= 1) {
     if (IDLE_PROMPT_LINE_RE.test(tail[i]!)) {
@@ -157,6 +170,7 @@ export type TerminalPromptDriverOptions = {
   isMirrorSynced?: () => boolean;
   /** Delay between bracketed-paste end and Return (\r) so Ink TUI flushes the paste first. */
   returnDelayMs?: number;
+  now?: () => number;
   /** Called right as a queued/pending message is actually written to the PTY. */
   onInjected?: (turnId: string, requestId: string) => void;
   /** Called when blocked-prompt state changes (e.g., permission prompt appeared/cleared). */
@@ -173,21 +187,26 @@ export class TerminalPromptDriver {
   private humanDraftActive = false;
   private awaitingTurnAfterSubmit = false;
   private awaitingFreshOutput = false;
+  private lastHumanInputAt = 0;
+  private drawnSinceHumanInput = true;
   private closed = false;
   private blockedPrompt: SessionViewPendingPrompt | null = null;
   private readonly queue: OutboundChatDelivery[] = [];
   private readonly deferredHumanInput: string[] = [];
   private readonly pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly returnDelayMs: number;
+  private readonly now: () => number;
 
   constructor(private readonly options: TerminalPromptDriverOptions) {
     this.returnDelayMs = options.returnDelayMs ?? 60;
+    this.now = options.now ?? Date.now;
   }
 
   /** Feed raw PTY output bytes from the running terminal. */
   onPtyOutput(chunk: string): void {
     if (this.closed) return;
     this.awaitingFreshOutput = false;
+    this.drawnSinceHumanInput = true;
     // Clear-screen / alternate-screen redraw starts a fresh visible view for detection.
     if (chunk.includes("\x1b[2J") || chunk.includes("\x1b[3J") || chunk.includes("\x1b[?1049h")) {
       const idx = Math.max(chunk.lastIndexOf("\x1b[2J"), chunk.lastIndexOf("\x1b[3J"), chunk.lastIndexOf("\x1b[?1049h"));
@@ -226,6 +245,8 @@ export class TerminalPromptDriver {
   /** Observe human keystrokes sent over WebSocket/phone so chat never collides with an active draft. */
   noteHumanInput(data: string): void {
     if (this.closed || data === "") return;
+    this.lastHumanInputAt = this.now();
+    this.drawnSinceHumanInput = false;
     for (let i = 0; i < data.length; i += 1) {
       const ch = data[i]!;
       const code = ch.charCodeAt(0);
@@ -262,6 +283,14 @@ export class TerminalPromptDriver {
     this.tryInjectNext();
   }
 
+  /** The drawn screen when it has caught up with everything the program wrote, else null. A dialog is read from it:
+   * Claude redraws only what changed, so the raw output rarely holds a whole dialog, and keeps ones long gone. */
+  private drawnScreen(): string | null {
+    if (this.options.isMirrorSynced?.() === false) return null;
+    const screen = this.options.readScreen?.() ?? null;
+    return screen === null || screen.trim() === "" ? null : screen;
+  }
+
   /** Current screen text preferring synced ScreenMirror and falling back to fresh rolling output. */
   currentScreenText(): string {
     if (this.awaitingFreshOutput) return "";
@@ -285,7 +314,9 @@ export class TerminalPromptDriver {
 
   /** True when the terminal is ready to receive a bracketed-paste chat message right now. */
   isReadyForChat(): boolean {
-    if (this.closed || this.humanDraftActive || this.awaitingFreshOutput || this.options.isTranscriptBusy()) return false;
+    if (this.closed || this.awaitingFreshOutput || this.options.isTranscriptBusy()) return false;
+    if (this.humanDraftActive || this.awaitingTurnAfterSubmit) this.forgetSettledInput();
+    if (this.humanDraftActive) return false;
     if (this.awaitingTurnAfterSubmit) {
       // Wait until fresh output shows a new idle prompt after a human submitted a line.
       const tail = stripAnsiForDetection(this.rawTail);
@@ -293,8 +324,19 @@ export class TerminalPromptDriver {
       this.awaitingTurnAfterSubmit = false;
     }
     const screen = this.currentScreenText();
-    if (detectBlockedTerminalPrompt(screen) !== null) return false;
+    if (detectBlockedTerminalPrompt(this.drawnScreen() ?? screen) !== null || detectBlockedTerminalPrompt(screen) !== null) return false;
     return detectPromptReady(screen);
+  }
+
+  /** A draft the person cleared, or a line that started no turn (`/model`, then Esc), is over once the drawn screen
+   * shows an empty prompt and they have stopped typing. Keystrokes alone can't tell: the screen can. */
+  private forgetSettledInput(): void {
+    const quiet = this.now() - this.lastHumanInputAt;
+    if (!this.drawnSinceHumanInput || quiet < (this.awaitingTurnAfterSubmit ? SUBMIT_QUIET_MS : DRAFT_QUIET_MS)) return;
+    const screen = this.drawnScreen();
+    if (screen === null || !detectPromptReady(screen)) return;
+    this.humanDraftActive = false;
+    this.awaitingTurnAfterSubmit = false;
   }
 
   /** Check if a requestId is already queued or in-flight. */
@@ -351,6 +393,7 @@ export class TerminalPromptDriver {
   /** Trigger an injection check (e.g. after a poll tick or turn completion). */
   tryInjectNext(): boolean {
     if (this.closed) return false;
+    this.refreshState();
     // Never overlap two injected messages before the first has been picked up by the transcript.
     if (this.queue.some(item => item.state === "injecting" || item.state === "injected")) return false;
     const next = this.queue.find(item => item.state === "queued");
@@ -412,7 +455,7 @@ export class TerminalPromptDriver {
 
   private refreshState(): void {
     const prevBlocked = this.blockedPrompt;
-    const nextBlocked = detectBlockedTerminalPrompt(this.currentScreenText());
+    const nextBlocked = detectBlockedTerminalPrompt(this.drawnScreen() ?? this.currentScreenText());
     const changed = (nextBlocked?.kind ?? null) !== (prevBlocked?.kind ?? null);
     this.blockedPrompt = nextBlocked;
     if (prevBlocked !== null && nextBlocked === null) {
