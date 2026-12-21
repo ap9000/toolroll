@@ -205,6 +205,87 @@ struct LocalAttachmentLightbox: View {
     }
 }
 
+struct LeadOperatorBubble: View {
+    let text: String
+    var attachments: [ParsedMessageAttachment] = []
+    var wide: Bool = false
+    var delivery: LeadDeliveryStatus? = nil
+    var canTakeBack: Bool = false
+    var takeBackSecondsLeft: Int = 0
+    var isTakingBack: Bool = false
+    var onTakeBack: (() -> Void)? = nil
+    var onPreviewImage: (([ParsedMessageAttachment], Int) -> Void)? = nil
+    var onRemove: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
+                Spacer(minLength: wide ? 120 : 72)
+                if canTakeBack, let onTakeBack {
+                    Button {
+                        onTakeBack()
+                    } label: {
+                        Text(isTakingBack ? "Taking back…" : "Take back")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
+                    .disabled(isTakingBack)
+                    .help("Take back this message (\(takeBackSecondsLeft)s left)")
+                    .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    if !text.isEmpty {
+                        Text(text)
+                            .font(.system(size: wide ? 13.5 : 13))
+                            .lineSpacing(wide ? 3 : 2.5)
+                            .foregroundStyle(ToolrollPalette.chatBubbleInk)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !attachments.isEmpty {
+                        MessageAttachmentStrip(
+                            attachments: attachments,
+                            inkColor: ToolrollPalette.chatBubbleInk,
+                            onPreviewImage: onPreviewImage
+                        )
+                    }
+                }
+                .padding(.horizontal, wide ? 14 : 12)
+                .padding(.vertical, wide ? 9 : 8)
+                .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            if let delivery {
+                HStack(spacing: 4) {
+                    if delivery.isProblem {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                    }
+                    Text(delivery.shown)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let onRemove {
+                        Button("Remove", action: onRemove)
+                            .buttonStyle(.plain)
+                            .fontWeight(.medium)
+                            .padding(.leading, 4)
+                            .help("Remove this message before the Lead reads it")
+                    }
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(delivery.isProblem ? ToolrollPalette.danger : ToolrollPalette.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You: \(text)")
+        .accessibilityValue(delivery?.spoken ?? "")
+    }
+}
+
 struct LeadMessageRow: View {
     let message: LeadMessage
     let memory: LeadThreadMemory
@@ -212,6 +293,7 @@ struct LeadMessageRow: View {
     var account: String = ""
     var leadName: String = "Lead"
     var wide: Bool = false
+    var delivery: LeadDeliveryStatus? = nil
     var canTakeBack: Bool = false
     var takeBackSecondsLeft: Int = 0
     var isTakingBack: Bool = false
@@ -287,50 +369,18 @@ struct LeadMessageRow: View {
     @ViewBuilder private var content: some View {
         if message.isOperator {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
-            HStack(alignment: .bottom, spacing: 8) {
-                Spacer(minLength: wide ? 120 : 72)
-                if canTakeBack, let onTakeBack {
-                    Button {
-                        onTakeBack()
-                    } label: {
-                        Text(isTakingBack ? "Taking back…" : "Take back")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
-                    .disabled(isTakingBack)
-                    .help("Take back this message (\(takeBackSecondsLeft)s left)")
-                    .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
-                }
-                VStack(alignment: .trailing, spacing: 8) {
-                    if !parsed.body.isEmpty {
-                        Text(parsed.body)
-                            .font(.system(size: wide ? 13.5 : 13))
-                            .lineSpacing(wide ? 3 : 2.5)
-                            .foregroundStyle(ToolrollPalette.chatBubbleInk)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !parsed.attachments.isEmpty {
-                        MessageAttachmentStrip(
-                            attachments: parsed.attachments,
-                            inkColor: ToolrollPalette.chatBubbleInk
-                        ) { imgs, idx in
-                            previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
-                        }
-                    }
-                }
-                .padding(.horizontal, wide ? 14 : 12)
-                .padding(.vertical, wide ? 9 : 8)
-                .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            LeadOperatorBubble(
+                text: parsed.body,
+                attachments: parsed.attachments,
+                wide: wide,
+                delivery: delivery,
+                canTakeBack: canTakeBack,
+                takeBackSecondsLeft: takeBackSecondsLeft,
+                isTakingBack: isTakingBack,
+                onTakeBack: onTakeBack
+            ) { imgs, idx in
+                previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("You: \(parsed.body.isEmpty ? message.text : parsed.body)")
             .sheet(item: $previewGallery) { gallery in
                 LocalAttachmentLightbox(images: gallery.images, initialIndex: gallery.initialIndex)
                     .dismissSheetOnOutsideClick()
@@ -374,12 +424,20 @@ struct LeadMessageRow: View {
                         }
                     }
 
-                    if !message.text.isEmpty {
-                        NativeMarkdownView(markdown: message.text, compact: true, bodyFontSize: wide ? 13.5 : 13)
+                    let split = ChatReplyWords.splitStoppedNotice(message.text)
+                    if !split.body.isEmpty {
+                        NativeMarkdownView(markdown: split.body, compact: true, bodyFontSize: wide ? 13.5 : 13)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     cardsAndQuestion
+
+                    if let stopped = split.stoppedNotice {
+                        Text(stopped)
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -423,7 +423,7 @@ describe("where freshness may be honoured", () => {
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
       // Settings → Lead: choosing which of two saved OpenRouter keys to keep.
       "src/server/settings.ts": 16,
-      "src/server/tasks.ts": 4, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
+      "src/server/tasks.ts": 4, "src/server/terminals.ts": 3, "src/task-outcome-cli.ts": 1 });
     expect(using(/freshFacts\.run\(/)).toEqual(["src/device-pair.ts", "src/serve.ts", "src/server/chat.ts", "src/server/remote.ts"]);
     // chat.ts only ever CLEARS the facts, for the lead's detached turn (Passwordless: background work carries no session).
     const chatRuns = files.find(one => one.path === "src/server/chat.ts")!.text.match(/freshFacts\.run\([^,]*,/g) ?? [];
@@ -668,7 +668,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/tasks.ts#createTasksHandlers@1>taskMutation@1": 3,
     // Put away old tasks (task-tidy.md): the bulk put-away's step-up, and the runtime it reads it from.
     // Live terminals: starting one is a step-up (a fresh password every time; never a remembered one).
-    "src/server/terminals.ts#createTerminalHandlers@1>start@1": 1,
+    "src/server/terminals.ts#createTerminalHandlers@1>start@1": 2, // + the Direct Chat terminal start: the same proof as a shell start
     // The Agents screen: an agent's own sign-in or confirmed install, proved as a terminal start is.
     "src/server/terminals.ts#createTerminalHandlers@1>agentStart@1><anonymous>@1": 1,
     "src/task-outcome-cli.ts#<module>": 2,

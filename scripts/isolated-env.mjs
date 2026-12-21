@@ -24,7 +24,7 @@
  *   residueCheck({ root, … })       a LIMITED, read-only residue check of the person's real home (see its comment).
  */
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -67,7 +67,7 @@ export const BUILT_NAMES = Object.freeze(["HOME", "USERPROFILE", "USER", "LOGNAM
  * prefix for an install path, a stand-in tool server). Exact names; anything else needs to be given per call. */
 export const JOURNEY_NAMES = Object.freeze(["TOOLROLL_DB", "STANDING_ORDERS_DB", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
   "GIT_COMMITTER_EMAIL", "TOOLROLL_NO_PLAN_PROBE", "STANDING_ORDERS_NO_PLAN_PROBE", "TOOLROLL_MATE_TRACE", "STANDING_ORDERS_MATE_TRACE",
-  "NODE_OPTIONS", "TOOLROLL_TEST_CONNECT", "npm_config_cache", "npm_config_prefix", "npm_config_update_notifier", "npm_config_fund",
+  "NODE_OPTIONS", "TOOLROLL_TEST_CONNECT", "TOOLROLL_FLOW_CLOCK_SPEEDUP", "TOOLROLL_FLOW_CLOCK_WORLD", "npm_config_cache", "npm_config_prefix", "npm_config_update_notifier", "npm_config_fund",
   "npm_config_audit", "npm_config_registry"]);
 /** A credential by its name: never in a world, whatever put it there. */
 export const CREDENTIAL_NAME = /(_TOKEN|_KEY|_SECRET|_PASSWORD)$|^(ANTHROPIC|OPENAI|AWS|GH)_|^GITHUB_TOKEN$/;
@@ -214,10 +214,10 @@ exit 1
  * environment (read for PASS_NAMES and to find the approved tools). `tools`: extra OPTIONAL_TOOLS by name. Returns the
  * environment and where things went: `opened` lists every page or address a browser opener was handed, one per line.
  * `owner`: the run-owned folder `root` is in, when the world's own folders (a release's home, its prefix) sit beside it.
- * @param {{ root: string, owner?: string, first?: string[], set?: Record<string, string | undefined>, outer?: NodeJS.ProcessEnv, user?: string, tools?: string[] }} options
+ * @param {{ root: string, owner?: string, first?: string[], set?: Record<string, string | undefined>, outer?: NodeJS.ProcessEnv, user?: string, tools?: string[], flowSpeedup?: number }} options
  * @returns {{ env: Record<string, string>, root: string, home: string, tmp: string, bin: string, tools: string, opened: string, ghCalls: string }}
  */
-export function isolatedEnvironment({ root, owner = root, first = [], set = {}, outer = process.env, user = "sam", tools = [] }) {
+export function isolatedEnvironment({ root, owner = root, first = [], set = {}, outer = process.env, user = "sam", tools = [], flowSpeedup = 1 }) {
   const base = real(root), owned = real(owner);
   if (!inside(base, owned)) throw new Error(`isolatedEnvironment: ${base} is not inside ${owned}`);
   const home = join(base, "home"), tmp = join(base, "tmp"), bin = join(base, "bin"), toolDir = join(base, "tools");
@@ -250,6 +250,15 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
     GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
   });
   Object.assign(env, validOverrides(set, { root: owned, tmp: outer.TMPDIR }));
+  // A scripted world that asks for a faster flow clock keeps a marker with a random token at its root; src/flow-clock.ts
+  // honors the speedup only for a worker whose own database is inside this root and whose variable repeats the token.
+  delete env.TOOLROLL_FLOW_CLOCK_SPEEDUP; delete env.TOOLROLL_FLOW_CLOCK_WORLD;
+  if (flowSpeedup > 1) {
+    const token = randomBytes(24).toString("hex");
+    // Exclusive create: never written through a link or over a file already there.
+    writeFileSync(join(base, ".toolroll-flow-clock"), `${token}\n`, { mode: 0o600, flag: "wx" });
+    Object.assign(env, { TOOLROLL_FLOW_CLOCK_SPEEDUP: String(flowSpeedup), TOOLROLL_FLOW_CLOCK_WORLD: `${base}:${token}` });
+  }
   return { env, root: base, home, tmp, bin, tools: toolDir, opened, ghCalls: join(base, "gh-calls.txt") };
 }
 

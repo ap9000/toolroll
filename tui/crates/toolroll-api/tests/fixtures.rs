@@ -68,6 +68,9 @@ const FIXTURES: &[(&str, &str)] = &[
     ("direct-chat-attached.json", "directChatAttached"),
     ("direct-chat-attach-refused.json", "directChatAttached"),
     ("roadmap-board.json", "roadmapBoard"),
+    ("roadmap-ranked.json", "roadmapRanked"),
+    ("roadmap-reorder-proposal.json", "roadmapReorderProposal"),
+    ("roadmap-batch.json", "roadmapBatch"),
     ("roadmap-column-page.json", "roadmapColumnPage"),
     ("roadmap-item-detail.json", "roadmapItemDetail"),
     ("roadmap-events.json", "roadmapEvents"),
@@ -108,7 +111,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 41);
+    assert_eq!(responses.len(), 44);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -149,6 +152,9 @@ fn every_fixture_round_trips_exactly() {
             "directChatShipped" => drop(round_trip::<DirectChatShipped>(name)),
             "directChatAttached" => drop(round_trip::<DirectChatAttached>(name)),
             "roadmapBoard" => drop(round_trip::<RoadmapBoard>(name)),
+            "roadmapRanked" => drop(round_trip::<RoadmapRanked>(name)),
+            "roadmapReorderProposal" => drop(round_trip::<RoadmapReorderProposal>(name)),
+            "roadmapBatch" => drop(round_trip::<RoadmapBatch>(name)),
             "roadmapColumnPage" => drop(round_trip::<RoadmapColumnPage>(name)),
             "roadmapItemDetail" => drop(round_trip::<RoadmapItemDetail>(name)),
             "roadmapEvents" => drop(round_trip::<RoadmapEvents>(name)),

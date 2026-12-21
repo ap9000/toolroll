@@ -47,4 +47,73 @@ public enum ChatReplyWords {
         default: return state.prefix(1).uppercased() + state.dropFirst()
         }
     }
+
+    public static let stoppedNotice = "You stopped this answer."
+
+    public struct StoppedSplit: Equatable, Sendable {
+        public let body: String
+        public let stoppedNotice: String?
+
+        public init(body: String, stoppedNotice: String?) {
+            self.body = body
+            self.stoppedNotice = stoppedNotice
+        }
+    }
+
+    // Separates the trailing stopped notice from any kept reply words so both native apps style it in quiet secondary text.
+    public static func splitStoppedNotice(_ text: String) -> StoppedSplit {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == stoppedNotice {
+            return StoppedSplit(body: "", stoppedNotice: stoppedNotice)
+        }
+        let suffix = "\n" + stoppedNotice
+        if trimmed.hasSuffix(suffix) {
+            let prefix = String(trimmed.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return StoppedSplit(body: prefix, stoppedNotice: stoppedNotice)
+        }
+        return StoppedSplit(body: text, stoppedNotice: nil)
+    }
+
+    // Preserves the server's waiting words ("Will be read next") and only prefixes legacy lowercase fragments.
+    public static func waitingDeliveryWords(_ detail: String?, fallback: String = "Waiting for this answer to finish") -> String {
+        let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return fallback }
+        if trimmed.first?.isLowercase == true {
+            return "Waiting: \(trimmed)"
+        }
+        return trimmed
+    }
+
+    // Avoids repeating "Not sent" when the server reason already starts with it.
+    public static func notSentDeliveryWords(_ detail: String?) -> (shown: String, spoken: String) {
+        let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            return ("Not sent", "Not sent")
+        }
+        if trimmed.hasPrefix("Not sent") {
+            return (trimmed, trimmed)
+        }
+        return ("Not sent · \(trimmed)", "Not sent: \(trimmed)")
+    }
+
+    public static func joinedMessageIDs<S: Sequence>(in parts: S) -> Set<Int> where S.Element == LeadWorkPart {
+        var ids = Set<Int>()
+        for part in parts {
+            if case .message(_, let message, _) = part {
+                ids.insert(message)
+            }
+        }
+        return ids
+    }
+
+    // Long single-step work rows may clip on one line, so they open to show the full step alongside multi-step groups.
+    public static func workGroupIsExpandable(summary: String, calls: [LeadWorkCall]) -> Bool {
+        guard !summary.isEmpty else { return false }
+        let worked = calls.filter { $0.state != "failed" }
+        guard !worked.isEmpty else { return false }
+        return worked.count > 1
+            || worked.contains(where: { $0.found != nil })
+            || worked.contains(where: { $0.label != summary })
+            || summary.count > 36
+    }
 }

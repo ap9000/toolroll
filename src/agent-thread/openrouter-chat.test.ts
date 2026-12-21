@@ -68,9 +68,14 @@ describe("the launch", () => {
     // The shared part is exactly the builders': the same run of settings in both.
     expect(runOf(build, shared)).toBeGreaterThanOrEqual(0);
     expect(runOf(chat, shared)).toBeGreaterThanOrEqual(0);
+    // Codex Direct Chat explicitly enables OpenAI server-side web_search; OpenRouter never passes OpenAI's live web_search flag.
+    const codexSearch = ["-c", 'web_search="live"'];
+    const searchAt = runOf(codex, codexSearch);
+    expect(searchAt).toBeGreaterThanOrEqual(0);
+    expect(runOf(chat, codexSearch)).toBe(-1);
     // Otherwise it is Codex chat's line, with the shared settings ahead of the tools (whose policy stays the last word).
     const at = runOf(chat, shared);
-    expect([...chat.slice(0, at), ...chat.slice(at + shared.length)]).toEqual(codex);
+    expect([...chat.slice(0, at), ...chat.slice(at + shared.length)]).toEqual([...codex.slice(0, searchAt), ...codex.slice(searchAt + codexSearch.length)]);
     expect(chat.indexOf("mcp_servers.x.command=\"t\"")).toBeGreaterThan(at);
     expect(adapterFor("openrouter").binary).toBe("codex");
     expect(chat.join(" ")).not.toContain("sk-");

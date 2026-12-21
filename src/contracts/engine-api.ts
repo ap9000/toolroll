@@ -42,6 +42,7 @@ import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
 import { FINDINGS_MAX } from "./review-findings.js";
+import { sessionViewSchema } from "./session-view.js";
 import {
   ROADMAP_COLUMN_ROLES,
   ROADMAP_CREATED_VIA,
@@ -52,6 +53,11 @@ import {
   ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
   ROADMAP_SUBGROUPING_VALUES,
+  ROADMAP_QUEUE_APPROVALS,
+  ROADMAP_QUEUE_BUILD_STATES,
+  ROADMAP_QUEUE_EFFORTS,
+  ROADMAP_QUEUE_TIERS,
+  ROADMAP_TASK_PR_STATES,
   ROADMAP_TASK_RELATIONS,
 } from "../roadmap-types.js";
 import {
@@ -82,7 +88,7 @@ const liveRecordSchema = z.union([
   z.object({ k: z.literal("say"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
   /** A thread's only: what the person said (their own message, cleaned), never the agent's words. */
   z.object({ k: z.literal("you"), at: iso, t: z.array(z.string()) }),
-  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), once: z.literal(true).optional(),
+  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), webSearch: z.literal(true).optional(), once: z.literal(true).optional(),
     why: z.string().max(120).optional(), item: z.number().int().min(1).max(12).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("done"), at: iso, id: z.string(), ok: z.boolean().nullable(), out: z.array(z.string()).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("cut"), at: iso, s: z.number().int().optional() }),
@@ -629,12 +635,16 @@ export const termStateSchema = z.object({
     id: z.string().regex(/^[0-9a-f]{32}$/), repo: z.string(), project: z.string(), program: z.enum(["claude", "codex", "antigravity", "shell"]), branch: z.string(),
     startedAt: iso, endedAt: iso.nullable(), exit: z.object({ code: z.number().int().nullable(), signal: z.number().int().nullable() }).nullable(),
     cleanup: z.enum(["clean", "uncertain"]).nullable(), task: z.string().nullable(), run: z.number().int().nullable(),
+    /** The Direct Chat this terminal shares its session with. */
+    threadId: z.string().regex(/^[0-9a-f]{32}$/).nullable().optional(),
   })),
+  /** With `?thread=`: what that chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 /** `POST /term/start`: the terminal started (attach at `/term/<id>/socket`), or why not, in words. */
 export const termStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/), threadId: z.string().regex(/^[0-9a-f]{32}$/).optional(), sessionView: sessionViewSchema.nullable().optional() }),
+  z.object({ ok: z.literal(false), error: z.string(), waiting: z.boolean().optional() }),
 ]);
 
 // ---- Central Lead chat ----------------------------------------------------------------------------------------------
@@ -683,7 +693,8 @@ const leadWorkSchema = z.object({
   v: z.literal(1),
   ms: z.int(),
   parts: z.array(z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("say"), id: z.string(), text: z.string() }),
+    z.object({ kind: z.literal("say"), id: z.string(), text: z.string(), answer: z.literal(true).optional() }),
+    z.object({ kind: z.literal("message"), id: z.string(), message: z.number().int(), text: z.string() }),
     z.object({ kind: z.literal("work"), id: z.string(), summary: z.string(), calls: z.array(z.object({
       id: z.string(), label: z.string(), found: z.string().optional(), state: z.enum(["running", "succeeded", "failed"]), reason: z.string().optional() })) }),
   ])),
@@ -707,7 +718,7 @@ const leadMessageSchema = z.object({
 const leadQueuedSchema = z.object({
   id: z.number().int(),
   text: z.string(),
-  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain"]),
+  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain", "no_answer", "stopped"]),
   detail: z.string().nullable(),
 });
 
@@ -849,6 +860,10 @@ export const directChatModelOptionSchema = z.object({
   defaultEffort: z.string().nullable(),
   contextWindow: z.number().int().nullable(),
 });
+export const directChatTimelineItemSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({ kind: z.literal("tool"), id: z.string() }),
+]);
 export const directChatTurnSchema = z.object({
   id: hex32,
   seq: z.number().int(),
@@ -862,6 +877,13 @@ export const directChatTurnSchema = z.object({
   usage: directChatUsageSchema.nullable(),
   tools: z.array(directChatToolSchema),
   artifacts: z.array(directChatArtifactSchema),
+  timeline: z.array(directChatTimelineItemSchema).optional(),
+});
+export const directChatQueuedFollowUpSchema = z.object({
+  requestId: hex32,
+  prompt: z.string(),
+  queuedAt: iso,
+  held: z.string().nullable().optional(),
 });
 export const directChatSummarySchema = z.object({
   id: hex32,
@@ -884,6 +906,8 @@ export const directChatSummarySchema = z.object({
   usage: directChatUsageSchema.nullable(),
   createdAt: iso,
   updatedAt: iso,
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 export const directChatsListSchema = z.object({
   version,
@@ -908,6 +932,9 @@ export const directChatDetailSchema = z.object({
      * or none when none was ever read — never "no changes". Absent after a read that worked. */
     unread: z.literal(true).optional(),
   }),
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
+  queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -943,7 +970,14 @@ export const directChatAttachedSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export const directChatStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), threadId: hex32, turnId: hex32, room: z.string() }),
+  z.object({
+    ok: z.literal(true),
+    threadId: hex32,
+    turnId: hex32.nullable(),
+    room: z.string(),
+    queued: z.boolean().optional(),
+    queuedFollowUp: directChatQueuedFollowUpSchema.optional(),
+  }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
 ]);
 export const directChatMutatedSchema = z.discriminatedUnion("ok", [
@@ -1057,6 +1091,30 @@ const roadmapLinkSchema = z.strictObject({
 
 const roadmapStatusToneSchema = z.enum(["", "needs", "ask", "live", "done", "failed"]);
 
+const roadmapTaskPrStatusSchema = z.strictObject({
+  prNumber: z.number().int().positive().nullable(),
+  prUrl: z.string().nullable(),
+  state: z.enum(ROADMAP_TASK_PR_STATES),
+  label: z.string(),
+  tone: roadmapStatusToneSchema,
+  ciState: z.enum(["passed", "running", "failed"]).nullable(),
+  passedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  pendingCount: z.number().int().nonnegative(),
+  failedNames: z.array(z.string()),
+});
+
+const roadmapQueueMetaSchema = z.strictObject({
+  tier: z.enum(ROADMAP_QUEUE_TIERS).nullable(),
+  track: z.string().nullable(),
+  soWhat: z.string().nullable(),
+  effort: z.enum(ROADMAP_QUEUE_EFFORTS).nullable(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).nullable(),
+  buildState: z.enum(ROADMAP_QUEUE_BUILD_STATES).nullable(),
+  waitingOn: z.string().nullable(),
+  pageId: z.string().nullable(),
+});
+
 const roadmapLinkedTaskSchema = z.strictObject({
   taskId: z.string(),
   title: z.string(),
@@ -1066,6 +1124,7 @@ const roadmapLinkedTaskSchema = z.strictObject({
   statusTone: roadmapStatusToneSchema,
   needsYou: z.boolean(),
   href: z.string(),
+  pr: roadmapTaskPrStatusSchema.optional(),
 });
 
 const roadmapMarkdownInlineSchema = z.discriminatedUnion("kind", [
@@ -1113,6 +1172,7 @@ const roadmapCardFields = {
   contentProvenance: z.enum(ROADMAP_PROVENANCE),
   actor: roadmapActorSchema,
   position: z.number(),
+  queue: roadmapQueueMetaSchema.optional(),
   createdAt: iso,
   updatedAt: iso,
   completedAt: iso.nullable(),
@@ -1518,6 +1578,57 @@ const decideCardSchema = z.strictObject({
   agentQuote: agentReportQuoteSchema.nullable().optional(),
 });
 
+export const roadmapRankedItemSchema = z.strictObject({
+  ...roadmapCardFields,
+  rank: z.number().int().positive(),
+  columnName: z.string(),
+  columnRole: z.enum(ROADMAP_COLUMN_ROLES),
+});
+
+export const roadmapRankedSchema = z.strictObject({
+  version,
+  board: roadmapBoardSummarySchema,
+  items: z.array(roadmapRankedItemSchema),
+  totalCount: z.number().int().nonnegative(),
+  canEdit: z.boolean(),
+});
+
+const roadmapQueueSnapshotSchema = z.strictObject({
+  rank: z.number().int().positive().nullable(),
+  columnId: z.string(),
+  position: z.number(),
+  tier: z.enum(ROADMAP_QUEUE_TIERS).nullable(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).nullable(),
+});
+
+export const roadmapReorderProposalReadSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  applied: z.boolean(),
+  itemId: z.string(),
+  itemVersion: z.number().int().positive(),
+  diff: z.strictObject({
+    itemId: z.string(),
+    title: z.string(),
+    before: roadmapQueueSnapshotSchema,
+    after: roadmapQueueSnapshotSchema,
+  }),
+  rationale: z.string(),
+  card: decideCardSchema,
+});
+
+export const roadmapBatchReadSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  applied: z.boolean(),
+  boardId: z.string(),
+  releaseBranch: z.string().nullable(),
+  itemIds: z.array(z.string()),
+  unapprovedIds: z.array(z.string()),
+  rationale: z.string(),
+  card: decideCardSchema,
+});
+
 export const decideDeckSchema = z.strictObject({
   version,
   generatedAt: iso,
@@ -1758,6 +1869,25 @@ export const roadmapSplitWireRequestSchema = z.strictObject({
   name: z.string().optional(),
 });
 
+export const roadmapReorderProposalWireRequestSchema = z.strictObject({
+  itemId: z.string().regex(/^rm-[1-9][0-9]{0,9}$/),
+  version: z.number().int().positive(),
+  toColumnId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  position: z.number().finite().optional(),
+  tier: z.enum(ROADMAP_QUEUE_TIERS).optional(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});
+
+export const roadmapBatchWireRequestSchema = z.strictObject({
+  boardId: z.string().min(1).max(80).optional(),
+  itemIds: z.array(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)).min(1).max(20),
+  releaseBranch: z.string().min(1).max(120).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});
+
 /** The engine API's request bodies (JSON, a terminal client's; never a browser form). */
 export const ENGINE_REQUESTS = {
   linkRedemption: { route: "POST /login/once", schema: linkRedemptionRequestSchema },
@@ -1776,6 +1906,8 @@ export const ENGINE_REQUESTS = {
   roadmapFilterPreview: { route: "POST /engine/roadmap/filter-preview", schema: roadmapFilterPreviewWireRequestSchema },
   roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportWireRequestSchema },
   roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitWireRequestSchema },
+  roadmapReorderProposal: { route: "POST /engine/roadmap/proposals/reorder", schema: roadmapReorderProposalWireRequestSchema },
+  roadmapBatch: { route: "POST /engine/roadmap/batch", schema: roadmapBatchWireRequestSchema },
 } as const;
 /** Every refusal on these routes: one word a client can branch on. */
 export const engineRefusalSchema = z.object({ error: z.string() });
@@ -1814,6 +1946,9 @@ export const ENGINE_RESPONSES = {
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
   directChatAttached: { route: "POST /engine/direct-chats/<id>/attachments", schema: directChatAttachedSchema },
   roadmapBoard: { route: "GET /engine/roadmap", schema: roadmapBoardSchema },
+  roadmapRanked: { route: "GET /engine/roadmap/ranked", schema: roadmapRankedSchema },
+  roadmapReorderProposal: { route: "POST /engine/roadmap/proposals/reorder", schema: roadmapReorderProposalReadSchema },
+  roadmapBatch: { route: "POST /engine/roadmap/batch", schema: roadmapBatchReadSchema },
   roadmapColumnPage: { route: "GET /engine/roadmap/column/<id>", schema: roadmapColumnPageSchema },
   roadmapItemDetail: { route: "GET /engine/roadmap/items/<id>", schema: roadmapItemDetailSchema },
   roadmapEvents: { route: "GET /engine/roadmap/events", schema: roadmapEventsSchema },
@@ -1953,6 +2088,20 @@ export function checkUpdateResponse<T>(name: keyof typeof ENGINE_UPDATE_RESPONSE
   if (!parsed.ok) report(route, parsed.issues);
   return payload;
 }
+
+export {
+  SESSION_VIEW_DRIVERS,
+  SESSION_VIEW_KINDS,
+  SESSION_VIEW_PROMPT_KINDS,
+  sessionViewDriverSchema,
+  sessionViewKindSchema,
+  sessionViewPendingPromptSchema,
+  sessionViewSchema,
+  type SessionViewDriver,
+  type SessionViewKind,
+  type SessionViewPendingPrompt,
+  type SessionViewState,
+} from "./session-view.js";
 
 /** Every schema here as JSON Schema (draft 2020-12), by name: what a client generates its models from. */
 export function engineJsonSchemas(): { responses: Record<string, unknown>; requests: Record<string, unknown> } {

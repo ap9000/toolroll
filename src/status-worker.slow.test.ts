@@ -314,6 +314,25 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   offLoop("startup after timeout");
 });
 
+test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async () => {
+  // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
+  // must ask again, or the welcome says "couldn't check" for two minutes.
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+if [ "$(wc -l < '${dir}/runs')" -le 3 ]; then exec /bin/sleep 30; fi
+echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
+`);
+  let passes = 0;
+  server = createDecisionServer({ ...options(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
+  await expect.poll(() => existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").trim().split("\n").length : 0, { timeout: 15_000 }).toBe(2);
+  await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 15_000 }).toBe("unknown");
+  server.emit("listening");
+  await expect.poll(() => passes, { timeout: 15_000 }).toBe(1);
+  expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
+  await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 45_000, interval: 500 }).toBe("signed-in");
+  expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toHaveLength(4);
+}, 90_000);
+
 test("the enqueue deadline includes a blocked resolution and no late command starts", async () => {
   server = createDecisionServer(options());
   block();
