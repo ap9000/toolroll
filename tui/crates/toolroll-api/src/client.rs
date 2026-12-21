@@ -444,6 +444,7 @@ pub fn check_hello(hello: &Hello) -> Result<(), String> {
 
 /// A `/live` signal: a room changed, a Lead turn streamed a snapshot, the stream asked to be reopened, or a room is gone.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // short-lived, one per stream event; boxing the turn would only add an allocation
 pub enum LiveSignal {
     Change(String),
     Turn {

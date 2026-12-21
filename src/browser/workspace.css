@@ -1056,3 +1056,6 @@ details.result-request-open > summary::marker { content: ""; }
   .so-workspace[data-hide-inspector]:not([data-hide-sidebar]) { grid-template-columns: 208px minmax(0, 1fr); }
   .so-workspace[data-hide-sidebar]:is([data-hide-inspector],:not(:has(.so-supporting-panel))) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The kit segmented control: a disabled choice reads as unavailable on every page (Direct Chat, Settings, …). */
+.k-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }

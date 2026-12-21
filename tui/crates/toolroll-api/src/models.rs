@@ -1600,6 +1600,7 @@ pub struct TermState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // one reply per terminal start, read once
 pub enum TermStarted {
     #[serde(rename_all = "camelCase")]
     Started {

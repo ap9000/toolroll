@@ -431,13 +431,17 @@ describe("attack: very slow regex", () => {
     git(repo, "add", "src/repeat.txt");
     git(repo, "commit", "-qm", "add repeat fixture");
 
+    // A pattern that backtracks without end in this platform's regex engine: macOS's nested counted repeats, and on
+    // glibc (Linux), which runs those in about a second, back-references, which it matches by backtracking instead.
+    const pathological = process.platform === "linux" ? "(a*)(a*)(a*)\\3\\2\\1b" : "((a{1,30}){1,30}){1,30}b";
+
     // Warm the worker thread first so timings reflect the git regex timeout itself.
     expect((await dispatchCode("list_files", { repo: "r1" })).ok).toBe(true);
 
     const t0 = Date.now();
     const fast = await dispatchCode(
       "search_code",
-      { repo: "r1", text: "((a{1,30}){1,30}){1,30}b", regex: true },
+      { repo: "r1", text: pathological, regex: true },
       who,
       { regexTimeoutMs: 300 },
     );
@@ -449,7 +453,7 @@ describe("attack: very slow regex", () => {
     const t1 = Date.now();
     const prod = await dispatchCode("search_code", {
       repo: "r1",
-      text: "((a{1,30}){1,30}){1,30}b",
+      text: pathological,
       regex: true,
     });
     const prodElapsed = Date.now() - t1;

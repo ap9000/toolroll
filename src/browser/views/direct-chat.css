@@ -1019,7 +1019,7 @@
 }
 
 /* Direct Chat: Chat / Terminal session view (Requirement 8). */
-.k-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
+
 .dc-term { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; gap: 8px; padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-lg); }
 .dc-term[hidden] { display: none; }
 .dc-term-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
