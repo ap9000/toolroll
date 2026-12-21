@@ -1,5 +1,3 @@
-import { DirectChatDetail } from "../direct-chat/detail-view.js";
-import { DirectChatsList } from "../direct-chat/list-view.js";
 import { useTurnEscape } from "../turn-escape.js";
 import { patchIndex, ReplyDiff } from "../reply-diff.js";
 import { useMemo, useContext, useEffect, useRef, useState, type ReactElement } from "react";
@@ -8,7 +6,7 @@ import { KActs, KButton, KLinkButton } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
-  BrowserDirectChatDetailView, BrowserDirectChatShipView, BrowserDirectChatsListView,
+  BrowserDirectChatShipView,
 } from "./extra-types.js";
 
 function LinkedText({ text, paths }: { text: string; paths?: Map<string, number> }) {
@@ -421,14 +419,6 @@ export function CodeNoticeView({ view }: { view: BrowserCodeNoticeView }) {
       <a className="k-link" href={view.backHref}>{view.backLabel}</a>
     </div>
   );
-}
-
-export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView }) {
-  return <DirectChatsList view={view} />;
-}
-
-export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
-  return <DirectChatDetail view={view} />;
 }
 
 export function DirectChatShipView({ view }: { view: BrowserDirectChatShipView }) {

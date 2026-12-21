@@ -3,7 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { DirectChatDetailView, DirectChatsListView } from "./views/agent-threads-view.js";
+import { DirectChatDetailView, DirectChatsListView } from "./views/direct-chat-view.js";
 import { DirectChatDetail } from "./direct-chat/detail-view.js";
 import { DirectChatsList } from "./direct-chat/list-view.js";
 import { FormToken, Passwordless } from "./ui/index.js";
