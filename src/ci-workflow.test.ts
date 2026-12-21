@@ -1163,10 +1163,20 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     // The core lane's own steps (the end-to-end contract suite) are journeys.yml's alone; every other step is shared.
     const coreOnly = (one: NonNullable<Job["steps"]>[number]) => String(one.if ?? "").includes("matrix.lane == 'core'");
     const contract = (job.steps ?? []).filter(coreOnly);
-    expect(contract.map(step => [step.name, step.if, step.run])).toEqual([
-      ["End-to-end contract suite (core lane)", "${{ !cancelled() && matrix.lane == 'core' }}", "npx vitest run --config test/e2e/vitest.config.ts"],
-      ["Decide deck journeys (core lane)", "${{ !cancelled() && matrix.lane == 'core' }}", "node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output \"$RUNNER_TEMP/journeys/decide-deck\""],
+    // They start before the journeys and run beside them; the results step waits on both and fails if either failed.
+    expect(contract.map(step => [step.name, step.if])).toEqual([
+      ["Contract suite and decide deck, started beside the journeys (core lane)", "${{ matrix.lane == 'core' }}"],
+      ["Contract suite and decide deck results (core lane)", "${{ !cancelled() && matrix.lane == 'core' }}"],
     ]);
+    const [started, results] = contract;
+    expect(started!.run).toContain("npx vitest run --config test/e2e/vitest.config.ts");
+    expect(started!.run).toContain("node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build");
+    const order = (job.steps ?? []).map(step => step.name);
+    expect(order.indexOf(started!.name)).toBeLessThan(order.indexOf("Scripted journeys, groups side by side"));
+    expect(order.indexOf(results!.name)).toBeGreaterThan(order.indexOf("Scripted journeys, groups side by side"));
+    expect(results!.run).toMatch(/for one in contracts deck; do/);
+    expect(results!.run).toMatch(/\[ "\$code" = "0" \] \|\| failed=1/);
+    expect(results!.run!.trim().endsWith('exit "$failed"')).toBe(true);
     job = { ...job, steps: (job.steps ?? []).filter(step => !coreOnly(step)) };
     const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
     expect(stepNames(appJob)).toEqual(stepNames(job));

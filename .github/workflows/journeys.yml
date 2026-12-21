@@ -128,6 +128,21 @@ jobs:
             echo "::warning::Playwright install: attempt $attempt failed, retrying"; sleep 10
           done
           exit 1
+      # The core lane also runs the end-to-end contract suite (test/e2e: HTTP guards, SSE, chat threads, contracts,
+      # pairwise features) and the swipe-to-decide deck's journeys (scripts/decide-deck-e2e.mjs, all scripted) against the
+      # same build. They start here, beside the journeys rather than after them, and report even when a journey failed.
+      # Native suites are nightly. Each writes its log and exit code under core-side; the results step below waits on them.
+      - name: Contract suite and decide deck, started beside the journeys (core lane)
+        if: ${{ matrix.lane == 'core' }}
+        shell: bash
+        env:
+          CI: "true"
+        run: |
+          side="$RUNNER_TEMP/core-side"; mkdir -p "$side"
+          nohup bash -c 'npx vitest run --config test/e2e/vitest.config.ts > "$0/contracts.log" 2>&1; echo $? > "$0/contracts.exit"' "$side" < /dev/null > /dev/null 2>&1 &
+          echo $! > "$side/contracts.pid"
+          nohup bash -c 'node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output "$0/decide-deck" > "$0/deck.log" 2>&1; echo $? > "$0/deck.exit"' "$side" < /dev/null > /dev/null 2>&1 &
+          echo $! > "$side/deck.pid"
       # Scripted failures are final (no retry hides one) and one failed group stops no other, as in the release check.
       # Every group with scripted journeys of its own runs here, the same groups the release check runs on a Mac: the
       # mail group's GreenMail runs in this runner's Docker, and onboarding drives util-linux's `script` (app-e2e.mjs
@@ -148,19 +163,25 @@ jobs:
             *) echo "unknown lane $LANE" >&2; exit 2 ;;
           esac
           node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups"} --every-group
-      # The core lane also runs the end-to-end contract suite (test/e2e: HTTP guards, SSE, chat threads, contracts,
-      # pairwise features) against the same build, even when a journey failed, so both report. Native suites are nightly.
-      - name: End-to-end contract suite (core lane)
+      # Waits on the facts the start step leaves (each process ending, then its exit code), prints both logs inside a
+      # stop-commands block, and fails if either failed. The deck's report joins the uploaded journeys folder.
+      - name: Contract suite and decide deck results (core lane)
         if: ${{ !cancelled() && matrix.lane == 'core' }}
-        env:
-          CI: "true"
-        run: npx vitest run --config test/e2e/vitest.config.ts
-      # The swipe-to-decide deck's own journeys (scripts/decide-deck-e2e.mjs, all scripted), the core lane's too.
-      - name: Decide deck journeys (core lane)
-        if: ${{ !cancelled() && matrix.lane == 'core' }}
-        env:
-          CI: "true"
-        run: node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output "$RUNNER_TEMP/journeys/decide-deck"
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          side="$RUNNER_TEMP/core-side"; failed=0
+          for one in contracts deck; do
+            tail --pid="$(cat "$side/$one.pid")" -f /dev/null
+            code="$(cat "$side/$one.exit" 2>/dev/null || echo missing)"
+            echo "::stop-commands::core-side-${{ github.run_id }}-$one"
+            cat "$side/$one.log"
+            echo "::core-side-${{ github.run_id }}-$one::"
+            echo "$one exited $code"
+            [ "$code" = "0" ] || failed=1
+          done
+          mkdir -p "$RUNNER_TEMP/journeys"; [ -d "$side/decide-deck" ] && cp -R "$side/decide-deck" "$RUNNER_TEMP/journeys/decide-deck"
+          exit "$failed"
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
