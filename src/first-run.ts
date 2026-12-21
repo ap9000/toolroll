@@ -35,13 +35,22 @@ export function signInCommandFor(
   platform: NodeJS.Platform,
   /** This computer's other agents, as the last detection saw them (agent-detect.ts): any of the 8 first-run CLIs installed counts. */
   detected: readonly Pick<DetectedAgent, "id" | "state">[] | null = null,
+  /** The last readiness snapshot (first-run-detect.ts readinessSnapshot): a signed-in but not-ready agent's own fix command
+   * wins, so the step asks for what its row asks for (Gemini in API-key mode needs GEMINI_API_KEY, not a Google sign-in). */
+  readiness: readonly { id: string; ready: boolean; fixes: readonly string[] }[] | null = null,
 ): string {
   const installed = (state: SignInState | undefined) => state !== undefined && state !== "not-installed";
   for (const id of FIRST_RUN_AGENT_IDS) {
     const seen = id === "claude" ? installed(states?.claude) : id === "codex" ? installed(states?.codex) : false;
     const found = detected?.some(one => one.id === id && one.state !== "not-installed") ?? false;
+    if (!seen && !found) continue;
+    // Only for an agent already signed in but still not ready (its sign-in can't be the fix), and only a fix's "run `…`".
+    const own = readiness?.find(one => one.id === id);
+    const signedInHere = detected?.some(one => one.id === id && one.state === "signed-in") ?? false;
+    const fixCommand = signedInHere && own !== undefined && !own.ready ? own.fixes.map(fix => /\brun `([^`\n]+)`/.exec(fix)?.[1]).find(one => one !== undefined) : undefined;
+    if (fixCommand !== undefined) return fixCommand;
     const signIn = plainSignInOf(id).command;
-    if ((seen || found) && signIn !== null) return signIn;
+    if (signIn !== null) return signIn;
   }
   return `npm install -g @anthropic-ai/claude-code${platform === "win32" ? ";" : " &&"} ${SIGN_IN_COMMAND}`;
 }

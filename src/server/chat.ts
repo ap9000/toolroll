@@ -56,7 +56,7 @@ import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
-import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
+import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
@@ -508,7 +508,7 @@ export function createChatHandlers(
   }
   // What this computer's agent CLIs said last, and whether the lead is on. A read: the answer comes from the background
   // checks or a Check now (POST /lead/check), never from this request (docs/plans/get-side-effects.md).
-  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null,
+  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null, stepDone: runtime.agentStepDone(),
     checkedAt: runtime.localSignIn === null ? null : new Date(runtime.localSignIn.at).toISOString(), command: agentSignInCommand() });
   async function leadStatus(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;
@@ -1556,13 +1556,15 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
-    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn);
+    // Stored answers only (the background detection's snapshot): a page never probes or reads files for them.
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn, runtime.localReadiness);
+    const leadNote = lead === null && store.getChatConfig() === null ? firstRunAgentDecision(runtime.localReadiness).leadNote : null;
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
       sandbox: null,
       intro: HOW_IT_WORKS,
-      lead: lead === null ? null : { words: `Chat uses ${lead}`, href: "/settings/lead" },
+      lead: lead !== null ? { words: `Chat uses ${lead}`, href: "/settings/lead" } : leadNote === null ? null : { words: leadNote, href: "" },
       // With no lead yet and no agent signed in, the page asks this computer again on its own.
       recheck: store.getChatConfig() === null && agent !== undefined && !agent.done ? "/lead/check" : null,
       ...(detectedAgents === null ? {} : { detectedAgents }),
