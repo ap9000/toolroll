@@ -2003,6 +2003,10 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
     ]);
     const earlyTurnId = Number(new URLSearchParams(stopPost.postData() ?? "").get("turn"));
     if (!Number.isInteger(earlyTurnId) || earlyTurnId <= 0) throw new Error(`Stop named no turn: ${stopPost.postData()}`);
+    // The turn the Stop names must be the one answering this prompt, found apart from the page (an earlier, already
+    // stopped turn would otherwise pass the check below while this one ran on).
+    const promptTurnId = rows(`SELECT turn FROM lead_message WHERE role = 'operator' AND text = '${earlyPrompt.replaceAll("'", "''")}' ORDER BY id DESC LIMIT 1`)[0]?.turn;
+    if (promptTurnId !== earlyTurnId) throw new Error(`Stop named turn ${earlyTurnId}, but the early prompt is answered by turn ${promptTurnId}`);
     await until("the early Stop to end that turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
     const earlyEnd = rows(`SELECT state, failure_reason FROM mate_turn WHERE id = ${earlyTurnId}`)[0];
     if (earlyEnd?.failure_reason !== "stopped") throw new Error(`an early Stop did not stop the turn it named: ${JSON.stringify(earlyEnd)}`);
