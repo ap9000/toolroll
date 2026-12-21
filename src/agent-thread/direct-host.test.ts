@@ -196,7 +196,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     expect(env["CLAUDE_CONFIG_DIR"]).toBe("/home/someone/.claude-alt"); expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
     expect(directChatPostureOf("claude").summary).toBe("Runs commands without asking"); expect(directChatPostureOf("codex").sandboxed).toBe(true);
     const prompt = buildTurnPrompt({ userPrompt: "Do next", branch: "toolroll/chat-12345678", isFirstTurnForProvider: true, priorTurns: [{ userPrompt: "Hello", assistantText: "Hi there" }] });
-    expect(prompt).toContain("isolated local clone on branch toolroll/chat-12345678"); expect(prompt).toContain("do not run git commit or git push"); expect(prompt).toContain("Hello");
+    expect(prompt).toContain("isolated local clone on branch toolroll/chat-12345678"); expect(prompt).toContain("may commit on this branch"); expect(prompt).toContain("never push or open a pull request"); expect(prompt).toContain("Ship in Toolroll"); expect(prompt).toContain("Hello");
     expect(prompt).not.toContain("ended early");
     // A turn Toolroll cut (no Stop from the person) is named on the next turn; a person's own Stop is not.
     const cut = cutShortBy({ status: "failed", stopRequestedAt: null, errorText: "Claude made no progress for 30 minutes and was stopped." });
@@ -464,6 +464,61 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(afterSame.thread.provider).toBe("claude");
       expect(afterSame.thread.providerSessionId).toBe("claude-sess-keep-me");
       expect(afterSame.queuedSwitch).toBeNull();
+    } finally { host.close(); store.close(); }
+  });
+
+  test("Direct Chat live progress and saved tools show 'Searched the web for …' for Claude, Codex, OpenRouter, and Gemini, and surface fenced WebFetch refusals", async () => {
+    // 1. Parser normalization across all Direct Chat agents
+    expect(parseDirectChatLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "c1", name: "WebSearch", input: { query: "claude hooks docs" } }] } }), "claude"))
+      .toContainEqual({ kind: "tool", id: "c1", name: "Web search", detail: "Searched the web for claude hooks docs", status: "running" });
+    expect(parseDirectChatLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "server_tool_use", id: "c2", name: "web_search", input: { query: "server tool search" } }, { type: "web_search_tool_result", tool_use_id: "c2", content: [] }] } }), "claude"))
+      .toEqual([
+        { kind: "tool", id: "c2", name: "Web search", detail: "Searched the web for server tool search", status: "running" },
+        { kind: "tool_status", id: "c2", status: "done" },
+      ]);
+    expect(parseDirectChatLine(JSON.stringify({ type: "item.started", item: { id: "x1", type: "web_search", query: "codex search live" } }), "codex"))
+      .toEqual([{ kind: "tool", id: "x1", name: "Web search", detail: "Searched the web for codex search live", status: "running" }]);
+    expect(parseDirectChatLine(JSON.stringify({ type: "item.completed", item: { id: "x1", type: "web_search", action: { type: "search", query: "codex search live" }, status: "completed" } }), "openrouter"))
+      .toEqual([{ kind: "tool", id: "x1", name: "Web search", detail: "Searched the web for codex search live", status: "done" }]);
+    expect(parseDirectChatLine(JSON.stringify({ event: "step_update", step_update: { step_index: 3, step_type: "tool", state: "RUNNING", tool_name: "search_web", tool_info: { parameters: { Query: "agy search web" } } } }), "gemini"))
+      .toEqual([{ kind: "tool", id: "agy-3", name: "Web search", detail: "Searched the web for agy search web", status: "running" }]);
+    // Code grep_search stays "Search", distinct from web search.
+    expect(parseDirectChatLine(JSON.stringify({ event: "step_update", step_update: { step_index: 4, step_type: "tool", state: "RUNNING", tool_name: "grep_search", tool_info: { parameters: { Query: "foo" } } } }), "gemini"))
+      .toEqual([{ kind: "tool", id: "agy-4", name: "Search", detail: "foo", status: "running" }]);
+    // Secret-shaped query is redacted without leaking the token.
+    expect(parseDirectChatLine(JSON.stringify({ type: "item.started", item: { id: "xs", type: "web_search", query: "Authorization: Bearer abcdefghij123456" } }), "codex"))
+      .toEqual([{ kind: "tool", id: "xs", name: "Web search", detail: "Searched the web for [hidden]", status: "running" }]);
+
+    // 2. Live DirectProgress.activity and saved direct_chat_tool rows through DirectChatHost (including blocked WebFetch refusal)
+    const root = tempDir("dc-search-"), repo = makeGitRepo(root, "search-repo"), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    store.saveApprover("alex", "h".repeat(64), T0);
+    let turnLogPath = "", pidSeq = 300;
+    const host = makeHost(store, join(root, "state"), custody, i => {
+      turnLogPath = i.logPath; mkdirSync(dirname(i.logPath), { recursive: true }); writeFileSync(i.logPath, "", { mode: 0o600 });
+      const pid = fakePid(pidSeq++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` };
+    });
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "e".repeat(32), repo, provider: "claude", modelId: "opus", prompt: "Search the web" });
+      expect(started.ok).toBe(true); if (!started.ok) return;
+      appendFileSync(turnLogPath, [
+        JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "ws_1", name: "WebSearch", input: { query: "Node 24 NODE_USE_ENV_PROXY" } }] } }),
+      ].join("\n") + "\n");
+      host.drainRunningTurnLogs();
+      expect(host.progressOf(started.turn.id)?.activity).toBe("Searched the web for Node 24 NODE_USE_ENV_PROXY");
+      expect(host.getThread("alex", started.thread.id)?.turns[0]?.tools).toContainEqual(expect.objectContaining({
+        id: "ws_1", name: "Web search", detail: "Searched the web for Node 24 NODE_USE_ENV_PROXY", status: "running",
+      }));
+
+      // Blocked WebFetch inside fenced Direct Chat annotates the saved tool row with the project Network settings hint.
+      appendFileSync(turnLogPath, [
+        JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "wf_1", name: "WebFetch", input: { url: "https://docs.example.com/guide" } }] } }),
+        JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "wf_1", is_error: true, content: "Toolroll blocked this request because docs.example.com is not in this project's allowed network hosts." }] } }),
+      ].join("\n") + "\n");
+      host.drainRunningTurnLogs();
+      const wfTool = host.getThread("alex", started.thread.id)?.turns[0]?.tools.find(t => t.id === "wf_1");
+      expect(wfTool).toMatchObject({ name: "WebFetch", status: "error" });
+      expect(wfTool?.detail).toContain("docs.example.com");
+      expect(wfTool?.detail).toContain("Network settings");
     } finally { host.close(); store.close(); }
   });
 });

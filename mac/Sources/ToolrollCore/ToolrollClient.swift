@@ -633,6 +633,28 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/api/handoff/task/\(enc)/candidates"), as: CandidatesListResponse.self)
     }
 
+    public func fetchDirectChatTermState(threadId: String) async throws -> TermStateResponse {
+        guard Self.isHex32ThreadId(threadId) else {
+            throw ToolrollClientError.refused("Invalid chat id.")
+        }
+        guard transport.isLocalSession else {
+            throw ToolrollClientError.refused("Direct Chat terminals are only available on a local Toolroll console.")
+        }
+        return try await renewingStaleSession {
+            try await send(
+                try makeRequest(path: "/term/state?thread=\(threadId)"),
+                as: TermStateResponse.self,
+                allowRedirects: false
+            )
+        }
+    }
+
+    public static func isHex32ThreadId(_ value: String) -> Bool {
+        value.count == 32 && value.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
+        }
+    }
+
     public func fetchTerminals() async throws -> TermStateResponse {
         let path = transport.isLocalSession ? "/term/state" : "/api/handoff/terminals"
         let state = try await send(try makeRequest(path: path), as: TermStateResponse.self, allowRedirects: false)
@@ -727,7 +749,7 @@ public actor ToolrollClient {
             if http.statusCode == 401 {
                 throw ToolrollClientError.unauthenticated
             }
-            let sending = type == DirectChatStartedResponse.self || type == DirectChatAttachedResponse.self
+            let sending = type == DirectChatStartedResponse.self || type == DirectChatMessageReply.self || type == DirectChatAttachedResponse.self
             if !sending || (200...299).contains(http.statusCode), let decoded = try? decoder.decode(T.self, from: data) {
                 return decoded
             }
@@ -825,17 +847,19 @@ public actor ToolrollClient {
         threadId: String,
         prompt: String,
         requestId: String = DirectChatDateParser.makeHex32RequestId(),
-        expectedPredecessor: String? = nil
-    ) async throws -> DirectChatStartedResponse {
+        expectedPredecessor: String? = nil,
+        queueIfRunning: Bool = false
+    ) async throws -> DirectChatMessageReply {
         let enc = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
         var fields = [("prompt", prompt), ("request", requestId)]
         if let expectedPredecessor { fields.append(("expectedPredecessor", expectedPredecessor)) }
+        if queueIfRunning { fields.append(("queueIfRunning", "1")) }
         let reply = try await sendDirectChatForm(
             path: "/engine/direct-chats/\(enc)/messages",
             fields: fields,
-            as: DirectChatStartedResponse.self
+            as: DirectChatMessageReply.self
         )
-        guard reply.ok, reply.threadId == threadId, reply.turnId?.isEmpty == false else {
+        guard reply.ok, reply.threadId == threadId, (reply.turnId?.isEmpty == false || (queueIfRunning && reply.queued == true)) else {
             throw ToolrollClientError.refused(reply.error ?? "Toolroll didn’t confirm the message.")
         }
         return reply
@@ -1935,6 +1959,14 @@ public actor ToolrollClient {
         guard reply.ok else { throw ToolrollClientError.refused("Check the queue and try again.") }
     }
 
+    public func removeQueuedLead(message: Int) async throws {
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        let request = try makeRequest(path: "/engine/chat/queued-remove", method: "POST",
+                                      body: JSONEncoder().encode(["message": String(message)]), contentType: "application/json", includeMutationKey: true)
+        let reply = try await send(request, as: Reply.self)
+        guard reply.ok else { throw ToolrollClientError.refused("That message isn't waiting.") }
+    }
+
     public func takeBackLeadMessage(
         messageId: Int? = nil,
         project: String? = nil
@@ -2364,6 +2396,121 @@ public actor ToolrollClient {
                 password: password,
                 reuseExisting: false
             )
+        }
+    }
+
+    public enum DirectChatTerminalStartResult: Equatable, Sendable {
+        case started(id: String, sessionView: SessionView?)
+        case waiting(message: String, sessionView: SessionView?)
+    }
+
+    public func startDirectChatTerminal(
+        threadId: String,
+        waitForTurn: Bool = false,
+        password: String? = nil
+    ) async throws -> DirectChatTerminalStartResult {
+        guard Self.isHex32ThreadId(threadId) else {
+            throw ToolrollClientError.refused("Invalid chat id.")
+        }
+        return try await renewingStaleSession {
+            guard case .localSession(let current) = transport else {
+                throw ToolrollClientError.refused("Starting a Direct Chat terminal requires a local Toolroll session on this Mac.")
+            }
+            let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+            try Task.checkCancellation()
+            let submittedPassword = auth.1
+            if !current.canProveTerminalStartWithoutPassword && submittedPassword.isEmpty {
+                throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+            }
+            let fields: [(String, String)] = [
+                ("csrf", auth.0.csrf),
+                ("thread", threadId),
+                ("wait", waitForTurn ? "1" : "0"),
+                ("password", submittedPassword),
+            ]
+            let formBody = Self.formEncoded(fields)
+            let req = try makeRequest(
+                path: "/term/start",
+                method: "POST",
+                body: Data(formBody.utf8),
+                contentType: "application/x-www-form-urlencoded",
+                accept: "application/json",
+                includeMutationKey: true
+            )
+            let base = try Self.normalizedOrigin(transport.origin)
+            let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+            if let http = response as? HTTPURLResponse {
+                if (300...399).contains(http.statusCode) {
+                    throw ToolrollClientError.refused("Refused unexpected redirect while starting Direct Chat terminal.")
+                }
+                guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                    throw ToolrollClientError.refused("Refused response from unexpected host.")
+                }
+            }
+            let reply = try? JSONDecoder().decode(TermStartedResponse.self, from: data)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(status), reply?.ok == true, let id = reply?.id {
+                try Self.validateTerminalId(id)
+                if let returnedThread = reply?.threadId, returnedThread != threadId {
+                    throw ToolrollClientError.refused("The server returned a terminal for a different chat.")
+                }
+                return .started(id: id, sessionView: reply?.sessionView)
+            }
+            if reply?.waiting == true {
+                return .waiting(
+                    message: reply?.error ?? SessionViewWords.waitingToSwitchLabel,
+                    sessionView: reply?.sessionView
+                )
+            }
+            if let message = reply?.error, !message.isEmpty {
+                throw Self.refusal(message)
+            }
+            if status == 401 {
+                throw ToolrollClientError.unauthenticated
+            }
+            throw ToolrollClientError.refused("Could not start Direct Chat terminal (HTTP \(status)).")
+        }
+    }
+
+    public func cancelDirectChatTerminalSwitch(threadId: String) async throws {
+        guard Self.isHex32ThreadId(threadId) else {
+            throw ToolrollClientError.refused("Invalid chat id.")
+        }
+        try await renewingStaleSession {
+            guard case .localSession(let current) = transport else {
+                throw ToolrollClientError.refused("Direct Chat terminals require a local Toolroll session on this Mac.")
+            }
+            let formBody = Self.formEncoded([
+                ("csrf", current.csrf),
+                ("thread", threadId),
+            ])
+            let req = try makeRequest(
+                path: "/term/cancel-switch",
+                method: "POST",
+                body: Data(formBody.utf8),
+                contentType: "application/x-www-form-urlencoded",
+                accept: "application/json",
+                includeMutationKey: true
+            )
+            let base = try Self.normalizedOrigin(transport.origin)
+            let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+            if let http = response as? HTTPURLResponse {
+                if (300...399).contains(http.statusCode) {
+                    throw ToolrollClientError.refused("Refused unexpected redirect while cancelling terminal switch.")
+                }
+                guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                    throw ToolrollClientError.refused("Refused response from unexpected host.")
+                }
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 {
+                throw ToolrollClientError.unauthenticated
+            }
+            struct CancelReply: Decodable { let ok: Bool; let error: String? }
+            let reply = try? JSONDecoder().decode(CancelReply.self, from: data)
+            guard (200...299).contains(status), reply?.ok == true else {
+                throw ToolrollClientError.refused(reply?.error ?? "Could not cancel opening the terminal.")
+            }
         }
     }
 

@@ -172,3 +172,26 @@ test("a reply that ends failed drops its partial text at once; one that answered
   await emit([step([])], true, { ok: true, text: "" });
   expect(document.querySelector("[data-live-text]")!.textContent).toBe("The whole answer");
 });
+
+test("lead live reply draws joined message parts in order, never shows Working on it, and keeps stopped work", async () => {
+  function Lead() { return createElement(LiveReplyBubble, { live: useLiveReply(chat, true, done), leadName: "Lead", look: "lead" }); }
+  await act(async () => root.render(createElement(Lead)));
+  const parts = [
+    { kind: "work", id: "w1", summary: "Read 2 tasks", calls: [{ id: "a", label: "Read tasks", state: "succeeded" }] },
+    { kind: "message", id: "m5", message: 5, text: "Check GitHub commits too." },
+    { kind: "work", id: "w2", summary: "Searched the web for GitHub commits", calls: [{ id: "b", label: "Searched the web for GitHub commits", state: "succeeded" }] },
+  ];
+  await emit([], false, { turn: 9, startedAt: Date.now() - 10_000, status: "Working on it", work: { v: 1, parts, now: "Working on it" } });
+  const article = document.querySelector("[data-live-reply]")!;
+  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Thinking");
+  expect([...article.children].map(one => one.getAttribute("data-work-row") ?? one.getAttribute("data-joined-message") ?? (one.hasAttribute("data-live-row") ? "live" : one.className)))
+    .toEqual(["w1", "5", "w2", "live"]);
+  expect(article.querySelector('[data-joined-message="5"]')!.getAttribute("aria-label")).toBe("You");
+  // Stopping keeps the work rows and shows quiet stopped text instead of dropping them like an error.
+  await emit([], true, { turn: 9, ok: false, stopped: true, text: "Partial findings before stop." });
+  expect(article.querySelector("[data-work-row='w1']")).not.toBeNull();
+  expect(article.querySelector('[data-joined-message="5"]')).not.toBeNull();
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("Partial findings before stop.");
+  expect(article.querySelector("[data-stopped-answer]")!.textContent).toBe("You stopped this answer.");
+  expect(document.querySelector("[data-live-row]")).toBeNull();
+});

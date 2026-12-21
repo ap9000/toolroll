@@ -68,9 +68,11 @@ struct PastLeadConversationView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
             ScrollViewReader { proxy in
+                let joined = LeadTranscriptLayout.joinedMessageIDs(messages: chat.messages)
+                let visible = chat.messages.filter { !($0.isOperator && joined.contains($0.id)) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(chat.messages) { message in
+                        ForEach(visible) { message in
                             LeadMessageRow(
                                 message: message,
                                 memory: memory,

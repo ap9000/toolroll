@@ -42,6 +42,7 @@ import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
 import { FINDINGS_MAX } from "./review-findings.js";
+import { sessionViewSchema } from "./session-view.js";
 import {
   ROADMAP_COLUMN_ROLES,
   ROADMAP_CREATED_VIA,
@@ -82,7 +83,7 @@ const liveRecordSchema = z.union([
   z.object({ k: z.literal("say"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
   /** A thread's only: what the person said (their own message, cleaned), never the agent's words. */
   z.object({ k: z.literal("you"), at: iso, t: z.array(z.string()) }),
-  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), once: z.literal(true).optional(),
+  z.object({ k: z.literal("step"), at: iso, id: z.string(), kind: z.string(), target: z.string().optional(), webSearch: z.literal(true).optional(), once: z.literal(true).optional(),
     why: z.string().max(120).optional(), item: z.number().int().min(1).max(12).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("done"), at: iso, id: z.string(), ok: z.boolean().nullable(), out: z.array(z.string()).optional(), s: z.number().int().optional() }),
   z.object({ k: z.literal("cut"), at: iso, s: z.number().int().optional() }),
@@ -629,12 +630,16 @@ export const termStateSchema = z.object({
     id: z.string().regex(/^[0-9a-f]{32}$/), repo: z.string(), project: z.string(), program: z.enum(["claude", "codex", "antigravity", "shell"]), branch: z.string(),
     startedAt: iso, endedAt: iso.nullable(), exit: z.object({ code: z.number().int().nullable(), signal: z.number().int().nullable() }).nullable(),
     cleanup: z.enum(["clean", "uncertain"]).nullable(), task: z.string().nullable(), run: z.number().int().nullable(),
+    /** The Direct Chat this terminal shares its session with. */
+    threadId: z.string().regex(/^[0-9a-f]{32}$/).nullable().optional(),
   })),
+  /** With `?thread=`: what that chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 /** `POST /term/start`: the terminal started (attach at `/term/<id>/socket`), or why not, in words. */
 export const termStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  z.object({ ok: z.literal(true), id: z.string().regex(/^[0-9a-f]{32}$/), threadId: z.string().regex(/^[0-9a-f]{32}$/).optional(), sessionView: sessionViewSchema.nullable().optional() }),
+  z.object({ ok: z.literal(false), error: z.string(), waiting: z.boolean().optional() }),
 ]);
 
 // ---- Central Lead chat ----------------------------------------------------------------------------------------------
@@ -683,7 +688,8 @@ const leadWorkSchema = z.object({
   v: z.literal(1),
   ms: z.int(),
   parts: z.array(z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("say"), id: z.string(), text: z.string() }),
+    z.object({ kind: z.literal("say"), id: z.string(), text: z.string(), answer: z.literal(true).optional() }),
+    z.object({ kind: z.literal("message"), id: z.string(), message: z.number().int(), text: z.string() }),
     z.object({ kind: z.literal("work"), id: z.string(), summary: z.string(), calls: z.array(z.object({
       id: z.string(), label: z.string(), found: z.string().optional(), state: z.enum(["running", "succeeded", "failed"]), reason: z.string().optional() })) }),
   ])),
@@ -707,7 +713,7 @@ const leadMessageSchema = z.object({
 const leadQueuedSchema = z.object({
   id: z.number().int(),
   text: z.string(),
-  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain"]),
+  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain", "no_answer", "stopped"]),
   detail: z.string().nullable(),
 });
 
@@ -849,6 +855,10 @@ export const directChatModelOptionSchema = z.object({
   defaultEffort: z.string().nullable(),
   contextWindow: z.number().int().nullable(),
 });
+export const directChatTimelineItemSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({ kind: z.literal("tool"), id: z.string() }),
+]);
 export const directChatTurnSchema = z.object({
   id: hex32,
   seq: z.number().int(),
@@ -862,6 +872,13 @@ export const directChatTurnSchema = z.object({
   usage: directChatUsageSchema.nullable(),
   tools: z.array(directChatToolSchema),
   artifacts: z.array(directChatArtifactSchema),
+  timeline: z.array(directChatTimelineItemSchema).optional(),
+});
+export const directChatQueuedFollowUpSchema = z.object({
+  requestId: hex32,
+  prompt: z.string(),
+  queuedAt: iso,
+  held: z.string().nullable().optional(),
 });
 export const directChatSummarySchema = z.object({
   id: hex32,
@@ -884,6 +901,8 @@ export const directChatSummarySchema = z.object({
   usage: directChatUsageSchema.nullable(),
   createdAt: iso,
   updatedAt: iso,
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 export const directChatsListSchema = z.object({
   version,
@@ -908,6 +927,9 @@ export const directChatDetailSchema = z.object({
      * or none when none was ever read — never "no changes". Absent after a read that worked. */
     unread: z.literal(true).optional(),
   }),
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
+  queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -943,7 +965,14 @@ export const directChatAttachedSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export const directChatStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), threadId: hex32, turnId: hex32, room: z.string() }),
+  z.object({
+    ok: z.literal(true),
+    threadId: hex32,
+    turnId: hex32.nullable(),
+    room: z.string(),
+    queued: z.boolean().optional(),
+    queuedFollowUp: directChatQueuedFollowUpSchema.optional(),
+  }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
 ]);
 export const directChatMutatedSchema = z.discriminatedUnion("ok", [
@@ -1953,6 +1982,20 @@ export function checkUpdateResponse<T>(name: keyof typeof ENGINE_UPDATE_RESPONSE
   if (!parsed.ok) report(route, parsed.issues);
   return payload;
 }
+
+export {
+  SESSION_VIEW_DRIVERS,
+  SESSION_VIEW_KINDS,
+  SESSION_VIEW_PROMPT_KINDS,
+  sessionViewDriverSchema,
+  sessionViewKindSchema,
+  sessionViewPendingPromptSchema,
+  sessionViewSchema,
+  type SessionViewDriver,
+  type SessionViewKind,
+  type SessionViewPendingPrompt,
+  type SessionViewState,
+} from "./session-view.js";
 
 /** Every schema here as JSON Schema (draft 2020-12), by name: what a client generates its models from. */
 export function engineJsonSchemas(): { responses: Record<string, unknown>; requests: Record<string, unknown> } {

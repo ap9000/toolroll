@@ -18,6 +18,8 @@ import { acpParse } from "../acp-client.js";
 import { proxyEnv, startEgressProxy, type EgressProxy } from "../egress.js";
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
 import { agentRefusal } from "../policy.js";
+import { acpIsWebSearch, acpWebSearchQuery, cleanLiveText, HIDDEN_TARGET, liveSecretHit } from "../live-records.js";
+import { WEB_SEARCH_TOOL_LABEL, webSearchSummary } from "./direct-progress.js";
 import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
 import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
@@ -36,8 +38,17 @@ const TOOL_NAMES: Readonly<Record<string, string>> = { read: "Read", edit: "Edit
 const toolStatus = (status: unknown): "running" | "done" | "error" => status === "completed" ? "done" : status === "failed" ? "error" : "running";
 const short = (text: unknown, cap = 160): string => typeof text === "string" ? text.replace(/\s+/g, " ").trim().slice(0, cap) : "";
 
+function acpWebSearchDetail(update: Record<string, unknown>, fallback?: string): string {
+  const query = acpWebSearchQuery(update);
+  if (query !== null) {
+    const cleaned = cleanLiveText(query).replace(/\s+/g, " ").trim();
+    if (cleaned !== "") return webSearchSummary(liveSecretHit(cleaned) ? HIDDEN_TARGET : cleaned);
+  }
+  return fallback && fallback.startsWith("Searched the web") ? fallback : webSearchSummary("");
+}
+
 /** The turn log's lines for one live session update (acp-client's `{acp: update}`), keeping each step's name. */
-export function acpTurnLines(update: Record<string, unknown>, steps: Map<string, { name: string; detail: string }>): Line[] {
+export function acpTurnLines(update: Record<string, unknown>, steps: Map<string, { name: string; detail: string; webSearch?: boolean }>): Line[] {
   const kind = update["sessionUpdate"], id = typeof update["toolCallId"] === "string" ? update["toolCallId"] : null;
   if (kind === "plan") return [{ kind: "plan", entries: update["entries"] }];
   if (kind === "agent_message_chunk") {
@@ -46,16 +57,22 @@ export function acpTurnLines(update: Record<string, unknown>, steps: Map<string,
     return typeof text === "string" && text !== "" ? [{ kind: "text", delta: text }] : [];
   }
   if (kind === "tool_call" && id !== null) {
-    const step = { name: TOOL_NAMES[String(update["kind"])] ?? "Tool", detail: short(update["title"]) };
+    const webSearch = acpIsWebSearch(update);
+    const step = webSearch
+      ? { name: WEB_SEARCH_TOOL_LABEL, detail: acpWebSearchDetail(update), webSearch: true }
+      : { name: TOOL_NAMES[String(update["kind"])] ?? "Tool", detail: short(update["title"]) };
     steps.set(id, step);
     // What the agent says after a step is its new message (acp-client keeps the words since the last tool call).
-    return [{ kind: "message_start" }, { kind: "tool", id, ...step, status: toolStatus(update["status"]) }];
+    return [{ kind: "message_start" }, { kind: "tool", id, name: step.name, detail: step.detail, status: toolStatus(update["status"]) }];
   }
   if (kind === "tool_call_update" && id !== null) {
     const known = steps.has(id), was = steps.get(id) ?? { name: "Tool", detail: "" };
-    const now = { name: typeof update["kind"] === "string" ? TOOL_NAMES[update["kind"]] ?? was.name : was.name, detail: typeof update["title"] === "string" ? short(update["title"]) : was.detail };
+    const webSearch = was.webSearch === true || acpIsWebSearch(update);
+    const now = webSearch
+      ? { name: WEB_SEARCH_TOOL_LABEL, detail: acpWebSearchDetail(update, was.detail), webSearch: true }
+      : { name: typeof update["kind"] === "string" ? TOOL_NAMES[update["kind"]] ?? was.name : was.name, detail: typeof update["title"] === "string" ? short(update["title"]) : was.detail };
     steps.set(id, now);
-    if (!known || now.name !== was.name || now.detail !== was.detail) return [{ kind: "tool", id, ...now, status: toolStatus(update["status"]) }];
+    if (!known || now.name !== was.name || now.detail !== was.detail) return [{ kind: "tool", id, name: now.name, detail: now.detail, status: toolStatus(update["status"]) }];
     return update["status"] === undefined || update["status"] === null ? [] : [{ kind: "tool_status", id, status: toolStatus(update["status"]) }];
   }
   if (kind === "permission") {

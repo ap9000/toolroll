@@ -260,18 +260,31 @@ const PATH_TYPE_NAMES = {
   "responses.directChatsList.threads[]": { rust: "DirectChatSummary", swift: "DirectChatSummary" },
   "responses.directChatsList.threads[].posture": { rust: "DirectChatPosture", swift: "DirectChatPosture" },
   "responses.directChatsList.threads[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
+  "responses.directChatsList.threads[].sessionView": { rust: "SessionView", swift: "SessionView" },
+  "responses.directChatsList.threads[].sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatDetail": { rust: "DirectChatDetail", swift: "DirectChatDetailResponse" },
   "responses.directChatDetail.thread": { rust: "DirectChatSummary", swift: "DirectChatSummary" },
   "responses.directChatDetail.thread.posture": { rust: "DirectChatPosture", swift: "DirectChatPosture" },
   "responses.directChatDetail.thread.usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
+  "responses.directChatDetail.thread.sessionView": { rust: "SessionView", swift: "SessionView" },
+  "responses.directChatDetail.thread.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatDetail.turns[]": { rust: "DirectChatTurn", swift: "DirectChatTurn" },
   "responses.directChatDetail.turns[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
   "responses.directChatDetail.turns[].tools[]": { rust: "DirectChatTool", swift: "DirectChatTool" },
   "responses.directChatDetail.turns[].artifacts[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
+  "responses.directChatDetail.turns[].timeline[]": { rust: "DirectChatTimelineItem", swift: "DirectChatTimelineItem", kind: "tagged_union", tag: "kind" },
   "responses.directChatDetail.attachments[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
   "responses.directChatDetail.ships[]": { rust: "DirectChatShipSummary", swift: "DirectChatShipSummary" },
   "responses.directChatDetail.diff": { rust: "DirectChatDiff", swift: "DirectChatDiff" },
+  "responses.directChatDetail.sessionView": { rust: "SessionView", swift: "SessionView" },
+  "responses.directChatDetail.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
+  "responses.directChatDetail.queuedFollowUp": { rust: "DirectChatQueuedFollowUp", swift: "DirectChatQueuedFollowUp" },
+  "responses.termState.sessionView": { rust: "SessionView", swift: "SessionView" },
+  "responses.termState.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
+  "responses.termStarted#ok=true.sessionView": { rust: "SessionView", swift: "SessionView" },
+  "responses.termStarted#ok=true.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatStarted": { rust: "DirectChatStarted", swift: "DirectChatStartedResponse", kind: "ok_union" },
+  "responses.directChatStarted#ok=true.queuedFollowUp": { rust: "DirectChatQueuedFollowUp", swift: "DirectChatQueuedFollowUp" },
   "responses.directChatMutated": { rust: "DirectChatMutated", swift: "DirectChatMutatedResponse", kind: "ok_union" },
   "responses.directChatShipPreview": { rust: "DirectChatShipPreview", swift: "DirectChatShipPreview" },
   "responses.directChatShipped": { rust: "DirectChatShipped", swift: "DirectChatShippedResponse", kind: "ok_union" },
@@ -1625,7 +1638,7 @@ function generateSwift(contract, schemas, ir) {
         if (v.fields.length === 0) {
           out.push(`    case ${v.tagValue}`);
         } else {
-          const params = v.fields.map(f => `${f.name}: ${f.swiftType}${(!f.isRequired || f.nullable) ? "?" : ""}`);
+          const params = v.fields.map(f => `${f.name}: ${f.swiftType}${(!f.isRequired || f.nullable) ? (f.isRequired ? "?" : "? = nil") : ""}`);
           out.push(`    case ${v.tagValue}(${params.join(", ")})`);
         }
       }

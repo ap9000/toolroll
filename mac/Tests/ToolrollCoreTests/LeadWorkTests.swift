@@ -121,4 +121,133 @@ struct LeadWorkTests {
         #expect(follow.following)
         #expect(step(780, 1300, 420))
     }
+
+    @Test("Sending never scrolls away when reading earlier messages, and the jump button only appears when the end is off screen")
+    func followSendAndJumpButton() {
+        var follow = LeadScrollFollow()
+        func step(_ top: Double, _ height: Double, _ viewport: Double = 400) -> Bool {
+            follow.observe(top: top, height: height, viewport: viewport)
+        }
+        func send() -> Bool { follow.noteUserSend() }
+
+        #expect(!step(0, 300, 400))
+        #expect(!follow.showsJumpButton)
+
+        #expect(!step(600, 1000, 400))
+        #expect(follow.following && !follow.showsJumpButton)
+        #expect(send())
+
+        #expect(!step(588, 1000, 400))
+        #expect(!follow.following && !follow.showsJumpButton)
+
+        #expect(!step(520, 1000, 400))
+        #expect(follow.showsJumpButton && !follow.newReply)
+        #expect(!send())
+        #expect(!follow.following && follow.showsJumpButton)
+
+        follow.noteReplyUpdate()
+        #expect(follow.newReply && follow.showsJumpButton)
+
+        follow.resume()
+        #expect(follow.following && !follow.newReply && !follow.showsJumpButton)
+    }
+
+    @Test("Joined .message parts decode in saved and live work and omit duplicate operator and pending rows")
+    func joinedPartsAndWaitingLayout() throws {
+        let live = try turn(#""text":"","startedAt":1700000000000,"done":false,"work":{"v":1,"now":"Searching GitHub","parts":[{"kind":"say","id":"s1","text":"Checking notes."},{"kind":"message","id":"m11","message":11,"text":"Check GitHub commits too"},{"kind":"work","id":"w1","summary":"Read 1 task","calls":[{"id":"c1","label":"Read task","state":"succeeded"}]}]}"#)
+        #expect(live.settledParts == [
+            .say(id: "s1", text: "Checking notes."),
+            .message(id: "m11", message: 11, text: "Check GitHub commits too"),
+            .work(id: "w1", summary: "Read 1 task", calls: [LeadWorkCall(id: "c1", label: "Read task", state: "succeeded")]),
+        ])
+
+        let messages = [
+            LeadMessage(id: 10, role: "operator", text: "What needs me?"),
+            LeadMessage(id: 11, role: "operator", text: "Check GitHub commits too"),
+            LeadMessage(id: 12, role: "operator", text: "Include releases as well"),
+        ]
+        let queued = [
+            LeadQueuedMessage(id: 11, text: "Check GitHub commits too", status: "queued", detail: "Will be read next"),
+            LeadQueuedMessage(id: 12, text: "Include releases as well", status: "queued", detail: "Will be read next"),
+        ]
+        let pending = [
+            LeadPendingMessage(id: "p1", text: "Include releases as well"),
+            LeadPendingMessage(id: "p2", text: "One more follow-up"),
+        ]
+
+        let liveLayout = LeadTranscriptLayout.build(
+            messages: messages,
+            queued: queued,
+            live: live,
+            isWorking: true,
+            sending: nil,
+            pendingWaiting: pending
+        )
+        #expect(liveLayout.beforeLive.map(\.id) == [10])
+        #expect(liveLayout.afterLive.map(\.message.text) == ["Include releases as well", "One more follow-up"])
+        #expect(liveLayout.afterLive.map(\.delivery.shown) == ["Will be read next", "Sending…"])
+        #expect(liveLayout.afterLive.allSatisfy { !$0.delivery.isProblem })
+
+        let savedAnswer = LeadMessage(
+            id: 13, role: "assistant", text: "Done.",
+            work: LeadWork(v: 1, ms: 9_000, parts: [
+                .say(id: "s1", text: "Checking notes."),
+                .message(id: "m11", message: 11, text: "Check GitHub commits too"),
+            ])
+        )
+        let savedLayout = LeadTranscriptLayout.build(
+            messages: [messages[0], messages[1], savedAnswer],
+            queued: [],
+            live: nil,
+            isWorking: false,
+            sending: nil
+        )
+        #expect(savedLayout.beforeLive.map(\.id) == [10, 13])
+        #expect(savedLayout.afterLive.isEmpty)
+
+        let bad = LeadMessage(id: 14, role: "assistant", text: "Guard", work: LeadWork(v: 1, ms: 100, parts: [.message(id: "bad", message: 13, text: "bad")]))
+        let guarded = LeadTranscriptLayout.build(messages: [messages[0], savedAnswer, bad], queued: [], live: nil, isWorking: false, sending: nil)
+        #expect(guarded.beforeLive.map(\.id) == [10, 13, 14])
+    }
+
+    @Test("Delivery status marks only server failed or uncertain rows as red problems")
+    func deliveryStatusSemantics() {
+        let waiting = LeadDeliveryStatus.of(LeadQueuedMessage(id: 1, text: "a", status: "queued", detail: "Will be read next"))
+        #expect(waiting == LeadDeliveryStatus(shown: "Will be read next", spoken: "Will be read next", isProblem: false))
+
+        let failed = LeadDeliveryStatus.of(LeadQueuedMessage(id: 2, text: "b", status: "failed", detail: "Session ended."))
+        #expect(failed == LeadDeliveryStatus(shown: "Not sent · Session ended.", spoken: "Not sent: Session ended.", isProblem: true))
+
+        let cancelled = LeadDeliveryStatus.of(LeadQueuedMessage(id: 3, text: "c", status: "cancelled", detail: "Removed."))
+        #expect(cancelled == LeadDeliveryStatus(shown: "Removed.", spoken: "Removed.", isProblem: false))
+
+        let starting = LeadDeliveryStatus.of(LeadQueuedMessage(id: 4, text: "d", status: "starting", detail: nil))
+        #expect(starting == nil)
+    }
+
+    @Test("Demo fixtures include joined mid-answer, stopped answer with work, and live waiting message")
+    func demoFixturesCoverRequiredStates() {
+        let layout = LeadTranscriptLayout.build(
+            messages: DemoFixtures.leadChat.messages,
+            queued: DemoFixtures.leadChat.queued,
+            live: nil,
+            isWorking: false,
+            sending: nil
+        )
+        #expect(layout.joinedIDs.contains(6))
+        #expect(!layout.beforeLive.contains { $0.id == 6 })
+        #expect(layout.beforeLive.contains { $0.role == "assistant" && $0.text == "You stopped this answer." && !($0.work?.parts.isEmpty ?? true) })
+
+        let liveWaiting = DemoFixtures.leadChatLiveWaiting
+        let waitingLayout = LeadTranscriptLayout.build(
+            messages: liveWaiting.chat.messages,
+            queued: liveWaiting.chat.queued,
+            live: liveWaiting.live,
+            isWorking: true,
+            sending: nil
+        )
+        #expect(waitingLayout.beforeLive.map(\.id) == [20])
+        #expect(waitingLayout.afterLive.map(\.message.id) == [21])
+        #expect(waitingLayout.afterLive.first?.delivery.shown == "Will be read next")
+    }
 }

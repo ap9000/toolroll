@@ -20,7 +20,7 @@
  *   launch) and removed after the run, its sessions kept for the task first.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
@@ -74,6 +74,18 @@ export function codexDefaults(codexHome: string): ProviderDefaults {
     ...(model !== undefined && model !== "" && MODEL_ID.test(model) ? { model } : {}),
     ...(effort !== undefined && EFFORT.test(effort) ? { effort } : {}),
   };
+}
+
+/** macOS's own file of public certificate authorities. */
+const MAC_PUBLIC_AUTHORITIES = "/etc/ssl/cert.pem";
+
+/**
+ * Where a sandboxed Codex finds the public certificate authorities on a Mac. It otherwise asks the keychain, which no
+ * launch but a build's reaches, and then it can't connect at all (measured, Codex 0.177.1). A file the operator named
+ * for Codex stays theirs; the name is Codex's own, so nothing it runs is affected.
+ */
+export function codexCertificates(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, present: (path: string) => boolean = existsSync): Record<string, string> {
+  return platform !== "darwin" || env["CODEX_CA_CERTIFICATE"] || !present(MAC_PUBLIC_AUTHORITIES) ? {} : { CODEX_CA_CERTIFICATE: MAC_PUBLIC_AUTHORITIES };
 }
 
 /** A Codex launch's own CODEX_HOME. `keep` saves its sessions for its task (after the run, before `cleanup`), and only

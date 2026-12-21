@@ -136,12 +136,15 @@ public struct InboxSidebarView: View {
                         }
                     }
                 }
-                if !store.needsRows.isEmpty {
+                let needsChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer == true }
+                let needsCount = store.needsRows.count + needsChats.count
+                if needsCount > 0 {
                     Section {
+                        ForEach(needsChats) { chat in chatThreadRow(chat) }
                         ForEach(store.needsRows) { row in activeRow(row) }
                     } header: {
                         HStack {
-                            SidebarCountHeader(title: "Needs you", count: store.needsRows.count)
+                            SidebarCountHeader(title: "Needs you", count: needsCount)
                             Spacer()
                             if store.needsRows.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
                         }
@@ -149,7 +152,7 @@ public struct InboxSidebarView: View {
                 }
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
-                    let activeChats = store.filteredChatThreads
+                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true }
                     let activeTerminals = store.standaloneTerminalRows
                     if store.sidebarGrouping == .project {
                         let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
@@ -587,6 +590,9 @@ public struct InboxSidebarView: View {
     private func chatThreadRow(_ thread: AgentChatThread) -> some View {
         let isSelected = store.selectedChatThreadId == thread.id
         let isRunning = store.runningChatThreadIds.contains(thread.id) || thread.running
+        let sessionView = store.sessionView(for: thread.id)
+        let needsAnswer = sessionView?.needsAnswer == true
+        let offersTerminal = sessionView?.offersTerminal ?? true
         let changedCount = max(thread.changedFilesCount, store.chatThreadDiffs[thread.id]?.changedFiles.count ?? 0)
         let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
 
@@ -594,7 +600,10 @@ public struct InboxSidebarView: View {
             store.selectChatThread(thread.id)
         } label: {
             HStack(alignment: .center, spacing: 7) {
-                if isRunning && store.notificationPreferences.working.listBadge {
+                if needsAnswer {
+                    StatusGlyph(tone: .needs)
+                        .frame(width: 20, height: 20)
+                } else if isRunning && store.notificationPreferences.working.listBadge {
                     StatusGlyph(tone: .running)
                         .frame(width: 20, height: 20)
                 } else {
@@ -604,7 +613,7 @@ public struct InboxSidebarView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(thread.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .font(.system(size: 12.5, weight: (isSelected || needsAnswer) ? .semibold : .regular))
                         .tracking(-0.1)
                         .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.9))
                         .lineLimit(1)
@@ -642,14 +651,16 @@ public struct InboxSidebarView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Open Terminal") {
+            Button("Open terminal") {
                 store.selectChatThread(thread.id)
-                store.setChatThreadViewMode(.terminal)
+                store.setChatThreadViewMode(.terminal, for: thread.id)
             }
-            Button("Split with Terminal") {
+            .disabled(!offersTerminal)
+            Button("Split with terminal") {
                 store.selectChatThread(thread.id)
-                store.setChatThreadViewMode(.split)
+                store.setChatThreadViewMode(.split, for: thread.id)
             }
+            .disabled(!offersTerminal)
             Divider()
             Button("Ship…") {
                 Task { await store.openChatShipSheet(threadId: thread.id) }

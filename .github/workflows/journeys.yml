@@ -174,6 +174,7 @@ jobs:
       # mail group's GreenMail runs in this runner's Docker, and onboarding drives util-linux's `script` (app-e2e.mjs
       # scriptCommand).
       - name: Scripted journeys, groups side by side
+        if: ${{ env.LANE != 'core' }}
         shell: bash
         env:
           CI: "true"
@@ -183,24 +184,36 @@ jobs:
         # Every lane runs every group it names, or at least one, or fails (--every-group): never green by running nothing.
         run: |
           case "$LANE" in
-            core) script=app; groups="task,console,onboarding,easy-start,flows" ;;
             flows|roadmap) script="$LANE"; groups="" ;;
             *) echo "unknown lane $LANE" >&2; exit 2 ;;
           esac
           node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups"} --every-group
-      # The core lane also runs the end-to-end contract suite (test/e2e: HTTP guards, SSE, chat threads, contracts,
-      # pairwise features) against the same build, even when a journey failed, so both report. Native suites are nightly.
-      - name: End-to-end contract suite (core lane)
-        if: ${{ !cancelled() && env.LANE == 'core' }}
+      # The core lane: its journeys, the end-to-end contract suite (test/e2e: HTTP guards, SSE, chat threads, contracts,
+      # pairwise features) and the swipe-to-decide deck's journeys (scripts/decide-deck-e2e.mjs, all scripted), side by side
+      # against the same build under one shell, which collects each command's own exit status with `wait`; every one
+      # reports even when another failed. Native suites are nightly. Logs print inside stop-commands blocks, random markers.
+      - name: Core lane, journeys beside the contract suite and decide deck
+        if: ${{ env.LANE == 'core' }}
+        shell: bash
         env:
           CI: "true"
-        run: npx vitest run --config test/e2e/vitest.config.ts
-      # The swipe-to-decide deck's own journeys (scripts/decide-deck-e2e.mjs, all scripted), the core lane's too.
-      - name: Decide deck journeys (core lane)
-        if: ${{ !cancelled() && env.LANE == 'core' }}
-        env:
-          CI: "true"
-        run: node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output "$RUNNER_TEMP/journeys/decide-deck"
+          TOOLROLL_RELEASE_NO_RETRY: "1"
+          TOOLROLL_CHECK_KEEP_GOING: "1"
+          TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS: "90"
+        run: |
+          side="$RUNNER_TEMP/core-side"; mkdir -p "$side"
+          solo="env -u TOOLROLL_RELEASE_NO_RETRY -u TOOLROLL_CHECK_KEEP_GOING -u TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS"
+          $solo npx vitest run --config test/e2e/vitest.config.ts > "$side/contracts.log" 2>&1 & contracts=$!
+          $solo node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output "$RUNNER_TEMP/journeys/decide-deck" > "$side/deck.log" 2>&1 & deck=$!
+          journeys_code=0; node scripts/e2e-parallel.mjs scripts/app-e2e.mjs --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" --run-groups "task,console,onboarding,easy-start,flows" --every-group || journeys_code=$?
+          contracts_code=0; wait "$contracts" || contracts_code=$?
+          deck_code=0; wait "$deck" || deck_code=$?
+          for one in contracts deck; do
+            marker="$(openssl rand -hex 16)"
+            echo "::stop-commands::$marker"; cat "$side/$one.log" || true; echo; echo "::$marker::" # guard: allow a missing log still prints the other and the verdict
+          done
+          echo "journeys exited $journeys_code, contract suite $contracts_code, decide deck $deck_code"
+          [ "$journeys_code" = 0 ] && [ "$contracts_code" = 0 ] && [ "$deck_code" = 0 ]
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:

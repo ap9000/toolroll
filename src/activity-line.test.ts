@@ -1,6 +1,6 @@
 /** What a running agent did last, in one line (activity-line.ts): the words, the age, and the five-minute quiet. */
 import { describe, expect, test } from "vitest";
-import { nowLineOf, activityLine, agoWords, QUIET_AFTER_MS } from "./activity-line.js";
+import { nowLineOf, activityLine, agoWords, QUIET_AFTER_MS, stepLine } from "./activity-line.js";
 
 const AT = "2026-10-07T12:00:00.000Z";
 const after = (ms: number) => Date.parse(AT) + ms;
@@ -59,4 +59,10 @@ describe("Now contract", () => {
     expect(nowLineOf({ ...facts, plan, intent, now: after(601000) }).text).not.toContain("Testing");
     expect(nowLineOf({ ...facts, plan, intent: { text: "75% done, ETA soon", at: AT } }).text).not.toMatch(/%|ETA/);
   });
+});
+
+test("a search of the web is named as one, with or without its words", () => {
+  expect(stepLine({ kind: "lookup", target: "node releases", webSearch: true })).toBe("Searching the web for node releases");
+  expect(stepLine({ kind: "lookup", webSearch: true })).toBe("Searching the web");
+  expect(stepLine({ kind: "lookup", target: "nodejs.org" })).toBe("Looking up nodejs.org");
 });

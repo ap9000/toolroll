@@ -564,6 +564,8 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
     let pointSize: Int
     let scaledDefault: CGFloat
     let fontOffset: Int
+    var isHidden: Bool = false
+    var onDemoInput: ((Data, @escaping @MainActor (Data) -> Void) -> Void)? = nil
     let controller: TerminalSurfaceController
 
     @Environment(\.colorScheme) private var scheme
@@ -606,8 +608,19 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         controller.currentScaledDefault = scaledDefault
         controller.currentFontOffset = fontOffset
         view.surfaceController = controller
+        viewport.isHidden = isHidden
+        viewport.accessibilityElementsHidden = isHidden
         if demo {
-            view.onExplicitKey = { [weak view] key in view?.feedLiveData(DemoTerminalFixtures.response(to: key)) }
+            let demoHandler = onDemoInput
+            view.onExplicitKey = { [weak view] key in
+                if let demoHandler {
+                    demoHandler(Data(key.utf8)) { [weak view] reply in
+                        if !reply.isEmpty { view?.feedLiveData(reply) }
+                    }
+                } else {
+                    view?.feedLiveData(DemoTerminalFixtures.response(to: key))
+                }
+            }
         } else {
             view.onExplicitKey = { [weak controller] key in controller?.send(key) }
         }
@@ -632,6 +645,8 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         view.isAccessibilityElement = true
         view.accessibilityLabel = "Terminal"
         view.interactions.filter { $0 is UIDropInteraction }.forEach(view.removeInteraction)
+        viewport.isHidden = isHidden
+        viewport.accessibilityElementsHidden = isHidden
         if demo && !isConnecting {
             view.loadInitialANSI(initialANSI)
         }
@@ -668,6 +683,20 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
             controller.applyFontPointSize(pointSize)
         }
 
+        viewport.isHidden = isHidden
+        viewport.accessibilityElementsHidden = isHidden
+        if demo {
+            let demoHandler = onDemoInput
+            view.onExplicitKey = { [weak view] key in
+                if let demoHandler {
+                    demoHandler(Data(key.utf8)) { [weak view] reply in
+                        if !reply.isEmpty { view?.feedLiveData(reply) }
+                    }
+                } else {
+                    view?.feedLiveData(DemoTerminalFixtures.response(to: key))
+                }
+            }
+        }
         // Handle session swap cleanly.
         if view.sessionID != sessionID {
             view.sessionID = sessionID

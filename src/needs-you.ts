@@ -354,6 +354,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   unknown: "the attempt stopped unexpectedly",
   "spawn-failed": "the agent process could not start",
   "provider-protocol": "the agent's reply could not be read",
+  "tool-denied": "the agent's own settings blocked a tool it needed",
   "auth-expired": "the agent's sign-in expired",
   "budget-unenforceable": "its spending limit could not be enforced",
   "stale-source": "the request changed while the plan was being made",
@@ -430,6 +431,7 @@ const STOP_SUGGESTIONS: Readonly<Record<string, string>> = {
   "spawn-failed": "Check the agent is signed in and installed, then retry.",
   "auth-expired": "Sign the agent in again, then retry.",
   "provider-protocol": "Retry as it is; if it stops the same way, try another agent.",
+  "tool-denied": "Allow the blocked tool in the agent's settings, or give the task to another agent, then retry.",
   setup: "Fix the project's setup step, then retry.",
   git: "Make sure the project's branch is clean and reachable, then retry.",
   "commit-failure": "Make sure the project's commit hooks pass, then retry.",
@@ -481,6 +483,9 @@ export function failingCheckSuggestion(line: string): string {
  * stop reason), the evidence line behind it, and one suggestion of what to change (Retry's note starts with it). */
 export type FailureExplanation = {
   kind: "requirement" | "check" | "reason";
+  /** A recognised run reason code behind a "reason" explanation (only "tool-denied" today), so a page can tell kinds apart
+   * without its words. Never the stored reason's own text: that can hold an internal error with local paths. */
+  reason?: string;
   line: string;
   evidence: string | null;
   suggestion: string;

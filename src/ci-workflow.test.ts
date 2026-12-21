@@ -1172,10 +1172,24 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     // The core lane's own steps (the end-to-end contract suite) are journeys.yml's alone; every other step is shared.
     const coreOnly = (one: NonNullable<Job["steps"]>[number]) => String(one.if ?? "").includes("env.LANE == 'core'");
     const contract = (job.steps ?? []).filter(coreOnly);
-    expect(contract.map(step => [step.name, step.if, step.run])).toEqual([
-      ["End-to-end contract suite (core lane)", "${{ !cancelled() && env.LANE == 'core' }}", "npx vitest run --config test/e2e/vitest.config.ts"],
-      ["Decide deck journeys (core lane)", "${{ !cancelled() && env.LANE == 'core' }}", "node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output \"$RUNNER_TEMP/journeys/decide-deck\""],
+    // One core-only step runs the core journeys beside the contract suite and the deck under one shell: each command's
+    // own exit status comes from `wait` (never from a file), and the step fails unless all three passed.
+    expect(contract.map(step => [step.name, step.if])).toEqual([
+      ["Core lane, journeys beside the contract suite and decide deck", "${{ env.LANE == 'core' }}"],
     ]);
+    const coreRun = contract[0]!.run!;
+    expect(coreRun).toMatch(/npx vitest run --config test\/e2e\/vitest\.config\.ts > "\$side\/contracts\.log" 2>&1 & contracts=\$!/);
+    expect(coreRun).toMatch(/node scripts\/decide-deck-e2e\.mjs --journeys scripted --skip-build --output "\$RUNNER_TEMP\/journeys\/decide-deck" > "\$side\/deck\.log" 2>&1 & deck=\$!/);
+    expect(coreRun).toContain('node scripts/e2e-parallel.mjs scripts/app-e2e.mjs --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" --run-groups "task,console,onboarding,easy-start,flows" --every-group || journeys_code=$?');
+    expect(coreRun).toContain('contracts_code=0; wait "$contracts" || contracts_code=$?');
+    expect(coreRun).toContain('deck_code=0; wait "$deck" || deck_code=$?');
+    expect(coreRun).toContain('marker="$(openssl rand -hex 16)"');
+    expect(coreRun.trim().split("\n").at(-1)).toBe('[ "$journeys_code" = 0 ] && [ "$contracts_code" = 0 ] && [ "$deck_code" = 0 ]');
+    expect(coreRun).not.toMatch(/\.exit\b/);
+    // The shared journeys step runs every other lane; the core lane's groups live in the core step alone.
+    const shared = (job.steps ?? []).find(step => step.name === "Scripted journeys, groups side by side")!;
+    expect(shared.if).toBe("${{ env.LANE != 'core' }}");
+    expect(shared.run).not.toContain("core)");
     job = { ...job, steps: (job.steps ?? []).filter(step => !coreOnly(step)) };
     const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
     expect(stepNames(appJob)).toEqual(stepNames(job));
@@ -1195,7 +1209,8 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     // The core and app lanes split app-e2e's scripted groups: every one in exactly one lane, so a new group never
     // runs nowhere, and the core lane is the required set (task, console, onboarding, easy start, flows).
     const lanes = runsOf(job).find(one => one.includes("case \"$LANE\""))!;
-    const core = (/\bcore\) script=app; groups="([^"]+)"/.exec(lanes)?.[1] ?? "").split(",").filter(Boolean);
+    const coreStep = runsOf(journeys.jobs["journeys-core"]!).find(one => one.includes("contracts=$!"))!;
+    const core = (/--run-groups "([^"]+)" --every-group/.exec(coreStep)?.[1] ?? "").split(",").filter(Boolean);
     const appRun = runsOf(appJob).find(one => one.includes("e2e-parallel.mjs"))!;
     const app = (/groups="([^"]+)"/.exec(appRun)?.[1] ?? "").split(",").filter(Boolean);
     expect(core).toEqual(["task", "console", "onboarding", "easy-start", "flows"]);

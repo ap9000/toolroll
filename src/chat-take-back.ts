@@ -11,11 +11,13 @@
  *   the exact text and attachments straight back into the composer.
  */
 import { cascadeRemovedMessages, leadMessageKeys } from "./chat-v2/cascade.js";
+import { notifyLeadQueueMessagesLeft } from "./lead-join.js";
 import type { Store } from "./store.js";
 import { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "./take-back-window.js";
 
 export { TAKE_BACK_WINDOW_MS, takeBackRemainingMs };
 export const TAKE_BACK_EXPIRED_MESSAGE = "That message can no longer be taken back.";
+export const TAKE_BACK_SHARED_TURN_MESSAGE = "This message can't be taken back because this reply also includes another message.";
 const RESTORED_ATTACHMENT_TTL_MS = 24 * 3_600_000;
 
 type TakeBackAttachment = {
@@ -47,9 +49,10 @@ export type TakeBackCandidate = {
   id: number;
   role: string;
   createdAt: string;
+  turn?: number | null;
 };
 
-/** Pure helper: whether `messageId` is the newest operator message in `messages` and within the 60s window. */
+/** Pure helper: whether `messageId` is the newest operator message in `messages`, alone in its turn, and within the 60s window. */
 export function canTakeBackMessage(
   messages: readonly TakeBackCandidate[],
   messageId: number,
@@ -61,6 +64,11 @@ export function canTakeBackMessage(
     if (newest === null || one.id > newest.id) newest = one;
   }
   if (newest === null || newest.id !== messageId) return false;
+  if (newest.turn !== undefined && newest.turn !== null) {
+    if (messages.some(one => one.role === "operator" && one.id !== newest!.id && one.turn === newest!.turn)) {
+      return false;
+    }
+  }
   return takeBackRemainingMs(newest.createdAt, nowMs) > 0;
 }
 
@@ -80,7 +88,8 @@ export function takeBackLeadMessage(
   const stamp = now.toISOString();
   const db = store.handle;
 
-  return store.transact<TakeBackResult>(() => {
+  let leftQueueId: number | null = null;
+  const result = store.transact<TakeBackResult>(() => {
     const threadRow = db
       .prepare("SELECT id, approver, closed_at FROM lead_thread WHERE id = ?")
       .get(threadId) as { id?: unknown; approver?: unknown; closed_at?: unknown } | undefined;
@@ -117,6 +126,20 @@ export function takeBackLeadMessage(
     const messageTurnId = newest.turn === null || newest.turn === undefined ? null : Number(newest.turn);
     const queueTurnId = queueRow?.turn_id === null || queueRow?.turn_id === undefined ? null : Number(queueRow.turn_id);
     const turnId = messageTurnId ?? queueTurnId;
+
+    // Never allow whole-turn Take Back when another operator message shares this turn: deleting the turn would
+    // wipe out the earlier message's answer, proposals, and evidence. Waiting messages (turnId === null) still work.
+    if (turnId !== null) {
+      const otherMessage = db
+        .prepare("SELECT 1 FROM lead_message WHERE thread = ? AND turn = ? AND role = 'operator' AND id != ? LIMIT 1")
+        .get(threadId, turnId, newestId);
+      const otherQueued = db
+        .prepare("SELECT 1 FROM lead_queue WHERE turn_id = ? AND message != ? LIMIT 1")
+        .get(turnId, newestId);
+      if (otherMessage !== undefined || otherQueued !== undefined) {
+        return { ok: false, status: 409, reason: TAKE_BACK_SHARED_TURN_MESSAGE };
+      }
+    }
 
     let stoppedTurnId: number | null = null;
     if (turnId !== null) {
@@ -173,6 +196,7 @@ export function takeBackLeadMessage(
     }
 
     // Remove the retracted operator message (cascades any waiting `lead_queue` row) and its timeline side rows.
+    if (queueRow !== undefined) leftQueueId = newestId;
     db.prepare("DELETE FROM lead_message WHERE id = ?").run(newestId);
     cascadeRemovedMessages(db, leadMessageKeys([newestId]));
 
@@ -186,4 +210,6 @@ export function takeBackLeadMessage(
       attachments,
     };
   });
+  if (result.ok && leftQueueId !== null) notifyLeadQueueMessagesLeft(store, [leftQueueId]);
+  return result;
 }

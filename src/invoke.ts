@@ -23,7 +23,7 @@ import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
-import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
+import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, softDenial, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
@@ -34,8 +34,8 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
-import { spawnSync } from "node:child_process";
+import { resolveChildEnv, STREAM_OVERFLOW_CODE, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
+import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
 import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
@@ -56,7 +56,9 @@ import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDi
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { refusalFixes, withFixes } from "./preflight.js";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
@@ -77,9 +79,10 @@ import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { projectHelpers } from "./project-helpers.js";
-import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
+import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, codexCertificates, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { agentRefusal } from "./policy.js";
+import { FLOW_CLOCK_ENV } from "./flow-clock.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 export type { ProviderRunner } from "./provider.js";
@@ -174,7 +177,7 @@ export type InvokeResult =
   | { kind: "ran"; outcome: AgentOutcome }
   | {
       kind: "refused";
-      reason: "provider-unattested" | "provider-protocol" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
+      reason: "provider-unattested" | "provider-protocol" | "tool-denied" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
       providerVersion: string | null;
       diagnostic: string | null;
       /** Bounded agent reply when a spawned turn later failed a protocol
@@ -391,6 +394,12 @@ export async function invokeAgent(
     );
   }
 
+  // These agents have no way to review offline (their adapters refuse it too): refused here, before anything is made.
+  if (invocation.phase === "review" && (spec.provider === "gemini" || spec.provider === "pi" || isAcpProvider(spec.provider))) {
+    options.reviewLaunch?.brokerTools?.cleanup();
+    return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: `Toolroll can't confine a dedicated reviewer that runs ${spec.provider}, so nothing was started. Choose Claude or Codex for reviews.` };
+  }
+
   // An eval world (eval-gate.ts, docs/plans/evals-nightly.md part C): every dispatch takes one of the attempt's slots,
   // named for this run so the runner can match it to the run's record; past the case's limit nothing spawns. Outside
   // an eval world this changes nothing.
@@ -564,6 +573,14 @@ export async function invokeAgent(
     if (adoptSessionProblem !== null) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptSessionProblem, finalMessage: adoptEnvelope.finalMessage };
     }
+    // On any exit: a blocked tool is what ended it, whatever code the harness chose to exit with.
+    const adoptDenied = softDenial(spec.provider, adoptEnvelope, adoptResult.stderr);
+    if (adoptDenied !== null) {
+      return { kind: "refused", reason: "tool-denied", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptDenied, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (spec.provider === "gemini" && adoptResult.code !== 0 && adoptEnvelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider wrote an event too large to read", finalMessage: adoptEnvelope.finalMessage };
+    }
     if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
     }
@@ -627,7 +644,8 @@ export async function invokeAgent(
       kind: "refused",
       reason: "provider-unattested",
       providerVersion: attested.version,
-      diagnostic: attested.problem,
+      // Only the exact missing-command refusal (attest.ts) gets the install step, never an installed CLI's other problem.
+      diagnostic: attested.problem.endsWith(" is not installed on this runner's PATH") ? withFixes(attested.problem, refusalFixes(spec.provider, "install")) : attested.problem,
     };
   }
 
@@ -774,7 +792,7 @@ export async function invokeAgent(
     if (live !== "subscription") {
       closeWalkSignedOut(store, runId, clock());
       return { kind: "refused", reason: "auth-mode", providerVersion: attested === null ? null : attested.version,
-        diagnostic: `this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}` };
+        diagnostic: withFixes(`this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}`, live === null && attested !== null ? refusalFixes(spec.provider, "sign-in") : []) };
     }
   }
   // Resume XOR mint, enforced at the GATEWAY (Codex gemini verify round 2,
@@ -1136,6 +1154,7 @@ export async function invokeAgent(
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+    ...(codexHome === null || fence.length === 0 ? {} : codexCertificates()),
     ...(piHome === null ? {} : { PI_CODING_AGENT_DIR: piHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's
@@ -1841,6 +1860,33 @@ export async function invokeAgent(
       reason: "provider-protocol",
       providerVersion: attested === null ? null : attested.version,
       diagnostic: sessionIdentityProblem,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
+  // A tool the harness's own policy refused (softDenial): exit 0 is the agent giving up politely, never done; on any
+  // other exit the blocked tool is still what ended it, and is said as that.
+  const denied = softDenial(spec.provider, envelope, result.stderr);
+  if (denied !== null) {
+    return {
+      kind: "refused",
+      reason: "tool-denied",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: denied,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
+  // A Gemini event too large to read (exec.ts overflow) may have been a refused tool. Exit 0 is refused just below;
+  // on any other exit the turn is unreadable too, so a repair road never takes its handoff.
+  if (spec.provider === "gemini" && result.code !== 0 && envelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+    return {
+      kind: "refused",
+      reason: "provider-protocol",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: "the provider wrote an event too large to read",
       finalMessage: envelope.finalMessage,
       ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
     };
@@ -2558,6 +2604,155 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
 }
 
+/** Non-blocking keychain lookup bounded by `timeoutMs` and an optional Stop signal so slow keychain reads never freeze the event loop. */
+async function readKeychainSecretAsync(
+  service: string,
+  options: { keychain?: string; timeoutMs?: number; signal?: AbortSignal; binary?: string } = {},
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  const rawTimeout = options.timeoutMs ?? 10_000;
+  if (rawTimeout <= 0) return null;
+  const timeoutMs = Math.min(10_000, Math.max(1, rawTimeout));
+  const args = [
+    "find-generic-password",
+    "-s",
+    service,
+    "-w",
+    ...(options.keychain === undefined ? [] : [options.keychain]),
+  ];
+  return await new Promise<string | null>(resolve => {
+    let settled = false;
+    let stdout = "";
+    let child: ReturnType<typeof spawnChild> | undefined;
+    // oxlint-disable-next-line prefer-const -- finish() reads it, and Stop can call finish() before it is set
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const stopChild = (): void => {
+      try { child?.stdout?.destroy(); } catch { /* stream already closed */ }
+      try { child?.kill("SIGKILL"); } catch { /* process already exited */ }
+      finish(null);
+    };
+    const onAbort = (): void => stopChild();
+    timer = setTimeout(stopChild, timeoutMs);
+    timer.unref?.();
+    try {
+      child = spawnChild(options.binary ?? "/usr/bin/security", args, {
+        env: { PATH: "/usr/bin:/bin", HOME: homedir() },
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        stopChild();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (stdout.length < 64 * 1024) stdout += chunk;
+    });
+    child.once("error", () => finish(null));
+    child.once("close", (code, sig) => {
+      if (code === 0 && sig === null && !settled) {
+        finish(stdout.replace(/\n$/, ""));
+      } else {
+        finish(null);
+      }
+    });
+  });
+}
+
+async function settleSecretRead(
+  read: () => string | null | Promise<string | null>,
+  options: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
+  return await new Promise<string | null>(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(null);
+    if (options.signal !== undefined) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (options.timeoutMs !== undefined) {
+      timer = setTimeout(() => finish(null), Math.max(1, options.timeoutMs));
+      timer.unref?.();
+    }
+    Promise.resolve()
+      .then(() => read())
+      .then(
+        value => finish(typeof value === "string" ? value : null),
+        () => finish(null),
+      );
+  });
+}
+
+/**
+ * Claude Code's current access token for a sandboxed launch that reaches neither the keychain nor the home folder (the
+ * Lead's web search): read asynchronously here, outside the sandbox, from where Claude keeps it (the keychain on a Mac,
+ * its credentials file elsewhere), under the caller's deadline and Stop signal. The launch gets no refresh token, so it
+ * can never renew the sign-in and lose it. Null when there is none, or when it has expired or is about to.
+ */
+export async function claudeAccessToken(
+  now: Date,
+  options: {
+    platform?: NodeJS.Platform;
+    home?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    binary?: string;
+    read?: (service: string, readOpts?: { timeoutMs?: number; signal?: AbortSignal }) => string | null | Promise<string | null>;
+  } = {},
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
+  const keychain = (options.platform ?? process.platform) === "darwin";
+  if (options.read === undefined && options.binary === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
+  const entry = KEYCHAIN_SIGN_INS.find(one => one.env === "CLAUDE_CODE_OAUTH_TOKEN")!;
+  const readOpts = {
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  };
+  let secret: string | null = null;
+  try {
+    secret = await settleSecretRead(
+      () =>
+        options.read !== undefined
+          ? options.read(entry.service, readOpts)
+          : keychain || options.binary !== undefined
+            ? readKeychainSecretAsync(entry.service, { ...readOpts, ...(options.binary === undefined ? {} : { binary: options.binary }) })
+            : readFile(join(options.home ?? homedir(), ".claude", ".credentials.json"), {
+                encoding: "utf8",
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              }),
+      readOpts,
+    );
+    if (secret === null) return null;
+    const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
+    if (typeof expires === "number" && expires <= now.getTime() + 90_000) return null;
+  } catch { return null; }
+  const token = entry.token(secret);
+  return token !== null && PLAIN_TOKEN.test(token) ? token : null;
+}
+
 /** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */
 const FAST_BUILD_GITHUB_ENV: readonly string[] = [
   "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH_COMMAND",
@@ -2747,6 +2942,7 @@ export function childAuthEnv(args: { provider: string; phase: string; authMode: 
       ...(args.runOmitEnv ?? []),
       ...args.extraOmitEnv,
       ...leadTokenEnvNames(raw),
+      ...FLOW_CLOCK_ENV,
       // A Claude build loads no plugin, from settings or the environment (a review's safe mode already loads none).
       ...(args.provider === "claude" && args.phase !== "review" ? claudePluginEnv(env) : []),
       ...(args.authMode === "subscription" ? args.ownKeyEnv : args.ownKeyEnv.filter(name => name !== args.keyEnvName)),
