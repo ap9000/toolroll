@@ -56,8 +56,9 @@ function triggered(one: Workflow, event: Event): boolean {
  */
 // Node 22 (release-candidate.yml) runs nightly and by hand, never on a pull request (Alex, 2026-12-07).
 const NOT_PR = "github.event_name != 'pull_request'";
-const LANE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}";
-const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}";
+const DOCS_ONLY_LANE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}";
+const LANE = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}";
+const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}";
 const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}";
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
@@ -75,7 +76,8 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   [`\${{ ${NOT_PR} }}`]: event => event.kind !== "pull_request",
   [`\${{ always() && ${NOT_PR} }}`]: event => event.kind !== "pull_request",
-  // ci-scope.mjs's own decision over the event's paths (as modifications); the lane runs unless it said docs-only.
+  // ci-scope.mjs's own decision over the event's paths (as modifications); journeys skip only on docs-only, area/macOS lanes skip on docs-only or web-only.
+  [DOCS_ONLY_LANE]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).areas !== "docs-only",
   [LANE]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run,
   // ci.yml area lanes (static tests treat base proof as unproven, as UNPROVEN does for main-push.yml).
   [LANE_CI]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run,
@@ -142,6 +144,7 @@ const LATEST = "node 26 · SQLite";
 const GATE = "gate changes";
 /** journeys.yml's required lanes (REQUIRED_PR_CHECKS): they run on every pull request, a documentation-only one too. */
 const JOURNEY_CHECKS = ["journeys · core (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)"];
+const JOURNEY_SCOPES = ["journeys · scope", "journeys app · scope"];
 /** Additional pull request checks outside the required release set. */
 const ADVISORY = ["journeys · app (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
 /** install-smoke.yml: advisory too, but only on pull requests that change what gets packed or installed. */
@@ -222,7 +225,7 @@ describe("the CI workflows", () => {
     }
     // PR #469: all browser-install retries lost to another apt process holding dpkg's frontend lock.
     // System dependencies finish first, with apt itself waiting for the lock (no check-then-install race).
-    const journeySteps = workflow("journeys.yml").jobs["journeys"]!.steps!;
+    const journeySteps = workflow("journeys.yml").jobs["journeys-core"]!.steps!;
     const deps = journeySteps.find(step => (step.run ?? "").includes("install-deps chromium"))!;
     expect(deps.run).toContain(`printf 'DPkg::Lock::Timeout "180";\\nAcquire::Retries "3";\\nAcquire::http::Timeout "20";\\nAcquire::https::Timeout "20";\\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout`);
     expect(deps.run).toMatch(/timeout 500 npx -y playwright@[0-9.]+ install-deps chromium/);
@@ -267,14 +270,14 @@ describe("the CI workflows", () => {
     // Node 22's joins still report (skipped) on every pull request under their written-out names; no release waits for them.
     const node22Joins = ["node 22 · ubuntu-latest", "node 22 · macos-latest"];
     expect(REQUIRED_PR_CHECKS.filter(name => name.startsWith("node 22"))).toEqual([]);
-    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort();
+    const all = [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...ENGINE_24, ...shardNames("22"), ...ENGINE_22, ...node22Joins, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY].sort();
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
     const skippedShards = [`node 22 · shard \${{ matrix.shard }}/${SHARDS.linux}`, `node 22 · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
-    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort());
+    expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...NATIVE, ...ADVISORY].sort());
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
@@ -393,10 +396,14 @@ describe("the CI workflows", () => {
     }
   });
 
-  test("test-matrix: a documentation-only pull request skips the area lanes and nothing else; anything more runs them", () => {
+  test("test-matrix: a documentation-only or web-only pull request skips non-applicable lanes while reporting every required check; anything more runs them", () => {
     const docs = pr(["docs/plans/test-matrix.md", "CHANGELOG.md", "README.md"]);
-    expect(names(docs)).toEqual(names(pr(["src/release.ts"])));
-    expect(executed(docs)).toEqual([...shardNames("24"), ...ENGINE_24, "node 24 · ubuntu-latest", "node 24 · macos-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
+    const skippedMacosShards = `node \${{ matrix.node }} · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`;
+    expect(names(docs)).toEqual([...names(pr(["src/release.ts"])).filter(n => !shardNames("24").filter(s => s.includes("macos")).includes(n)), skippedMacosShards].sort());
+    const linuxShards24 = shardNames("24").filter(s => !s.includes("macos"));
+    expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)")].sort());
+    const web = pr(["src/browser/ui/chat.tsx", "docs/plans/x.md"]);
+    expect(executed(web)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...WIRE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
     // One file beyond documentation, or a release branch, runs every lane.
     for (const event of [pr(["docs/a.md", "src/x.ts"]), pr(["docs/a.md"], "release-0.9.80"), pr(["docs/a.json"]), pr(["test/attacks/a.test.ts"])]) {
       expect(executed(event).filter(name => AREA.includes(name)).sort(), JSON.stringify(event)).toEqual([...AREA].sort());
@@ -455,8 +462,9 @@ describe("the CI workflows", () => {
     // accepts a skipped check. The shards' joins always run; the area lanes and Node 22 skip only as described above.
     const conditional = workflows.flatMap(one => Object.entries(one.jobs).filter(([, job]) => job.if !== undefined).map(([id, job]) => `${one.file}: ${id} ${String(job.if)}`)).sort();
     expect(conditional).toEqual([
-      `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
-      "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
+      `ci.yml: engine-macos ${LANE_CI}`, `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
+      `ci.yml: macos ${LANE_CI}`, `ci.yml: macos-shard ${LANE_CI}`, `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
+      `journeys-app.yml: journeys ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-core ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-flows ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-roadmap ${DOCS_ONLY_LANE}`,
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: journeys ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
       `release-candidate.yml: build-dist \${{ ${NOT_PR} }}`,
@@ -929,12 +937,13 @@ describe("the CI workflows", () => {
         const shard = one.jobs[shardId]!, join = one.jobs[joinId]!;
         // ci.yml's Node comes from its matrix; Release candidate writes 22 out (a matrix value would be appended to the
         // join's required name, and a skipped matrix job reports its name unexpanded).
-        const nodeRef = file === "ci.yml" ? "${{ matrix.node }}" : node;
+        const shardNodeRef = file === "ci.yml" ? "${{ matrix.node }}" : node;
+        const nodeRef = file === "ci.yml" && os !== "macos" ? "${{ matrix.node }}" : node;
         // Every shard, never failing fast (a cancelled shard proves nothing), nothing tolerated.
         const count = SHARDS[os === "macos" ? "darwin" : "linux"];
         expect(shard.strategy?.matrix, file).toEqual({ ...(file === "ci.yml" ? { node: [node] } : {}), shard: Array.from({ length: count }, (_, at) => at + 1) });
         expect((shard.strategy as { "fail-fast"?: unknown })["fail-fast"]).toBe(false);
-        expect(join.strategy?.matrix).toEqual(file === "ci.yml" ? { node: [node] } : undefined);
+        expect(join.strategy?.matrix).toEqual(file === "ci.yml" && os !== "macos" ? { node: [node] } : undefined);
         // The macOS join reads the Linux shards' reports too: what Linux skipped must be in the macOS lane.
         const expectedNeeds = file === "ci.yml" ? (os === "macos" ? ["macos-shard", "test-shard", "scope"] : [shardId, "scope"]) : (os === "macos" ? ["macos-shard", "test-shard"] : shardId);
         expect(join.needs, `${file} ${joinId}`).toEqual(expectedNeeds);
@@ -961,7 +970,7 @@ describe("the CI workflows", () => {
         // Types are checked once per run, on Linux shard 1 (the step above is gated to it); the macOS shards don't repeat it.
         expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(os === "macos" ? 0 : 1);
         expect(runsOf(shard).filter(run => run.includes("ci-shards"))).toEqual([]);
-        expect(shard.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `${artifact}-${nodeRef}-\${{ matrix.shard }}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/shard-report.json", "if-no-files-found": "error" });
+        expect(shard.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `${artifact}-${shardNodeRef}-\${{ matrix.shard }}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/shard-report.json", "if-no-files-found": "error" });
         expect(shard.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"]).toBe(0);
         // The join: the shards' own result first, then their reports against the include policy, by the trusted base
         // revision's verifier. It installs and runs nothing of the candidate's.
@@ -1101,18 +1110,18 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
   /** The group expression these workflows use, evaluated as GitHub would for an event: a non-release pull request's
    * number, else the run's own id (so nothing else shares it). */
   const groupFor = (prefix: string, event: Event, run: number, number = 7) =>
-    `${prefix}-${event.kind === "pull_request" && !event.branch.startsWith("release-") ? `pr-${number}` : run}`;
+    `${prefix}-${event.kind === "pull_request" ? `pr-${number}` : run}`;
 
-  test("item 5: a newer push cancels a pull request's older run; never a release-* branch's, a call's, a push's or the schedule's", () => {
-    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"]] as const) {
+  test("item 5: a newer push cancels any pull request's older run (including release-*); never a main push's, a call's or the schedule's", () => {
+    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"], ["journeys-app.yml", "journeys-app"], ["native-lanes.yml", "native"]] as const) {
       expect(concurrencyOf(file), file).toEqual({
-        group: `${prefix}-\${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-')) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
-        "cancel-in-progress": true,
+        group: `${prefix}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
+        "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}",
       });
-      // Two pushes to one ordinary pull request share a group (the older run is cancelled); a release branch's two runs,
-      // and any two runs that aren't a pull request's, never do.
+      // Two pushes to any pull request (including release-* branches) share a group so superseded runs cancel;
+      // pushes to main, schedules, and manual dispatches get unique run_id groups and main never cancels.
       expect(groupFor(prefix, pr(["src/x.ts"]), 1)).toBe(groupFor(prefix, pr(["src/y.ts"]), 2));
-      expect(groupFor(prefix, pr(["src/x.ts"], "release-0.9.88"), 1)).not.toBe(groupFor(prefix, pr(["src/x.ts"], "release-0.9.88"), 2));
+      expect(groupFor(prefix, pr(["src/x.ts"], "release-0.9.88"), 1)).toBe(groupFor(prefix, pr(["src/y.ts"], "release-0.9.88"), 2));
       for (const event of [{ kind: "push", branch: "main" }, { kind: "schedule" }, { kind: "workflow_dispatch" }] as Event[]) expect(groupFor(prefix, event, 1)).not.toBe(groupFor(prefix, event, 2));
     }
     // ci.yml's group names itself apart from its callers' runs, and nothing that publishes, proves or runs a release
@@ -1144,9 +1153,9 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     const journeys = workflow("journeys.yml");
     expect(journeys.on).toEqual({ pull_request: null, workflow_call: null });
     expect(journeys.permissions).toEqual({ contents: "read" });
-    let job = journeys.jobs["journeys"]!;
-    expect(job.if).toBeUndefined();
-    const names = checks(job, "journeys", pr(["src/x.ts"]), "journeys.yml").map(one => one.name).sort();
+    let job = journeys.jobs["journeys-core"]!;
+    expect(job.if).toBe(DOCS_ONLY_LANE);
+    const names = ["journeys-core", "journeys-flows", "journeys-roadmap"].flatMap(id => checks(journeys.jobs[id]!, id, pr(["src/x.ts"]), "journeys.yml").map(one => one.name)).sort();
     expect(names).toEqual([...JOURNEY_CHECKS].sort());
     expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS)).toEqual([]);
     // The advisory app lane: a workflow of its own (publication waits for journeys.yml's whole run), the same steps.
@@ -1154,19 +1163,19 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(appFile.on).toEqual({ pull_request: null });
     expect(appFile.permissions).toEqual({ contents: "read" });
     const appJob = appFile.jobs["journeys"]!;
-    expect(Object.keys(appFile.jobs)).toEqual(["journeys"]);
-    expect(appJob.if).toBeUndefined();
+    expect(Object.keys(appFile.jobs).sort()).toEqual(["journeys", "scope"]);
+    expect(appJob.if).toBe(DOCS_ONLY_LANE);
     expect(checks(appJob, "journeys", pr(["src/x.ts"]), "journeys-app.yml").map(one => one.name)).toEqual(["journeys · app (scripted)"]);
     expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS_APP).map(([name]) => name)).toEqual(["journeys · app (scripted)"]);
     expect(Object.values(PROOF_EVENTS)).toHaveLength(2);
     expect(Object.keys(PROOF_EVENTS)).not.toContain(JOURNEYS_APP);
     // The core lane's own steps (the end-to-end contract suite) are journeys.yml's alone; every other step is shared.
-    const coreOnly = (one: NonNullable<Job["steps"]>[number]) => String(one.if ?? "").includes("matrix.lane == 'core'");
+    const coreOnly = (one: NonNullable<Job["steps"]>[number]) => String(one.if ?? "").includes("env.LANE == 'core'");
     const contract = (job.steps ?? []).filter(coreOnly);
     // One core-only step runs the core journeys beside the contract suite and the deck under one shell: each command's
     // own exit status comes from `wait` (never from a file), and the step fails unless all three passed.
     expect(contract.map(step => [step.name, step.if])).toEqual([
-      ["Core lane, journeys beside the contract suite and decide deck", "${{ matrix.lane == 'core' }}"],
+      ["Core lane, journeys beside the contract suite and decide deck", "${{ env.LANE == 'core' }}"],
     ]);
     const coreRun = contract[0]!.run!;
     expect(coreRun).toMatch(/npx vitest run --config test\/e2e\/vitest\.config\.ts > "\$side\/contracts\.log" 2>&1 & contracts=\$!/);
@@ -1179,7 +1188,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(coreRun).not.toMatch(/\.exit\b/);
     // The shared journeys step runs every other lane; the core lane's groups live in the core step alone.
     const shared = (job.steps ?? []).find(step => step.name === "Scripted journeys, groups side by side")!;
-    expect(shared.if).toBe("${{ matrix.lane != 'core' }}");
+    expect(shared.if).toBe("${{ env.LANE != 'core' }}");
     expect(shared.run).not.toContain("core)");
     job = { ...job, steps: (job.steps ?? []).filter(step => !coreOnly(step)) };
     const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
@@ -1195,12 +1204,12 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     }
     const { LANE: _lane, ...appEnv } = journeyStep(job).env ?? {};
     expect(journeyStep(appJob).env).toEqual(appEnv);
-    expect({ ...appJob, steps: undefined }).toEqual({ ...job, name: "journeys · app (scripted)", strategy: undefined, steps: undefined });
+    expect({ ...appJob, steps: undefined }).toEqual({ ...job, name: "journeys · app (scripted)", env: { TESTED_SHA: (job.env as Record<string, string>)["TESTED_SHA"] }, strategy: undefined, steps: undefined });
     for (const name of JOURNEY_CHECKS) expect((REQUIRED_PR_CHECKS_WORKFLOW as Record<string, string>)[name], name).toBe(JOURNEYS);
     // The core and app lanes split app-e2e's scripted groups: every one in exactly one lane, so a new group never
     // runs nowhere, and the core lane is the required set (task, console, onboarding, easy start, flows).
     const lanes = runsOf(job).find(one => one.includes("case \"$LANE\""))!;
-    const coreStep = runsOf(journeys.jobs["journeys"]!).find(one => one.includes("contracts=$!"))!;
+    const coreStep = runsOf(journeys.jobs["journeys-core"]!).find(one => one.includes("contracts=$!"))!;
     const core = (/--run-groups "([^"]+)" --every-group/.exec(coreStep)?.[1] ?? "").split(",").filter(Boolean);
     const appRun = runsOf(appJob).find(one => one.includes("e2e-parallel.mjs"))!;
     const app = (/groups="([^"]+)"/.exec(appRun)?.[1] ?? "").split(",").filter(Boolean);
@@ -1274,7 +1283,7 @@ describe("release-from-main part B: CI reuse workflow contract (scripts/ci-reuse
     const ci = workflow("ci.yml");
     const checkedJobs: [string, string][] = [
       ["test", "node ${{ matrix.node }} · ubuntu-latest"],
-      ["macos", "node ${{ matrix.node }} · macos-latest"],
+      ["macos", "node 24 · macos-latest"],
       ["node-latest", "node 26 · SQLite"],
       ["linux-native-containment", "linux native containment · delegated cgroup v2"],
       ["linux-fence", "linux fence · sandbox-runtime"],

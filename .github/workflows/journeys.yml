@@ -17,24 +17,65 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run on its older head; never a release-* branch's run.
+# A newer push to any pull request (including release-* branches) cancels the run on its older head; main push runs never cancel.
 concurrency:
-  group: journeys-${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-')) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: true
+  group: journeys-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  journeys:
-    name: journeys · ${{ matrix.lane }} (scripted)
+  scope:
+    name: journeys · scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs:
+      areas: ${{ steps.decide.outputs.areas }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tested commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA" || { echo "checked out $(git rev-parse HEAD), expected $TESTED_SHA" >&2; exit 1; }
+          echo "tested commit: $TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && 'main') || github.sha }}
+          path: .trusted-base
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22"
+      - name: Documentation-only or not
+        id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          classifier=.trusted-base/scripts/ci-scope.mjs
+          if [ ! -f "$classifier" ]; then
+            echo "::notice::the base revision has no scope classifier; running every lane"
+            echo "areas=run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node "$classifier" decide --event "$EVENT" --head-ref "$HEAD_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --root "$GITHUB_WORKSPACE" | tee -a "$GITHUB_OUTPUT"
+
+  journeys-core:
+    name: journeys · core (scripted)
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Each lane's script and groups: the journeys step.
-        lane: [core, flows, roadmap]
-    steps:
+      LANE: core
+    steps: &journey-steps
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TESTED_SHA }}
@@ -133,10 +174,9 @@ jobs:
       # mail group's GreenMail runs in this runner's Docker, and onboarding drives util-linux's `script` (app-e2e.mjs
       # scriptCommand).
       - name: Scripted journeys, groups side by side
-        if: ${{ matrix.lane != 'core' }}
+        if: ${{ env.LANE != 'core' }}
         shell: bash
         env:
-          LANE: ${{ matrix.lane }}
           CI: "true"
           TOOLROLL_RELEASE_NO_RETRY: "1"
           TOOLROLL_CHECK_KEEP_GOING: "1"
@@ -153,7 +193,7 @@ jobs:
       # against the same build under one shell, which collects each command's own exit status with `wait`; every one
       # reports even when another failed. Native suites are nightly. Logs print inside stop-commands blocks, random markers.
       - name: Core lane, journeys beside the contract suite and decide deck
-        if: ${{ matrix.lane == 'core' }}
+        if: ${{ env.LANE == 'core' }}
         shell: bash
         env:
           CI: "true"
@@ -177,6 +217,28 @@ jobs:
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: journeys-${{ matrix.lane }}
+          name: journeys-${{ env.LANE }}
           path: ${{ runner.temp }}/journeys
           retention-days: 7
+
+  journeys-flows:
+    name: journeys · flows (scripted)
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      LANE: flows
+    steps: *journey-steps
+
+  journeys-roadmap:
+    name: journeys · roadmap (scripted)
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      LANE: roadmap
+    steps: *journey-steps
