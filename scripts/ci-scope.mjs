@@ -83,7 +83,7 @@ export function areaLanes({ event, headRef, entries }) {
 }
 
 /** The files a version/changelog-only release pull request may modify. */
-export const RELEASE_FILES = Object.freeze(["package.json", "package-lock.json", "CHANGELOG.md"]);
+const RELEASE_FILES = Object.freeze(["package.json", "package-lock.json", "CHANGELOG.md"]);
 
 /**
  * Whether a pull request only modifies release files (a version bump and its changelog), and why. `entries` is
