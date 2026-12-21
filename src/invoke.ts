@@ -81,6 +81,7 @@ import { projectHelpers } from "./project-helpers.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, codexCertificates, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { agentRefusal } from "./policy.js";
+import { FLOW_CLOCK_ENV } from "./flow-clock.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 export type { ProviderRunner } from "./provider.js";
@@ -2939,6 +2940,7 @@ export function childAuthEnv(args: { provider: string; phase: string; authMode: 
       ...(args.runOmitEnv ?? []),
       ...args.extraOmitEnv,
       ...leadTokenEnvNames(raw),
+      ...FLOW_CLOCK_ENV,
       // A Claude build loads no plugin, from settings or the environment (a review's safe mode already loads none).
       ...(args.provider === "claude" && args.phase !== "review" ? claudePluginEnv(env) : []),
       ...(args.authMode === "subscription" ? args.ownKeyEnv : args.ownKeyEnv.filter(name => name !== args.keyEnvName)),
