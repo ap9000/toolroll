@@ -10,7 +10,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { runnerPathOf } from "./acp-inspect.js";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { AGENT_SETUP, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
-import { keyStatus, OWN_KEY_ENV, readAuthMode, type AuthMode } from "./keys.js";
+import { OWN_KEY_ENV, readAuthModeStrict, readProviderKey, type AuthMode } from "./keys.js";
 import type { Store } from "./store.js";
 import { noBrowserReason } from "./browser-open.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -52,8 +52,8 @@ export function binaryOf(provider: DetectedAgent["id"]): string {
 
 const code = (command: string): string => `\`${command}\``;
 const NVM_FOLDER = "nvm's active Node folder";
-/** The words detection uses when Toolroll refuses to run an install (agent-detect.ts agentTrustWords): its repair is in `next`. */
-const TRUST_PREFIX = "Toolroll won't run its sign-in check";
+/** Where the exact repair for an install Toolroll can't check lives: it names paths, so readiness only points at it. */
+const SEE_AGENTS = `See why Toolroll can't check it: run ${"`toolroll agents`"} and follow its repair.`;
 
 /** A folder as it may be shown: under home with ~, one of the two public system folders, or nvm's fixed words; never another raw path. */
 export function describeFolder(folder: string, home: string): string {
@@ -67,8 +67,8 @@ export type ReadinessContext = {
   home?: string;
   all?: readonly DetectedAgent[];
   facts?: AgentUseFacts;
-  /** Keyed agents' auth mode (keys.ts readAuthMode). Default: subscription. */
-  authMode?: AuthMode;
+  /** Keyed agents' auth mode as runs read it (keys.ts readAuthModeStrict); "unreadable" when its file is damaged. Default: subscription. */
+  authMode?: AuthMode | "unreadable";
   /** Whether the key a Toolroll run of this agent would use is there (gemini: GEMINI_API_KEY or the saved key; openrouter: its key). */
   keyUsable?: boolean;
 };
@@ -95,19 +95,12 @@ export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: Rea
   const binary = binaryOf(agent.id);
   const elsewhere = facts.foundElsewhere;
   const installed = agent.state !== "not-installed";
-  const trust = agent.state === "unknown" && agent.next !== null && agent.next.startsWith(TRUST_PREFIX);
   const onPath = facts.resolved !== null;
   const acp = isAcpProvider(agent.id);
-
-  // Trust first: Toolroll refused to run this install, so no sign-in command is offered until the repair is done.
-  if (trust) {
-    return { provider: agent.id, name: agent.name, ready: false, fixes: [agent.next ?? ""], checks: [
-      { id: "installed", ok: true, detail: `${agent.name} is installed.` },
-      { id: "path", ok: onPath, detail: onPath ? `${code(binary)} is on the PATH Toolroll runs with.` : `${code(binary)} isn't on the PATH Toolroll runs with.` },
-      { id: "signed-in", ok: false, detail: "Toolroll won't run this install until it's trusted." },
-      { id: "set-up", ok: false, detail: "Waiting on the repair above." },
-    ] };
-  }
+  // A native agent whose sign-in Toolroll couldn't read (its install failed the trust check, its trust records couldn't be
+  // read, its status command exited 127, or it just didn't answer): never advise running that install. Only a confirmed
+  // signed-out state gets a sign-in command; the exact repair, which names paths, stays in `toolroll agents`.
+  const nativeUnknown = agent.state === "unknown" && !acp;
 
   const found = installed || elsewhere !== null;
   checks.push({ id: "installed", ok: found, detail: found ? `${agent.name} is installed.` : `${agent.name} isn't installed on this computer.` });
@@ -125,35 +118,42 @@ export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: Rea
   }
 
   const mode = context.authMode ?? "subscription";
+  const unreadableMode = mode === "unreadable" && agent.state !== "not-installed";
   const geminiKeyless = agent.id === "gemini" && agent.state === "signed-in" && agent.how === "API key" && context.keyUsable === false;
   const acpUnknownOk = acp && agent.state === "unknown" && build.ready;
-  const signedIn = (agent.state === "signed-in" && build.mark !== "sign in" && !geminiKeyless) || acpUnknownOk;
+  const signedIn = !unreadableMode && ((agent.state === "signed-in" && build.mark !== "sign in" && !geminiKeyless) || acpUnknownOk);
   if (agent.state === "not-installed") {
     checks.push({ id: "signed-in", ok: false, detail: "Needs it installed on the PATH first." });
     if (agent.id === "openrouter" && context.keyUsable === false) addFix(keyFix("openrouter"));
   } else {
     const detail = signedIn ? (acpUnknownOk ? "Its one-time check passed here." : agent.how === null ? "Signed in." : `Signed in (${agent.how}).`)
+      : unreadableMode ? "Its sign-in setting can't be read, so Toolroll won't run it."
+      : nativeUnknown && agent.next !== null ? "Toolroll couldn't run its sign-in check."
       : geminiKeyless ? "Only GOOGLE_API_KEY is set, and Toolroll's Gemini runs use GEMINI_API_KEY."
       : agent.state === "unknown" ? (acp ? "Its sign-in can't be read here; the one-time check proves it." : "Couldn't tell whether it's signed in.")
       : agent.id === "openrouter" ? "No OpenRouter key is set." : mode === "api-key" && agent.id !== "pi" ? "No API key is saved." : "Not signed in.";
     checks.push({ id: "signed-in", ok: signedIn, detail });
     if (!signedIn) {
-      if (geminiKeyless) addFix(`Set GEMINI_API_KEY, or save a key: run ${code("toolroll keys set gemini < key.txt")}.`);
+      if (unreadableMode) addFix(`Choose how it signs in again: run ${code(`toolroll keys auth ${agent.id} subscription`)} (or ${code("api-key")}).`);
+      else if (nativeUnknown) addFix(agent.next !== null ? SEE_AGENTS : `Check again in a moment: run ${code("toolroll agents")}.`);
+      else if (geminiKeyless) addFix(`Set GEMINI_API_KEY, or save a key: run ${code("toolroll keys set gemini < key.txt")}.`);
       else if (agent.id === "openrouter") addFix(keyFix("openrouter"));
-      else if (agent.state === "unknown" && !acp) addFix(`Check again in a moment${agent.signIn === null ? "" : `; if it stays unclear, run ${code(agent.signIn)}`}.`);
       else if (agent.state === "signed-out" || build.mark === "sign in") {
         if ((agent.id === "claude" || agent.id === "codex" || agent.id === "gemini") && mode === "api-key") addFix(agent.id === "gemini" ? AGENT_SETUP.gemini.key : keyFix(agent.id));
+        // Pi builds read only Pi's default folder (pi-build.ts): a login made under PI_CODING_AGENT_DIR never reaches them.
+        else if (agent.id === "pi" && agent.how === "custom folder") addFix(`Unset PI_CODING_AGENT_DIR, then sign in: run ${code(AGENT_SETUP.pi.signIn ?? "pi /login")}.`);
         else addFix(build.fix === null ? null : `Sign in: run ${code(build.fix)}.`);
       }
     }
   }
-  const checkOnce = acp && build.mark === "check it first";
+  // An installed ACP agent that isn't signed out builds once its one-time check stands here (agent-detect.ts buildUseOf).
+  const checkOnce = acp && agent.state !== "not-installed" && agent.state !== "signed-out" && !build.ready;
   checks.push(agent.state === "not-installed" ? { id: "set-up", ok: false, detail: "Needs it installed on the PATH first." }
     : { id: "set-up", ok: !checkOnce, detail: checkOnce ? "Its one-time check hasn't passed on this computer." : "Nothing else to set up." });
   if (checkOnce) addFix(build.fix === null ? null : `Check it once: run ${code(build.fix)}.`);
 
   const ready = build.ready && checks.every(one => one.ok);
-  if (!ready && fixes.length === 0 && build.reason !== null) fixes.push(build.reason);
+  if (!ready && fixes.length === 0) fixes.push(`See what it still needs: run ${code("toolroll agents")}.`);
   return { provider: agent.id, name: agent.name, ready, checks, fixes: ready ? [] : fixes };
 }
 
@@ -169,7 +169,7 @@ export type PreflightOptions = {
   facts?: AgentUseFacts;
   /** Whether a file is an executable file (default: stat and the execute bit; nothing is run). */
   isExecutable?: (file: string) => boolean;
-  authMode?: (provider: DetectedAgent["id"]) => AuthMode;
+  authMode?: (provider: DetectedAgent["id"]) => AuthMode | "unreadable";
   /** Whether the key a run would use is there (default: keys.ts and the environment). */
   keyUsable?: (provider: "gemini" | "openrouter") => boolean;
 };
@@ -199,22 +199,27 @@ export async function providersReadiness(options: PreflightOptions = {}): Promis
   const baseEnv = options.env ?? process.env;
   const home = options.home ?? baseEnv["HOME"] ?? homedir();
   const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: runnerPathOf({ env: baseEnv, home }) };
-  let facts = options.facts;
-  let detect = options.detect;
-  if (detect === undefined) {
-    const store = options.store;
-    const welcome = store === undefined ? null : await import("./welcome-facts.js");
-    detect = async runEnv => detectAgents({ env: runEnv, home,
-      ...(store === undefined || welcome === null ? {} : { acpChecked: welcome.acpCheckedHere(store, { env: runEnv }), acpCheckEvidence: welcome.acpCheckEvidenceHere(store), store }),
-      ...(options.databaseFile === undefined ? {} : { databaseFile: options.databaseFile }) });
-    if (facts === undefined && store !== undefined && welcome !== null) facts = { acpModels: welcome.acpModelsHere(store) };
-  }
+  const store = options.store;
+  const welcome = store === undefined ? null : await import("./welcome-facts.js");
+  // An ACP agent's models count only while its check stands on THIS computer's runner for the current launch, with no
+  // failed check since (welcome-facts.ts acpCheckedHere): another runner's pass, a changed launcher or a later failure never does.
+  const checkedHere = store === undefined || welcome === null ? null : welcome.acpCheckedHere(store, { env: baseEnv, home });
+  const modelsHere = store === undefined || welcome === null ? null : welcome.acpModelsHere(store);
+  const defaults: AgentUseFacts = checkedHere === null || modelsHere === null ? {} : { acpModels: provider => checkedHere(provider) ? modelsHere(provider) : null };
+  // A caller's own facts replace only the properties they name.
+  const facts: AgentUseFacts = { ...defaults, ...(options.facts ?? {}) };
+  const detect = options.detect ?? (async (runEnv: NodeJS.ProcessEnv) => detectAgents({ env: runEnv, home,
+    ...(store === undefined || welcome === null ? {} : { acpChecked: welcome.acpCheckedHere(store, { env: runEnv, home }), acpCheckEvidence: welcome.acpCheckEvidenceHere(store), store }),
+    ...(options.databaseFile === undefined ? {} : { databaseFile: options.databaseFile }) }));
   const detection = await detect(env);
-  const keyUsable = options.keyUsable ?? ((provider: "gemini" | "openrouter") => keyStatus(provider, home).set || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== "")));
-  const authMode = options.authMode ?? ((provider: DetectedAgent["id"]) => readAuthMode(provider, home));
+  // A saved key counts only when it reads as a key (an empty or damaged file doesn't); its contents are never shown.
+  const savedKey = (provider: "gemini" | "openrouter"): boolean => { try { return readProviderKey(provider, home) !== null; } catch { return false; } };
+  const keyUsable = options.keyUsable ?? ((provider: "gemini" | "openrouter") => savedKey(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== "")));
+  // As runs read it (invoke.ts): a damaged auth-mode file is a refusal, never the subscription default.
+  const authMode = options.authMode ?? ((provider: DetectedAgent["id"]) => { const strict = readAuthModeStrict(provider, home); return strict.ok ? strict.mode : "unreadable" as const; });
   return detection.agents.map(agent => readinessOf(agent, locateBinary(binaryOf(agent.id), env, home, options.isExecutable), {
     home, all: detection.agents, authMode: authMode(agent.id),
-    ...(facts === undefined ? {} : { facts }),
+    facts,
     ...(agent.id === "gemini" || agent.id === "openrouter" ? { keyUsable: keyUsable(agent.id) } : {}),
   }));
 }
