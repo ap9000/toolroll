@@ -129,6 +129,47 @@ export type RoadmapLink = {
 
 export type RoadmapStatusTone = "" | "needs" | "ask" | "live" | "done" | "failed";
 
+export const ROADMAP_QUEUE_TIERS = ["now", "p0", "p1", "p2"] as const;
+export type RoadmapQueueTier = (typeof ROADMAP_QUEUE_TIERS)[number];
+
+export const ROADMAP_QUEUE_APPROVALS = ["draft", "proposed", "approved", "deferred"] as const;
+export type RoadmapQueueApproval = (typeof ROADMAP_QUEUE_APPROVALS)[number];
+
+export const ROADMAP_QUEUE_BUILD_STATES = ["queued", "in_progress", "in_pr", "merged", "blocked"] as const;
+export type RoadmapQueueBuildState = (typeof ROADMAP_QUEUE_BUILD_STATES)[number];
+
+export const ROADMAP_QUEUE_EFFORTS = ["small", "medium", "large"] as const;
+export type RoadmapQueueEffort = (typeof ROADMAP_QUEUE_EFFORTS)[number];
+
+export type RoadmapQueueMeta = {
+  tier: RoadmapQueueTier | null;
+  track: string | null;
+  soWhat: string | null;
+  effort: RoadmapQueueEffort | null;
+  approval: RoadmapQueueApproval | null;
+  buildState: RoadmapQueueBuildState | null;
+  waitingOn: string | null;
+  pageId: string | null;
+};
+
+export const ROADMAP_TASK_PR_STATES = [
+  "opening", "running", "waiting", "ready", "failing", "merged", "closed", "failed", "passed",
+] as const;
+export type RoadmapTaskPrState = (typeof ROADMAP_TASK_PR_STATES)[number];
+
+export type RoadmapTaskPrStatus = {
+  prNumber: number | null;
+  prUrl: string | null;
+  state: RoadmapTaskPrState;
+  label: string;
+  tone: RoadmapStatusTone;
+  ciState: "passed" | "running" | "failed" | null;
+  passedCount: number;
+  failedCount: number;
+  pendingCount: number;
+  failedNames: string[];
+};
+
 export type RoadmapLinkedTask = {
   taskId: string;
   title: string;
@@ -138,6 +179,7 @@ export type RoadmapLinkedTask = {
   statusTone: RoadmapStatusTone;
   needsYou: boolean;
   href: string;
+  pr?: RoadmapTaskPrStatus;
 };
 
 /** Compact card shape used by Board and Grouped List views. Intentionally omits `body` to keep payloads bounded. */
@@ -168,10 +210,32 @@ export type RoadmapCard = {
   contentProvenance: RoadmapProvenance;
   actor: RoadmapActor;
   position: number;
+  queue?: RoadmapQueueMeta;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
   archivedAt: string | null;
+};
+
+export type RoadmapRankedItem = RoadmapCard & {
+  rank: number;
+  columnName: string;
+  columnRole: RoadmapColumnRole;
+};
+
+export type RoadmapRankedRead = {
+  version: 1;
+  board: RoadmapBoardSummary;
+  items: RoadmapRankedItem[];
+  totalCount: number;
+  canEdit: boolean;
+};
+
+export type RoadmapQueueDiff = {
+  itemId: string;
+  title: string;
+  before: { rank: number | null; columnId: string; position: number; tier: RoadmapQueueTier | null; approval: RoadmapQueueApproval | null };
+  after: { rank: number | null; columnId: string; position: number; tier: RoadmapQueueTier | null; approval: RoadmapQueueApproval | null };
 };
 
 export type RoadmapColumnSummary = {

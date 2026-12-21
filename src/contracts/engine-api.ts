@@ -52,6 +52,11 @@ import {
   ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
   ROADMAP_SUBGROUPING_VALUES,
+  ROADMAP_QUEUE_APPROVALS,
+  ROADMAP_QUEUE_BUILD_STATES,
+  ROADMAP_QUEUE_EFFORTS,
+  ROADMAP_QUEUE_TIERS,
+  ROADMAP_TASK_PR_STATES,
   ROADMAP_TASK_RELATIONS,
 } from "../roadmap-types.js";
 import {
@@ -1057,6 +1062,30 @@ const roadmapLinkSchema = z.strictObject({
 
 const roadmapStatusToneSchema = z.enum(["", "needs", "ask", "live", "done", "failed"]);
 
+const roadmapTaskPrStatusSchema = z.strictObject({
+  prNumber: z.number().int().positive().nullable(),
+  prUrl: z.string().nullable(),
+  state: z.enum(ROADMAP_TASK_PR_STATES),
+  label: z.string(),
+  tone: roadmapStatusToneSchema,
+  ciState: z.enum(["passed", "running", "failed"]).nullable(),
+  passedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  pendingCount: z.number().int().nonnegative(),
+  failedNames: z.array(z.string()),
+});
+
+const roadmapQueueMetaSchema = z.strictObject({
+  tier: z.enum(ROADMAP_QUEUE_TIERS).nullable(),
+  track: z.string().nullable(),
+  soWhat: z.string().nullable(),
+  effort: z.enum(ROADMAP_QUEUE_EFFORTS).nullable(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).nullable(),
+  buildState: z.enum(ROADMAP_QUEUE_BUILD_STATES).nullable(),
+  waitingOn: z.string().nullable(),
+  pageId: z.string().nullable(),
+});
+
 const roadmapLinkedTaskSchema = z.strictObject({
   taskId: z.string(),
   title: z.string(),
@@ -1066,6 +1095,7 @@ const roadmapLinkedTaskSchema = z.strictObject({
   statusTone: roadmapStatusToneSchema,
   needsYou: z.boolean(),
   href: z.string(),
+  pr: roadmapTaskPrStatusSchema.optional(),
 });
 
 const roadmapMarkdownInlineSchema = z.discriminatedUnion("kind", [
@@ -1113,6 +1143,7 @@ const roadmapCardFields = {
   contentProvenance: z.enum(ROADMAP_PROVENANCE),
   actor: roadmapActorSchema,
   position: z.number(),
+  queue: roadmapQueueMetaSchema.optional(),
   createdAt: iso,
   updatedAt: iso,
   completedAt: iso.nullable(),
@@ -1518,6 +1549,57 @@ const decideCardSchema = z.strictObject({
   agentQuote: agentReportQuoteSchema.nullable().optional(),
 });
 
+export const roadmapRankedItemSchema = z.strictObject({
+  ...roadmapCardFields,
+  rank: z.number().int().positive(),
+  columnName: z.string(),
+  columnRole: z.enum(ROADMAP_COLUMN_ROLES),
+});
+
+export const roadmapRankedSchema = z.strictObject({
+  version,
+  board: roadmapBoardSummarySchema,
+  items: z.array(roadmapRankedItemSchema),
+  totalCount: z.number().int().nonnegative(),
+  canEdit: z.boolean(),
+});
+
+const roadmapQueueSnapshotSchema = z.strictObject({
+  rank: z.number().int().positive().nullable(),
+  columnId: z.string(),
+  position: z.number(),
+  tier: z.enum(ROADMAP_QUEUE_TIERS).nullable(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).nullable(),
+});
+
+export const roadmapReorderProposalReadSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  applied: z.boolean(),
+  itemId: z.string(),
+  itemVersion: z.number().int().positive(),
+  diff: z.strictObject({
+    itemId: z.string(),
+    title: z.string(),
+    before: roadmapQueueSnapshotSchema,
+    after: roadmapQueueSnapshotSchema,
+  }),
+  rationale: z.string(),
+  card: decideCardSchema,
+});
+
+export const roadmapBatchReadSchema = z.strictObject({
+  version,
+  ok: z.boolean(),
+  applied: z.boolean(),
+  boardId: z.string(),
+  releaseBranch: z.string().nullable(),
+  itemIds: z.array(z.string()),
+  unapprovedIds: z.array(z.string()),
+  rationale: z.string(),
+  card: decideCardSchema,
+});
+
 export const decideDeckSchema = z.strictObject({
   version,
   generatedAt: iso,
@@ -1814,6 +1896,9 @@ export const ENGINE_RESPONSES = {
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
   directChatAttached: { route: "POST /engine/direct-chats/<id>/attachments", schema: directChatAttachedSchema },
   roadmapBoard: { route: "GET /engine/roadmap", schema: roadmapBoardSchema },
+  roadmapRanked: { route: "GET /engine/roadmap/ranked", schema: roadmapRankedSchema },
+  roadmapReorderProposal: { route: "POST /engine/roadmap/proposals/reorder", schema: roadmapReorderProposalReadSchema },
+  roadmapBatch: { route: "POST /engine/roadmap/batch", schema: roadmapBatchReadSchema },
   roadmapColumnPage: { route: "GET /engine/roadmap/column/<id>", schema: roadmapColumnPageSchema },
   roadmapItemDetail: { route: "GET /engine/roadmap/items/<id>", schema: roadmapItemDetailSchema },
   roadmapEvents: { route: "GET /engine/roadmap/events", schema: roadmapEventsSchema },

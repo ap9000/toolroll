@@ -91,7 +91,7 @@ const WORDS: { [N in LeadToolName]: Words } = {
   queue: fixed("Checking the queue", "Checked the queue"),
   propose_task: card, propose_start: card, propose_sweep: card, propose_sweep_cancel: card, propose_next: card, propose_reserve: card,
   propose_hold: card, propose_unhold: card, propose_steer: card, propose_dependency_repair: card, propose_scope: card,
-  propose_agents: card, propose_answer: card, propose_cancel: card, propose_direct_chat: card, propose_report_followups: card, propose_roadmap_task: card,
+  propose_agents: card, propose_answer: card, propose_cancel: card, propose_direct_chat: card, propose_report_followups: card, propose_roadmap_task: card, propose_roadmap_reorder: card, propose_roadmap_batch: card,
   get_sweep: counted("Reading", "Read", "sweep", "sweeps"),
   toolroll_view_read: fixed("Checking how Toolroll looks", "Checked how Toolroll looks"),
   toolroll_view_set: fixed("Changing how Toolroll looks", "Changed how Toolroll looks"),

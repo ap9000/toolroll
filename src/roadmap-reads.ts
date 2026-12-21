@@ -10,6 +10,8 @@
  *   only when a linked task actually waits on the viewer.
  */
 import { projectName } from "./project.js";
+import { newestPullRequestOf } from "./pull-request-flow.js";
+import { ciName, RELEASE_CI_SEEN_ACTION, type ReleaseCiSnapshot } from "./release-refusal.js";
 import { parseRoadmapMarkdown, safeRoadmapUrl } from "./roadmap-markdown.js";
 import { ROADMAP_BUILTIN_SCHEMAS, sanitizeRoadmapFilterSpec } from "./contracts/roadmap.js";
 import { readStoredItemFields, type RoadmapSchemaFieldHistory } from "./roadmap-schemas.js";
@@ -23,6 +25,10 @@ import {
   ROADMAP_LABEL_SEGMENT_RE,
   ROADMAP_LIMITS,
   ROADMAP_ORDERING_VALUES,
+  ROADMAP_QUEUE_APPROVALS,
+  ROADMAP_QUEUE_BUILD_STATES,
+  ROADMAP_QUEUE_EFFORTS,
+  ROADMAP_QUEUE_TIERS,
   ROADMAP_SCHEMA_FIELD_KINDS,
   type RoadmapBoardOption,
   type RoadmapBoardRead,
@@ -57,7 +63,16 @@ import {
   type RoadmapSchemaDef,
   type RoadmapSchemaFieldKind,
   type RoadmapSchemaRead,
+  type RoadmapQueueApproval,
+  type RoadmapQueueBuildState,
+  type RoadmapQueueEffort,
+  type RoadmapQueueMeta,
+  type RoadmapQueueTier,
+  type RoadmapRankedItem,
+  type RoadmapRankedRead,
   type RoadmapStatusTone,
+  type RoadmapTaskPrState,
+  type RoadmapTaskPrStatus,
   type RoadmapTaskRelation,
   type RoadmapViewsRead,
 } from "./roadmap-types.js";
@@ -255,6 +270,144 @@ function mapStatusTone(workTone: string, needsYou: boolean): RoadmapStatusTone {
   }
 }
 
+const QUEUE_TIER_SET: ReadonlySet<string> = new Set(ROADMAP_QUEUE_TIERS);
+const QUEUE_APPROVAL_SET: ReadonlySet<string> = new Set(ROADMAP_QUEUE_APPROVALS);
+const QUEUE_BUILD_STATE_SET: ReadonlySet<string> = new Set(ROADMAP_QUEUE_BUILD_STATES);
+const QUEUE_EFFORT_SET: ReadonlySet<string> = new Set(ROADMAP_QUEUE_EFFORTS);
+
+function extractRoadmapQueueMeta(schemaId: string, rawFieldsJson: unknown): RoadmapQueueMeta | undefined {
+  if (schemaId !== "roadmap@1" || typeof rawFieldsJson !== "string" || rawFieldsJson.trim() === "") return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawFieldsJson); } catch { return undefined; }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const obj = parsed as Record<string, unknown>;
+  const tier = typeof obj["tier"] === "string" && QUEUE_TIER_SET.has(obj["tier"]) ? (obj["tier"] as RoadmapQueueTier) : null;
+  const track = typeof obj["track"] === "string" && obj["track"].trim() !== "" ? obj["track"].trim() : null;
+  const soWhat = typeof obj["so_what"] === "string" && obj["so_what"].trim() !== "" ? obj["so_what"].trim() : null;
+  const effort = typeof obj["effort"] === "string" && QUEUE_EFFORT_SET.has(obj["effort"]) ? (obj["effort"] as RoadmapQueueEffort) : null;
+  const approval = typeof obj["approval"] === "string" && QUEUE_APPROVAL_SET.has(obj["approval"]) ? (obj["approval"] as RoadmapQueueApproval) : null;
+  const buildState = typeof obj["build_state"] === "string" && QUEUE_BUILD_STATE_SET.has(obj["build_state"]) ? (obj["build_state"] as RoadmapQueueBuildState) : null;
+  const waitingOn = typeof obj["waiting_on"] === "string" && obj["waiting_on"].trim() !== "" ? obj["waiting_on"].trim() : null;
+  const pageId = typeof obj["page_id"] === "string" && obj["page_id"].trim() !== "" ? obj["page_id"].trim() : null;
+  if (tier === null && track === null && soWhat === null && effort === null && approval === null && buildState === null && waitingOn === null && pageId === null) {
+    return undefined;
+  }
+  return { tier, track, soWhat, effort, approval, buildState, waitingOn, pageId };
+}
+
+function readLatestReleaseCi(store: Store, taskId: string): ReleaseCiSnapshot | null {
+  const row = store.handle.prepare(
+    "SELECT detail, at FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+  ).get(taskId, RELEASE_CI_SEEN_ACTION) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(String(row["detail"])); } catch { return null; }
+  const one = parsed as { v?: unknown; candidate?: unknown; state?: unknown; failed?: unknown; runs?: unknown };
+  if (
+    one.v !== 1 ||
+    typeof one.candidate !== "string" ||
+    !["passed", "running", "failed"].includes(String(one.state)) ||
+    !Array.isArray(one.failed) ||
+    !Array.isArray(one.runs)
+  ) {
+    return null;
+  }
+  return {
+    candidate: one.candidate,
+    at: String(row["at"]),
+    state: one.state as ReleaseCiSnapshot["state"],
+    failed: one.failed.map(ciName),
+    runs: one.runs.map(run => {
+      const r = run as Record<string, unknown>;
+      return {
+        id: typeof r["id"] === "number" ? r["id"] : null,
+        name: ciName(r["name"]),
+        status: ciName(r["status"]),
+        conclusion: r["conclusion"] == null ? null : ciName(r["conclusion"]),
+      };
+    }),
+  };
+}
+
+/** Live PR + CI pill status for a linked task, computed directly from store publications & release CI ledger. */
+export function readTaskLivePrStatus(store: Store, taskId: string): RoadmapTaskPrStatus | undefined {
+  const prView = newestPullRequestOf(store, [taskId]);
+  const ci = readLatestReleaseCi(store, taskId);
+  if (prView === null && ci === null) return undefined;
+
+  let passedCount = 0;
+  let failedCount = 0;
+  let pendingCount = 0;
+  const failedNames: string[] = [];
+  if (ci !== null) {
+    for (const run of ci.runs) {
+      if (run.status !== "completed") {
+        pendingCount += 1;
+      } else if (run.conclusion === "success" || run.conclusion === "neutral" || run.conclusion === "skipped") {
+        passedCount += 1;
+      } else {
+        failedCount += 1;
+        if (failedNames.length < 5) failedNames.push(run.name);
+      }
+    }
+    for (const name of ci.failed) {
+      if (failedNames.length < 5 && !failedNames.includes(name)) failedNames.push(name);
+    }
+    if (failedCount === 0 && ci.failed.length > 0) failedCount = ci.failed.length;
+  }
+
+  const prPrefix = prView?.prNumber != null ? `PR #${prView.prNumber}` : null;
+  const ciState: RoadmapTaskPrStatus["ciState"] =
+    ci !== null ? ci.state
+    : prView?.state === "ready" || prView?.state === "merged" ? "passed"
+    : prView?.state === "failing" ? "failed"
+    : prView?.state === "running" || prView?.state === "opening" ? "running"
+    : null;
+
+  let state: RoadmapTaskPrState;
+  let tone: RoadmapStatusTone;
+  let suffix: string;
+  if (prView?.state === "merged") {
+    state = "merged";
+    tone = "done";
+    suffix = "Merged";
+  } else if (prView?.state === "closed") {
+    state = "closed";
+    tone = "";
+    suffix = "Closed";
+  } else if (ciState === "failed" || prView?.state === "failing" || prView?.state === "failed") {
+    state = ci !== null ? "failing" : (prView?.state ?? "failing");
+    tone = "failed";
+    suffix = failedCount > 0 ? `CI ${failedCount} failed` : "CI failed";
+  } else if (ciState === "running" || prView?.state === "running" || prView?.state === "opening") {
+    state = prView?.state === "opening" ? "opening" : "running";
+    tone = "live";
+    suffix = pendingCount > 0 ? `CI ${pendingCount} running` : "CI running";
+  } else if (prView?.state === "ready" || ciState === "passed") {
+    state = prView !== null ? "ready" : "passed";
+    tone = "done";
+    suffix = prView !== null ? "CI passed" : (passedCount > 0 ? `CI ${passedCount} passed` : "CI passed");
+  } else {
+    state = prView?.state ?? "waiting";
+    tone = "needs";
+    suffix = prView?.label ?? "Waiting for checks";
+  }
+
+  const label = prPrefix !== null ? `${prPrefix} · ${suffix}` : suffix;
+  return {
+    prNumber: prView?.prNumber ?? null,
+    prUrl: prView?.prUrl ?? null,
+    state,
+    label,
+    tone,
+    ciState,
+    passedCount,
+    failedCount,
+    pendingCount,
+    failedNames,
+  };
+}
+
 function hydrateCards(
   store: Store,
   access: RoadmapViewerAccess,
@@ -341,6 +494,7 @@ function hydrateCards(
   ).all(...ids) as Record<string, unknown>[];
 
   const summaryCache = new Map<string, ReturnType<typeof taskWorkSummaryOf>>();
+  const prStatusCache = new Map<string, RoadmapTaskPrStatus | undefined>();
   const workAccess = access.repos === null
     ? { principal: "operator" as const, repos: null }
     : { principal: "operator" as const, repos: [...access.repos] };
@@ -357,6 +511,13 @@ function hydrateCards(
     const needsYou = views.includes("needs-you");
     const statusWord = summary?.status.label ?? String(lr["state"]);
     const statusTone = mapStatusTone(summary?.status.tone ?? "", needsYou);
+    let prStatus: RoadmapTaskPrStatus | undefined;
+    if (prStatusCache.has(taskId)) {
+      prStatus = prStatusCache.get(taskId);
+    } else {
+      prStatus = readTaskLivePrStatus(store, taskId);
+      prStatusCache.set(taskId, prStatus);
+    }
     const linked: RoadmapLinkedTask = {
       taskId,
       title: String(lr["title"]),
@@ -366,6 +527,7 @@ function hydrateCards(
       statusTone,
       needsYou,
       href: `/t/${encodeURIComponent(taskId)}`,
+      ...(prStatus !== undefined ? { pr: prStatus } : {}),
     };
     const itemId = Number(lr["item_id"]);
     const list = allTasksByItem.get(itemId) ?? [];
@@ -412,6 +574,10 @@ function hydrateCards(
         agent: row["actor_agent"] == null ? null : String(row["actor_agent"]),
       },
       position: Number(row["position"]),
+      ...(() => {
+        const queue = extractRoadmapQueueMeta(String(row["schema_id"]), row["fields_json"]);
+        return queue !== undefined ? { queue } : {};
+      })(),
       createdAt: String(row["created_at"]),
       updatedAt: String(row["updated_at"]),
       completedAt: row["completed_at"] == null ? null : String(row["completed_at"]),
@@ -861,7 +1027,7 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
     `WITH base AS (
        SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
               i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
-              i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
+              i.actor_person, i.actor_agent, i.position, i.fields_json, i.created_at, i.updated_at,
               i.completed_at, i.archived_at,
               ${gk.expr} AS group_key,
               ${doneFlagExpr} AS done_flag,
@@ -872,14 +1038,14 @@ export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now:
      ranked AS (
        SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
               title, priority, assignee, due_at, created_via, content_provenance,
-              actor_person, actor_agent, position, created_at, updated_at,
+              actor_person, actor_agent, position, fields_json, created_at, updated_at,
               completed_at, archived_at, group_key,
               ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY ${innerOrderBy}) AS rn
        FROM base
      )
      SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
             title, priority, assignee, due_at, created_via, content_provenance,
-            actor_person, actor_agent, position, created_at, updated_at,
+            actor_person, actor_agent, position, fields_json, created_at, updated_at,
             completed_at, archived_at, group_key
      FROM ranked
      WHERE rn <= ?
@@ -1112,7 +1278,7 @@ export function readRoadmapColumnPage(
     `WITH base AS (
        SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
               i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
-              i.actor_person, i.actor_agent, i.position, i.created_at, i.updated_at,
+              i.actor_person, i.actor_agent, i.position, i.fields_json, i.created_at, i.updated_at,
               i.completed_at, i.archived_at,
               ${doneFlagExpr} AS done_flag,
               COALESCE(i.completed_at, i.updated_at) AS done_recency
@@ -1121,7 +1287,7 @@ export function readRoadmapColumnPage(
      )
      SELECT id, version, board_id, column_id, parent_item_id, repo, schema_id,
             title, priority, assignee, due_at, created_via, content_provenance,
-            actor_person, actor_agent, position, created_at, updated_at,
+            actor_person, actor_agent, position, fields_json, created_at, updated_at,
             completed_at, archived_at
      FROM base
      WHERE 1 = 1${cursorSql}
@@ -1621,5 +1787,103 @@ export function readRoadmapViews(
     boards: listRoadmapBoards(store, access),
     schemas,
     ingestNotice,
+  };
+}
+
+export type ReadRoadmapRankedOptions = {
+  boardId?: string;
+  columnId?: string | null;
+  includeDone?: boolean;
+  repo?: string | null;
+  query?: string | null;
+  tier?: RoadmapQueueTier | null;
+  approval?: RoadmapQueueApproval | null;
+  buildState?: RoadmapQueueBuildState | null;
+  limit?: number;
+};
+
+/**
+ * Read a board's live ranked queue: row rank (1, 2, 3, ...) is computed purely from position order,
+ * never stored or hand-renumbered. Linked task PR/CI pills hydrate live from store publications & release CI.
+ */
+export function readRoadmapRankedQueue(
+  store: Store,
+  access: RoadmapViewerAccess,
+  now: Date,
+  opts: ReadRoadmapRankedOptions = {},
+): RoadmapRankedRead | null {
+  const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+  const meta = readBoardAndColumns(store, boardId, access);
+  if (meta === null) return null;
+
+  const colMap = new Map<string, RoadmapColumnSummary>(meta.columns.map(c => [c.id, c]));
+  const doneCols = new Set(meta.columns.filter(c => c.role === "done").map(c => c.id));
+  const limit = Math.max(1, Math.min(opts.limit ?? ROADMAP_LIMITS.maxBoardItems, ROADMAP_LIMITS.maxBoardItems));
+
+  const whereClauses: string[] = ["i.board_id = ?", "i.archived_at IS NULL"];
+  const params: unknown[] = [boardId];
+
+  const rf = repoFilterSql(access, "i.repo");
+  whereClauses.push(rf.clause);
+  params.push(...rf.params);
+
+  if (opts.repo !== undefined && opts.repo !== null && opts.repo.trim() !== "") {
+    whereClauses.push("i.repo = ?");
+    params.push(opts.repo.trim());
+  }
+  if (opts.columnId !== undefined && opts.columnId !== null && opts.columnId.trim() !== "") {
+    whereClauses.push("i.column_id = ?");
+    params.push(opts.columnId.trim());
+  } else if (opts.includeDone !== true && doneCols.size > 0) {
+    const doneList = [...doneCols];
+    whereClauses.push(`i.column_id NOT IN (${doneList.map(() => "?").join(", ")})`);
+    params.push(...doneList);
+  }
+  if (opts.query !== undefined && opts.query !== null && opts.query.trim() !== "") {
+    const q = `%${opts.query.trim().toLowerCase()}%`;
+    whereClauses.push("(LOWER(i.title) LIKE ? OR LOWER(i.body) LIKE ?)");
+    params.push(q, q);
+  }
+
+  const colOrderCase = meta.columns.length === 0
+    ? "0"
+    : `CASE i.column_id ${meta.columns.map((_c, idx) => `WHEN ? THEN ${idx}`).join(" ")} ELSE ${meta.columns.length} END`;
+  const colOrderParams = meta.columns.map(c => c.id);
+
+  const rawRows = store.handle.prepare(
+    `SELECT i.id, i.version, i.board_id, i.column_id, i.parent_item_id, i.repo, i.schema_id,
+            i.title, i.priority, i.assignee, i.due_at, i.created_via, i.content_provenance,
+            i.actor_person, i.actor_agent, i.position, i.fields_json, i.created_at, i.updated_at,
+            i.completed_at, i.archived_at
+     FROM roadmap_item i
+     WHERE ${whereClauses.join(" AND ")}
+     ORDER BY ${colOrderCase} ASC, i.position ASC, i.id ASC`,
+  ).all(...params, ...colOrderParams) as Record<string, unknown>[];
+
+  const { cards } = hydrateCards(store, access, now, rawRows, doneCols);
+  const filtered = cards.filter(card => {
+    if (opts.tier && card.queue?.tier !== opts.tier) return false;
+    if (opts.approval && card.queue?.approval !== opts.approval) return false;
+    if (opts.buildState && card.queue?.buildState !== opts.buildState) return false;
+    return true;
+  });
+
+  const totalCount = filtered.length;
+  const items: RoadmapRankedItem[] = filtered.slice(0, limit).map((card, index) => {
+    const col = colMap.get(card.columnId);
+    return {
+      ...card,
+      rank: index + 1,
+      columnName: col?.name ?? card.columnId,
+      columnRole: col?.role ?? "custom",
+    };
+  });
+
+  return {
+    version: 1,
+    board: meta.board,
+    items,
+    totalCount,
+    canEdit: access.canEdit,
   };
 }

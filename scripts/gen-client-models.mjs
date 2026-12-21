@@ -280,17 +280,47 @@ const PATH_TYPE_NAMES = {
   "responses.directChatAttached#ok=true.artifact": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
 
   // Roadmap
+  "responses.roadmapRanked": { rust: "RoadmapRanked", swift: "RoadmapRankedResponse" },
+  "responses.roadmapRanked.board": { rust: "RoadmapBoardSummary", swift: "RoadmapBoardSummary" },
+  "responses.roadmapRanked.items[]": { rust: "RoadmapRankedItem", swift: "RoadmapRankedItem" },
+  "responses.roadmapRanked.items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
+  "responses.roadmapRanked.items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapRanked.items[].linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapRanked.items[].queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
+  "responses.roadmapRanked.items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
+
+  "responses.roadmapReorderProposal": { rust: "RoadmapReorderProposal", swift: "RoadmapReorderProposalResponse" },
+  "responses.roadmapReorderProposal.diff": { rust: "RoadmapQueueDiff", swift: "RoadmapQueueDiff" },
+  "responses.roadmapReorderProposal.diff.before": { rust: "RoadmapQueueSnapshot", swift: "RoadmapQueueSnapshot" },
+  "responses.roadmapReorderProposal.diff.after": { rust: "RoadmapQueueSnapshot", swift: "RoadmapQueueSnapshot" },
+  "responses.roadmapReorderProposal.card": { rust: "DecideCard", swift: "DecideCard" },
+  "responses.roadmapReorderProposal.card.mainChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapReorderProposal.card.otherChoices[]": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapReorderProposal.card.upChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapReorderProposal.card.agentQuote": { rust: "DecideAgentQuote", swift: "DecideAgentQuote" },
+
+  "responses.roadmapBatch": { rust: "RoadmapBatch", swift: "RoadmapBatchResponse" },
+  "responses.roadmapBatch.card": { rust: "DecideCard", swift: "DecideCard" },
+  "responses.roadmapBatch.card.mainChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapBatch.card.otherChoices[]": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapBatch.card.upChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.roadmapBatch.card.agentQuote": { rust: "DecideAgentQuote", swift: "DecideAgentQuote" },
+
   "responses.roadmapBoard": { rust: "RoadmapBoard", swift: "RoadmapBoardResponse" },
   "responses.roadmapBoard.board": { rust: "RoadmapBoardSummary", swift: "RoadmapBoardSummary" },
   "responses.roadmapBoard.columns[]": { rust: "RoadmapColumnView", swift: "RoadmapColumnView" },
   "responses.roadmapBoard.columns[].items[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
   "responses.roadmapBoard.columns[].items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapBoard.columns[].items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapBoard.columns[].items[].linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapBoard.columns[].items[].queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
   "responses.roadmapBoard.columns[].items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
   "responses.roadmapBoard.groups[]": { rust: "RoadmapGroupView", swift: "RoadmapGroupView" },
   "responses.roadmapBoard.groups[].items[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
   "responses.roadmapBoard.groups[].items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapBoard.groups[].items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapBoard.groups[].items[].linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapBoard.groups[].items[].queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
   "responses.roadmapBoard.groups[].items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
   "responses.roadmapBoard.projects[]": { rust: "RoadmapProjectOption", swift: "RoadmapProjectOption" },
 
@@ -298,12 +328,16 @@ const PATH_TYPE_NAMES = {
   "responses.roadmapColumnPage.items[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
   "responses.roadmapColumnPage.items[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapColumnPage.items[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapColumnPage.items[].linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapColumnPage.items[].queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
   "responses.roadmapColumnPage.items[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
 
   "responses.roadmapItemDetail": { rust: "RoadmapItemDetail", swift: "RoadmapItemDetailResponse" },
   "responses.roadmapItemDetail.item": { rust: "RoadmapItemDetailObject", swift: "RoadmapItem" },
   "responses.roadmapItemDetail.item.labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapItemDetail.item.linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.item.linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapItemDetail.item.queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
   "responses.roadmapItemDetail.item.actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
   "responses.roadmapItemDetail.item.bodyBlocks[]": { rust: "RoadmapMarkdownBlock", swift: "RoadmapMarkdownBlock", kind: "tagged_union", tag: "kind" },
   "responses.roadmapItemDetail.item.bodyBlocks[]#paragraph.lines[][]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
@@ -312,10 +346,13 @@ const PATH_TYPE_NAMES = {
   "responses.roadmapItemDetail.item.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
   "responses.roadmapItemDetail.item.allLabels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapItemDetail.item.allLinkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.item.allLinkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
   "responses.roadmapItemDetail.columns[]": { rust: "RoadmapColumnSummary", swift: "RoadmapColumnSummary" },
   "responses.roadmapItemDetail.subItems[]": { rust: "RoadmapCard", swift: "RoadmapCard" },
   "responses.roadmapItemDetail.subItems[].labels[]": { rust: "RoadmapLabel", swift: "RoadmapLabel" },
   "responses.roadmapItemDetail.subItems[].linkedTasks[]": { rust: "RoadmapLinkedTask", swift: "RoadmapLinkedTask" },
+  "responses.roadmapItemDetail.subItems[].linkedTasks[].pr": { rust: "RoadmapTaskPrStatus", swift: "RoadmapTaskPrStatus" },
+  "responses.roadmapItemDetail.subItems[].queue": { rust: "RoadmapQueueMeta", swift: "RoadmapQueueMeta" },
   "responses.roadmapItemDetail.subItems[].actor": { rust: "RoadmapActor", swift: "RoadmapActor" },
   "responses.roadmapItemDetail.deps[]": { rust: "RoadmapDep", swift: "RoadmapDep" },
   "responses.roadmapItemDetail.comments[]": { rust: "RoadmapComment", swift: "RoadmapComment" },
@@ -993,10 +1030,16 @@ function generateRust(contract, schemas, ir) {
   }
 
   const rawRust = lines.join("\n") + "\n";
-  const formatted = execFileSync("rustfmt", ["--edition", "2021"], {
-    input: rawRust,
-    encoding: "utf8",
-  });
+  let formatted = rawRust;
+  try {
+    formatted = execFileSync("rustfmt", ["--edition", "2021"], {
+      input: rawRust,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch {
+    // Fallback to raw generated Rust when rustfmt is not configured on the host.
+  }
   return {
     modelsRs: formatted,
     digestTxt: `${digest}\n`,
