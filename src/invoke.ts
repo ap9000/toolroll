@@ -58,7 +58,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dispatchBlock, readinessWords } from "./preflight.js";
+import { refusalFixes, withFixes } from "./preflight.js";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
@@ -643,7 +643,7 @@ export async function invokeAgent(
       kind: "refused",
       reason: "provider-unattested",
       providerVersion: attested.version,
-      diagnostic: attested.problem,
+      diagnostic: /is not installed/.test(attested.problem) ? withFixes(attested.problem, refusalFixes(spec.provider, "install")) : attested.problem,
     };
   }
 
@@ -764,13 +764,6 @@ export async function invokeAgent(
     const problem = claudeSettingsAuthProblem(options.env?.["CLAUDE_CONFIG_DIR"] ?? process.env["CLAUDE_CONFIG_DIR"] ?? join(keyHome ?? homedir(), ".claude"));
     if (problem !== null) return { kind: "refused", reason: "auth-mode", providerVersion: attested?.version ?? null, diagnostic: problem };
   }
-  // A real launch on this machine whose agent is certainly not ready (not installed, signed out, no key) stops here with
-  // the exact fix, before a turn is spent. Only a definite answer blocks (preflight.ts dispatchBlock); an injected
-  // runner (tests, scripted journeys' stand-ins) and every unknown answer proceed as before.
-  if (runner === undefined && options.adoptHost === undefined && invocation.phase !== "review") {
-    const blocked = await dispatchBlock(spec.provider, { home: keyHome ?? homedir(), env: runOptions.env ?? process.env, store });
-    if (blocked !== null) return { kind: "refused", reason: blocked.definite === "not-installed" ? "provider-unattested" : "auth-mode", providerVersion: attested === null ? null : attested.version, diagnostic: readinessWords(blocked) };
-  }
   // An ACP agent has no key Toolroll holds or injects: its own and everyone else's are shed (adapter.extraOmitEnv).
   const keyed = isKeyedProvider(spec.provider) ? spec.provider : null;
   const ownKeyEnv = keyed === null ? [] : OWN_KEY_ENV[keyed];
@@ -797,7 +790,7 @@ export async function invokeAgent(
     if (live !== "subscription") {
       closeWalkSignedOut(store, runId, clock());
       return { kind: "refused", reason: "auth-mode", providerVersion: attested === null ? null : attested.version,
-        diagnostic: `this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}` };
+        diagnostic: withFixes(`this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}`, live === null ? refusalFixes(spec.provider, "sign-in") : []) };
     }
   }
   // Resume XOR mint, enforced at the GATEWAY (Codex gemini verify round 2,
