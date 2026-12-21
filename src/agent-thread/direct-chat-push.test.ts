@@ -58,7 +58,7 @@ describe("Direct Chat push", () => {
       expect(rows[0]).toMatchObject({ kind: "direct-chat-finished", push_class: "attention", link: "/direct-chats/" + s.thread.id, recipient: "alex", dedupe_key: "direct-chat:" + s.turn.id });
       w.host.reconcileRunningTurns();
       expect(w.rows()).toHaveLength(1);
-      const notification = readNotification(w.store.handle.prepare("SELECT * FROM notification WHERE id = ?").get(rows[0]!.id));
+      const notification = readNotification(w.store.handle.prepare("SELECT * FROM notification WHERE id = ?").get(rows[0]!.id) as Record<string, unknown>);
       const payload = JSON.parse(buildPushPayload(notification, 1)) as Record<string, unknown>;
       expect(payload).toMatchObject({ title: "Toolroll", body: "a Direct Chat finished", url: "/direct-chats/" + s.thread.id });
       expect(JSON.stringify(payload)).not.toMatch(/SECRET|Review/);
@@ -76,7 +76,7 @@ describe("Direct Chat push", () => {
       const rows = w.rows();
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ kind: "direct-chat-failed", push_class: "attention", link: "/direct-chats/" + s.thread.id, recipient: "alex" });
-      const notification = readNotification(w.store.handle.prepare("SELECT * FROM notification WHERE id = ?").get(rows[0]!.id));
+      const notification = readNotification(w.store.handle.prepare("SELECT * FROM notification WHERE id = ?").get(rows[0]!.id) as Record<string, unknown>);
       expect(alertLineOf(notification, null)).toEqual({ body: "a Direct Chat failed", url: "/direct-chats/" + s.thread.id });
       expect(JSON.stringify([rows, alertLineOf(notification, null)])).not.toContain("SECRET");
     } finally { w.host.close(); w.store.close(); }
