@@ -181,7 +181,7 @@ import { authPauseOf, noteSignInProbe, signInNotices } from "./provider-auth.js"
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
-import { detectedFillPicks, fillFirstDetected } from "./first-run-detect.js";
+import { browserFirstRunAgentsFromCache, detectedFillPicks, fillFirstDetected, firstRunAgentDecision } from "./first-run-detect.js";
 import { givenRepos } from "./status-probe.js";
 import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
@@ -1646,6 +1646,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           acpChecked: acpCheckedHere(store, { runner: options.localRunner, home: providerHome }),
           acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
         });
+        // The first-run agent step is done when any agent that can take a task is signed in (first-run-detect.ts
+        // firstRunAgentDecision), the answer the agent rows show; Claude Code and Codex alone still drive the lead.
+        if (localSignIn !== null && !localSignIn.signedIn && firstRunAgentDecision(browserFirstRunAgentsFromCache(localAgents, localSignIn)).signedIn) localSignIn = { ...localSignIn, signedIn: true };
         // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
         // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
         if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents)

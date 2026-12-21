@@ -9,14 +9,16 @@
 import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { ACP_AGENTS, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
-import { AGENT_SETUP, type AgentDetection, type DetectedAgent } from "./agent-detect.js";
+import { ACP_AGENTS, isKeyedProvider, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
+import { AGENT_SETUP, type AgentDetection, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
+import { runnerPathOf } from "./acp-inspect.js";
+import { binaryOf, locateBinary, readinessOf } from "./preflight.js";
 import { resolveExecutable } from "./attest.js";
 import { run as execRun, type ExecResult } from "./exec.js";
-import { keyStatus, OWN_KEY_ENV } from "./keys.js";
+import { keyStatus, OWN_KEY_ENV, readAuthModeStrict, readProviderKey } from "./keys.js";
 import { FIRST_RUN_AGENT_IDS, plainSignInOf } from "./first-run.js";
 import { fillDefaultRouting, type AcpOfferedModels } from "./model-choices.js";
-import { acpModelsHere } from "./welcome-facts.js";
+import { acpCheckedHere, acpModelsHere } from "./welcome-facts.js";
 import { signInFacts, type ProviderConnection } from "./provider-connection.js";
 import type { Store } from "./store.js";
 
@@ -569,7 +571,7 @@ type BrowserFirstRunAgentItem = {
   command: string | null;
   /** The in-CLI step said in plain words beside the command (plainSignInOf), never part of what is run. */
   words?: string | null;
-  /** Every fix in order (ProviderReadiness.fixes, src/preflight.ts); unfilled until the integrator wires it. */
+  /** Every fix in order (ProviderReadiness.fixes, src/preflight.ts) for an agent that isn't ready, from cached answers only. */
   fixes?: string[];
 };
 
@@ -588,6 +590,7 @@ const READY_CONNECTIONS = new Set<ProviderConnection["state"]>(["connected", "ke
 export function browserFirstRunAgentsFromCache(
   localAgents: AgentDetection | null,
   localSignIn: { states: Record<"claude" | "codex", ProviderConnection["state"]> } | null,
+  fixesById: ReadonlyMap<string, readonly string[]> = new Map(),
 ): BrowserFirstRunAgentsSummary | null {
   if (localAgents === null && localSignIn === null) return null;
   const byId = new Map<string, DetectedAgent>();
@@ -647,8 +650,48 @@ export function browserFirstRunAgentsFromCache(
       how: one.how,
       ...(one.ready !== true && one.status === "needs-sign-in" && plainSignInOf(one.id).words !== null ? { words: plainSignInOf(one.id).words } : {}),
       command: one.ready === true ? null : one.status === "needs-sign-in" ? (plainSignInOf(one.id).command ?? one.signInCommand) : one.status === "not-installed" ? one.installCommand : null,
+      ...(one.status !== "ready" && one.ready !== true && (fixesById.get(one.id)?.length ?? 0) > 0 ? { fixes: [...fixesById.get(one.id)!] } : {}),
     })),
     recommendedDefault,
     summary: buildReadinessSummary(agents),
   };
+}
+
+/**
+ * The first-run agent step and the Lead line, decided from the same cached answer the agent rows use: the step is done
+ * when any agent there can take a task (Gemini and checked ACP agents such as Copilot included), and Chat says plainly
+ * that the lead needs Claude Code or Codex when those are the only ones missing.
+ */
+export const LEAD_NEEDS_NOTE = "Lead chat needs Claude Code or Codex. Your other agents can still build.";
+export function firstRunAgentDecision(summary: Pick<BrowserFirstRunAgentsSummary, "agents"> | null): { signedIn: boolean; leadNote: string | null } {
+  const ready = (summary?.agents ?? []).filter(one => one.ready);
+  const signedIn = ready.length > 0;
+  return { signedIn, leadNote: signedIn && !ready.some(one => one.id === "claude" || one.id === "codex") ? LEAD_NEEDS_NOTE : null };
+}
+
+/**
+ * Numbered fixes per agent that isn't ready, from what is already cached: the detected list, a stat-only look at the
+ * PATH, and Toolroll's saved facts. No agent command runs and nothing leaves the computer (preflight.ts readinessOf).
+ */
+export function cachedReadinessFixes(
+  agents: readonly DetectedAgent[],
+  context: { store: Store; home: string; env?: NodeJS.ProcessEnv; localRunner?: string | undefined },
+): Map<string, string[]> {
+  const baseEnv = context.env ?? process.env;
+  const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: runnerPathOf({ env: baseEnv, home: context.home }) };
+  const checked = acpCheckedHere(context.store, { env: baseEnv, home: context.home, ...(context.localRunner === undefined ? {} : { runner: context.localRunner }) });
+  const models = acpModelsHere(context.store);
+  const facts: AgentUseFacts = { acpModels: provider => checked(provider) ? models(provider) : null };
+  const saved = (provider: KeyedProviderId): boolean => { try { return readProviderKey(provider, context.home) !== null; } catch { return false; } };
+  const keyUsable = (provider: KeyedProviderId): boolean => saved(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== ""));
+  const out = new Map<string, string[]>();
+  for (const agent of agents) {
+    const mode = readAuthModeStrict(agent.id, context.home);
+    const found = readinessOf(agent, locateBinary(binaryOf(agent.id), env, context.home), {
+      home: context.home, all: agents, facts, authMode: mode.ok ? mode.mode : "unreadable",
+      ...(isKeyedProvider(agent.id) ? { keyUsable: keyUsable(agent.id) } : {}),
+    });
+    if (!found.ready && found.fixes.length > 0) out.set(agent.id, found.fixes);
+  }
+  return out;
 }

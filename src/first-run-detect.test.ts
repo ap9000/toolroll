@@ -6,6 +6,9 @@ import {
   autoSelectFirstRunDefault,
   browserFirstRunAgentsFromCache,
   buildReadinessSummary,
+  cachedReadinessFixes,
+  firstRunAgentDecision,
+  LEAD_NEEDS_NOTE,
   detectFirstRunAgents,
   enrichFirstRunPath,
   FIRST_RUN_TIER1_IDS,
@@ -404,6 +407,40 @@ describe("detectFirstRunAgents", () => {
       command: "codex login",
       recommended: false,
     });
+  });
+
+  test("which ready agents mark the agent step done, and when Chat says the lead needs Claude Code or Codex", () => {
+    const detection = (...ready: Array<[string, "signed-in" | "unknown" | "signed-out", boolean]>) => ({
+      agents: ready.map(([id, state, ok]) => ({ id, name: id, state, how: null, signIn: id, ready: ok, next: null })),
+      firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5,
+    }) as unknown as Parameters<typeof browserFirstRunAgentsFromCache>[0];
+    const cases: Array<[string, Parameters<typeof detection>, boolean, string | null]> = [
+      ["nothing detected", [], false, null],
+      ["Gemini signed in only", [["gemini", "signed-in", true]], true, LEAD_NEEDS_NOTE],
+      ["checked Copilot only", [["copilot", "unknown", true]], true, LEAD_NEEDS_NOTE],
+      ["Copilot signed out only", [["copilot", "signed-out", false]], false, null],
+      ["Claude Code signed in", [["claude", "signed-in", true]], true, null],
+      ["Codex and Gemini signed in", [["codex", "signed-in", true], ["gemini", "signed-in", true]], true, null],
+    ];
+    for (const [name, found, signedIn, leadNote] of cases) {
+      expect(firstRunAgentDecision(browserFirstRunAgentsFromCache(detection(...found), null)), name).toEqual({ signedIn, leadNote });
+    }
+  });
+
+  test("numbered fixes come from cached detection with no probe; a ready agent has none", () => {
+    const store = openStore(":memory:");
+    try {
+      const agents = [
+        { id: "gemini", name: "Gemini", state: "signed-in", how: "Google account", signIn: "gemini", ready: true, next: null },
+        { id: "copilot", name: "GitHub Copilot", state: "signed-out", how: null, signIn: "copilot", ready: false, next: null },
+      ] as unknown as Parameters<typeof cachedReadinessFixes>[0];
+      const fixes = cachedReadinessFixes(agents, { store, home: "/nonexistent-home", env: { PATH: "/nonexistent-bin" } });
+      expect(fixes.has("copilot")).toBe(true);
+      expect(fixes.get("copilot")!.length).toBeGreaterThan(0);
+      const row = browserFirstRunAgentsFromCache({ agents, firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 } as never, null, fixes)!.agents;
+      expect(row.find(one => one.id === "copilot")!.fixes).toEqual(fixes.get("copilot"));
+      expect(row.find(one => one.id === "gemini")!.fixes).toBeUndefined();
+    } finally { store.close(); }
   });
 
   test("a checked agent whose state stays unknown is ready, with no fix; a signed-out Copilot's fix is the plain command", () => {

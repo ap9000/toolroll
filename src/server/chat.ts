@@ -1,4 +1,5 @@
 import { dispatchDirectCard } from "../direct-chat-card.js";
+import { homedir } from "node:os";
 import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
 import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -56,7 +57,7 @@ import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
-import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
+import { browserFirstRunAgentsFromCache, cachedReadinessFixes, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
@@ -1556,13 +1557,18 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
-    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn);
+    // Cached answers only (docs/plans/get-side-effects.md): the last detection, a stat-only PATH look, saved facts. No probe.
+    const fixes = runtime.localAgents === null ? new Map<string, string[]>()
+      : cachedReadinessFixes(runtime.localAgents.agents, { store, home: options.connectionHome ?? homedir(), localRunner: options.localRunner });
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn, fixes);
+    // Gemini or a checked Copilot is enough to build, but not to run the lead: say so once, in one line.
+    const leadNote = lead === null && store.getChatConfig() === null ? firstRunAgentDecision(detectedAgents).leadNote : null;
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
       sandbox: null,
       intro: HOW_IT_WORKS,
-      lead: lead === null ? null : { words: `Chat uses ${lead}`, href: "/settings/lead" },
+      lead: lead !== null ? { words: `Chat uses ${lead}`, href: "/settings/lead" } : leadNote === null ? null : { words: leadNote, href: "" },
       // With no lead yet and no agent signed in, the page asks this computer again on its own.
       recheck: store.getChatConfig() === null && agent !== undefined && !agent.done ? "/lead/check" : null,
       ...(detectedAgents === null ? {} : { detectedAgents }),
