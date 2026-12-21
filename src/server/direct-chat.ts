@@ -5,6 +5,7 @@ import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { buildDirectChatSlashCatalog } from "../agent-thread/slash-commands.js";
 import { acpChatModelOptions, listDirectChatSubscriptionModels, readPiConfiguredModels } from "../agent-thread/providers.js";
 import { openRouterChatModels, openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
 import { directChatPickerProvider, geminiChatAllowed, oneGeminiModels } from "../agent-thread/gemini-chat.js";
@@ -215,6 +216,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
+      slashCommands: buildDirectChatSlashCatalog({ provider: found.thread.provider, skills: host.listRepoSkills(found.thread.repo) }),
     }));
   }
 
@@ -251,7 +253,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
         room: `direct-chat:${a.threadId}`,
       }));
     }
-    return checked(ctx, 200, "directChatStarted", { ok: true, threadId: a.threadId, turnId: res.turn.id, room: `direct-chat:${a.threadId}` } satisfies DirectChatStarted);
+    return checked(ctx, 200, "directChatStarted", { ok: true, threadId: a.threadId, turnId: res.turn.id, room: `direct-chat:${a.threadId}`, ...(res.slashCommand ? { slashCommand: res.slashCommand } : {}) } satisfies DirectChatStarted);
   }
 
   async function stop(ctx: HandlerContext): Promise<void> {
@@ -490,6 +492,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(thread.repo)),
+          slashCommands: buildDirectChatSlashCatalog({ provider: thread.provider, skills: host.listRepoSkills(thread.repo) }),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,

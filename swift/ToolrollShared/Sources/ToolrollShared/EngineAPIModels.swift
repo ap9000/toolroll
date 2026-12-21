@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4"
+    public static let engineContractDigest = "2f01ec825bcea40f19a6c0da3c413e8e611f901a0b4de23d342455a7d7fb046f"
     public static let engineAPIVersion = 1
 }
 
@@ -2992,6 +2992,24 @@ public struct DirectChatDiff: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
+    public let name: String
+    public let usage: String
+    public let description: String
+    public let kind: String
+    public let opensInTerminal: Bool?
+    public let argsHint: String?
+
+    public init(name: String, usage: String, description: String, kind: String, opensInTerminal: Bool? = nil, argsHint: String? = nil) {
+        self.name = name
+        self.usage = usage
+        self.description = description
+        self.kind = kind
+        self.opensInTerminal = opensInTerminal
+        self.argsHint = argsHint
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3000,8 +3018,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let attachments: [DirectChatArtifact]
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
+    public let slashCommands: [DirectChatSlashCommand]?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, slashCommands: [DirectChatSlashCommand]? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3009,6 +3028,23 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.ships = ships
         self.diff = diff
+        self.slashCommands = slashCommands
+    }
+}
+
+public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
+    public let command: String
+    public let kind: String
+    public let message: String
+    public let opensInTerminal: Bool?
+    public let terminalUrl: String?
+
+    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil) {
+        self.command = command
+        self.kind = kind
+        self.message = message
+        self.opensInTerminal = opensInTerminal
+        self.terminalUrl = terminalUrl
     }
 }
 
@@ -3017,14 +3053,16 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let threadId: String?
     public let turnId: String?
     public let room: String?
+    public let slashCommand: DirectChatSlashReceipt?
     public let error: String?
     public let code: String?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
         self.room = room
+        self.slashCommand = slashCommand
         self.error = error
         self.code = code
     }

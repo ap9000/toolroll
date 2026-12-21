@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4";
+    "2f01ec825bcea40f19a6c0da3c413e8e611f901a0b4de23d342455a7d7fb046f";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1700,7 +1700,20 @@ pub struct DirectChatDiff {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatSlashCommand {
+    pub name: String,
+    pub usage: String,
+    pub description: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1709,6 +1722,20 @@ pub struct DirectChatDetail {
     pub attachments: Vec<DirectChatArtifact>,
     pub ships: Vec<DirectChatShipSummary>,
     pub diff: DirectChatDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatSlashReceipt {
+    pub command: String,
+    pub kind: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1720,6 +1747,8 @@ pub enum DirectChatStarted {
         thread_id: String,
         turn_id: String,
         room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_command: Option<DirectChatSlashReceipt>,
     },
     Refused {
         ok: FalseOnly,

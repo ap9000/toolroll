@@ -9,6 +9,7 @@ import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
   BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
+import { DIRECT_CHAT_TERMINAL_URL, filterDirectChatSlashCommands, formatDirectChatContextMeter, type DirectChatSlashCommand } from "../../agent-thread/slash-commands.js";
 
 function LinkedText({ text, paths }: { text: string; paths?: Map<string, number> }) {
   const pattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>]+)/g;
@@ -698,6 +699,9 @@ const directPrompt = (text: string) => text.replace(/\r\n/g, "\n").trim();
 function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
   const key = directDraftKey(view.id);
   const [draft, setDraft] = useState<TextDraft>({ text: "" });
+  const [dismissed, setDismissed] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [terminalHint, setTerminalHint] = useState<DirectChatSlashCommand | null>(null);
   useEffect(() => {
     try {
       const row = JSON.parse(sessionStorage.getItem(key) ?? "null");
@@ -712,6 +716,34 @@ function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
     setDraft(next);
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
   }
+  const slashCatalog = view.slashCommands ?? [];
+  const slashQuery = !dismissed && slashCatalog.length > 0 && /^\/[^\s]*$/.test(draft.text) ? draft.text.slice(1) : null;
+  const slashMatches = useMemo(
+    () => slashQuery === null ? [] : filterDirectChatSlashCommands(slashCatalog, slashQuery),
+    [slashCatalog, slashQuery],
+  );
+  const menuOpen = slashQuery !== null && slashMatches.length > 0;
+  const safeIndex = menuOpen ? Math.min(activeIndex, slashMatches.length - 1) : 0;
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  // Keep the keyboard-highlighted option visible when the list is taller than the menu.
+  useEffect(() => {
+    if (!menuOpen) return;
+    slashMenuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [menuOpen, safeIndex]);
+
+  function pickCommand(cmd: DirectChatSlashCommand) {
+    const nextText = cmd.opensInTerminal ? `/${cmd.name}` : `/${cmd.name} `;
+    save(recordEdit(draft, nextText));
+    setDismissed(true);
+    setActiveIndex(0);
+    setTerminalHint(cmd.opensInTerminal ? cmd : null);
+    const el = document.getElementById("direct-chat-reply") as HTMLTextAreaElement | null;
+    if (el) {
+      el.focus();
+      requestAnimationFrame(() => el.setSelectionRange(nextText.length, nextText.length));
+    }
+  }
+
   const last = view.turns.at(-1);
   return <>
     {last?.errorText && !draft.text && !view.queuedFollowUp && last.userPrompt && last.userPrompt.length <= 20000 &&
@@ -719,8 +751,122 @@ function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
         save(recordEdit(draft, last.userPrompt));
         document.getElementById("direct-chat-reply")?.focus();
       }} />}
-    <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
-      onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />
+    <div style={{ position: "relative" }}>
+      <KTextarea
+        id="direct-chat-reply"
+        name="prompt"
+        rows={3}
+        required
+        maxLength={20000}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? "direct-chat-slash-menu" : undefined}
+        aria-activedescendant={menuOpen ? "direct-chat-slash-option-" + slashMatches[safeIndex]!.name : undefined}
+        value={draft.text}
+        onChange={event => {
+          const val = event.target.value;
+          save(recordEdit(draft, val));
+          setDismissed(false);
+          setActiveIndex(0);
+          if (!val.startsWith("/")) setTerminalHint(null);
+        }}
+        onKeyDown={event => {
+          if (menuOpen && !event.nativeEvent.isComposing) {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setActiveIndex(i => (i + 1) % slashMatches.length);
+              return;
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setActiveIndex(i => (i - 1 + slashMatches.length) % slashMatches.length);
+              return;
+            }
+            if (event.key === "Enter" || event.key === "Tab") {
+              event.preventDefault();
+              pickCommand(slashMatches[safeIndex]!);
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setDismissed(true);
+              return;
+            }
+          }
+          undoKey(event, draft, save);
+        }}
+      />
+      {menuOpen && (
+        <div
+          ref={slashMenuRef}
+          id="direct-chat-slash-menu"
+          role="listbox"
+          aria-label="Slash commands"
+          data-direct-chat-slash-menu=""
+          style={{
+            marginTop: 6,
+            border: "1px solid var(--tr-border, #d0d7de)",
+            borderRadius: "var(--tr-radius-card, 8px)",
+            background: "var(--tr-surface-paper, var(--tr-surface-window, #fff))",
+            maxHeight: 264,
+            overflowY: "auto",
+            padding: 4,
+          }}
+        >
+          {slashMatches.map((cmd, idx) => {
+            const selected = idx === safeIndex;
+            return (
+              <button
+                key={cmd.name}
+                type="button"
+                id={"direct-chat-slash-option-" + cmd.name}
+                role="option"
+                tabIndex={-1}
+                aria-selected={selected}
+                data-slash-option={cmd.name}
+                onMouseDown={e => e.preventDefault()}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => pickCommand(cmd)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  width: "100%",
+                  minHeight: 44,
+                  padding: "8px 10px",
+                  border: 0,
+                  borderRadius: 6,
+                  textAlign: "left",
+                  cursor: "pointer",
+                  background: selected ? "var(--tr-selection, rgba(127,127,127,0.14))" : "transparent",
+                  color: "inherit",
+                  font: "inherit",
+                }}
+              >
+                <span style={{ minWidth: 0 }}>
+                  <span className="k-mono" style={{ fontWeight: 600 }}>/{cmd.name}</span>
+                  {cmd.argsHint && <span className="k-note" style={{ marginLeft: 6 }}>{cmd.argsHint}</span>}
+                  <span className="k-note" style={{ display: "block", fontSize: "0.85em" }}>{cmd.description}</span>
+                </span>
+                {(cmd.kind === "skill" || cmd.opensInTerminal) && (
+                  <span className="k-note" style={{ fontSize: "0.78em", whiteSpace: "nowrap" }}>
+                    {cmd.opensInTerminal ? "terminal" : "skill"}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+    {terminalHint && (
+      <p className="k-note" data-direct-chat-terminal-hint="">
+        <code>/{terminalHint.name}</code> runs interactively in the CLI.{" "}
+        <a className="k-link" href={DIRECT_CHAT_TERMINAL_URL}>Open Terminal</a>
+      </p>
+    )}
   </>;
 }
 
@@ -811,17 +957,46 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
   return (
     <div data-kit-page="">
       <h1>{view.title || "Direct Chat"}</h1>
-      <p className="k-note">{view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}</p>
-      {view.usage && <details>
-        <summary>Token usage</summary>
-        <dl className="tabular-nums">
-          <dt>Input</dt><dd>{view.usage.inputTokens.toLocaleString("en-US")}</dd>
-          <dt>Cached</dt><dd>{view.usage.cacheReadTokens.toLocaleString("en-US")}</dd>
-          {view.usage.cacheCreationTokens > 0 && <><dt>Cache writes</dt><dd>{view.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></>}
-          <dt>Output</dt><dd>{view.usage.outputTokens.toLocaleString("en-US")}</dd>
-          {view.usage.costUsd !== null && <><dt>Estimated cost</dt><dd>${view.usage.costUsd.toFixed(4)}</dd></>}
-        </dl>
-      </details>}
+      {(() => {
+        const contextMeter = formatDirectChatContextMeter(view.usage);
+        return <>
+          <p className="k-note">
+            {view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}
+            {contextMeter && (
+              <span
+                data-direct-chat-context-meter=""
+                className="tabular-nums"
+                title={`Context window: ${contextMeter.contextTokens.toLocaleString("en-US")} of ${contextMeter.contextWindow.toLocaleString("en-US")} tokens (${contextMeter.percent}%)`}
+                style={{
+                  marginLeft: 8,
+                  padding: "1px 7px",
+                  borderRadius: 999,
+                  fontSize: "0.85em",
+                  border: "1px solid var(--tr-border, currentColor)",
+                  color: contextMeter.percent >= 80 ? "var(--tr-tint-warning, inherit)" : "inherit",
+                }}
+              >
+                {contextMeter.label}
+              </span>
+            )}
+          </p>
+          {view.usage && <details>
+            <summary>Token usage{contextMeter ? ` · ${contextMeter.label}` : ""}</summary>
+            <dl className="tabular-nums">
+              {contextMeter ? (
+                <><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></>
+              ) : view.usage.contextTokens > 0 ? (
+                <><dt>Context</dt><dd>{view.usage.contextTokens.toLocaleString("en-US")}</dd></>
+              ) : null}
+              <dt>Input</dt><dd>{view.usage.inputTokens.toLocaleString("en-US")}</dd>
+              <dt>Cached</dt><dd>{view.usage.cacheReadTokens.toLocaleString("en-US")}</dd>
+              {view.usage.cacheCreationTokens > 0 && <><dt>Cache writes</dt><dd>{view.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></>}
+              <dt>Output</dt><dd>{view.usage.outputTokens.toLocaleString("en-US")}</dd>
+              {view.usage.costUsd !== null && <><dt>Estimated cost</dt><dd>${view.usage.costUsd.toFixed(4)}</dd></>}
+            </dl>
+          </details>}
+        </>;
+      })()}
       {view.turns.map(t => (
         <div key={t.id}>
           {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (

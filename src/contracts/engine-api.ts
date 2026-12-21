@@ -893,6 +893,14 @@ export const directChatsListSchema = z.object({
   models: z.array(directChatModelOptionSchema),
   threads: z.array(directChatSummarySchema),
 });
+export const directChatSlashCommandSchema = z.object({
+  name: z.string(),
+  usage: z.string(),
+  description: z.string(),
+  kind: z.enum(["builtin", "skill", "provider", "terminal"]),
+  opensInTerminal: z.boolean().optional(),
+  argsHint: z.string().nullable().optional(),
+});
 export const directChatDetailSchema = z.object({
   version,
   room: z.string(),
@@ -908,6 +916,7 @@ export const directChatDetailSchema = z.object({
      * or none when none was ever read — never "no changes". Absent after a read that worked. */
     unread: z.literal(true).optional(),
   }),
+  slashCommands: z.array(directChatSlashCommandSchema).optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -943,7 +952,19 @@ export const directChatAttachedSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export const directChatStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), threadId: hex32, turnId: hex32, room: z.string() }),
+  z.object({
+    ok: z.literal(true),
+    threadId: hex32,
+    turnId: hex32,
+    room: z.string(),
+    slashCommand: z.object({
+      command: z.string(),
+      kind: z.enum(["builtin", "skill", "provider", "terminal"]),
+      message: z.string(),
+      opensInTerminal: z.boolean().optional(),
+      terminalUrl: z.string().optional(),
+    }).optional(),
+  }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
 ]);
 export const directChatMutatedSchema = z.discriminatedUnion("ok", [
