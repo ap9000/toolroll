@@ -511,7 +511,9 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   // A reply in progress doesn't block sending: the next message joins or waits in the lead queue.
   const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
   const activeTurnId = chat.pendingTurnId ?? (live !== null && !live.done && live.turn !== undefined ? live.turn : null);
-  const working = activeTurnId !== null;
+  // A live reply that has not named its turn yet (its first snapshot beats the workspace refresh) is still work in
+  // progress: Stop shows beside Send from the first frame, and a tap before the turn is known re-reads it.
+  const working = activeTurnId !== null || (live !== null && !live.done);
   const showingLive = busy || live !== null;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.
   useEffect(() => {
@@ -524,7 +526,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   // Stop the lead's running turn through the conversation's own door (/chat/mate/stop, the one the page without script
   // posts): the conversation stays open and what was written so far is kept.
   const stop = async () => {
-    if (activeTurnId === null || stopping === "busy") return;
+    if (stopping === "busy") return;
+    if (activeTurnId === null) { void controller.check(); return; }
     setStopping("busy");
     setStopping(await stopLeadTurn(workspace.csrf, activeTurnId));
     void controller.check();
