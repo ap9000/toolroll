@@ -3,7 +3,6 @@
  * conversation. Every act posts to the card's own door with this session's
  * token; the refreshed conversation carries the card's new state. */
 import { PostForm } from "./ui/index.js";
-import { Check, X } from "lucide-react";
 import { useId, useState } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
 import { CardBody } from "./ui/chat-card-view.js";
@@ -64,8 +63,8 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
       {/* A decision still waiting on the person says so first: the one black chip in the thread. */}
       {card.state === "pending" && isConfirmPrimary && <span className="so-needs-you">Needs you</span>}
       <span className="so-chat-card-title min-w-0 flex-1 truncate">{card.label}</span>
-      {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success"><Check className="size-3.5" aria-hidden="true" />Done</span>}
-      {card.state === "refused" && <span className="inline-flex items-center gap-1 text-destructive"><X className="size-3.5" aria-hidden="true" />Not done</span>}
+      {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success"><KIcon name="check" small />Done</span>}
+      {card.state === "refused" && <span className="inline-flex items-center gap-1 text-destructive"><KIcon name="x" small />Not done</span>}
     </header>
     {card.body.length > 0 && <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>}
     <footer className="flex flex-col gap-2 px-4 pb-3.5 pt-1">

@@ -69,14 +69,15 @@ test("the document shares symbols across both renders and later navigation witho
   const icon = createElement(KIcon, { mark: VOCABULARY.status.complete });
   const markup = reactMarkup(renderToString(icon));
   document.body.innerHTML = htmlString(kitSprite(markup, markup));
-  const first = document.getElementById("ki-check-circle");
+  const iconId = `ki-${VOCABULARY.status.complete.web}`;
+  const first = document.getElementById(iconId);
   expect(first).not.toBeNull();
   expect(document.querySelectorAll("symbol")).toHaveLength(1);
   completeKitSprite();
   const { host, mismatches } = await hydrate(icon, {});
   expect(mismatches).toEqual([]);
   expect(errors).toEqual([]);
-  expect(document.getElementById("ki-check-circle")).toBe(first);
+  expect(document.getElementById(iconId)).toBe(first);
   expect(document.querySelectorAll("symbol")).toHaveLength(Object.keys(KIT_ICONS).length);
   for (const name of Object.keys(KIT_ICONS)) expect(document.getElementById("ki-" + name)).not.toBeNull();
   expect(document.querySelector(host.querySelector("use")!.getAttribute("href")!)).toBe(first);

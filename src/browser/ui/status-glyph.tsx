@@ -14,5 +14,6 @@ const GLYPH_STATE: Record<GlyphKind, StatusState> = {
 export type GlyphKind = "decide" | "review" | "building" | "unblock" | "failed" | "done" | "idle";
 
 export function StatusGlyph({ kind, className = "" }: { kind: GlyphKind; className?: string }) {
-  return <RowStatusGlyph tone="" state={GLYPH_STATE[kind]} small className={className} />;
+  const cls = `so-glyph so-glyph-${kind}${className ? ` ${className}` : ""}`;
+  return <RowStatusGlyph tone="" state={GLYPH_STATE[kind]} small className={cls} />;
 }

@@ -7,7 +7,7 @@ pub fn light() -> Palette {
         Role::Line => "#d4d4d4",
         Role::Selection => "#d4d4d4",
         Role::SelectionInk => "#171717",
-        Role::NeedsYou => "#b46900",
+        Role::NeedsYou => "#8f5300",
         Role::Running => "#0d74ce",
         Role::Passed => "#218358",
         Role::Failed => "#c4320a",
