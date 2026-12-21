@@ -481,6 +481,7 @@ export class DirectChatHost {
   private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
     this.leadNotifiedTurnIds.add(turnId);
+    this.pushOwnerPhone(thread, turnId, finalStatus, now);
     const openLead = this.store.liveLeadThreadFor(thread.owner);
     if (!openLead) return;
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
@@ -492,6 +493,17 @@ export class DirectChatHost {
       text = `${providerLabel} finished “${title}” in ${proj}. ${result}. [${link}](/direct-chats/${thread.id}).`;
     } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
     this.store.appendLeadNote(openLead, thread.repo, text, now);
+  }
+  /** Phone and web push for the chat's owner (RM-DC-PUSH), through the same notification ledger task pings use: its
+   * seeding, recipient, own-act, mute and presence rules all apply. The row carries fixed words and the thread's
+   * `/direct-chats/<id>` link, never the title, prompt, reply or error text. One row per turn (dedupe key), and only while the thread is still
+   * there (not deleted). A turn the person stopped is not news to them. */
+  private pushOwnerPhone(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, now: Date): void {
+    if (this.qGet("SELECT 1 AS hit FROM direct_chat_thread WHERE id = ? AND archived_at IS NULL", thread.id) === undefined) return;
+    const finished = finalStatus === "completed";
+    this.store.enqueueNotification({ dedupeKey: `direct-chat:${turnId}`, kind: finished ? "direct-chat-finished" : "direct-chat-failed",
+      subject: finished ? "Direct Chat finished" : "Direct Chat failed", body: "", pushClass: "attention",
+      link: `/direct-chats/${thread.id}`, source: { project: thread.repo }, recipient: thread.owner }, now);
   }
   private turnDiffPath = (threadId: string, turnId: string) => join(this.stateRoot, "direct-chat", "turns", threadId, `${turnId}.diff.json`);
   private captureTurnDiff(thread: DirectChatThreadRow, turnId: string): DirectChatDiffSummary | null {
@@ -1103,6 +1115,8 @@ export class DirectChatHost {
         this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ?", this.now().toISOString(), turnId);
         endDirectChatCharge(this.store, turnId, "released", "The agent didn't start.", this.now());
       });
+      // The agent never started: a failure like any other, told to the owner's phone the same way.
+      this.pushOwnerPhone(thread, turnId, "failed", this.now());
       return { ok: false, status: 500, error: msg };
     }
     emitHostTiming("ok", Math.round(performance.now() - tSpawn));
