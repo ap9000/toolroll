@@ -166,7 +166,7 @@ export function workRowReads(runtime: Pick<TaskViewsRuntime, "store" | "evidence
     const last = latestFinishedAttempt(runs);
     if (last === null) return { kind: "reason", line: NO_REASON_RECORDED, evidence: null, suggestion: GENERAL_SUGGESTION, link: null };
     const full = runtime.store.getRun(last.id);
-    return full === null ? { kind: "reason", line: failedAttemptSentence(last.reason), evidence: null, suggestion: stopSuggestionOf(last.reason), link: null }
+    return full === null ? { kind: "reason", ...(last.reason === null ? {} : { reason: last.reason }), line: failedAttemptSentence(last.reason), evidence: null, suggestion: stopSuggestionOf(last.reason), link: null }
       : explainAttempt(full, assignment?.receipt?.runId === last.id ? assignment.receipt : null, readLog);
   }
 
@@ -213,7 +213,7 @@ export function workRowReads(runtime: Pick<TaskViewsRuntime, "store" | "evidence
         hasSetup: repo !== null && runtime.store.liveWorktreeSetup(repo) !== null,
       });
     }
-    return { kind: "reason", line: failedAttemptSentence(run.reason), evidence: null, suggestion: codexHint ?? stopSuggestionOf(run.reason),
+    return { kind: "reason", ...(run.reason === null ? {} : { reason: run.reason }), line: failedAttemptSentence(run.reason), evidence: null, suggestion: codexHint ?? stopSuggestionOf(run.reason),
       link: internal ? { label: "The recorded error", href: `/r/${run.id}?record=1#run-reason-detail` } : see };
   }
 

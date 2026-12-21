@@ -407,16 +407,14 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
 }
 
 /** Use the status itself as the heading unless a more specific explanation helps. */
-/** Planning stopped because the planner's own settings blocked a tool: the one action, not "repeated failures" (src/needs-you.ts). */
-const PLANNING_DENIED = "The agent's own settings blocked a tool it needed. Allow the blocked tool in the agent's settings, or give the task to another agent, then plan again.";
-export function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"], planning: BrowserTaskView["planning"] = null): string {
+export function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): string {
   const need = card.status.need?.key ?? null;
   switch (card.status.headline) {
     case "Needs you":
       return need === "approval" ? "Plan ready" : need === "answer" || need === "questions" ? "A question for you" : need === "hold" ? "On hold"
         : need === "stop-unproven" || need === "vanished" ? "The build stopped" : need === "sign-in" ? (card.status.sentence.startsWith("No coding agent") ? "Sign in" : "Sign in again")
         : need === "connect-builder" ? "No builder" : need === "start-builder" ? "Builder offline" : need === "rebuild" || need === "replan" ? "The plan changed"
-        : need === "plan-again" ? "Plan didn't pass" : need === "planning-stopped" ? (isToolDenied(planning) ? "Blocked tool" : "Planning stopped")
+        : need === "plan-again" ? "Plan didn't pass" : need === "planning-stopped" ? "Planning stopped"
         : need === "review-result" ? "Ready" : "Waiting on you";
     case "Ready": return "Ready";
     case "Failed": return card.status.check === "failed" || failure?.kind === "check" ? "Checks failed"
@@ -459,7 +457,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   checksElsewhere?: boolean;
   /** The result is right under this box (the Ready row): its link to the result is not offered again. */
   resultHere?: boolean }) {
-  const heading = headingOf(card, view.failure, view.planning);
+  const heading = headingOf(card, view.failure);
   const failed = card.status.headline === "Failed";
   const confirm = view.recheckStopped ?? null, rebuild = view.rebuild ?? null, retry = view.retry ?? null, failure = view.failure ?? null;
   const stuck = view.progress?.stuck ?? null;
@@ -495,7 +493,6 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
         {!showNow && <span role={heading === "Building" && !buildWaiting(view) ? "status" : undefined}
           data-failure-reason={failed ? "" : undefined} data-build-progress={view.progress != null ? "" : undefined} data-build-stuck={stuck?.step}>
           {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome
-            : card.status.need?.key === "planning-stopped" && isToolDenied(view.planning) ? PLANNING_DENIED
             : <WithCode text={card.status.sentence} />}
         </span>}
         {view.activity != null && <ActivityLine activity={view.activity} />}

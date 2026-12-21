@@ -30,12 +30,6 @@ test("a blocked-tool failure is its own heading, by stored reason or by the whol
   expect(headingOf(card, { ...failure, line: "the agent stopped with an error" })).toBe("the agent stopped with an error");
 });
 
-test("a planner denied a tool shows the blocked-tool heading, not planning stopped", () => {
-  const card = { status: { headline: "Needs you", need: { key: "planning-stopped" }, sentence: "Planning stopped after repeated failures." } } as unknown as Parameters<typeof headingOf>[0];
-  expect(headingOf(card, null, { reason: "tool-denied", line: "x", agentSaid: null })).toBe("Blocked tool");
-  expect(headingOf(card, null, { line: "no plan", agentSaid: null })).toBe("Planning stopped");
-});
-
 test("a ready agent whose state is unknown (a checked Copilot) never reads Not ready", async () => {
   await row({ ...base, status: "needs-sign-in", ready: true, command: null });
   expect(document.body.textContent).not.toContain("Not ready");
