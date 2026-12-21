@@ -1,0 +1,128 @@
+import { execFileSync } from "node:child_process";
+import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { declareNewInstallSolo } from "../install-mode.js";
+import { addApprover } from "../scope.js";
+import { createDecisionServer } from "../serve.js";
+import { openStore, type Store } from "../store.js";
+
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+const T0 = new Date("2026-10-27T12:00:00.000Z");
+
+type World = { root: string; repo: string; other: string; store: Store; cookie: string; csrf: string;
+  send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
+  close: () => Promise<void> };
+
+async function openWorld(): Promise<World> {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pages-http-")));
+  const repo = join(root, "payments-api"), other = join(root, "billing-api");
+  for (const dir of [repo, other]) {
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q", "-b", "main", dir], { env: GIT_ENV });
+    writeFileSync(join(dir, "README.md"), "# repo\n");
+    execFileSync("git", ["-C", dir, "add", "README.md"], { env: GIT_ENV });
+    execFileSync("git", ["-C", dir, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "init"], { env: GIT_ENV });
+  }
+  const configDir = join(root, "config");
+  mkdirSync(configDir);
+  const store = openStore(join(configDir, "state.db"));
+  const op = addApprover(store, "alex", T0);
+  if (!op.ok) throw new Error("addApprover failed");
+  declareNewInstallSolo(store, "alex", T0);
+  store.upsertProject(repo, "payments-api", T0);
+  store.upsertProject(other, "billing-api", T0);
+  const server: Server = createDecisionServer({ store, evidenceRoot: join(root, "evidence"), repo, admittedRepos: () => [repo, other], configDir,
+    directChatSeams: { stateRoot: join(root, "dc-state") } });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const send = (path: string, headers: Record<string, string> = {}, method = "GET", body?: string) =>
+    new Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port, path, method, headers: { host: "127.0.0.1:" + port, connection: "close", ...headers } }, res => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", chunk => { text += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode!, body: text, headers: res.headers }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  const login = await send("/login", { "content-type": "application/x-www-form-urlencoded" }, "POST", new URLSearchParams({ name: "alex", token: op.token }).toString());
+  if (login.status !== 303) throw new Error("login failed: " + login.status);
+  const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+  const home = await send("/projects", { cookie });
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)?.[1] ?? "";
+  if (!csrf) throw new Error("no csrf");
+  return { root, repo, other, store, cookie, csrf, send,
+    async close() {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    } };
+}
+
+describe("Pages HTTP API", () => {
+  const worlds: World[] = [];
+  afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
+
+  test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const anon = await w.send("/api/pages?repo=" + encodeURIComponent(w.repo));
+    expect([301, 302, 303, 401, 403]).toContain(anon.status);
+    const anonPost = await w.send("/api/pages", { "content-type": "application/json" }, "POST", JSON.stringify({ repo: w.repo, slug: "sneaky", rationale: "x" }));
+    expect(anonPost.status).toBeGreaterThanOrEqual(400);
+    expect(existsSync(join(w.repo, "docs", "pages", "sneaky.md"))).toBe(false);
+
+    const jsonPost = (path: string, body: unknown) => w.send(path, { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json" }, "POST", JSON.stringify(body));
+    const q = "?repo=" + encodeURIComponent(w.repo);
+    const made = await jsonPost("/api/pages", { repo: w.repo, slug: "plan", genre: "spec", title: "Plan", rationale: "start the spec" });
+    expect(made.status, made.body).toBe(201);
+    expect(readFileSync(join(w.repo, "docs", "pages", "plan.md"), "utf8")).toContain('updated_by: "alex"');
+    expect((await jsonPost("/api/pages", { repo: w.repo, slug: "notes", body: "See [[plan]] and [[rm-1]]\n", rationale: "notes" })).status).toBe(201);
+    expect((await jsonPost("/api/pages", { repo: w.repo, slug: "plan", rationale: "again" })).status).toBe(409);
+    expect((await jsonPost("/api/pages", { repo: w.repo, slug: "why", genre: "spec" })).status).toBe(400);
+    const traversal = await jsonPost("/api/pages", { repo: w.repo, slug: "../../escape", rationale: "bad" });
+    expect(traversal.status).toBe(400);
+    expect(existsSync(join(w.root, "escape.md"))).toBe(false);
+    expect((await w.send("/api/pages/..%2F..%2Fescape" + q, { cookie: w.cookie })).status).toBeGreaterThanOrEqual(400);
+    const outside = await w.send("/api/pages?repo=" + encodeURIComponent(w.root), { cookie: w.cookie });
+    expect(outside.status).toBe(404);
+
+    const list = await w.send("/api/pages" + q, { cookie: w.cookie });
+    expect(list.status, list.body).toBe(200);
+    expect(JSON.parse(list.body).pages.map((p: { slug: string }) => p.slug)).toEqual(["notes", "plan"]);
+
+    const read = await w.send("/api/pages/plan" + q, { cookie: w.cookie });
+    expect(read.status).toBe(200);
+    expect(JSON.parse(read.body).backlinks.map((b: { slug: string }) => b.slug)).toEqual(["notes"]);
+    const backlinks = await w.send("/api/pages/plan/backlinks" + q, { cookie: w.cookie });
+    expect(JSON.parse(backlinks.body).backlinks).toHaveLength(1);
+    const embeds = await w.send("/api/pages/notes/embeds" + q, { cookie: w.cookie });
+    expect(embeds.status, embeds.body).toBe(200);
+    expect(JSON.parse(embeds.body).links.map((l: { kind: string; exists: boolean }) => [l.kind, l.exists])).toEqual([["page", true], ["roadmap-item", false]]);
+
+    const linked = await jsonPost("/api/pages/plan/link", { repo: w.repo, target: "notes", rationale: "cross-link" });
+    expect(linked.status, linked.body).toBe(200);
+    expect(JSON.parse(linked.body).added).toBe(true);
+    const updated = await jsonPost("/api/pages/plan", { repo: w.repo, status: "active", rationale: "ready" });
+    expect(updated.status, updated.body).toBe(200);
+    expect(JSON.parse(updated.body).page.frontmatter).toMatchObject({ status: "active", rationale: "ready", links: ["notes"] });
+
+    const data = await w.send("/api/pages/data" + q + "&source=roadmap_items", { cookie: w.cookie });
+    expect(data.status, data.body).toBe(200);
+    expect(JSON.parse(data.body).source).toBe("roadmap_items");
+    expect((await w.send("/api/pages/data" + q + "&source=nope", { cookie: w.cookie })).status).toBe(400);
+    const rmBack = await w.send("/api/pages/roadmap/rm-1" + q, { cookie: w.cookie });
+    expect(JSON.parse(rmBack.body).pages.map((p: { slug: string }) => p.slug)).toEqual(["notes"]);
+  });
+
+  test("a cross-site or tokenless write without the session is refused", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const forged = await w.send("/api/pages", { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json", origin: "https://evil.example" }, "POST",
+      JSON.stringify({ repo: w.repo, slug: "forged", rationale: "x" }));
+    expect(forged.status).toBeGreaterThanOrEqual(400);
+    expect(existsSync(join(w.repo, "docs", "pages", "forged.md"))).toBe(false);
+  });
+});

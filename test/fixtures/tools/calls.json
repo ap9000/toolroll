@@ -156,6 +156,11 @@
         { "title": "Review the footer", "agent": "codex", "role": "review", "instructions": "Review the footer change and add missing tests.", "handoffFromPrevious": true }
       ], "acceptance": [{ "id": "c1", "statement": "The footer tests pass", "evidence": ["check"] }] }
     ],
+    "page_list": [{}, { "repo": "r1" }],
+    "page_read": [{ "slug": "spec-a" }, { "repo": "r1", "slug": "spec-a" }],
+    "page_create": [{ "slug": "spec-a", "genre": "spec", "title": "Spec A", "rationale": "draft the spec" }],
+    "page_write": [{ "repo": "r1", "slug": "spec-a", "status": "active", "rationale": "reviewed" }],
+    "page_link": [{ "slug": "spec-a", "target": "notes", "rationale": "relate" }],
     "roadmap_schema": [{}, { "board": "global" }],
     "list_roadmap": [{}, { "repo": "r1", "column": "inbox", "priority": 3, "limit": 10 }],
     "roadmap_add": [{ "title": "Tighten webhook TTL", "repo": "r1", "schema": "security-finding@1", "fields": { "severity": "high", "surface": "webhooks" }, "labels": ["area=security"] }],

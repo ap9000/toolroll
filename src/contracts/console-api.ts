@@ -303,6 +303,10 @@ export const CONSOLE_FORMS = {
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
   // PATCH and DELETE rows, outside this POST inventory.
   directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
+  // Pages (Canvas Phase 1): JSON bodies naming the project, the page and a rationale.
+  pagesCreate: formContract("POST /api/pages", ["repo", "slug", "title", "genre", "status", "body", "links", "rationale"]),
+  pagesUpdate: formContract("POST /api/pages/<slug>", ["repo", "title", "genre", "status", "body", "links", "expectedDigest", "rationale"]),
+  pagesLink: formContract("POST /api/pages/<slug>/link", ["repo", "target", "rationale"]),
   canvasCapture: formContract("POST /engine/canvas/capture", ["repo", "digest", "fullResolution"]),
   // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
   // 1Password item and field, never a secret.

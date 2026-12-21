@@ -591,6 +591,19 @@ get("settings", "engine.directions.list", "/engine/directions", { callers: ["coo
 post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+// Pages (Canvas Phase 1): git-file Pages in a project's docs/pages. Reads for any signed-in reader, writes for approvers.
+const PAGE_SLUG = "[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?";
+const PAGES_READ = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, ...free };
+const PAGES_ACT = { ...PAGES_READ, jsonBody: true as const, ...anyApprover("Sign in as an approver to change Pages.", "/library") };
+get("pages", "api.pages.list", "/api/pages", PAGES_READ);
+post("pages", "api.pages.create", "/api/pages", PAGES_ACT);
+get("pages", "api.pages.data", "/api/pages/data", PAGES_READ);
+get("pages", "api.pages.roadmap-backlinks", `^\/api\/pages\/roadmap\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/pages/roadmap/rm-1" });
+get("pages", "api.pages.read", `^\/api\/pages\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/pages/notes" });
+post("pages", "api.pages.update", `^\/api\/pages\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/pages/notes" });
+get("pages", "api.pages.backlinks", `^\/api\/pages\/${PAGE_SLUG}\/backlinks$`, { ...PAGES_READ, sample: "/api/pages/notes/backlinks" });
+get("pages", "api.pages.embeds", `^\/api\/pages\/${PAGE_SLUG}\/embeds$`, { ...PAGES_READ, sample: "/api/pages/notes/embeds" });
+post("pages", "api.pages.link", `^\/api\/pages\/${PAGE_SLUG}\/link$`, { ...PAGES_ACT, sample: "/api/pages/notes/link" });
 // Roadmap: pages and one Engine API across Web, Mac, iOS/iPadOS, TUI, and CLI (dual-caller cookie + bearer).
 const RM_ID = "rm-[1-9][0-9]{0,9}";
 const RM_COL = "[A-Za-z0-9_-]{1,64}";
