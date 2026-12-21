@@ -2722,9 +2722,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       run: () => consoleFolders(options, identities, async () => {
         const now = Date.now();
         const waits: Promise<unknown>[] = [];
-        if (now - agentsCheckedAt >= (options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS)) {
+        // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
+        // it is asked again on every pass, not two minutes later: the welcome would say "couldn't check" all that time.
+        const regular = options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS;
+        const unread = localSignIn !== null && !localSignIn.signedIn && Object.values(localSignIn.states).includes("unverified");
+        if (unread || now - agentsCheckedAt >= regular) {
           agentsCheckedAt = now;
-          waits.push(checkLocalAgents());
+          // Asked again past the checks' short cache, which would only repeat the answer that couldn't be read.
+          waits.push(checkLocalAgents(unread));
           // The other agents Settings lists: their last answer is what the page shows.
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
