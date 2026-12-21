@@ -2,7 +2,11 @@
  * Schedules (flow-owned since v115): the schedule algebra a schedule trigger fires on, and a standing order's digest —
  * the same bytes a routine's was, so an approval moved over from a routine still verifies.
  */
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { flowClockSpeedup, scaledMs } from "./flow-clock.js";
 import { firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
 import { parseAcceptanceCriteria, type ExecutionProfile } from "./scope.js";
 import type { PhaseRoute } from "./phase-routing.js";
@@ -59,6 +63,30 @@ const ORDER: StandingOrder = {
 const PROFILE = { provider: "claude", model: "sonnet", permissionArgv: "acceptEdits", maxTurns: 40, repairMaxTurns: 4, timeoutSeconds: 1800, repairTimeoutSeconds: 300, repairModel: "inherit" } as ExecutionProfile;
 const ROUTE = { version: 1, risk: "routine", qualityMode: "default", publication: "none", evidence: ["check"], posture: "routine", demands: [], overrides: [],
   legs: (["plan", "build", "repair", "review"] as const).map(phase => ({ phase, provider: "claude", model: "sonnet", tier: "routine", chosen: "recommended", recommended: { provider: "claude", model: "sonnet" }, reasons: [], problem: null })) } as unknown as PhaseRoute;
+
+describe("a journey world's faster flow clock", () => {
+  test("every speedup gives whole positive milliseconds, only in a scripted world inside the temp folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "so-clock-")), home = join(root, "home");
+    mkdirSync(home);
+    try {
+      const world = { TOOLROLL_DISPOSABLE_BROWSER: "1", TOOLROLL_SECRET_STORE: "files", TOOLROLL_FLOW_CLOCK_WORLD: root, HOME: home };
+      for (let speed = 2; speed <= 60; speed++) {
+        const env = { ...world, TOOLROLL_FLOW_CLOCK_SPEEDUP: String(speed) };
+        for (const ms of [15_000, 60_000, 5 * MINUTE, 3 * MINUTE]) { const scaled = scaledMs(ms, env); expect(Number.isInteger(scaled) && scaled >= 1).toBe(true); expect(scaled).toBeLessThanOrEqual(ms); }
+        const every = scaledMs(5 * MINUTE, env);
+        expect(T0.getTime() + every).toBeGreaterThan(T0.getTime());
+      }
+      const sped = { ...world, TOOLROLL_FLOW_CLOCK_SPEEDUP: "7" };
+      expect(flowClockSpeedup(sped)).toBe(7);
+      expect(flowClockSpeedup({ ...sped, TOOLROLL_FLOW_CLOCK_WORLD: undefined })).toBe(1);
+      expect(flowClockSpeedup({ ...sped, TOOLROLL_DISPOSABLE_BROWSER: undefined })).toBe(1);
+      expect(flowClockSpeedup({ ...sped, HOME: tmpdir() })).toBe(1);
+      expect(flowClockSpeedup({ ...sped, TOOLROLL_FLOW_CLOCK_WORLD: "/" })).toBe(1);
+      expect(flowClockSpeedup({ ...sped, TOOLROLL_FLOW_CLOCK_SPEEDUP: "61" })).toBe(1);
+      expect(scaledMs(60_000, {})).toBe(60_000);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
 
 describe("a standing order's digest", () => {
   const acceptance = parseAcceptanceCriteria(ORDER.acceptance).criteria;

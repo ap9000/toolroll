@@ -56,7 +56,7 @@ const skipBuild = flag("--skip-build");
 // A flow's minutes pass this many times faster in this throwaway world (src/flow-clock.ts honors it only in one): the
 // schedule trigger fires in seconds. Nothing is skipped; the same schedule runs, sooner.
 const FLOW_SPEEDUP = 30;
-const w = await world(group === null ? "flows" : `flows-${group}`, { groups: GROUPS, env: { TOOLROLL_FLOW_CLOCK_SPEEDUP: String(FLOW_SPEEDUP) } });
+const w = await world(group === null ? "flows" : `flows-${group}`, { groups: GROUPS, flowSpeedup: FLOW_SPEEDUP });
 const { base, page, cli, rows, until, say, git, json, shot, script, repo, auth } = w;
 const root = w.root;
 const alexPassword = w.passwords?.alex, samPassword = w.passwords?.sam;
@@ -555,6 +555,17 @@ await journey("triggers", SCRIPTED, "A GitHub trigger checks a repository throug
   return { status: (await row.innerText()).replace(/\s+/g, " ").slice(0, 160) };
 });
 
+const scheduleAddedAt = Date.now();
+const fast = w.flowSpeedup > 1;
+// Scripted: "every 5 minutes", the shortest there is, which this world's flow clock (FLOW_SPEEDUP times faster,
+// src/flow-clock.ts) fires about every ten seconds. On the real clock (--journeys all/real): daily at the next whole
+// minute at least 45 s away (UTC), which fires in about a minute.
+const fireAt = new Date(Math.ceil((scheduleAddedAt + 45_000) / 60_000) * 60_000);
+const scheduled = await journey("triggers", SCRIPTED, "A schedule trigger is added (checked at the end)", ["A failing script sends the card back, and Insights show where and why"], async () => {
+  await trigger(checksFlow, async form => { await pick(form, "What starts cards", "schedule"); await type(form, "When", fast ? "every 5 minutes" : `daily ${fireAt.toISOString().slice(11, 16)}`); await type(form, "Card title", "Health check"); });
+  if ((await page.locator("[data-trigger-row]", { hasText: "Health check" }).count()) === 0) throw new Error("the schedule trigger isn't listed");
+});
+
 await journey("triggers", SCRIPTED, "People: a mention reaches only the person mentioned, who then sees the card as theirs", ["A failing script sends the card back, and Insights show where and why"], async () => {
   await page.goto(`${base}/flows/${checksFlow}`); await page.waitForSelector("[data-zone]");
   const card = (await flowView(checksFlow)).cards.find(one => one.title === "Check the math module");
@@ -581,22 +592,20 @@ await journey("triggers", REAL_MODEL, "The lead explains where the flows break (
   return { answer: text.slice(0, 400) };
 });
 
-const scheduled = await journey("triggers", SCRIPTED, "A schedule trigger is added", ["A failing script sends the card back, and Insights show where and why"], async () => {
-  // "every 5 minutes", the shortest there is, which this world's flow clock (FLOW_SPEEDUP times faster, src/flow-clock.ts)
-  // fires about every ten seconds: the next journey waits on the card that appears, then pauses it.
-  await trigger(checksFlow, async form => { await pick(form, "What starts cards", "schedule"); await type(form, "When", "every 5 minutes"); await type(form, "Card title", "Health check"); });
-  if ((await page.locator("[data-trigger-row]", { hasText: "Health check" }).count()) === 0) throw new Error("the schedule trigger isn't listed");
-});
-
-await journey("triggers", SCRIPTED, "The schedule trigger makes its card on time", ["A schedule trigger is added"], async () => {
+await journey("triggers", SCRIPTED, "The schedule trigger makes its card on time", ["A schedule trigger is added (checked at the end)"], async () => {
   if (scheduled === null || scheduled === undefined) throw new Skip("this run didn't add the schedule trigger");
-  const added = Date.now();
-  const card = await until("the scheduled card", async () => (await flowView(checksFlow)).cards.find(one => one.title.startsWith("Health check")), { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${new Date().toISOString()} ${JSON.stringify(rows("SELECT id, state, next_at, last_at, last_outcome, failures FROM flow_trigger WHERE kind = 'schedule'"))}` });
-  // One card is the proof; pause it so it makes no more.
-  const row = page.locator("[data-trigger-row]", { hasText: "Health check" }).first();
-  await row.locator('button:has-text("Pause")').click();
-  await until("the schedule to pause", async () => (await flowView(checksFlow)).triggers.find(one => one.kind === "schedule")?.state === "paused", { timeoutMs: 15_000, everyMs: 500 });
-  return { title: card.title, seconds: Math.round((Date.now() - added) / 100) / 10 };
+  // Real clock: it fires 45-105 s after it was added, so the wait runs to its firing plus a minute, never the release cap.
+  const card = await until("the scheduled card", async () => (await flowView(checksFlow)).cards.find(one => one.title.startsWith("Health check")),
+    fast ? { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${new Date().toISOString()} ${JSON.stringify(rows("SELECT id, state, next_at, last_at, last_outcome, failures FROM flow_trigger WHERE kind = 'schedule'"))}` }
+      : { timeoutMs: Math.max(30_000, fireAt.getTime() + 60_000 - Date.now()), everyMs: 5000, capped: false });
+  if (fast) {
+    // One card is the proof; pause the trigger so it makes no more.
+    await page.goto(`${base}/flows/${checksFlow}`); await page.waitForSelector("[data-zone]");
+    await page.click("[data-open-triggers]"); await page.waitForSelector("[data-flow-triggers]");
+    await page.locator("[data-trigger-row]", { hasText: "Health check" }).first().locator('button:has-text("Pause")').click();
+    await until("the schedule to pause", async () => (await flowView(checksFlow)).triggers.find(one => one.kind === "schedule")?.state === "paused", { timeoutMs: 15_000, everyMs: 500 });
+  }
+  return { title: card.title, seconds: Math.round((Date.now() - scheduleAddedAt) / 100) / 10 };
 });
 
 await w.finish(group === null ? "Flows end to end" : `Flows end to end: ${group}`);

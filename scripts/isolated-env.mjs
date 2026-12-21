@@ -67,7 +67,7 @@ export const BUILT_NAMES = Object.freeze(["HOME", "USERPROFILE", "USER", "LOGNAM
  * prefix for an install path, a stand-in tool server). Exact names; anything else needs to be given per call. */
 export const JOURNEY_NAMES = Object.freeze(["TOOLROLL_DB", "STANDING_ORDERS_DB", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
   "GIT_COMMITTER_EMAIL", "TOOLROLL_NO_PLAN_PROBE", "STANDING_ORDERS_NO_PLAN_PROBE", "TOOLROLL_MATE_TRACE", "STANDING_ORDERS_MATE_TRACE",
-  "NODE_OPTIONS", "TOOLROLL_TEST_CONNECT", "TOOLROLL_FLOW_CLOCK_SPEEDUP", "npm_config_cache", "npm_config_prefix", "npm_config_update_notifier", "npm_config_fund",
+  "NODE_OPTIONS", "TOOLROLL_TEST_CONNECT", "TOOLROLL_FLOW_CLOCK_SPEEDUP", "TOOLROLL_FLOW_CLOCK_WORLD", "npm_config_cache", "npm_config_prefix", "npm_config_update_notifier", "npm_config_fund",
   "npm_config_audit", "npm_config_registry"]);
 /** A credential by its name: never in a world, whatever put it there. */
 export const CREDENTIAL_NAME = /(_TOKEN|_KEY|_SECRET|_PASSWORD)$|^(ANTHROPIC|OPENAI|AWS|GH)_|^GITHUB_TOKEN$/;

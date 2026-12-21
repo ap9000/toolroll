@@ -411,7 +411,7 @@ export function insideFence() {
   try { execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(deny default)(allow process-exec)(allow process-fork)(allow file-read*)(allow sysctl-read)(allow mach-lookup)", "/usr/bin/true"], { stdio: "ignore", timeout: 10_000 }); return false; } catch { return true; }
 }
 
-export async function world(name, { seed, env = {}, groups = null } = {}) {
+export async function world(name, { seed, env = {}, groups = null, flowSpeedup = 1 } = {}) {
   const journeys = option("--journeys", "all");
   if (!JOURNEYS.includes(journeys)) throw new Error(`--journeys is ${JOURNEYS.join(", ")}, not ${journeys}`);
   if (flag("--list")) return listOnly(groups ?? {});
@@ -466,6 +466,9 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
     residue = residueCheck({ root, repos: [repo], homes: PERSON_HOMES, acceptUnreadable: process.env.TOOLROLL_RESIDUE_UNREADABLE === "accept" });
     for (const name of Object.keys(process.env)) delete process.env[name];
     Object.assign(process.env, isolation.env);
+    // Only a scripted, isolated world may pass a flow's minutes faster (src/flow-clock.ts checks this pair again, and that
+    // this root is in the temp folder with HOME inside it). Real-model journeys never get it, and agents are never given it.
+    if (flowSpeedup > 1) Object.assign(process.env, { TOOLROLL_FLOW_CLOCK_SPEEDUP: String(flowSpeedup), TOOLROLL_FLOW_CLOCK_WORLD: root });
   } else {
     realModelHome = process.env.HOME;
     process.env.PATH = `${provider.bin}${delimiter}${process.env.PATH ?? ""}`;
@@ -730,7 +733,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   }
 
   return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
-    journeys, scripted: provider.mode === "scripted", provider, agentProvider, agentModel, leadProvider, script, listing: false };
+    journeys, scripted: provider.mode === "scripted", flowSpeedup: provider.mode === "scripted" ? flowSpeedup : 1, provider, agentProvider, agentModel, leadProvider, script, listing: false };
 }
 
 /** The journeys to run again from a failed group's report: the failed ones, the ones skipped because of them, and everything
