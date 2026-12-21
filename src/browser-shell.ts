@@ -11,7 +11,7 @@ import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { styleAsset } from './style-asset.js';
-import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
+import { deferredPartsOf, LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
 const SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 const STANDALONE_CSS =
@@ -374,7 +374,9 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it. A
   // password page too: its Settings view is a chunk the bundle would import the moment it ran, a round trip later; the
   // asking rides in its one script, so it gains no script of its own.
-  const parts = lazyPartsOf(workspace);
+  // A drawn page goes without its deferred parts until it is interactive (deferredPartsOf): never asked for ahead.
+  const later = drawn !== null ? deferredPartsOf(workspace) : [];
+  const parts = lazyPartsOf(workspace).filter(part => !later.includes(part));
   const preloads = browserPreloadPaths(parts);
   const extraStyles = browserStylePaths(parts);
   const entry = browserAssetPath('workspace.js');

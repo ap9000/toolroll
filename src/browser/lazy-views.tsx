@@ -8,11 +8,11 @@
  * The chunks load as module imports of the page's own module script, under the page's unchanged policy: a nonce'd
  * module's imports carry its nonce (HTML: descendant script fetch options), so `script-src 'nonce-…'` admits them.
  */
-import { use, useEffect, useState, type ComponentType } from "react";
-import { lazyPartsOf, type LazyPart } from "../browser-lazy-parts.js";
+import { use, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { deferredPartsOf, lazyPartsOf, type LazyPart } from "../browser-lazy-parts.js";
 import { ViewProblem } from "./view-boundary.js";
 import { TOAST_EVENT, type ToastAsk } from "./toast.js";
-import { whenHydrated } from "./render-env.js";
+import { ON_SERVER, whenHydrated } from "./render-env.js";
 
 const loaders = {
   search: () => import("./views/search-view.js"),
@@ -61,10 +61,26 @@ function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
 /** Every part given at once, for the server's render (ssr.tsx), which bundles them all and never suspends. */
 export function provideParts(modules: Modules): void { Object.assign(loaded, modules); }
 
+/** Parts the first hydration goes without (deferredPartsOf): asked for in a task of their own once the page has
+ * hydrated, so the request starts when the page is already interactive. */
+const deferred = new Set<LazyPart>();
+const deferredLoads = new Map<LazyPart, Promise<unknown>>();
+function loadAfterHydration(part: LazyPart): Promise<unknown> {
+  let held = deferredLoads.get(part);
+  if (held === undefined) {
+    held = new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0))).then(() => load(part));
+    deferredLoads.set(part, held);
+  }
+  return held;
+}
+
 /** Resolves once every part `page` shows has loaded or failed to (a failed one says so where it would be). A part that
- * failed before is fetched again. */
-export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0]): Promise<void> {
-  return Promise.all(lazyPartsOf(page).map(part => {
+ * failed before is fetched again. `takingOver`: the first hydration of a page the server drew, which goes without the
+ * page's deferred parts. */
+export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0], takingOver = false): Promise<void> {
+  const later = takingOver ? deferredPartsOf(page).filter(part => loaded[part] === undefined) : [];
+  for (const part of later) deferred.add(part);
+  return Promise.all(lazyPartsOf(page).filter(part => !later.includes(part)).map(part => {
     if (failed.delete(part)) loading.delete(part);
     return load(part);
   })).then(() => undefined);
@@ -73,6 +89,70 @@ export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0]): Promise
 /** The part's module, suspending (Suspense) until it has loaded; null when its chunk could not be fetched. */
 function usePart<P extends LazyPart>(part: P): Modules[P] | null {
   return loaded[part] ?? use(load(part));
+}
+
+type Typed = { values: { at: number; value: string }[]; focused: number | null };
+const FIELDS = "textarea, input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])";
+/** What a person typed into the copy's fields (by their order in it), and which one held the focus. */
+function typedInto(box: HTMLElement | null): Typed | null {
+  if (box === null) return null;
+  const fields = [...box.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FIELDS)];
+  const values = fields.flatMap((field, at) => field.value !== field.defaultValue ? [{ at, value: field.value }] : []);
+  const focused = fields.findIndex(field => field === document.activeElement);
+  return values.length === 0 && focused < 0 ? null : { values, focused: focused < 0 ? null : focused };
+}
+/** Put it into the real part's same fields as if typed there, so its own state (a draft) has it. */
+function carryTyped(box: HTMLElement, typed: Typed): void {
+  const fields = [...box.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FIELDS)];
+  for (const { at, value } of typed.values) {
+    const field = fields[at];
+    if (field === undefined || field.value !== field.defaultValue) continue;
+    // Through the element's own value setter, which React's change tracking reads, not the instance's.
+    Reflect.set(Object.getPrototypeOf(field) as object, "value", value, field);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (typed.focused !== null) fields[typed.focused]?.focus();
+}
+
+/**
+ * Where a deferred part is drawn (deferredPartsOf, the Lead chat's code beside a task or a result). On a page the server
+ * drew, the first hydration adopts the server's markup for it as it stands (a copy, inert), so the page hydrates and
+ * answers without that code; once the page has hydrated the code is asked for, and the real part replaces the copy.
+ * A re-render meanwhile keeps the same copy. Anywhere else the part has loaded before the first render and is drawn at
+ * once. The wrapper is `display: contents`, so the part lays out as a child of the wrapper's parent.
+ */
+export function DeferredPart({ part = "chat", children }: { part?: LazyPart; children: ReactNode }) {
+  const id = useId();
+  const [ready, setReady] = useState(() => ON_SERVER || loaded[part] !== undefined || !deferred.has(part));
+  // Read once, at the first render: the server's markup for this part, which the hydration adopts unchanged.
+  const [copy] = useState(() => ready ? "" : document.querySelector(`[data-deferred-part="${CSS.escape(id)}"]`)?.innerHTML ?? "");
+  // The copy takes no input (inert): text typed into it, or a Send that posts it as a plain form, would be lost when the
+  // real part replaces it, a moment after the page answers.
+  const box = useRef<HTMLDivElement>(null);
+  // Typed before the page's code had even arrived (inert comes with it): carried into the real part's same fields.
+  const typed = useRef<Typed | null>(null);
+  useLayoutEffect(() => {
+    if (box.current === null) return;
+    box.current.inert = !ready;
+    if (ready && typed.current !== null) { carryTyped(box.current, typed.current); typed.current = null; }
+  }, [ready]);
+  useEffect(() => {
+    if (ready) return;
+    let live = true;
+    void loadAfterHydration(part).then(() => {
+      if (!live) return;
+      typed.current = typedInto(box.current);
+      setReady(true);
+    });
+    return () => { live = false; };
+  }, [part, ready]);
+  useEffect(() => {
+    // What binds the server's markup from outside React (kit behavior, lazy diffs) binds the real part too.
+    if (ready && copy !== "") window.dispatchEvent(new CustomEvent("standing-orders:workspace-rendered"));
+  }, [ready, copy]);
+  return ready
+    ? <div ref={box} data-deferred-part={id} className="contents">{children}</div>
+    : <div ref={box} data-deferred-part={id} className="contents" dangerouslySetInnerHTML={{ __html: copy }} suppressHydrationWarning />;
 }
 
 /** A component of a part, drawn once the part has loaded. */
