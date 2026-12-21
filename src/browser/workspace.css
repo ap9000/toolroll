@@ -575,6 +575,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-first-run-agent { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 40px; padding: 8px 12px; }
 .so-first-run-agent + .so-first-run-agent { border-top: 1px solid var(--so-line); }
 .so-first-run-agent-name { font: 500 13px/1.35 var(--so-font-sans); color: var(--so-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.so-first-run-fix { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12.5px; color: var(--so-muted); }
+.so-first-run-fix code { overflow-wrap: anywhere; color: var(--so-ink); }
+.so-first-run-fix ol { margin: 4px 0 0; padding-left: 18px; list-style: decimal; }
 .so-first-run-agent-state { font-size: 12.5px; color: var(--so-muted); }
 .so-first-run-agent[data-default="true"] .so-first-run-agent-state { color: var(--so-ink); font-weight: 500; }
 .so-first-run-default-tag { padding: 1px 6px; border-radius: var(--so-radius-full); background: var(--so-ink); color: var(--so-on-accent); font-size: 11px; font-weight: 600; letter-spacing: .01em; }

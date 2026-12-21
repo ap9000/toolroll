@@ -4,6 +4,7 @@
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
  * and ledgers stay the server's own HTML (same ids, same page scripts); this page only frames them. A task with no
  * road (cancelled) keeps its status block. */
+import { isToolDenied } from "../tool-denied.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
@@ -406,7 +407,7 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
 }
 
 /** Use the status itself as the heading unless a more specific explanation helps. */
-function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): string {
+export function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): string {
   const need = card.status.need?.key ?? null;
   switch (card.status.headline) {
     case "Needs you":
@@ -417,7 +418,7 @@ function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): s
         : need === "review-result" ? "Ready" : "Waiting on you";
     case "Ready": return "Ready";
     case "Failed": return card.status.check === "failed" || failure?.kind === "check" ? "Checks failed"
-      : failure?.kind === "requirement" ? "A requirement was missed" : failure?.line ?? "The build stopped";
+      : failure?.kind === "requirement" ? "A requirement was missed" : isToolDenied(failure) ? "Blocked tool" : failure?.line ?? "The build stopped";
     case "Complete": return "Complete";
     // The chip already says Queued: the heading says why it waits, never Queued again. A task that has run already
     // waits to try again; one that hasn't, to start.
@@ -479,7 +480,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
       {view.stop != null && csrf !== "" && <StopForm stop={view.stop} />}
       {watch !== null && <KButton label="Watch the work" onClick={watch} data-watch-work="" />}
     </>;
-  const terms: ReactNode = failed && failure != null && !retrying ? <span data-failure-suggestion>What to change: {failure.suggestion}</span>
+  const terms: ReactNode = failed && failure != null && !retrying ? <span data-failure-suggestion data-tool-denied-action={isToolDenied(failure) ? "" : undefined}>What to change: {failure.suggestion}</span>
     : view.record != null ? <a className="k-link" href={view.record.href} data-build-record>{view.record.label}</a>
     : approved != null ? approvedWords(approved) : "";
   const showNow = view.activity?.now != null && pausedLine === null && !failed && stuck === null && !waits;
@@ -491,7 +492,8 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
       text={<>
         {!showNow && <span role={heading === "Building" && !buildWaiting(view) ? "status" : undefined}
           data-failure-reason={failed ? "" : undefined} data-build-progress={view.progress != null ? "" : undefined} data-build-stuck={stuck?.step}>
-          {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome : <WithCode text={card.status.sentence} />}
+          {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome
+            : <WithCode text={card.status.sentence} />}
         </span>}
         {view.activity != null && <ActivityLine activity={view.activity} />}
         {failed && failure != null && <FailureEvidence failure={failure} />}
