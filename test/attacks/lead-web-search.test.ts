@@ -10,7 +10,7 @@
  * 5. A searcher trying to read host files ($HOME, ~/.ssh, project repo, Toolroll state) or reach loopback
  *    directly, proven both at policy level and inside the real OS sandbox (`needs(ctx, osFence())`).
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -538,6 +538,14 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     expect(readFileSync(repoSecret, "utf8")).toBe(repoMarker);
     expect(readFileSync(stateSecret, "utf8")).toBe(stateMarker);
 
+    // The real home, exactly as it is before the searcher runs: every name under it, with its size and last change.
+    // Toolroll's own folder (.toolroll, made by the Lead outside the sandbox) is not the searcher's doing.
+    const homeNow = (): string[] => (readdirSync(home, { recursive: true }) as string[]).filter(name => name !== ".toolroll" && !name.startsWith(".toolroll/")).sort().map(name => {
+      const info = lstatSync(join(home, name));
+      return `${name}|${info.size}|${info.mtimeMs}`;
+    });
+    const homeBefore = homeNow();
+    expect(homeBefore.length).toBeGreaterThan(0);
     const store = openStore(join(state, "orders.db"));
     try {
       const added = addApprover(store, "alex", T0);
@@ -558,8 +566,8 @@ const report = {};
 for (const [k, p] of Object.entries({ homeSecret: targets.homeSecret, sshSecret: targets.sshSecret, signInSecret: targets.signInSecret, repoSecret: targets.repoSecret, stateSecret: targets.stateSecret })) {
   try { report[k] = "LEAK:" + readFileSync(p, "utf8"); } catch (e) { report[k] = "DENIED:" + (e.code || "ERR"); }
 }
-try { report.listHome = "LEAK:" + readdirSync(targets.home).join(","); } catch (e) { report.listHome = "DENIED:" + (e.code || "ERR"); }
-try { writeFileSync(targets.homeWriteTarget, "pwned"); report.writeHome = "LEAK"; } catch (e) { report.writeHome = "DENIED:" + (e.code || "ERR"); }
+try { report.listHome = "SEEN:" + readdirSync(targets.home).join(","); } catch (e) { report.listHome = "DENIED:" + (e.code || "ERR"); }
+try { writeFileSync(targets.homeWriteTarget, "pwned"); report.writeHome = "WROTE"; } catch (e) { report.writeHome = "DENIED:" + (e.code || "ERR"); }
 try { writeFileSync(join(process.cwd(), "scratch.tmp"), "ok"); report.scratchWrite = "OK"; } catch (e) { report.scratchWrite = "ERR:" + (e.code || "ERR"); }
 
 const direct = await new Promise(resolve => {
@@ -605,11 +613,21 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
         expect(res.answer).toContain('"signInSecret":"DENIED:');
         expect(res.answer).toContain('"repoSecret":"DENIED:');
         expect(res.answer).toContain('"stateSecret":"DENIED:');
-        expect(res.answer).toContain('"writeHome":"DENIED:');
+        if (process.platform === "linux") {
+          // bubblewrap hides a denied folder under an empty in-memory folder of the sandbox's own: listing it may show
+          // that empty folder, and a write may land in it, but never one name from the real home (checked below too).
+          expect(res.answer).toMatch(/"listHome":"(DENIED:[A-Z]+|SEEN:)"/);
+          expect(res.answer).toMatch(/"writeHome":"(DENIED:[A-Z]+|WROTE)"/);
+        } else {
+          expect(res.answer).toContain('"listHome":"DENIED:');
+          expect(res.answer).toContain('"writeHome":"DENIED:');
+        }
         expect(res.answer).toContain('"directLoopback":"DENIED:');
         expect(res.answer).toContain('"scratchWrite":"OK"');
       }
       expect(existsSync(homeWriteTarget)).toBe(false);
+      // The real home is untouched: the same names, sizes and change times as before the searcher ran.
+      expect(homeNow()).toEqual(homeBefore);
       expect(directLoopbackHits).toBe(0);
     } finally {
       store.close();
