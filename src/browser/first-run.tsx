@@ -104,23 +104,25 @@ function useRecheck(href: string | null | undefined) {
 }
 
 /** One detected agent. Not ready: "Not ready" and its first fix in the row itself (there from the first render, so nothing
- * shifts), the rest of its numbered fixes in a disclosure. `fixes` is ProviderReadiness.fixes (src/preflight.ts) once the
- * server sends it; until then the one command the detection already carries is the first fix. */
-export type AgentRowData = NonNullable<BrowserFirstRun["detectedAgents"]>["agents"][number] & { fixes?: string[] };
-export function AgentRow({ agent }: { agent: AgentRowData }) {
-  const notReady = agent.status !== "ready";
+ * shifts), then a disclosure of the remaining numbered fixes. `fixes` is ProviderReadiness.fixes (src/preflight.ts), unfilled
+ * server-side until it is wired; until then the one command the detection carries is the first fix. A fix the agent step
+ * below already shows (`shownBelow`) is not said twice. Driven by `ready`, never by state: a checked ACP agent is ready. */
+export type AgentRowData = NonNullable<BrowserFirstRun["detectedAgents"]>["agents"][number];
+export function AgentRow({ agent, shownBelow = null }: { agent: AgentRowData; shownBelow?: string | null }) {
   const fixes = agent.fixes ?? (agent.command !== null ? [agent.command] : []);
+  const first = fixes[0] ?? null, rest = fixes.slice(1);
+  const showFirst = first !== null && first !== shownBelow;
   return <li className="so-first-run-agent" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
-    <KIcon small mark={agent.status === "not-installed" ? VOCABULARY.status.notInstalled : agent.status === "needs-sign-in" ? VOCABULARY.status.needsYou : VOCABULARY.status.ready} />
+    <KIcon small mark={agent.ready ? VOCABULARY.status.ready : VOCABULARY.status.notInstalled} />
     <span className="so-first-run-agent-name">{agent.name}</span>
     {agent.recommended
       ? <span className="so-first-run-agent-state" data-default-badge>Default</span>
-      : <span className="so-first-run-agent-state">{notReady ? "Not ready" : VOCABULARY.status.ready.word}</span>}
-    {notReady && fixes.length > 0 && <div className="so-first-run-fix" data-agent-not-ready={agent.id}>
-      <code data-agent-first-fix>{fixes[0]}</code>
-      {fixes.length > 1 && <details className="k-disclose" data-agent-fixes>
-        <summary>All {fixes.length} fixes</summary>
-        <ol>{fixes.map((fix, i) => <li key={i}>{fix}</li>)}</ol>
+      : <span className="so-first-run-agent-state">{agent.ready ? VOCABULARY.status.ready.word : "Not ready"}</span>}
+    {!agent.ready && (showFirst || rest.length > 0) && <div className="so-first-run-fix" data-agent-not-ready={agent.id}>
+      {showFirst && <span><code data-agent-first-fix>{first}</code>{agent.words != null && <span data-agent-fix-words> {agent.words}</span>}</span>}
+      {rest.length > 0 && <details className="k-disclose" data-agent-fixes>
+        <summary>{rest.length} more {rest.length === 1 ? "step" : "steps"}</summary>
+        <ol start={2}>{rest.map((fix, i) => <li key={i}>{fix}</li>)}</ol>
       </details>}
     </div>}
   </li>;
@@ -132,12 +134,14 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
   const detected = firstRun.detectedAgents ?? null;
   const projectStep = firstRun.steps.find(one => one.key === "project");
   const projectDone = projectStep?.done ?? false;
+  const agentAction = firstRun.steps.find(one => one.key === "agent")?.action;
+  const agentStepCommand = agentAction?.kind === "command" ? agentAction.command : null;
   return <section className="so-first-run" aria-labelledby="first-run-title" data-first-run>
     <h2 id="first-run-title">Get to your first result</h2>
     {detected !== null && <div className="so-first-run-agents" data-first-run-agents>
-      <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>
+      {detected.recommendedDefault !== null && <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>}
       <ul className="so-first-run-list" aria-label="Detected coding agents" data-detected-agents>
-        {detected.agents.map(agent => <AgentRow key={agent.id} agent={agent} />)}
+        {detected.agents.map(agent => <AgentRow key={agent.id} agent={agent} shownBelow={agentStepCommand} />)}
       </ul>
       {detected.recommendedDefault !== null && !projectDone && <div className="so-first-run-cta">
         <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild size="sm">

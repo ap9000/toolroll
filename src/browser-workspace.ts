@@ -786,7 +786,7 @@ export type BrowserTaskView = {
   failure?: BrowserFailure | null;
   /** A planner's own backoff: the last planning attempt's failure in one line, and what its agent said (cleaned by the
    * engine, at most eight lines; null when nothing was kept). Null unless it waits to plan again. */
-  planning?: { line: string; agentSaid: string[] | null } | null;
+  planning?: { reason?: string; line: string; agentSaid: string[] | null } | null;
   retry?: { action: string; note?: string; pins?: { run: number; digest: string } | null } | null;
   /** Run checks in place, on a status row that offers it: posts and comes back to this page. */
   runChecks?: BrowserRunChecks | null;
@@ -1263,7 +1263,7 @@ export type BrowserResultLearning = {
 export type BrowserResultPanel = {
   attributes: Record<string, string>;
   back?: { href: string; label: string } | null;
-  failed?: { line: string; evidence: string | null; link: { label: string; href: string } | null } | null;
+  failed?: { reason?: string; line: string; evidence: string | null; link: { label: string; href: string } | null } | null;
   showHeadStatus?: boolean;
   showPanelAction?: boolean;
   headVerdict?: {
@@ -1386,7 +1386,7 @@ export type BrowserResultView = {
       question?: string | null }[];
   } | null;
 };
-type BrowserFailure = { kind?: "requirement" | "check" | "reason"; line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
+type BrowserFailure = { kind?: "requirement" | "check" | "reason"; /** The stored run reason (e.g. "tool-denied"), when the server sends it. */ reason?: string; line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
 type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
 /** One zone on a flow's canvas: its step, where it leads, and where it sits. */
 export type BrowserFlowStage = {

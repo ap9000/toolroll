@@ -406,6 +406,15 @@ describe("detectFirstRunAgents", () => {
     });
   });
 
+  test("a checked agent whose state stays unknown is ready, with no fix; a signed-out Copilot's fix is the plain command", () => {
+    const agents = (copilot: { state: "unknown" | "signed-out"; ready: boolean }) => browserFirstRunAgentsFromCache(
+      { agents: [{ id: "copilot", name: "GitHub Copilot", state: copilot.state, how: null, signIn: "copilot", ready: copilot.ready, next: null }], firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 }, null)!.agents.find(one => one.id === "copilot")!;
+    expect(agents({ state: "unknown", ready: true })).toMatchObject({ ready: true, command: null });
+    const out = agents({ state: "signed-out", ready: false });
+    expect(out).toMatchObject({ ready: false, command: "copilot" });
+    expect(out.words).toContain("/login");
+  });
+
   test("discovers binaries installed in ~/.grok/bin on real filesystem", async () => {
     const dir = mkdtempSync(join(tmpdir(), "so-grok-bin-"));
     try {

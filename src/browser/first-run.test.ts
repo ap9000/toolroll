@@ -282,10 +282,10 @@ test("shows live detected-agents readiness pills, highlights default agent, lead
       recommendedDefault: "claude",
       summary: "2 agents ready (Claude Code, Gemini CLI) — pick a repo to start.",
       agents: [
-        { id: "claude", name: "Claude Code", status: "ready", recommended: true, how: "Claude account", command: null },
-        { id: "codex", name: "Codex", status: "needs-sign-in", recommended: false, how: null, command: "codex login" },
-        { id: "gemini", name: "Gemini CLI", status: "ready", recommended: false, how: "Google account", command: null },
-        { id: "grok", name: "Grok Build", status: "not-installed", recommended: false, how: null, command: "npm install -g @xai-official/grok" },
+        { id: "claude", name: "Claude Code", status: "ready", ready: true, recommended: true, how: "Claude account", command: null },
+        { id: "codex", name: "Codex", status: "needs-sign-in", ready: false, recommended: false, how: null, command: "codex login" },
+        { id: "gemini", name: "Gemini CLI", status: "ready", ready: true, recommended: false, how: "Google account", command: null },
+        { id: "grok", name: "Grok Build", status: "not-installed", ready: false, recommended: false, how: null, command: "npm install -g @xai-official/grok" },
       ],
     },
   });
