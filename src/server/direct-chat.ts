@@ -691,8 +691,18 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return redirect(ctx.response, `/direct-chats/${a.threadId}`);
   }
 
+  /** Search ("/search"): may this request read this person's Direct Chats, and which repos? The same admission as the
+   * Direct Chat pages, and the same ceiling and account checks per chat. Null when Direct Chat refuses it. */
+  function searchScope(ctx: HandlerContext): { owner: string; reachable: (repo: string) => boolean } | null {
+    const gate = admit(ctx, null);
+    if (!gate.ok) return null;
+    const owner = gate.who.name, ceiling = liveCeiling();
+    return { owner, reachable: repo => rowVisible(ceiling, repo) && store.accountCanAccess(owner, repo) };
+  }
+
   return {
     host,
+    searchScope,
     registrations: handlersOf("tasks", {
       "direct-chat.page-list": pageList, "direct-chat.page": pageDetail, "direct-chat.page-ship-review": pageShipReview,
       "direct-chat.page-ship": pageShip, "direct-chat.page-ship-review-again": pageShipReviewAgain, "direct-chat.page-ship-done": pageShipDone,
