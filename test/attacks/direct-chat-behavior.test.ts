@@ -401,7 +401,7 @@ describe("Direct Chat behavior attack suite", () => {
         },
       });
       try {
-        let preAllowed = true;
+        const preAllowed = true;
         let postAllowed = true;
         const t1 = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("6"), repo, provider: "claude", modelId: "sonnet", prompt: "Turn 1" });
         if (!t1.ok) throw new Error(t1.error);

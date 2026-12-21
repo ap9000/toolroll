@@ -42,7 +42,7 @@ export function formatBracketedPaste(text: string): string {
 }
 
 /** Normalize message text for matching chat-injected prompts against Claude transcript lines. */
-export function normalizePromptMatch(text: string): string {
+function normalizePromptMatch(text: string): string {
   return sanitizeForBracketedPaste(text).trim().replace(/\n{3,}/g, "\n\n");
 }
 

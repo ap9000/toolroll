@@ -181,7 +181,7 @@ import { authPauseOf, noteSignInProbe, signInNotices } from "./provider-auth.js"
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
-import { detectedFillPicks, fillFirstDetected, firstRunAgentDecision, readinessSnapshot, type AgentReadiness } from "./first-run-detect.js";
+import { detectedFillPicks, fillFirstDetected, firstRunAgentDecision, pathFactsFromDetection, readinessSnapshot, type AgentReadiness } from "./first-run-detect.js";
 import { givenRepos } from "./status-probe.js";
 import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
@@ -1662,7 +1662,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // One snapshot: the sign-in answer, the detection and each agent's build-readiness are published together, so a page
         // never sees a half-updated one. signedIn keeps its meaning (Claude Code or Codex: the lead can run); the first-run
         // step also counts any build-ready agent (localStepSignedIn).
-        readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner });
+        readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner, pathFacts: pathFactsFromDetection });
         } catch (error) {
           // A failed detection never keeps an earlier positive answer: the page falls back to checking.
           localAgents = null; localReadiness = null; localSignIn = signIn;

@@ -16,10 +16,10 @@ import { join } from "node:path";
 import { readMailbox } from "./evidence.js";
 import { fenceLines } from "./brief-fence.js";
 
-export const RULE_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] as const;
+const RULE_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] as const;
 export type RuleFile = (typeof RULE_FILES)[number];
 /** A root rule file as found: its text, or unreadable (oversized, a link, not a regular file). Absent = missing. */
-export type RuleRead = { kind: "text"; text: string } | { kind: "unreadable" };
+type RuleRead = { kind: "text"; text: string } | { kind: "unreadable" };
 export type RuleFiles = Partial<Record<RuleFile, RuleRead>>;
 
 const CAP = 64 * 1024;
@@ -37,7 +37,7 @@ const CAP = 64 * 1024;
  * - cline, qwen, goose: none verified (their own .clinerules / QWEN.md / .goosehints), so the rules are fenced in.
  */
 const CODEX_DOC_LIMIT = 32 * 1024;
-export function nativeRuleFiles(provider: string, files: RuleFiles): RuleFile[] {
+function nativeRuleFiles(provider: string, files: RuleFiles): RuleFile[] {
   switch (provider) {
     case "claude": return ["CLAUDE.md"];
     case "codex": case "openrouter": {

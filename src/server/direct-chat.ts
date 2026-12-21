@@ -183,8 +183,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
         })) return false;
       }
       if (target.threadId !== undefined) {
-        const fresh = host.getThreadRecord(who.name, target.threadId);
-        return fresh !== null && canReachThread(who.name, fresh);
+        const reloaded = host.getThreadRecord(who.name, target.threadId);
+        return reloaded !== null && canReachThread(who.name, reloaded);
       }
       if (target.repo !== undefined) return rowVisible(liveCeiling(), target.repo) && store.accountCanAccess(who.name, target.repo);
       return true;

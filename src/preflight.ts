@@ -214,7 +214,7 @@ export async function providersReadiness(options: PreflightOptions = {}): Promis
   const modelsHere = store === undefined || welcome === null ? null : welcome.acpModelsHere(store);
   const defaults: AgentUseFacts = checkedHere === null || modelsHere === null ? {} : { acpModels: provider => checkedHere(provider) ? modelsHere(provider) : null };
   // A caller's own facts replace only the properties they name.
-  const merged: AgentUseFacts = { ...defaults, ...(options.facts ?? {}) };
+  const merged: AgentUseFacts = { ...defaults, ...options.facts };
   // The local-check gate applies to any models list, the caller's own included.
   const offered = merged.acpModels;
   const facts: AgentUseFacts = checkedHere === null || offered === undefined ? merged : { ...merged, acpModels: provider => checkedHere(provider) ? offered(provider) : null };

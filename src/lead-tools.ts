@@ -58,7 +58,7 @@ import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction } from 
  */
 import { Buffer } from "node:buffer";
 import { realpathSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { LEAD_ASK_OTHER, refArchived, type FlowCardRow, type FlowRow, type Store, type LeadProposalKind, type LeadTurnEvidence } from "./store.js";
 import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS } from "./tidy.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -305,7 +305,6 @@ function knownMachineRoots(view: LeadViewContext): string[] {
   expandMachineRoot(homedir(), roots);
   expandMachineRoot(process.env["HOME"], roots);
   expandMachineRoot(process.env["USERPROFILE"], roots);
-  try { expandMachineRoot(userInfo().homedir, roots); } catch { /* absent passwd entry */ }
   return [...roots].sort((a, b) => b.length - a.length);
 }
 

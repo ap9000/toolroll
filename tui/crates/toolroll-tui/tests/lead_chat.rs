@@ -963,7 +963,9 @@ fn stopped_answer_keeps_work_and_words_and_sending_while_scrolled_up_stays_put()
 
     let mut data = fake::scenario_lead_chat();
     data["busy"] = json!(false);
-    data["problem"] = json!("This reply was stopped before it finished, from another window or by a newer message.");
+    data["problem"] = json!(
+        "This reply was stopped before it finished, from another window or by a newer message."
+    );
     data["queued"] = json!([
         { "id": 31, "text": "Cancelled note", "status": "cancelled", "detail": "Removed before it ran." },
         { "id": 32, "text": "Failed note", "status": "failed", "detail": "Not sent: this conversation ended before it ran." }
@@ -993,16 +995,28 @@ fn stopped_answer_keeps_work_and_words_and_sending_while_scrolled_up_stays_put()
     app.chat.follow_end();
 
     let stopped_screen = render(&mut app, 120, 36);
-    assert!(stopped_screen.contains("Checking the checkout files first."), "{stopped_screen}");
+    assert!(
+        stopped_screen.contains("Checking the checkout files first."),
+        "{stopped_screen}"
+    );
     assert!(stopped_screen.contains("Read 3 files"), "{stopped_screen}");
-    assert!(stopped_screen.contains("I checked 3 files before you stopped."), "{stopped_screen}");
-    assert!(stopped_screen.contains("You stopped this answer."), "{stopped_screen}");
+    assert!(
+        stopped_screen.contains("I checked 3 files before you stopped."),
+        "{stopped_screen}"
+    );
+    assert!(
+        stopped_screen.contains("You stopped this answer."),
+        "{stopped_screen}"
+    );
     assert!(
         !stopped_screen.contains("from another window or by a newer message"),
         "duplicate old stopped failure banner must be suppressed:\n{stopped_screen}"
     );
     // "Not sent" only when the server says so, and never doubled.
-    assert!(stopped_screen.contains("Removed before it ran."), "{stopped_screen}");
+    assert!(
+        stopped_screen.contains("Removed before it ran."),
+        "{stopped_screen}"
+    );
     assert!(
         !stopped_screen.contains("Not sent: Removed before it ran."),
         "must not invent Not sent:\n{stopped_screen}"
@@ -1021,14 +1035,23 @@ fn stopped_answer_keeps_work_and_words_and_sending_while_scrolled_up_stays_put()
     let scrolled_pos = app.chat.scroll;
     assert!(!app.chat.follow);
     let scrolled_screen = render(&mut app, 120, 20);
-    assert!(scrolled_screen.contains("New reply (G)"), "{scrolled_screen}");
+    assert!(
+        scrolled_screen.contains("New reply (G)"),
+        "{scrolled_screen}"
+    );
     for ch in "Follow-up while reading".chars() {
         app.key(key(ch));
     }
     let fx = app.key(code(KeyCode::Enter));
     assert!(fx.iter().any(|e| matches!(e, Effect::ChatSend { .. })));
-    assert!(!app.chat.follow, "sending while scrolled up must not force follow_end");
-    assert_eq!(app.chat.scroll, scrolled_pos, "sending while scrolled up must not move scroll");
+    assert!(
+        !app.chat.follow,
+        "sending while scrolled up must not force follow_end"
+    );
+    assert_eq!(
+        app.chat.scroll, scrolled_pos,
+        "sending while scrolled up must not move scroll"
+    );
 
     // Passes drawn contrast pairs across themes and ASCII mode.
     for theme_name in [ThemeName::Light, ThemeName::Dark, ThemeName::HighContrast] {

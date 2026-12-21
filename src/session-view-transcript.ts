@@ -321,7 +321,7 @@ function extractUserText(content: unknown): { text: string; toolResults: Array<{
   return { text: textParts.join("\n"), toolResults };
 }
 
-export type TranscriptMatchFn = (rawText: string, sanitizedText: string) => { turnId: string; requestId: string } | null;
+type TranscriptMatchFn = (rawText: string, sanitizedText: string) => { turnId: string; requestId: string } | null;
 
 export type ClaudeTranscriptFollowerOptions = {
   store: Store;

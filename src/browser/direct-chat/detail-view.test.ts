@@ -112,7 +112,8 @@ test("folds finished work into 'Worked for 16s, 3 steps', keeps failed step visi
 });
 
 test("while working: work is open, live row names actual step (never 'Working on it'), Send swaps to Stop and typing queues a follow-up", async () => {
-  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+  const fetcher = vi.fn(async (...call: [url: string, init?: RequestInit]) => {
+    const [url] = call;
     if (url.endsWith("/messages")) {
       return {
         ok: true,

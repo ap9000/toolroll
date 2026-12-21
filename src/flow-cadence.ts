@@ -18,7 +18,7 @@ import { gitOf, type Git } from "./landed-cleanup.js";
 import { NO_YOUIYOUX_PASS, runYouiyoux, type YouiyouxPass } from "./youiyoux-intake.js";
 
 /** How often the worker moves cards, checks triggers, reads replies and runs steps, builds or not. */
-export const FLOW_EVERY_MS = 15_000;
+const FLOW_EVERY_MS = 15_000;
 /** The beat a worker really uses: FLOW_EVERY_MS, shortened only in a journey world (flowClockSpeedup). */
 export const flowBeatMs = (): number => scaledMs(FLOW_EVERY_MS);
 

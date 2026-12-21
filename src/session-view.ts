@@ -625,7 +625,7 @@ export class SessionViewCoordinator {
       withoutLeadTokenEnv({
         ...sanitizedEnv,
         ...identityEnv(cloneCommitIdentity(binding)),
-        ...(tools?.env ?? {}),
+        ...tools?.env,
         ...(skills.dir !== null ? { TOOLROLL_SKILLS_DIR: skills.dir } : {}),
         ...(credential.source === "api-key" ? { [credential.envName]: credential.key } : {}),
         ...fence.env,

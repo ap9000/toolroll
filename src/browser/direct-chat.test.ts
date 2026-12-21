@@ -159,7 +159,7 @@ test("switching while a reply runs shows 'Waiting for the current reply to finis
 });
 
 test("pendingPrompt shows one row above the composer with only 'Answer in terminal' and lists as Needs you without /term/state polling", async () => {
-  const fetcher = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ models: [], threads: [], agents: [] }) }));
+  const fetcher = vi.fn(async (...call: [url: string]) => ({ ok: call.length > 0, json: async () => ({ models: [], threads: [], agents: [] }) }));
   vi.stubGlobal("fetch", fetcher);
   const termId = "e".repeat(32);
   const view: BrowserDirectChatDetailView = {

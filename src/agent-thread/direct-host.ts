@@ -45,9 +45,9 @@ import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, clo
 import { geminiChatAllowed, directChatTargetOf } from "./gemini-chat.js";
 import { rewriteClonePaths } from "./clone-paths.js";
 import { createTimelineBuilder, deriveTimelineFromLog, feedTimelineEvent, finalizeTimelineForClient, markTimelineSubResult, scanLogLines, TimelineCache, type DirectChatTimelineItem, type TimelineBuilder } from "./direct-timeline.js";
-import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatBackgroundTask, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
+import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatBackgroundTask, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
 
-export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, rewriteClonePaths, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatTimelineItem, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
+export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, rewriteClonePaths, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatProvider, type DirectChatThreadRow, type DirectChatTimelineItem, type DirectChatTurnRow, type DirectChatTurnStatus };
 
 export type DirectChatQueuedSwitch = {
   provider: DirectChatProvider;
@@ -698,10 +698,10 @@ export class DirectChatHost {
         const activeTurn = this.mapTurn(activeRow);
         if (activeTurn.status === "running" && activeTurn.stopRequestedAt === null) {
           this.drainTurnLog(thread, activeTurn, false);
-          const fresh = this.reloadTurn(activeTurn.id);
-          if (fresh && fresh.status === "running" && fresh.stopRequestedAt === null) {
-            if (!this.backgroundByTurn.has(fresh.id) && fresh.byteOffset > 0) this.seedRunningTurnState(fresh, thread);
-            const bg = this.backgroundByTurn.get(fresh.id);
+          const reloaded = this.reloadTurn(activeTurn.id);
+          if (reloaded && reloaded.status === "running" && reloaded.stopRequestedAt === null) {
+            if (!this.backgroundByTurn.has(reloaded.id) && reloaded.byteOffset > 0) this.seedRunningTurnState(reloaded, thread);
+            const bg = this.backgroundByTurn.get(reloaded.id);
             if (bg?.waitingOnly && !bg.endingForNewMessage) {
               if (!HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
               const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
@@ -714,10 +714,10 @@ export class DirectChatHost {
               bg.endedTasks = endedTasks;
               this.endingBackgroundThreads.add(thread.id);
               try {
-                this.signalStop(thread, fresh);
+                this.signalStop(thread, reloaded);
                 const deadline = Date.now() + this.stopGraceMs + 3_000;
                 for (;;) {
-                  const cur = this.reloadTurn(fresh.id);
+                  const cur = this.reloadTurn(reloaded.id);
                   if (cur) this.reconcileSingleTurn(thread, cur);
                   if (!this.isTurnRunning(thread.id)) break;
                   const left = deadline - Date.now();
@@ -1675,6 +1675,8 @@ export class DirectChatHost {
               resetNext = true;
               markTimelineSubResult(timeline);
             }
+            break;
+          case "failed": case "plan": case "session_id": case "started": case "tool_status":
             break;
         }
       }

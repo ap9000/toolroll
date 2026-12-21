@@ -33,7 +33,7 @@ export function backgroundWorkActivity(descriptions: readonly string[]): string 
 /** Single-line sanitized summary of ended background tasks for the next turn's prompt notice. */
 export function endedBackgroundSummary(tasks: readonly { id: string; description: string }[]): string {
   const labels = tasks
-    .map(t => sanitizeBackgroundDescription(t.description || t.id, 80).replace(/[\[\]]/g, "").trim())
+    .map(t => sanitizeBackgroundDescription(t.description || t.id, 80).replace(/[[\]]/g, "").trim())
     .filter(Boolean);
   if (labels.length === 0) return "pending background task";
   const shown = labels.slice(0, 8);

@@ -95,9 +95,9 @@ type SyncCheckResult =
 /** Web search is always on, so the address itself is the one way out for what the Lead has read: a page could ask it to
  * open `https://x.example/?d=<a file>`. Page names and query values are short; anything long enough to carry project
  * text is refused, and the part after # (never sent) is dropped. */
-export const WEB_ADDRESS_TOO_LONG = "That address is longer than a page name needs, so it wasn't opened. Search for the page and open a link from the results, or use its short address.";
+const WEB_ADDRESS_TOO_LONG = "That address is longer than a page name needs, so it wasn't opened. Search for the page and open a link from the results, or use its short address.";
 const MAX_SEGMENT = 100, MAX_PATH = 300, MAX_QUERY_VALUE = 100, MAX_QUERY_PARTS = 8;
-export function plainAddress(url: URL): { ok: true; href: string } | { ok: false; message: string } {
+function plainAddress(url: URL): { ok: true; href: string } | { ok: false; message: string } {
   const decode = (part: string): string => { try { return decodeURIComponent(part); } catch { return part; } };
   // The host name leaks at the name lookup, before any fetch: real ones are a few short labels.
   const labels = url.hostname.split(".");

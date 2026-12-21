@@ -71,13 +71,13 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
       if (Array.isArray(list.threads) && list.threads.length > 0) {
         const byId = new Map(list.threads.map(item => [item.id, item] as const));
         setThreads(prev => prev.map(row => {
-          const fresh = byId.get(row.id);
-          if (!fresh) return row;
-          const nextSv = "sessionView" in fresh ? (fresh.sessionView as BrowserSessionViewState | null | undefined) ?? null : row.sessionView;
+          const reloaded = byId.get(row.id);
+          if (!reloaded) return row;
+          const nextSv = "sessionView" in reloaded ? (reloaded.sessionView as BrowserSessionViewState | null | undefined) ?? null : row.sessionView;
           return {
             ...row,
-            running: fresh.running,
-            changedFilesCount: fresh.changedFilesCount,
+            running: reloaded.running,
+            changedFilesCount: reloaded.changedFilesCount,
             ...(nextSv !== undefined ? { sessionView: nextSv } : {}),
           };
         }));

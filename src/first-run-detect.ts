@@ -12,7 +12,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, isKeyedProvider, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
 import { AGENT_SETUP, type AgentDetection, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
 import { runnerPathOf } from "./acp-inspect.js";
-import { binaryOf, locateBinary, readinessOf } from "./preflight.js";
+import { binaryOf, locateBinary, readinessOf, type PathFacts } from "./preflight.js";
 import { resolveExecutable } from "./attest.js";
 import { run as execRun, type ExecResult } from "./exec.js";
 import { keyStatus, OWN_KEY_ENV, readAuthModeStrict, readProviderKey } from "./keys.js";
@@ -687,9 +687,16 @@ export function firstRunAgentDecision(readiness: readonly AgentReadiness[] | nul
  * Readiness per detected agent, computed in the background detection pass only (never on a page GET): the detected
  * list, a stat-only PATH look, saved key and auth-mode files, the store's saved facts. No agent command runs.
  */
+/** Path facts from what the status worker already found: installed on the runner's PATH, or not at all. */
+export const pathFactsFromDetection = (agent: DetectedAgent): PathFacts =>
+  agent.state === "not-installed" ? { resolved: null, foundElsewhere: null } : { resolved: binaryOf(agent.id), foundElsewhere: null };
+
 export function readinessSnapshot(
   agents: readonly DetectedAgent[],
-  context: { store: Store; home: string; env?: NodeJS.ProcessEnv; localRunner?: string | undefined },
+  context: { store: Store; home: string; env?: NodeJS.ProcessEnv; localRunner?: string | undefined;
+    /** Where each agent's command is. Default: looked up on disk (preflight.ts locateBinary). The console passes the status
+     * worker's own answer (fromDetection) so it never stats or accesses a file itself (status-worker.slow.test.ts). */
+    pathFacts?: (agent: DetectedAgent, env: NodeJS.ProcessEnv) => PathFacts },
 ): AgentReadiness[] {
   const baseEnv = context.env ?? process.env;
   const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: runnerPathOf({ env: baseEnv, home: context.home }) };
@@ -700,7 +707,7 @@ export function readinessSnapshot(
   const keyUsable = (provider: KeyedProviderId): boolean => saved(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== ""));
   return agents.map(agent => {
     const mode = readAuthModeStrict(agent.id, context.home);
-    const found = readinessOf(agent, locateBinary(binaryOf(agent.id), env, context.home), {
+    const found = readinessOf(agent, context.pathFacts !== undefined ? context.pathFacts(agent, env) : locateBinary(binaryOf(agent.id), env, context.home), {
       home: context.home, all: agents, facts, authMode: mode.ok ? mode.mode : "unreadable",
       ...(isKeyedProvider(agent.id) ? { keyUsable: keyUsable(agent.id) } : {}),
     });

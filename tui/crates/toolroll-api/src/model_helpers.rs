@@ -63,16 +63,15 @@ where
         return Ok(None);
     };
     let v = map.get("v").and_then(|x| x.as_i64()).unwrap_or(1);
-    let now = map
-        .get("now")
-        .and_then(|x| x.as_str())
-        .map(str::to_owned);
+    let now = map.get("now").and_then(|x| x.as_str()).map(str::to_owned);
     let parts = map
         .get("parts")
         .and_then(|x| x.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|one| serde_json::from_value::<crate::models::LeadWorkPart>(one.clone()).ok())
+                .filter_map(|one| {
+                    serde_json::from_value::<crate::models::LeadWorkPart>(one.clone()).ok()
+                })
                 .collect()
         })
         .unwrap_or_default();

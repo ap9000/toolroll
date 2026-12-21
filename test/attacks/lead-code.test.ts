@@ -426,7 +426,8 @@ describe("attack: project just removed from the person's access", () => {
 
 describe("attack: very slow regex", () => {
   test("kills a pathological regex within its time limit instead of hanging", async () => {
-    writeFileSync(join(repo, "src", "repeat.txt"), `${"a".repeat(200)}!\n`.repeat(200));
+    // Enough lines that the default limit is reached on any machine (a fast Linux runner finished 200 in time).
+    writeFileSync(join(repo, "src", "repeat.txt"), `${"a".repeat(200)}!\n`.repeat(4000));
     git(repo, "add", "src/repeat.txt");
     git(repo, "commit", "-qm", "add repeat fixture");
 

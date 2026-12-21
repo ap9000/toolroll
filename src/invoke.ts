@@ -35,7 +35,7 @@ import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROV
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
 import { resolveChildEnv, STREAM_OVERFLOW_CODE, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn as spawnChild, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
 import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
@@ -2623,7 +2623,7 @@ async function readKeychainSecretAsync(
   return await new Promise<string | null>(resolve => {
     let settled = false;
     let stdout = "";
-    let child: ReturnType<typeof spawn> | undefined;
+    let child: ReturnType<typeof spawnChild> | undefined;
     // oxlint-disable-next-line prefer-const -- finish() reads it, and Stop can call finish() before it is set
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (value: string | null): void => {
@@ -2642,7 +2642,7 @@ async function readKeychainSecretAsync(
     timer = setTimeout(stopChild, timeoutMs);
     timer.unref?.();
     try {
-      child = spawn(options.binary ?? "/usr/bin/security", args, {
+      child = spawnChild(options.binary ?? "/usr/bin/security", args, {
         env: { PATH: "/usr/bin:/bin", HOME: homedir() },
         stdio: ["ignore", "pipe", "ignore"],
       });

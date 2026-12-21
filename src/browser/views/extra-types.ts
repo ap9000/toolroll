@@ -960,7 +960,7 @@ export type BrowserDirectChatModelItem = {
   defaultEffort: string | null;
 };
 
-export type BrowserSessionViewPendingPrompt = {
+type BrowserSessionViewPendingPrompt = {
   kind: "permission" | "question" | "trust" | "menu";
   answerIn: "terminal" | "either";
   message: string;

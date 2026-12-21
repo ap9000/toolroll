@@ -9,7 +9,7 @@ import type {
 import { liveStatusLabel, workTime } from "../lead-work.js";
 import { keyed } from "../mutation-key.js";
 
-export const MAX_DIRECT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_DIRECT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const DIRECT_ATTACHMENT_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json,.png,.jpg,.jpeg,.webp,.gif,.txt,.md,.json";
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);

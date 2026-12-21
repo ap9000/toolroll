@@ -651,6 +651,8 @@ function renderBlocks(
       case "hr":
         out.push(<hr key={key++} className="dc-hr" />);
         break;
+      case "code": // a code block always becomes a native reply block above (toReplyBlock)
+        break;
     }
   }
   flushBatch();

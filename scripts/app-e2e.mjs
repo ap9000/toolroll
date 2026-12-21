@@ -2938,7 +2938,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: fast ? 60_000 : 150_000, everyMs: fast ? 1000 : 3000 });
     // The mailbox watch (flow-replies.ts) read it: a later successful read that says it took one reply, not the inbox trigger.
     const laterRead = watched();
-    if (laterRead === null || laterRead.failures !== 0 || !(laterRead.at > firstRead.at) || laterRead.cursor === firstRead.cursor || !/^1 reply taken/.test(laterRead.outcome ?? "")) throw new Error(`the reply wasn't taken by a later successful mailbox read: first ${JSON.stringify(firstRead)}, later ${JSON.stringify(laterRead)}`);
+    if (laterRead === null || laterRead.failures !== 0 || !(laterRead.at > firstRead.at) || laterRead.cursor === firstRead.cursor || !(laterRead.outcome ?? "").startsWith("1 reply taken")) throw new Error(`the reply wasn't taken by a later successful mailbox read: first ${JSON.stringify(firstRead)}, later ${JSON.stringify(laterRead)}`);
     const kept = answered.outputs.find(one => one.stage === "wait")?.text ?? "";
     if (!/Yes, please go ahead with order 42/.test(kept) || /can we go ahead/.test(kept)) throw new Error(`the reply kept on the card: ${kept}`);
     if (!answered.comments.some(one => one.author === "priya@example.com")) throw new Error("the reply isn't in the card's discussion");

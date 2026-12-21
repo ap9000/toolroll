@@ -16,7 +16,7 @@
  * 4. Bracketed-paste breakout & approval-typing guard attacks.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -35,7 +35,7 @@ import type { ServerRuntime } from "../../src/server/runtime.js";
 import { SessionViewCoordinator } from "../../src/session-view.js";
 import { ANSWER_IN_TERMINAL_WORDS } from "../../src/session-view-pty.js";
 import { until, writeFakeClaudeBinary } from "../../src/session-view.test-kit.js";
-import { openStore, type Store } from "../../src/store.js";
+import { openStore } from "../../src/store.js";
 import { fakePid } from "../fake-pid.js";
 import { needs, seatbelt, useScratch } from "./harness.js";
 
@@ -456,7 +456,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
         if (parsed?.kind === "person") {
           const row = store.apiTokenSecret(parsed.id)?.row ?? null;
           const acc = row ? store.accountOf(row.account) : null;
-          if (row && acc && tokenLive(row, T0)) {
+          if (row && acc && tokenLive(row, T0.getTime())) {
             return {
               via: "bearer",
               name: row.account,
@@ -489,7 +489,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       codingProjectAllowed: (r: string) => r === repo,
       liveCeiling: () => ({ repos: [repo], roots: [], all: false }),
       authenticateApprover: (who: { name: string }, password: string) => {
-        const res = authenticateApprover(store, who.name, password, T0);
+        const res = authenticateApprover(store, who.name, password);
         return res.ok ? { ok: true as const, method: "password" as const, at: T0.getTime() } : { ok: false as const };
       },
       identify,
@@ -503,7 +503,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     } as unknown as ServerRuntime;
 
     const byId = new Map<string, (ctx: Parameters<typeof termHandlers.registrations[0]["handle"]>[0]) => Promise<void>>();
-    const server: Server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
+    const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => { void (async () => {
       try {
         const url = new URL(request.url ?? "/", "http://127.0.0.1");
         const who = identify(request);
@@ -521,7 +521,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
         response.writeHead(500, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.stack ?? err.message : String(err) }));
       }
-    });
+    })(); });
 
     const termHandlers = createTerminalHandlers(runtime, {
       host: terminalHost,

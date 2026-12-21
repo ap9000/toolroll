@@ -57,6 +57,6 @@ export function leadFailureText(reason: string | null, detail: LeadFailureDetail
     case "provider-error": return LEAD_FAILURE_COPY.refused;
     case "max-tokens": case "over-cap": return LEAD_FAILURE_COPY.cutOff;
     case "refusal": return LEAD_FAILURE_COPY.declined;
-    default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
+    case null: default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
   }
 }

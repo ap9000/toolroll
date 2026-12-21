@@ -102,8 +102,7 @@ fn failure_delivery_words(detail: Option<&str>) -> (bool, String) {
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("not sent") {
-        let rest = trimmed["not sent".len()..]
-            .trim_start_matches([':', '·', '—', '-', ' ']);
+        let rest = trimmed["not sent".len()..].trim_start_matches([':', '·', '—', '-', ' ']);
         let words = if rest.is_empty() {
             "Not sent.".into()
         } else {
@@ -806,14 +805,23 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             .messages
             .iter()
             .rev()
-            .find(|m| !(m.role == "operator" && (joined_ids.contains(&m.id) || queued_ids.contains(&m.id))))
+            .find(|m| {
+                !(m.role == "operator"
+                    && (joined_ids.contains(&m.id) || queued_ids.contains(&m.id)))
+            })
             .is_some_and(|m| m.role != "operator" && split_stopped_notice(&m.text).1);
         if let Some(prob) = &chat.problem {
             let suppress_stopped = last_saved_stopped
-                && (prob.to_ascii_lowercase().contains("was stopped before it finished")
+                && (prob
+                    .to_ascii_lowercase()
+                    .contains("was stopped before it finished")
                     || is_stopped_line(prob));
             if !suppress_stopped {
-                let style = if is_stopped_line(prob) { dim() } else { failed() };
+                let style = if is_stopped_line(prob) {
+                    dim()
+                } else {
+                    failed()
+                };
                 for l in wrap(&clean(prob), w.saturating_sub(2).max(10)) {
                     rows.push(ChatRow::plain(Line::from(Span::styled(l, style))));
                 }
@@ -987,7 +995,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                 rows.push(ChatRow::plain(Line::raw("")));
             }
         }
-        let waiting_count = active_queued.iter().filter(|q| q.status == "queued").count();
+        let waiting_count = active_queued
+            .iter()
+            .filter(|q| q.status == "queued")
+            .count();
         for q in &active_queued {
             let text = clean(&q.text);
             let hit = (q.status == "queued").then_some(ChatHit::RemoveQueued(q.id));
@@ -1021,7 +1032,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                 }
                 "starting" => {
                     push_operator_text(&mut rows, &q.text, w, true);
-                    rows.push(ChatRow::plain(Line::from(Span::styled("  Starting", dim()))));
+                    rows.push(ChatRow::plain(Line::from(Span::styled(
+                        "  Starting",
+                        dim(),
+                    ))));
                     rows.push(ChatRow::plain(Line::raw("")));
                 }
                 "uncertain" => {
@@ -1077,7 +1091,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                 app.chat.scroll = target.min(max_scroll);
                 app.chat.follow = app.chat.scroll == max_scroll;
             } else if target >= app.chat.scroll + view_h {
-                app.chat.scroll = target.saturating_add(1).saturating_sub(view_h).min(max_scroll);
+                app.chat.scroll = target
+                    .saturating_add(1)
+                    .saturating_sub(view_h)
+                    .min(max_scroll);
                 app.chat.follow = app.chat.scroll == max_scroll;
             }
         }
@@ -1365,7 +1382,12 @@ fn push_operator_text(rows: &mut Vec<ChatRow>, raw: &str, w: usize, quiet: bool)
     }
 }
 
-fn push_work_parts(rows: &mut Vec<ChatRow>, parts: &[LeadWorkPart], w: usize, tools_expanded: bool) {
+fn push_work_parts(
+    rows: &mut Vec<ChatRow>,
+    parts: &[LeadWorkPart],
+    w: usize,
+    tools_expanded: bool,
+) {
     let m = marks();
     for part in parts {
         match part {
@@ -1388,14 +1410,17 @@ fn push_work_parts(rows: &mut Vec<ChatRow>, parts: &[LeadWorkPart], w: usize, to
                 rows.push(ChatRow::plain(Line::raw("")));
             }
             LeadWorkPart::Work { summary, calls, .. } => {
-                let failed_calls: Vec<_> =
-                    calls.iter().filter(|c| c.state == "failed").collect();
+                let failed_calls: Vec<_> = calls.iter().filter(|c| c.state == "failed").collect();
                 let worked: Vec<_> = calls.iter().filter(|c| c.state != "failed").collect();
                 let more = worked.len() > 1 || worked.iter().any(|c| c.found.is_some());
                 let sum = clean(summary);
                 if !sum.trim().is_empty() {
                     let prefix = if more {
-                        if tools_expanded { "▾ " } else { "▸ " }
+                        if tools_expanded {
+                            "▾ "
+                        } else {
+                            "▸ "
+                        }
                     } else {
                         "· "
                     };
@@ -1410,10 +1435,8 @@ fn push_work_parts(rows: &mut Vec<ChatRow>, parts: &[LeadWorkPart], w: usize, to
                                 .as_deref()
                                 .map(|f| format!(" · {}", clean(f)))
                                 .unwrap_or_default();
-                            for l in wrap(
-                                &format!("  · {}{tail}", clean(&call.label)),
-                                w.max(10),
-                            ) {
+                            for l in wrap(&format!("  · {}{tail}", clean(&call.label)), w.max(10))
+                            {
                                 rows.push(ChatRow::plain(Line::from(Span::styled(l, dim()))));
                             }
                         }
@@ -1429,7 +1452,10 @@ fn push_work_parts(rows: &mut Vec<ChatRow>, parts: &[LeadWorkPart], w: usize, to
                     rows.push(ChatRow::plain(Line::from(vec![
                         Span::styled(format!("{} ", m.failed), failed()),
                         Span::styled(
-                            fit(&format!("{}. {reason}", clean(&call.label)), w.saturating_sub(2)),
+                            fit(
+                                &format!("{}. {reason}", clean(&call.label)),
+                                w.saturating_sub(2),
+                            ),
                             dim(),
                         ),
                     ])));

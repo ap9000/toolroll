@@ -184,9 +184,9 @@ export function feedTimelineEvent(
       b.bgPrefix = "";
       b.currentMessageTextIdx = null;
       b.toolSeenInMessage = false;
-      return;
-    default:
-      return;
+      break;
+    case "background_tasks": case "completed": case "failed": case "plan": case "session_id": case "started": case "usage":
+      break;
   }
 }
 

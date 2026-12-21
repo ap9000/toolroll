@@ -28,7 +28,7 @@ function addRootVariant(set: Set<string>, raw: string): void {
 }
 
 /** Canonical prefix roots for this chat's clone folder (longest first). */
-export function cloneRootsOf(clonePath: string): string[] {
+function cloneRootsOf(clonePath: string): string[] {
   if (!clonePath || !isAbsolute(clonePath)) return [];
   const roots = new Set<string>();
   addRootVariant(roots, clonePath);
@@ -42,7 +42,7 @@ export function cloneRootsOf(clonePath: string): string[] {
  * Converts a single candidate target (absolute path or local file:// URL) to a project-relative
  * path if and only if it stays strictly inside one of `roots`. Returns null otherwise.
  */
-export function toCloneRelative(rawTarget: string, roots: readonly string[]): string | null {
+function toCloneRelative(rawTarget: string, roots: readonly string[]): string | null {
   if (roots.length === 0 || rawTarget === "") return null;
   let pathPart: string;
   let frag = "";

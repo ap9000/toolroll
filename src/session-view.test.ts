@@ -375,7 +375,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
         repo: h.repo, provider: "claude", modelId: "claude-sonnet-4-6", prompt: "Slow chat turn",
       });
       if (!created.ok) throw new Error(created.error);
-      // Do NOT settle pid 900 yet -> `claude -p` turn is actively running!
+      // Do NOT settle the first fake process yet -> `claude -p` turn is actively running!
       expect(h.directHost.isTurnRunning(created.thread.id)).toBe(true);
 
       // Immediate non-waiting probe returns 409 waiting=true with plain words.
