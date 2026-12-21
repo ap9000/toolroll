@@ -218,7 +218,7 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
   let pause = Math.min(POLL_FIRST_MS, everyMs);
   while (Date.now() < deadline) {
     try { last = await test(); if (last) return last; } catch (error) { if (error instanceof GiveUp) throw new Error(`Gave up waiting for ${what}: ${error.message}`); last = error; }
-    await sleep(Math.min(pause, Math.max(0, deadline - Date.now())));
+    await sleep(Math.min(pause, Math.max(0, deadline - Date.now()))); // guard: bound pause between tries of a wait on a fact, capped by everyMs and the deadline
     pause = nextPollMs(pause, everyMs);
   }
   const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, error => ` — couldn't read what it saw: ${error.message}`);
