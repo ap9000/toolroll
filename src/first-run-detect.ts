@@ -593,6 +593,7 @@ export function browserFirstRunAgentsFromCache(
   readiness: readonly AgentReadiness[] | null = null,
 ): BrowserFirstRunAgentsSummary | null {
   if (localAgents === null && localSignIn === null) return null;
+  const snapshotById = new Map((readiness ?? []).map(one => [one.id, one] as const));
   const fixesById = new Map((readiness ?? []).map(one => [one.id, one.fixes] as const));
   const byId = new Map<string, DetectedAgent>();
   for (const agent of localAgents?.agents ?? []) byId.set(agent.id, agent);
@@ -625,13 +626,22 @@ export function browserFirstRunAgentsFromCache(
       }
     }
 
+    // One answer everywhere: when the readiness snapshot knows this agent, its build-ready verdict decides the row.
+    const verdict = snapshotById.get(spec.id);
+    let ready = status === "ready" || seen?.ready === true;
+    if (verdict !== undefined) {
+      ready = verdict.ready;
+      if (verdict.ready) status = "ready";
+      else if (status === "ready") status = "needs-sign-in";
+    }
+
     return {
       id: spec.id,
       name: spec.name,
       binary: spec.binary,
       executablePath: null,
       status,
-      ready: status === "ready" || seen?.ready === true,
+      ready,
       how,
       signInCommand: status === "needs-sign-in" ? signInCommand : null,
       installCommand: status === "not-installed" ? installCommand : null,

@@ -508,7 +508,7 @@ export function createChatHandlers(
   }
   // What this computer's agent CLIs said last, and whether the lead is on. A read: the answer comes from the background
   // checks or a Check now (POST /lead/check), never from this request (docs/plans/get-side-effects.md).
-  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null,
+  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null, stepDone: runtime.agentStepDone(),
     checkedAt: runtime.localSignIn === null ? null : new Date(runtime.localSignIn.at).toISOString(), command: agentSignInCommand() });
   async function leadStatus(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;

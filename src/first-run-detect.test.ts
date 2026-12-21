@@ -431,6 +431,38 @@ describe("detectFirstRunAgents", () => {
     } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
   });
 
+  test("rows, recommendation, summary and the step give one answer from the readiness snapshot", () => {
+    const home = mkdtempSync(join(tmpdir(), "so-readiness-"));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    for (const name of ["gemini", "grok"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const store = openStore(":memory:");
+    try {
+      const make = (id: string, state: string, how: string | null, ready: boolean) => ({ id, name: id, state, how, signIn: id, ready, next: null });
+      const render = (agents: ReturnType<typeof make>[], env: NodeJS.ProcessEnv) => {
+        const detection = { agents, firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 } as never;
+        const readiness = readinessSnapshot(agents as never, { store, home, env });
+        const rows = browserFirstRunAgentsFromCache(detection, null, readiness)!;
+        return { rows, step: firstRunAgentDecision(readiness).signedIn };
+      };
+      // Gemini with only GOOGLE_API_KEY, and signed-in unchecked Grok: the detection says ready, readiness says no.
+      for (const [id, how] of [["gemini", "API key"], ["grok", "Grok account"]] as const) {
+        const out = render([make(id, "signed-in", how, true)], { PATH: bin, GOOGLE_API_KEY: "x" });
+        const row = out.rows.agents.find(one => one.id === id)!;
+        expect({ id, step: out.step, row: row.status, ready: row.ready, recommended: out.rows.recommendedDefault }).toEqual({ id, step: false, row: "needs-sign-in", ready: false, recommended: null });
+        expect(row.fixes?.length ?? 0).toBeGreaterThan(0);
+      }
+      // A signed-in Gemini on its account: ready everywhere.
+      const good = render([make("gemini", "signed-in", "Google account", true)], { PATH: bin });
+      expect({ step: good.step, row: good.rows.agents.find(one => one.id === "gemini")!.status, recommended: good.rows.recommendedDefault }).toEqual({ step: true, row: "ready", recommended: "gemini" });
+    } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("with no readiness snapshot (a failed or missing detection) the step is not done", () => {
+    expect(firstRunAgentDecision(null)).toEqual({ signedIn: false, leadNote: null });
+    expect(browserFirstRunAgentsFromCache(null, null, null)).toBeNull();
+  });
+
   test("a page reads only the stored snapshot: the rows and fixes do not change when the files they came from go away", () => {
     const home = mkdtempSync(join(tmpdir(), "so-readiness-"));
     const store = openStore(":memory:");

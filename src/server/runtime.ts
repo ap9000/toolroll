@@ -150,6 +150,8 @@ export interface ServerRuntime {
   /** Every supported agent on this computer, as the last detection saw them (agent-detect.ts); null until it answers. */
   localAgents: import("../agent-detect.js").AgentDetection | null;
   localReadiness: import("../first-run-detect.js").AgentReadiness[] | null;
+  /** The first-run agent step's answer (remote-aware, serve.ts agentSignedIn): null until the first check is in. */
+  agentStepDone: () => boolean | null;
   agentSignInCommand: () => string;
   connectionCheck: (provider: ProviderId, fresh?: boolean) => Promise<ProviderConnection>;
   /** What the last sign-in check said: what a page shows. A page never checks (docs/plans/get-side-effects.md). */

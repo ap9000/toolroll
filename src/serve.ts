@@ -1268,7 +1268,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               !url.searchParams.has('task') && !url.searchParams.has('result') && !url.searchParams.has('request')) {
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
-              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.fastActs ?? null])).digest('hex');
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, readinessDigest(), facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             facts.liveRevision = revision;
             const prior = workspaceValidators.get(key);
@@ -1291,7 +1291,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // reads stood for.
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, 'early', who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
-              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, readinessDigest(), facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             facts.liveRevision = revision;
@@ -1571,7 +1571,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const workers = registered.filter(one => runnerAlive(one, now));
     // This machine under any of its own names (machine-identity.ts): a hostname that moved with the network is still here.
     if (workers.some(one => !sameMachineHost(one.host, here) && store.providerReadiness(one.name).some(seen => seen.state === "ready"))) return true;
-    return options.localRunner !== undefined || registered.length === 0 || workers.some(one => sameMachineHost(one.host, here)) ? localAgentSignedIn() : false;
+    return options.localRunner !== undefined || registered.length === 0 || workers.some(one => sameMachineHost(one.host, here)) ? localStepSignedIn() : false;
+  }
+  /** This computer's answer for the first-run step: Claude Code or Codex signed in, or any agent the readiness snapshot says can build. */
+  function localStepSignedIn(): boolean | null {
+    const base = localAgentSignedIn();
+    return base === true || firstRunAgentDecision(localReadiness).signedIn ? true : base;
+  }
+  /** A cheap validator input: which agents are ready and how many fixes each has (never the text). */
+  function readinessDigest(): string | null {
+    return localReadiness === null ? null : localReadiness.map(one => `${one.id}:${one.ready ? 1 : 0}:${one.fixes.length}`).join(",");
   }
   let localSignIn: { at: number; signedIn: boolean; states: Record<"claude" | "codex", ProviderConnection["state"] | "unverified"> } | null = null;
   let localSignInChecking: Promise<void> | null = null;
@@ -1638,7 +1647,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const held: Partial<Record<ProviderId, ProviderConnection>> = { ...(claudeSeen ? { claude: claudeSeen } : {}), ...(codexSeen ? { codex: codexSeen } : {}) };
         const check = (provider: ProviderId, again?: boolean): Promise<ProviderConnection> => { const kept = held[provider]; return kept !== undefined ? Promise.resolve(kept) : checkConnection(provider, again); };
         const answerFor = (binary: string) => held[binary as ProviderId];
-        const detected = await detectAgents({
+        let detected: AgentDetection, readiness: AgentReadiness[];
+        try {
+        detected = await detectAgents({
           check,
           installed: (binary, path) => status.installed(answerFor(binary), binary, path),
           trustProblem: async binary => status.display(answerFor(binary))?.problem ?? null,
@@ -1649,12 +1660,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
         });
         // One snapshot: the sign-in answer, the detection and each agent's build-readiness are published together, so a page
-        // never sees a half-updated one. The first-run agent step is done when any agent can build (firstRunAgentDecision);
-        // Claude Code and Codex alone still drive the lead (leadByDefault below reads `states`).
-        const readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner });
+        // never sees a half-updated one. signedIn keeps its meaning (Claude Code or Codex: the lead can run); the first-run
+        // step also counts any build-ready agent (localStepSignedIn).
+        readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner });
+        } catch (error) {
+          // A failed detection never keeps an earlier positive answer: the page falls back to checking.
+          localAgents = null; localReadiness = null; localSignIn = signIn;
+          throw error;
+        }
         localAgents = detected;
         localReadiness = readiness;
-        localSignIn = firstRunAgentDecision(readiness).signedIn ? { ...signIn, signedIn: true } : signIn;
+        localSignIn = signIn;
         // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
         // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
         if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents)
@@ -2875,6 +2891,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get peekCacheBytes() { return peekCacheBytes; }, set peekCacheBytes(value) { peekCacheBytes = value; },
     get localAgents() { return localAgents; },
     get localReadiness() { return localReadiness; },
+    agentStepDone: () => agentSignedIn(clock()),
     get defaultProject() { return defaultProject(); },
   };
   const tasksHandlers = createTasksHandlers(handlerRuntime);

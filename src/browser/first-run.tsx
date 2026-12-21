@@ -33,8 +33,8 @@ export function withSuggestion(typed: string, suggestion: string): string {
 /** Whether a sign-in check's answer means the page should show the new state: the lead turned on, or an agent signed in. */
 export function rechecked(answer: unknown): boolean {
   if (typeof answer !== "object" || answer === null) return false;
-  const body = answer as { lead?: unknown; agent?: unknown };
-  return body.lead === "on" || body.agent === true;
+  const body = answer as { lead?: unknown; agent?: unknown; stepDone?: unknown };
+  return body.lead === "on" || body.agent === true || body.stepDone === true;
 }
 
 /** How long a started navigation keeps this page from reloading itself: a navigation that is still pending after this
