@@ -55,10 +55,14 @@ export function nativeRuleFiles(provider: string, files: RuleFiles): RuleFile[] 
 }
 
 const textOf = (read: RuleRead | undefined): string | null => read?.kind === "text" && read.text.trim() !== "" ? read.text : null;
-/** Claude's import rule: an `@AGENTS.md` reference anywhere in the text, but not inside a code block or code span. */
+/** Claude's import rule: an `@AGENTS.md` reference in prose, not in code. Where that is uncertain (an indented line that
+ * may be code, a longer name such as `@AGENTS.md.example`), it doesn't count, so the rules stay fenced in. */
 function importsAgents(text: string): boolean {
-  const prose = text.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
-  return /(^|[\s(])@(\.\/)?AGENTS\.md(?=$|[\s.,;:)!?])/m.test(prose);
+  const prose = text
+    .replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "")
+    .split("\n").filter(line => !/^( {4}|\t)/.test(line)).join("\n")
+    .replace(/`[^`\n]*`/g, "");
+  return /(^|[ \t(])@(\.\/)?AGENTS\.md(?=$|[ \t,;:)!?]|\.(?:$|[ \t]))/m.test(prose);
 }
 
 export type ProjectRules = { file: RuleFile; text: string } | { file: RuleFile; limited: true } | null;

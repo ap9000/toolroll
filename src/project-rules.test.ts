@@ -30,7 +30,7 @@ const layouts: Record<string, { files: RuleFiles; shared: string }> = {
 /** The launch contract, written out independently of project-rules.ts: which root files each agent reads itself. */
 const NATIVE: Record<string, (files: RuleFiles) => RuleFile[]> = {
   claude: () => ["CLAUDE.md"],
-  codex: files => (files["AGENTS.md"]?.kind === "text" && files["AGENTS.md"].text.length > 32 * 1024 ? [] : ["AGENTS.md"]),
+  codex: files => (files["AGENTS.md"]?.kind === "text" && Buffer.byteLength(files["AGENTS.md"].text, "utf8") > 32 * 1024 ? [] : ["AGENTS.md"]),
   openrouter: files => NATIVE.codex!(files),
   pi: files => (files["AGENTS.md"] ? ["AGENTS.md"] : ["CLAUDE.md"]),
   gemini: () => ["GEMINI.md"],
@@ -43,17 +43,22 @@ const NATIVE: Record<string, (files: RuleFiles) => RuleFile[]> = {
 const providers = Object.keys(NATIVE);
 const extraLayouts: Record<string, { files: RuleFiles; shared: string }> = {
   "CLAUDE.md mentions @AGENTS.md inline": { files: { "CLAUDE.md": text("See @AGENTS.md for project rules.\n"), "AGENTS.md": text(A) }, shared: A },
+  "CLAUDE.md imports inline, then shows a shell example": { files: { "CLAUDE.md": text("Read @AGENTS.md.\n\n```sh\nnpm test\n```\n"), "AGENTS.md": text(A) }, shared: A },
   "CLAUDE.md shows @AGENTS.md only in a code block": { files: { "CLAUDE.md": text("Example:\n```\n@AGENTS.md\n```\n"), "AGENTS.md": text(A) }, shared: A },
+  "CLAUDE.md shows @AGENTS.md in an indented code block": { files: { "CLAUDE.md": text("- Example:\n\n  ```md\n  @AGENTS.md\n  ```\n"), "AGENTS.md": text(A) }, shared: A },
+  "CLAUDE.md names @AGENTS.md.example": { files: { "CLAUDE.md": text("Copy @AGENTS.md.example to start.\n"), "AGENTS.md": text(A) }, shared: A },
   "an empty AGENTS.md beside a CLAUDE.md": { files: { "AGENTS.md": text(""), "CLAUDE.md": text(C) }, shared: C },
   "an AGENTS.md past Codex's 32 KiB limit": { files: { "AGENTS.md": text("r".repeat(40 * 1024)) }, shared: "r".repeat(40 * 1024) },
+  "a multibyte AGENTS.md past Codex's 32 KiB limit": { files: { "AGENTS.md": text("规".repeat(11_000)) }, shared: "规".repeat(11_000) },
 };
+/** Layouts where Claude reads AGENTS.md itself through a real import in its CLAUDE.md. */
+const CLAUDE_IMPORTS = new Set(["CLAUDE.md imports AGENTS.md", "CLAUDE.md mentions @AGENTS.md inline", "CLAUDE.md imports inline, then shows a shell example"]);
 Object.assign(layouts, extraLayouts);
 
 /** How many times the project's shared rules reach the agent: through a file it loads itself, plus the fenced block. */
-function deliveries(provider: string, files: RuleFiles, shared: string): number {
+function deliveries(provider: string, files: RuleFiles, shared: string, layout: string): number {
   const native = NATIVE[provider]!(files);
-  const claude = files["CLAUDE.md"];
-  const claudeImports = provider === "claude" && claude?.kind === "text" && /(^|\s)@AGENTS\.md\b/.test(claude.text) && !claude.text.includes("```");
+  const claudeImports = provider === "claude" && CLAUDE_IMPORTS.has(layout);
   const own = native.some(file => { const read = files[file]; return read?.kind === "text" && read.text === shared; }) || claudeImports ? 1 : 0;
   const fenced = projectRulesFor(provider, files);
   return own + (fenced !== null && "text" in fenced && fenced.text === shared ? 1 : 0);
@@ -62,7 +67,7 @@ function deliveries(provider: string, files: RuleFiles, shared: string): number 
 describe("every build agent gets the project's shared rules exactly once", () => {
   for (const [name, layout] of Object.entries(layouts)) {
     test.each(providers)(`${name}: %s`, provider => {
-      expect(deliveries(provider, layout.files, layout.shared)).toBe(1);
+      expect(deliveries(provider, layout.files, layout.shared, name)).toBe(1);
     });
   }
 
