@@ -60,6 +60,31 @@ const BUILTIN_COMMANDS: readonly DirectChatSlashCommand[] = [
   },
 ];
 
+/** /swarm, /goal and /loop: each proposes an existing approval card and never starts work by itself. */
+const WORKFLOW_COMMANDS: readonly DirectChatSlashCommand[] = [
+  {
+    name: "swarm",
+    usage: "/swarm <brief> then one item per line",
+    description: "Propose a Lead sweep of 2 to 20 items for your approval",
+    kind: "builtin",
+    argsHint: "<brief> + items",
+  },
+  {
+    name: "goal",
+    usage: "/goal <objective>",
+    description: "Propose a planned task for this objective, for your approval",
+    kind: "builtin",
+    argsHint: "<objective>",
+  },
+  {
+    name: "loop",
+    usage: "/loop <schedule> | <prompt>",
+    description: "Propose a scheduled flow that repeats this prompt, for your approval",
+    kind: "builtin",
+    argsHint: "<schedule> | <prompt>",
+  },
+];
+
 const TERMINAL_ONLY_COMMANDS: readonly DirectChatSlashCommand[] = [
   {
     name: "usage",
@@ -121,6 +146,7 @@ export function buildDirectChatSlashCatalog(input: {
   };
 
   for (const cmd of BUILTIN_COMMANDS) add(cmd);
+  for (const cmd of WORKFLOW_COMMANDS) add(cmd);
 
   for (const skill of input.skills ?? []) {
     const key = skill.name.trim().toLowerCase();
@@ -137,7 +163,8 @@ export function buildDirectChatSlashCatalog(input: {
 
   for (const cmd of input.providerCommands ?? []) {
     const key = cmd.name.replace(/^\//, "").trim().toLowerCase();
-    if (!key || seen.has(key)) continue;
+    // A CLI-only screen stays routed to the terminal even when the provider lists it.
+    if (!key || seen.has(key) || TERMINAL_COMMAND_NAMES.has(key)) continue;
     const desc = (cmd.description ?? "").trim().replace(/\s+/g, " ");
     add({
       name: key,

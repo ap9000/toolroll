@@ -6,6 +6,7 @@ import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { buildDirectChatSlashCatalog } from "../agent-thread/slash-commands.js";
+import { providerCapabilities } from "../agent-thread/provider-capabilities.js";
 import { acpChatModelOptions, listDirectChatSubscriptionModels, readPiConfiguredModels } from "../agent-thread/providers.js";
 import { openRouterChatModels, openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
 import { directChatPickerProvider, geminiChatAllowed, oneGeminiModels } from "../agent-thread/gemini-chat.js";
@@ -72,6 +73,27 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   const chatFacts = (repo: string | null = null): AgentUseFacts => ({ ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
   // One Gemini: its models are the way a new Gemini chat runs (agent-thread/gemini-chat.ts).
   const chatModels = (repo: string | null = null) => { const acp = acpChatModels(store); return oneGeminiModels([...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acp)], acp, geminiChatAllowed(store, repo)); };
+  /** Models a provider reported live (cached from its own turns) that the built-in list doesn't offer yet, added after it. */
+  const withDiscoveredModels = <M extends { provider: string; id: string }>(models: M[]): (M | { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null })[] => {
+    const out: (M | { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null })[] = [...models];
+    for (const provider of ["claude", "codex"] as const) {
+      const caps = providerCapabilities(host.stateRoot, provider);
+      if (caps.source === "default") continue;
+      const known = models.filter(m => m.provider === provider);
+      const template = known[0] as (M & { efforts?: string[]; defaultEffort?: string | null }) | undefined;
+      for (const model of caps.models ?? []) {
+        if (known.some(m => m.id === model.id) || out.some(m => m.provider === provider && m.id === model.id)) continue;
+        out.push({ provider, id: model.id, label: model.label, efforts: [...(template?.efforts ?? [])], defaultEffort: template?.defaultEffort ?? null, contextWindow: null });
+      }
+    }
+    return out;
+  };
+  /** The chat's / menu: built-ins, workflows, skills, the commands its provider reported, then the CLI-only screens. */
+  const slashCatalogFor = (thread: DirectChatThreadRow) => {
+    const caps = providerCapabilities(host.stateRoot, thread.provider);
+    const providerCommands = [...(caps.commands ?? []), ...(caps.skills ?? []).map(skill => ({ ...skill, name: skill.name }))];
+    return buildDirectChatSlashCatalog({ provider: thread.provider, skills: host.listRepoSkills(thread.repo), providerCommands });
+  };
   const dbFile = store.databaseFile();
   const stateRoot = deps.seams?.stateRoot ?? (dbFile && dbFile !== ":memory:" ? dirname(dbFile) : join(tmpdir(), "toolroll-direct-chat"));
   const host = new DirectChatHost(store, {
@@ -193,7 +215,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const projectFilter = ctx.url.searchParams.get("project");
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, available: true, problem: null, backgroundOn: isBackgroundOn(),
-      models: chatModels(projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter)),
+      models: withDiscoveredModels(chatModels(projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter))),
       threads: host.listThreads(gate.who.name, projectFilter).filter(t => canReachThread(gate.who.name, t)).map(toSummary),
     }));
   }
@@ -216,7 +238,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
-      slashCommands: buildDirectChatSlashCatalog({ provider: found.thread.provider, skills: host.listRepoSkills(found.thread.repo) }),
+      slashCommands: slashCatalogFor(found.thread),
+      providerCapabilities: providerCapabilities(host.stateRoot, found.thread.provider),
     }));
   }
 
@@ -407,7 +430,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const project = ctx.url.searchParams.get("project");
     const repo = project === null ? projects[0]?.path ?? null : resolveAdmittedRepo(gate.who.name, project);
     projects.sort((a, b) => a.path === repo ? -1 : b.path === repo ? 1 : 0);
-    const models = chatModels(repo).map(m => ({
+    const models = withDiscoveredModels(chatModels(repo)).map(m => ({
       provider: m.provider,
       id: m.id,
       label: m.label,
@@ -455,7 +478,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       const from = turns[i]?.switchedFromProvider ?? null;
       if (from !== null) cursorProvider = from;
     }
-    const models = chatModels(thread.repo).map(m => ({
+    const models = withDiscoveredModels(chatModels(thread.repo)).map(m => ({
       provider: m.provider,
       id: m.id,
       label: m.label,
@@ -492,7 +515,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(thread.repo)),
-          slashCommands: buildDirectChatSlashCatalog({ provider: thread.provider, skills: host.listRepoSkills(thread.repo) }),
+          slashCommands: slashCatalogFor(thread),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,

@@ -19,6 +19,8 @@ import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
 import { DIRECT_CHAT_TERMINAL_URL, formatSlashSkillPrompt, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
+import { isWorkflowSlashCommand, placeApprovalCard, workflowSlashRequest } from "./slash-workflows.js";
+import { cacheDiscoveredCapabilities, discoverFromTurnLine } from "./provider-capabilities.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
@@ -584,7 +586,8 @@ export class DirectChatHost {
   ): { ok: true; turn: DirectChatTurnRow; created: boolean; slashCommand: DirectChatSlashReceipt } | { ok: false; status: number; error: string } | null {
     const isBuiltin = parsed.name === "compact" || parsed.name === "model" || parsed.name === "effort";
     const isTerminal = isTerminalOnlySlashCommand(parsed.name);
-    if (!isBuiltin && !isTerminal) return null;
+    const isWorkflow = isWorkflowSlashCommand(parsed.name);
+    if (!isBuiltin && !isTerminal && !isWorkflow) return null;
     if (!HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const dup = this.turnForRequest(thread.id, input.requestId);
     if (dup !== null) {
@@ -599,6 +602,17 @@ export class DirectChatHost {
           ...(isTerminal ? { opensInTerminal: true, terminalUrl: DIRECT_CHAT_TERMINAL_URL } : {}),
         },
       };
+    }
+
+    if (isWorkflow && isWorkflowSlashCommand(parsed.name)) {
+      const request = workflowSlashRequest(parsed.name, parsed.args, thread);
+      if (!request.ok) return { ok: false, status: 400, error: request.error };
+      const placed = placeApprovalCard(this.store, { owner: input.owner, accountGeneration: thread.accountGeneration, repo: thread.repo, operation: request.operation, request: request.input }, this.now());
+      const message = placed.ok
+        ? `Proposed ${request.summary}: "${placed.action.title}". Nothing runs until you review and confirm the approval card: ${placed.reviewPath}`
+        : `No approval card was made for ${request.summary}, and nothing was started. ${placed.reason}`;
+      const turn = this.recordLocalTurn(thread, input.requestId, parsed.raw, message);
+      return { ok: true, turn, created: true, slashCommand: { command: parsed.name, kind: "builtin", message } };
     }
 
     if (isTerminal) {
@@ -1462,6 +1476,8 @@ export class DirectChatHost {
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
+      const discovered = discoverFromTurnLine(line, thread.provider);
+      if (discovered !== null) cacheDiscoveredCapabilities(this.stateRoot, thread.provider, discovered, this.now());
       const events = parseDirectChatLine(line, thread.provider);
       // A bare completion can follow token_count. Only a bill on the completion itself is final.
       if (cumulative && turnUsage && events.some(e => e.kind === "completed")) turnUsage.costUsd = null;

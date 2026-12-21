@@ -62,6 +62,8 @@ export function acpTurnLines(update: Record<string, unknown>, steps: Map<string,
     const granted = update["granted"] === true, what = short(update["title"]) || short(update["kind"]) || "a step";
     return [{ kind: "tool", id: `permission-${steps.size}-${id ?? "none"}-${granted ? "yes" : "no"}`, name: "Permission", detail: granted ? `Allowed once: ${what}` : `Refused: ${what}`, status: granted ? "done" : "error" }];
   }
+  // The agent's own command list, kept as a log line for Direct Chat's capability discovery (provider-capabilities.ts).
+  if (kind === "available_commands_update") return Array.isArray(update["availableCommands"]) ? [{ kind: "available_commands", availableCommands: update["availableCommands"] }] : [];
   if (kind === "usage_update") {
     const used = Number(update["used"]), size = Number(update["size"]);
     return Number.isFinite(used) && used >= 0 ? [{ kind: "usage", usage: { contextTokens: used, ...(Number.isFinite(size) && size > 0 ? { contextWindow: size } : {}) } }] : [];

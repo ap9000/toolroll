@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "2f01ec825bcea40f19a6c0da3c413e8e611f901a0b4de23d342455a7d7fb046f";
+    "d185ccbbdc6825b0f307f79116dab7a2e881b49b21737b4ff6bce65eaac535b7";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1714,6 +1714,43 @@ pub struct DirectChatSlashCommand {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderCommandCapability {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderModelCapability {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatProviderCapabilities {
+    pub provider: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<ProviderModelCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1724,6 +1761,8 @@ pub struct DirectChatDetail {
     pub diff: DirectChatDiff,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_capabilities: Option<DirectChatProviderCapabilities>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

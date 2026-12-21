@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "2f01ec825bcea40f19a6c0da3c413e8e611f901a0b4de23d342455a7d7fb046f"
+    public static let engineContractDigest = "d185ccbbdc6825b0f307f79116dab7a2e881b49b21737b4ff6bce65eaac535b7"
     public static let engineAPIVersion = 1
 }
 
@@ -3010,6 +3010,52 @@ public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
     }
 }
 
+public struct ProviderCommandCapability: Codable, Equatable, Sendable {
+    public let name: String
+    public let description: String
+    public let argsHint: String?
+    public let opensInTerminal: Bool?
+
+    public init(name: String, description: String, argsHint: String? = nil, opensInTerminal: Bool? = nil) {
+        self.name = name
+        self.description = description
+        self.argsHint = argsHint
+        self.opensInTerminal = opensInTerminal
+    }
+}
+
+public struct ProviderModelCapability: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let efforts: [String]?
+    public let defaultEffort: String?
+
+    public init(id: String, label: String, efforts: [String]? = nil, defaultEffort: String? = nil) {
+        self.id = id
+        self.label = label
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+    }
+}
+
+public struct DirectChatProviderCapabilities: Codable, Equatable, Sendable {
+    public let provider: String
+    public let source: String
+    public let commands: [ProviderCommandCapability]?
+    public let models: [ProviderModelCapability]?
+    public let skills: [ProviderCommandCapability]?
+    public let discoveredAt: String?
+
+    public init(provider: String, source: String, commands: [ProviderCommandCapability]? = nil, models: [ProviderModelCapability]? = nil, skills: [ProviderCommandCapability]? = nil, discoveredAt: String? = nil) {
+        self.provider = provider
+        self.source = source
+        self.commands = commands
+        self.models = models
+        self.skills = skills
+        self.discoveredAt = discoveredAt
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3019,8 +3065,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
     public let slashCommands: [DirectChatSlashCommand]?
+    public let providerCapabilities: DirectChatProviderCapabilities?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, slashCommands: [DirectChatSlashCommand]? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3029,6 +3076,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.ships = ships
         self.diff = diff
         self.slashCommands = slashCommands
+        self.providerCapabilities = providerCapabilities
     }
 }
 

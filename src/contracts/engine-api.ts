@@ -893,6 +893,20 @@ export const directChatsListSchema = z.object({
   models: z.array(directChatModelOptionSchema),
   threads: z.array(directChatSummarySchema),
 });
+export const providerCommandCapabilitySchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  argsHint: z.string().nullable().optional(),
+  opensInTerminal: z.boolean().optional(),
+});
+export const providerCapabilitiesSchema = z.object({
+  provider: z.string(),
+  source: z.enum(["live", "cached", "default"]),
+  commands: z.array(providerCommandCapabilitySchema).optional(),
+  models: z.array(z.object({ id: z.string(), label: z.string(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().nullable().optional() })).optional(),
+  skills: z.array(providerCommandCapabilitySchema).optional(),
+  discoveredAt: z.string().nullable().optional(),
+});
 export const directChatSlashCommandSchema = z.object({
   name: z.string(),
   usage: z.string(),
@@ -917,6 +931,8 @@ export const directChatDetailSchema = z.object({
     unread: z.literal(true).optional(),
   }),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
+  /** What this chat's provider reported it can do (commands, models, skills), or the built-in defaults. */
+  providerCapabilities: providerCapabilitiesSchema.optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
