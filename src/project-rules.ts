@@ -13,7 +13,6 @@
  * Root files only; the only import handling is recognising that a CLAUDE.md imports AGENTS.md (Claude then has it).
  */
 import { join } from "node:path";
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { readMailbox } from "./evidence.js";
 import { fenceLines } from "./brief-fence.js";
 
@@ -26,31 +25,41 @@ export type RuleFiles = Partial<Record<RuleFile, RuleRead>>;
 const CAP = 64 * 1024;
 
 /**
- * The root rule files an agent loads by itself as Toolroll launches it.
- * - claude: CLAUDE.md, through `--add-dir` on the workspace (provider.ts ~435), plus whatever it `@`-imports (below).
- * - codex (and openrouter, which runs Codex): AGENTS.md (pi-build.ts:9 "as it does for Codex").
- * - pi: AGENTS.md and CLAUDE.md (Pi's own resource loader).
- * - gemini: GEMINI.md (Gemini CLI's workspace memory, in the worktree with --skip-trust).
- * - ACP agents: the repository files their configSurface names (acp-agents.ts), e.g. Antigravity "GEMINI.md and AGENTS.md";
- *   Cline (.clinerules), Qwen (QWEN.md) and Goose (.goosehints) load none of these three. OpenCode falls back to
- *   CLAUDE.md when there is no AGENTS.md.
- * Anything else: none, so the rules are fenced in.
+ * The root rule files an agent loads by itself as Toolroll launches it, listed only where that is verified: an agent
+ * whose native loading isn't verified gets the rules fenced in, because a duplicate costs tokens and a gap loses rules.
+ * - claude: CLAUDE.md, through `--add-dir` on the workspace (provider.ts ~435), plus what it `@`-imports (below).
+ * - codex, openrouter (runs Codex): AGENTS.md up to Codex's default 32 KiB project-doc limit (no override is passed,
+ *   provider.ts CODEX_BUILD_ISOLATION_ARGV; `--ignore-rules` drops exec-policy files, not AGENTS.md).
+ * - pi: the first of AGENTS.md / CLAUDE.md that exists, even an empty one (Pi's resource loader).
+ * - gemini: GEMINI.md (Gemini CLI workspace memory, in the worktree with --skip-trust).
+ * - antigravity: GEMINI.md and AGENTS.md; opencode: AGENTS.md, else CLAUDE.md; copilot: AGENTS.md, CLAUDE.md, GEMINI.md;
+ *   cursor, grok, kiro, amp, droid: AGENTS.md (acp-agents.ts configSurface).
+ * - cline, qwen, goose: none verified (their own .clinerules / QWEN.md / .goosehints), so the rules are fenced in.
  */
+const CODEX_DOC_LIMIT = 32 * 1024;
 export function nativeRuleFiles(provider: string, files: RuleFiles): RuleFile[] {
-  if (provider === "claude") return ["CLAUDE.md"];
-  if (provider === "codex" || provider === "openrouter") return ["AGENTS.md"];
-  if (provider === "pi") return ["AGENTS.md", "CLAUDE.md"];
-  if (provider === "gemini") return ["GEMINI.md"];
-  if (isAcpProvider(provider)) {
-    const surface = ACP_AGENTS[provider].configSurface.filter(line => line.startsWith("repository "));
-    const named = RULE_FILES.filter(file => surface.some(line => line.includes(file)));
-    return provider === "opencode" && files["AGENTS.md"] === undefined ? [...named, "CLAUDE.md"] : named;
+  switch (provider) {
+    case "claude": return ["CLAUDE.md"];
+    case "codex": case "openrouter": {
+      const agents = files["AGENTS.md"];
+      return agents?.kind === "text" && Buffer.byteLength(agents.text, "utf8") > CODEX_DOC_LIMIT ? [] : ["AGENTS.md"];
+    }
+    case "pi": return files["AGENTS.md"] !== undefined ? ["AGENTS.md"] : ["CLAUDE.md"];
+    case "gemini": return ["GEMINI.md"];
+    case "antigravity": return ["AGENTS.md", "GEMINI.md"];
+    case "opencode": return files["AGENTS.md"] !== undefined ? ["AGENTS.md"] : ["CLAUDE.md"];
+    case "copilot": return ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+    case "cursor": case "grok": case "kiro": case "amp": case "droid": return ["AGENTS.md"];
+    default: return [];
   }
-  return [];
 }
 
 const textOf = (read: RuleRead | undefined): string | null => read?.kind === "text" && read.text.trim() !== "" ? read.text : null;
-const importsAgents = (text: string): boolean => text.split("\n").some(line => /^\s*@(\.\/)?AGENTS\.md\s*$/.test(line));
+/** Claude's import rule: an `@AGENTS.md` reference anywhere in the text, but not inside a code block or code span. */
+function importsAgents(text: string): boolean {
+  const prose = text.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+  return /(^|[\s(])@(\.\/)?AGENTS\.md(?=$|[\s.,;:)!?])/m.test(prose);
+}
 
 export type ProjectRules = { file: RuleFile; text: string } | { file: RuleFile; limited: true } | null;
 

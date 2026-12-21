@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { nativeRuleFiles, projectRulesFor, projectRulesInstructions, type RuleFile, type RuleFiles } from "./project-rules.js";
+import { projectRulesFor, projectRulesInstructions, type RuleFile, type RuleFiles } from "./project-rules.js";
 
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true }); });
@@ -27,14 +27,34 @@ const layouts: Record<string, { files: RuleFiles; shared: string }> = {
   "identical AGENTS.md and GEMINI.md": { files: { "AGENTS.md": text(A), "GEMINI.md": text(A) }, shared: A },
   "an empty CLAUDE.md beside AGENTS.md": { files: { "CLAUDE.md": text(""), "AGENTS.md": text(A) }, shared: A },
 };
-const providers = ["claude", "codex", "openrouter", "pi", "gemini", "antigravity", "opencode", "cursor", "cline", "qwen", "goose", "grok"];
+/** The launch contract, written out independently of project-rules.ts: which root files each agent reads itself. */
+const NATIVE: Record<string, (files: RuleFiles) => RuleFile[]> = {
+  claude: () => ["CLAUDE.md"],
+  codex: files => (files["AGENTS.md"]?.kind === "text" && files["AGENTS.md"].text.length > 32 * 1024 ? [] : ["AGENTS.md"]),
+  openrouter: files => NATIVE.codex!(files),
+  pi: files => (files["AGENTS.md"] ? ["AGENTS.md"] : ["CLAUDE.md"]),
+  gemini: () => ["GEMINI.md"],
+  antigravity: () => ["AGENTS.md", "GEMINI.md"],
+  opencode: files => (files["AGENTS.md"] ? ["AGENTS.md"] : ["CLAUDE.md"]),
+  copilot: () => ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
+  cursor: () => ["AGENTS.md"], grok: () => ["AGENTS.md"], kiro: () => ["AGENTS.md"], amp: () => ["AGENTS.md"], droid: () => ["AGENTS.md"],
+  cline: () => [], qwen: () => [], goose: () => [],
+};
+const providers = Object.keys(NATIVE);
+const extraLayouts: Record<string, { files: RuleFiles; shared: string }> = {
+  "CLAUDE.md mentions @AGENTS.md inline": { files: { "CLAUDE.md": text("See @AGENTS.md for project rules.\n"), "AGENTS.md": text(A) }, shared: A },
+  "CLAUDE.md shows @AGENTS.md only in a code block": { files: { "CLAUDE.md": text("Example:\n```\n@AGENTS.md\n```\n"), "AGENTS.md": text(A) }, shared: A },
+  "an empty AGENTS.md beside a CLAUDE.md": { files: { "AGENTS.md": text(""), "CLAUDE.md": text(C) }, shared: C },
+  "an AGENTS.md past Codex's 32 KiB limit": { files: { "AGENTS.md": text("r".repeat(40 * 1024)) }, shared: "r".repeat(40 * 1024) },
+};
+Object.assign(layouts, extraLayouts);
 
 /** How many times the project's shared rules reach the agent: through a file it loads itself, plus the fenced block. */
 function deliveries(provider: string, files: RuleFiles, shared: string): number {
-  const native = nativeRuleFiles(provider, files);
+  const native = NATIVE[provider]!(files);
   const claude = files["CLAUDE.md"];
-  const claudeImports = provider === "claude" && claude?.kind === "text" && /^@AGENTS\.md$/m.test(claude.text);
-  const own = native.some(file => { const read = files[file as RuleFile]; return read?.kind === "text" && read.text === shared; }) || claudeImports ? 1 : 0;
+  const claudeImports = provider === "claude" && claude?.kind === "text" && /(^|\s)@AGENTS\.md\b/.test(claude.text) && !claude.text.includes("```");
+  const own = native.some(file => { const read = files[file]; return read?.kind === "text" && read.text === shared; }) || claudeImports ? 1 : 0;
   const fenced = projectRulesFor(provider, files);
   return own + (fenced !== null && "text" in fenced && fenced.text === shared ? 1 : 0);
 }
