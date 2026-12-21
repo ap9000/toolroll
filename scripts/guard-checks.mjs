@@ -20,11 +20,22 @@ export const FIXES = Object.freeze({
   6: "lower the ceiling or disclose the increase with a Gate-change: <file> — <reason> trailer in the commit's final trailer block; disclosure is not approval",
   8: "print values through gate-changes.mjs printed() (the existing stop-commands wrapper) so untrusted text cannot become workflow commands",
   9: "renumber the new schema migration to the next free version — see AGENTS.md Database migrations",
+  10: "name the behaviour under test, not a version or review finding; add one case to the rule's table test — see docs/TESTING.md Unit tests",
+  11: "assert what the page shows or does, not mock calls — see docs/TESTING.md implementation checks",
 });
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
 const rustTestsPath = path => path.startsWith("tui/") && path.split("/").includes("tests");
 const testPath = path => path.endsWith(".test.ts") || rustTestsPath(path);
+const jsTestPath = path => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path);
+const browserTestPath = path => path.startsWith("src/browser/") && jsTestPath(path);
+/** Journey scripts and the end-to-end contract suite; test/e2e/*.test.ts already fall under rule 2 for sleep/setTimeout. */
+const journeyPath = path => path.startsWith("test/e2e/") || path === "scripts/e2e-kit.mjs"
+  || (path.startsWith("scripts/") && /\.[cm]?js$/.test(path) && (/(?:^|\/)[^/]*(?:e2e|journey)[^/]*\.[cm]?js$/.test(path)
+    || path.startsWith("scripts/settings-journey/") || path.startsWith("scripts/flows/")));
+const migrationTestPath = path => /(?:^|\/)(?:migration-[^/]*|[^/]*-schema|[^/]*migrations?|store-baseline)[^/]*\.test\.[cm]?[jt]sx?$/.test(path);
+const MOCK_CALLS = new Set(["toHaveBeenCalled", "toHaveBeenCalledWith", "toHaveBeenCalledTimes", "toHaveBeenCalledOnce",
+  "toHaveBeenLastCalledWith", "toHaveBeenNthCalledWith"]);
 const ceilingPath = path => path === "test/click-path-ceilings.json" || (path.startsWith("test/perf/") && !path.slice(10).includes("/") && path.endsWith("ceilings.json"));
 const ciPath = path => path === "scripts/gate-changes.mjs" || (path.startsWith("scripts/ci-") && path.endsWith(".mjs"));
 const wordStart = c => c !== undefined && /[A-Za-z_$]/.test(c);
@@ -512,6 +523,48 @@ export function migrationStepDefinitions(text) {
   return migrationStepDefinitionsFromTokens(tokens, mates(tokens)).map(({ version, steps, line }) => ({ version, steps, line }));
 }
 
+const TEST_DECLARATIONS = new Set(["describe", "it", "test", "suite"]);
+/** Titles of describe/it/test/suite calls, including .each/.skip/.only chains and tagged-template .each tables. */
+function testTitles(tokens, pairs) {
+  const out = [];
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (!isCode(token) || !TEST_DECLARATIONS.has(token.value) || tokens[at - 1]?.value === ".") continue;
+    let j = at + 1;
+    while (isCode(tokens[j]) && tokens[j].value === "." && isCode(tokens[j + 1])) {
+      const modifier = tokens[j + 1].value;
+      j += 2;
+      if (modifier === "each") {
+        if (isCode(tokens[j]) && tokens[j].value === "(") {
+          const end = pairs.get(j);
+          if (end === undefined) { j = tokens.length; break; }
+          j = end + 1;
+        } else if (tokens[j]?.kind === "string" && tokens[j].value.startsWith("`")) {
+          // A tagged template table can span tokens when it interpolates; skip to the chunk that closes it.
+          while (j < tokens.length && !(tokens[j].kind === "string" && tokens[j].value.endsWith("`"))) j++;
+          j++;
+        }
+      }
+    }
+    if (!(isCode(tokens[j]) && tokens[j].value === "(")) continue;
+    const title = tokens[j + 1];
+    if (title?.kind !== "string") continue;
+    out.push({ line: title.line, text: title.value.slice(1, -1) });
+  }
+  return out;
+}
+
+/** A version or finding label: "(v69)", "v123: ...", "finding 12", "Finding C", "arc 2".
+ * Protocol and format versions (v1, v2, browser.v1, "Canvas v2") are one digit and not labels, unless
+ * parenthesised beside a review ("(v4 review, finding 1)"). Migration tests name schema versions on purpose. */
+function versionOrFindingName(text, path) {
+  if (/\(\s*v\d{2,}\b/i.test(text) || /\(\s*v\d+\s+review\b/i.test(text)) return true;
+  if (/\bfindings?\s*#?\s*\d+/i.test(text) || /\b[Ff]indings?\s+[A-Z]\b/.test(text)) return true;
+  if (/\barc\s+\d+\b/i.test(text)) return true;
+  if (/^v\d{2,}\b/i.test(text) && !migrationTestPath(path)
+    && !/\b(?:migrat\w*|upgrad\w*|schema|database|baseline)\b/i.test(text)) return true;
+  return false;
+}
 /** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
  * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
  * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null }} input
@@ -598,10 +651,17 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
       if ((sourcePath(path) || shellPath(path)) && seq("||", "true")) {
         if (!shellAllowed(hitLine)) emit(1, hitLine, "; shell exceptions require # guard: allow <reason> on that shell command line");
       }
+      const boundMarker = line => {
+        const raw = now.lines[line - 1] ?? "", marker = raw.indexOf("// guard: bound ");
+        return marker >= 0 && raw.slice(marker + 16).trim().length > 0;
+      };
       if (testPath(path) && (["setTimeout", "sleep"].includes(value) && seq(value, "("))) {
-        const raw = now.lines[hitLine - 1] ?? "", marker = raw.indexOf("// guard: bound ");
-        if (!(marker >= 0 && raw.slice(marker + 16).trim().length > 0)) emit(2, hitLine);
+        if (!boundMarker(hitLine)) emit(2, hitLine);
       }
+      // Journeys outside *.test.ts: the same fixed-sleep rule, plus Playwright's waitForTimeout.
+      if (journeyPath(path) && !testPath(path) && ["setTimeout", "sleep"].includes(value) && seq(value, "(") && !boundMarker(hitLine)) emit(2, hitLine);
+      if (journeyPath(path) && value === "waitForTimeout" && seq(value, "(") && !boundMarker(hitLine)) emit(2, hitLine);
+      if (browserTestPath(path) && MOCK_CALLS.has(value)) emit(11, line);
       if (path.endsWith(".rs")) {
         if ((path.startsWith("test/") || path.split("/").includes("tests") || rustDepth > 0)
           && (seq("std", "::", "env", "::", "set_var") || seq("std", "::", "env", "::", "remove_var"))) emit(4, hitLine);
@@ -642,6 +702,9 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
           emit(6, line, ` (${raises.join(", ")})`);
         }
       } catch { emit(6, all ? 1 : [...added][0] ?? 1, "; repair the ceiling JSON so its numeric changes can be compared"); }
+    }
+    if (jsTestPath(path) && sourcePath(path) && !migrationTestPath(path)) {
+      for (const title of testTitles(ts, pairs)) if (versionOrFindingName(title.text, path)) emit(10, title.line);
     }
     if (hasMainSchema && path === "src/store.ts") {
       const pairKey = one => `${one.version}\0${one.module}`;
