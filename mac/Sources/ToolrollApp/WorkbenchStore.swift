@@ -632,7 +632,6 @@ public final class WorkbenchStore {
                 if chatThreadViewMode != .chat, let bound = terminalStore.terminalId(forChatThreadId: chatId) {
                     ids.insert(bound)
                 } else if let sv = sessionView(for: chatId), let openId = sv.activeTerminalId {
-                    // Keep an open Direct Chat session terminal attached while viewing Chat so switching back is instant and keeps terminal state.
                     ids.insert(openId)
                 }
             } else if selectedChatThreadId == nil, let taskId = selectedTaskId, taskViewMode != .activity {

@@ -39,13 +39,11 @@ struct DirectChatSessionViewTests {
         }
         let client = localClient(server, passwordSet: true)
 
-        // Password-gated local sessions must refuse empty password client-side.
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.startDirectChatTerminal(threadId: tid, waitForTurn: false, password: nil)
         }
         #expect(server.requests.isEmpty)
 
-        // Supplying password performs fresh /login step-up, then posts /term/start with thread, wait, csrf, password (never repo/task/run/program).
         let result = try await client.startDirectChatTerminal(threadId: tid, waitForTurn: false, password: "correct-password")
         guard case .started(let returnedId, let sv) = result else {
             Issue.record("Expected .started result, got \(result)")
@@ -87,13 +85,11 @@ struct DirectChatSessionViewTests {
         }
         let client = localClient(server, passwordSet: false)
 
-        // Invalid thread id fails closed before any network call.
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.startDirectChatTerminal(threadId: "../bad", waitForTurn: false, password: nil)
         }
         #expect(server.requests.isEmpty)
 
-        // 409 waiting returns .waiting cleanly.
         let waiting = try await client.startDirectChatTerminal(threadId: tid, waitForTurn: false, password: nil)
         guard case .waiting(let msg, let sv) = waiting else {
             Issue.record("Expected .waiting, got \(waiting)")
@@ -102,12 +98,10 @@ struct DirectChatSessionViewTests {
         #expect(msg == SessionViewWords.waitingToSwitchLabel)
         #expect(sv?.isWaitingToSwitch == true)
 
-        // Mismatched threadId fails closed.
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.startDirectChatTerminal(threadId: tid, waitForTurn: false, password: nil)
         }
 
-        // Redirect fails closed.
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.startDirectChatTerminal(threadId: tid, waitForTurn: false, password: nil)
         }
@@ -141,12 +135,10 @@ struct DirectChatSessionViewTests {
         }
         let client = localClient(server)
 
-        // Default queueIfRunning=false rejects turnId: null.
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.sendDirectChatMessage(threadId: tid, prompt: "Also check rounding", requestId: key)
         }
 
-        // queueIfRunning=true sends queueIfRunning=1 and accepts queued follow-up.
         let reply = try await client.sendDirectChatMessage(threadId: tid, prompt: "Also check rounding", requestId: key, queueIfRunning: true)
         #expect(reply.queued == true)
         #expect(reply.queuedFollowUp?.prompt == "Also check rounding")

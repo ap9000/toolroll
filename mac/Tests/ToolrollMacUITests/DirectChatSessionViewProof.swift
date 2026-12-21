@@ -47,7 +47,6 @@ struct DirectChatSessionViewProof {
         )
         store.chatThreads = [claude, codex]
 
-        // 1. Disabled Terminal (views == ["chat"]): switching to .terminal or .split is refused.
         store.directChatSessionViews[codexThreadId] = SessionView(
             views: ["chat"],
             driver: "chat",
@@ -61,7 +60,6 @@ struct DirectChatSessionViewProof {
         store.setChatThreadViewMode(.split, for: codexThreadId)
         #expect(store.chatMode(for: codexThreadId) == .chat)
 
-        // 2. Open Direct Chat terminal stays excluded from standaloneTerminalRows and stays in visibleTerminalIds when switching back to Chat.
         let openSv = SessionView(
             views: ["chat", "terminal"],
             driver: "terminal",
@@ -88,25 +86,21 @@ struct DirectChatSessionViewProof {
         #expect(store.chatMode(for: claudeThreadId) == .terminal)
         #expect(store.visibleTerminalIds.contains(terminalId))
 
-        // Preserves draft and keeps terminal attached when returning to Chat.
         store.chatReplyDrafts[claudeThreadId] = ComposerDraft(text: "Half-written note kept across switch")
         store.setChatThreadViewMode(.chat, for: claudeThreadId)
         #expect(store.chatMode(for: claudeThreadId) == .chat)
         #expect(store.visibleTerminalIds.contains(terminalId))
         #expect(store.chatReplyDrafts[claudeThreadId]?.text == "Half-written note kept across switch")
 
-        // 3. Waiting for current reply to finish + Cancel.
         store.waitingToOpenChatTerminal[claudeThreadId] = .terminal
         #expect(store.isWaitingToOpenDirectChatTerminal(claudeThreadId))
         store.cancelWaitingToOpenDirectChatTerminal(claudeThreadId)
         #expect(!store.isWaitingToOpenDirectChatTerminal(claudeThreadId))
 
-        // 4. Optional Light & Dark visual proof screenshots when TOOLROLL_DUALUI_SHOTS is set.
         if let dir = ProcessInfo.processInfo.environment["TOOLROLL_DUALUI_SHOTS"], !dir.isEmpty {
             let out = URL(fileURLWithPath: dir, isDirectory: true)
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
-            // Shot A: Claude Chat with Sidebar ("Needs you"), pendingPrompt ("Answer in terminal"), Queued follow-up, and preserved draft.
             store.queuedTerminalMessagesByThread[claudeThreadId] = "Also double-check edge cases with 0% discount"
             store.selectChatThread(claudeThreadId)
             store.setChatThreadViewMode(.chat, for: claudeThreadId)
@@ -121,7 +115,6 @@ struct DirectChatSessionViewProof {
                 directory: out
             )
 
-            // Shot B: Split view (Chat + live Terminal side by side on the same session).
             _ = try store.terminalStore.attachDemo(
                 terminalId: terminalId,
                 taskId: nil,
@@ -151,7 +144,6 @@ struct DirectChatSessionViewProof {
                 directory: out
             )
 
-            // Shot C: Non-Claude (Codex) chat with disabled Terminal & Split segments.
             store.selectChatThread(codexThreadId)
             store.setChatThreadViewMode(.chat, for: codexThreadId)
             try renderBothAppearances(

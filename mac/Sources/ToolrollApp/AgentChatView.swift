@@ -242,7 +242,6 @@ public struct AgentChatView: View {
                     .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                // Keep Chat (scroll position and half-written draft) and an open Terminal mounted while switching.
                 ZStack {
                     structuredChatPane
                         .opacity(mode == .chat ? 1 : 0)
