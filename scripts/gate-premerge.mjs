@@ -41,6 +41,7 @@ function commitOf(cwd, ref) {
  * base with HEAD, so commits that landed on main after the branch started don't count as this branch's changes. With
  * neither main, HEAD~1 (the last commit), as the quick check's own default.
  */
+/** @param {string | null} asked */
 export function baseOf(cwd, asked = null) {
   if (asked !== null) {
     const sha = commitOf(cwd, asked);
@@ -63,7 +64,7 @@ export function changedSince(cwd, sha) {
   return [...new Set([
     ...nul(git(cwd, "diff", "--name-only", "-z", "--no-renames", sha, "--")),
     ...nul(git(cwd, "ls-files", "-z", "--others", "--exclude-standard")),
-  ])].filter(file => file !== "node_modules").sort();
+  ])].filter(file => file !== "node_modules").sort((a, b) => a.localeCompare(b));
 }
 
 const parallel = (script, groups) => ["node", ["scripts/e2e-parallel.mjs", script, "--skip-build", "--journeys", "scripted", "--at-once", "3", ...(groups === null ? [] : ["--run-groups", groups.join(",")]), "--every-group"]];
@@ -75,6 +76,7 @@ const parallel = (script, groups) => ["node", ["scripts/e2e-parallel.mjs", scrip
 export function premergePlan({ base, head, rust, cargo }) {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const npx = process.platform === "win32" ? "npx.cmd" : "npx";
+  /** @type {{ label: string, file: string, args: string[], cwd?: string, missing?: boolean }[]} */
   const steps = [
     { label: "Quick check against the base", file: process.execPath, args: ["scripts/quick-check.mjs", "--base", base] },
     { label: "Gate-change disclosure", file: process.execPath, args: ["scripts/gate-changes.mjs", "check", "--root", ".", "--base", base, "--head", head] },
