@@ -77,7 +77,8 @@ import { diagnoseTaskDispatch } from "./dispatch.js";
 import { agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
-import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapSchema } from "./roadmap-reads.js";
+import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapRankedQueue, readRoadmapSchema } from "./roadmap-reads.js";
+import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "./decide-deck.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
 import { createRoadmapItem, mutateRoadmapLabels, transactRoadmap, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
@@ -771,6 +772,8 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   roadmap_add: ["roadmap", "backlog", "add", "file", "idea", "bug", "feature", "inbox"],
   roadmap_update: ["roadmap", "backlog", "edit", "update", "label", "priority"],
   propose_roadmap_task: ["roadmap", "promote", "turn into task", "backlog", "start task"],
+  propose_roadmap_reorder: ["roadmap", "rank", "reorder", "priority", "tier", "queue", "move"],
+  propose_roadmap_batch: ["roadmap", "batch", "release", "queue", "start batch"],
   report_harness_problem: ["harness", "problem", "broken", "credential", "missing file", "tool failure", "sandbox", "refusal", "environment", "flag"],
   // Web
   search_web: ["web", "search", "internet", "online", "outside", "external", "docs", "documentation", "latest", "release", "news", "lookup", "google"],
@@ -3348,6 +3351,99 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         ...(args.reviewer !== undefined ? { reviewer: args.reviewer } : {}),
         ...(args.allow_additional === true ? { allowAdditionalTask: true } : {}),
       }, { awaiting: "human confirmation", fallback: "That promotion card could not be drafted." });
+    },
+  },
+  propose_roadmap_reorder: {
+    description: "Propose a roadmap reorder, column move, or tier/approval change as a roadmap-change decision card (never silently mutates the queue in Manual mode).",
+    handle: (ctx, args) => {
+      const acct = ctx.store.accountOf(ctx.who.name);
+      const access = { person: ctx.who.name, repos: ctx.who.repos, includeUnscoped: acct?.projects === null, canEdit: true };
+      const detail = readRoadmapItemDetail(ctx.store, access, ctx.now, args.item);
+      if (detail === null) return { ok: false, message: `Roadmap item ${args.item} was not found in your projects.` };
+      const ranked = readRoadmapRankedQueue(ctx.store, access, ctx.now, { boardId: detail.item.boardId, includeDone: true });
+      const beforeRank = ranked?.items.find(i => i.id === detail.item.id)?.rank ?? null;
+      const targetColumnId = args.to_column ?? detail.item.columnId;
+      const targetPosition = args.position ?? detail.item.position;
+      let afterRank = beforeRank;
+      if (ranked !== null && args.position !== undefined) {
+        const sameCol = ranked.items.filter(i => i.columnId === targetColumnId && i.id !== detail.item.id);
+        const insertIdx = sameCol.filter(i => i.position <= targetPosition).length;
+        const colStartIdx = ranked.items.findIndex(i => i.columnId === targetColumnId);
+        afterRank = (colStartIdx >= 0 ? colStartIdx : 0) + insertIdx + 1;
+      }
+      const beforeTier = detail.item.queue?.tier ?? null;
+      const afterTier = args.tier ?? beforeTier;
+      const beforeApproval = detail.item.queue?.approval ?? null;
+      const afterApproval = args.approval ?? beforeApproval;
+      const card = evaluateRoadmapChangeCard({
+        itemId: detail.item.id,
+        boardId: detail.item.boardId,
+        version: detail.item.version,
+        title: detail.item.title,
+        actor: "lead",
+        rationale: args.rationale,
+        before: { rank: beforeRank, columnId: detail.item.columnId, tier: beforeTier, approval: beforeApproval },
+        after: { rank: afterRank, columnId: targetColumnId, tier: afterTier, approval: afterApproval },
+        canAct: true,
+        repo: detail.item.repo,
+        project: detail.item.projectName,
+        at: ctx.now.toISOString(),
+      });
+      return {
+        ok: true,
+        body: {
+          itemId: detail.item.id,
+          itemVersion: detail.item.version,
+          rationale: args.rationale,
+          awaiting: "human confirmation",
+          card,
+        },
+      };
+    },
+  },
+  propose_roadmap_batch: {
+    description: "Propose starting a batch of ranked roadmap items onto a release branch as a batch decision card.",
+    handle: (ctx, args) => {
+      const acct = ctx.store.accountOf(ctx.who.name);
+      const access = { person: ctx.who.name, repos: ctx.who.repos, includeUnscoped: acct?.projects === null, canEdit: true };
+      const boardId = args.board ?? "global";
+      const ranked = readRoadmapRankedQueue(ctx.store, access, ctx.now, { boardId, includeDone: true });
+      if (ranked === null) return { ok: false, message: "That Roadmap board was not found." };
+      const byId = new Map(ranked.items.map(i => [i.id, i]));
+      const uniqueIds = [...new Set(args.items)];
+      const selected = [];
+      for (const id of uniqueIds) {
+        const item = byId.get(id);
+        if (!item) return { ok: false, message: `Roadmap item ${id} was not found on board ${boardId}.` };
+        selected.push(item);
+      }
+      const unapprovedIds = selected.filter(i => i.queue?.approval !== "approved").map(i => i.id);
+      const card = evaluateRoadmapBatchCard({
+        boardId,
+        items: selected.map(i => ({
+          id: i.id,
+          rank: i.rank,
+          title: i.title,
+          tier: i.queue?.tier ?? null,
+          approval: i.queue?.approval ?? null,
+        })),
+        releaseBranch: args.release_branch?.trim() || null,
+        actor: "lead",
+        rationale: args.rationale,
+        canAct: true,
+        at: ctx.now.toISOString(),
+      });
+      return {
+        ok: true,
+        body: {
+          boardId,
+          itemIds: uniqueIds,
+          unapprovedIds,
+          rationale: args.rationale,
+          awaiting: "human confirmation",
+          card,
+        },
+      };
     },
   },
   report_harness_problem: {

@@ -601,6 +601,9 @@ const ROADMAP_ACT = { callers: ["cookie", "bearer"] as Caller[], project: "none"
 get("tasks", "roadmap.page", "/roadmap", ROADMAP_READ);
 get("tasks", "roadmap.item", `^\\/roadmap\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/roadmap/rm-1" });
 get("tasks", "engine.roadmap.board", "/engine/roadmap", ROADMAP_READ);
+get("tasks", "engine.roadmap.ranked", "/engine/roadmap/ranked", ROADMAP_READ);
+post("tasks", "engine.roadmap.propose-reorder", "/engine/roadmap/proposals/reorder", ROADMAP_ACT);
+post("tasks", "engine.roadmap.batch", "/engine/roadmap/batch", ROADMAP_ACT);
 get("tasks", "engine.roadmap.column", `^\\/engine\\/roadmap\\/column\\/${RM_COL}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/column/inbox" });
 get("tasks", "engine.roadmap.item", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/items/rm-1" });
 get("tasks", "engine.roadmap.events", "/engine/roadmap/events", ROADMAP_READ);

@@ -366,6 +366,20 @@ export const LEAD_TOOL_INPUTS = {
     checks: z.enum(["full", "quick", "off"]).optional(), builder: z.string().max(120).optional(),
     reviewer: z.string().max(120).optional(), allow_additional: z.boolean().optional(),
   }),
+  propose_roadmap_reorder: z.strictObject({
+    item: z.string().regex(/^rm-[1-9][0-9]{0,9}$/),
+    to_column: z.string().max(64).optional(),
+    position: z.number().finite().optional(),
+    tier: z.enum(["now", "p0", "p1", "p2"]).optional(),
+    approval: z.enum(["draft", "proposed", "approved", "deferred"]).optional(),
+    rationale: z.string().min(1).max(500),
+  }),
+  propose_roadmap_batch: z.strictObject({
+    board: z.string().max(80).optional(),
+    items: z.array(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)).min(1).max(20),
+    release_branch: z.string().max(120).optional(),
+    rationale: z.string().min(1).max(500),
+  }),
   report_harness_problem: z.strictObject({
     kind: z.enum(HARNESS_PROBLEM_KINDS),
     summary: z.string().min(1).max(240),
@@ -569,6 +583,8 @@ export const LEAD_TOOL_OUTPUTS = {
     cardDrafted,
   ]),
   propose_roadmap_task: cardDrafted,
+  propose_roadmap_reorder: z.looseObject({ itemId: str, rationale: str, awaiting: str }),
+  propose_roadmap_batch: z.looseObject({ boardId: str, itemIds: list, unapprovedIds: list, rationale: str, awaiting: str }),
   report_harness_problem: z.looseObject({ recorded: z.boolean(), deduplicated: z.boolean(), hint: str, key: str }),
   // Web
   search_web: z.looseObject({ enabled: z.boolean(), notice: str }),

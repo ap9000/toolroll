@@ -1244,12 +1244,19 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
     </div>
   );
 
-  const renderListRow = (card: RoadmapCard) => {
+  const renderListRow = (card: RoadmapCard, idx: number, siblings: readonly RoadmapCard[]) => {
     const selected = selectedIds.includes(card.id);
     const task = hasProp("linked_task") ? card.linkedTasks[0] : undefined;
+    const pr = task?.pr;
+    const q = card.queue;
+    const canDrag = board.canEdit && display.grouping === "column";
     const details = [
       hasProp("status") && display.grouping !== "column" && colNameMap.get(card.columnId),
       hasProp("id") && card.id,
+      q?.tier && q.tier.toUpperCase(),
+      q?.approval,
+      q?.buildState && q.buildState.replace("_", " "),
+      q?.soWhat,
       hasProp("due") && card.dueAt && `Due ${shortDate(card.dueAt)}`,
       hasProp("links") && card.blockedByCount > 0 && `Blocked (${card.blockedByCount})`,
       hasProp("links") && card.subItemsTotal > 0 && `${card.subItemsDone}/${card.subItemsTotal}`,
@@ -1261,18 +1268,30 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
       hasProp("created") && `Created ${shortDate(card.createdAt)}`,
     ].filter(Boolean).join(" · ");
     return (
-      <div key={card.id} className="so-work-row" data-roadmap-row={card.id}
+      <div key={card.id} className="so-work-row" data-roadmap-row={card.id} data-rank={idx + 1}
         data-selected={selected || undefined} data-focused={focusedId === card.id || undefined}
+        draggable={canDrag}
+        onDragStart={() => setDragItem({ id: card.id, fromColumnId: card.columnId, fromPosition: card.position, version: card.version })}
+        onDragEnd={() => { setDragItem(null); setDropColId(null); }}
+        onDragOver={e => { if (canDrag && dragItem && dragItem.id !== card.id) e.preventDefault(); }}
+        onDrop={e => {
+          if (!canDrag || !dragItem || dragItem.id === card.id) return;
+          e.preventDefault();
+          const prev = siblings[idx - 1];
+          const pos = prev && prev.id !== dragItem.id ? (prev.position + card.position) / 2 : card.position - 500;
+          void moveItemTo({ id: dragItem.id, columnId: dragItem.fromColumnId, position: dragItem.fromPosition, version: dragItem.version }, card.columnId, { position: pos });
+          setDragItem(null);
+        }}
         onClick={e => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.target as Element).closest("label, button")) return;
           e.preventDefault();
           setFocusedId(card.id);
           void openDetail(card.id);
         }}>
-        <KRow href={`/roadmap/${card.id}`} title={card.title} chip={hasProp("status") && glyph(card)}
+        <KRow href={`/roadmap/${card.id}`} title={`#${idx + 1} ${card.title}`} chip={hasProp("status") && glyph(card)}
           desc={<>
             {card.needsYou && task?.statusWord !== "Needs you" && <KChip tone="needs" word="Needs you" />}
-            {task && <KChip word={task.statusWord} tone={task.statusTone} />}
+            {pr ? <span title={pr.failedNames.length > 0 ? `Failed: ${pr.failedNames.join(", ")}` : `${pr.passedCount} passed · ${pr.failedCount} failed · ${pr.pendingCount} running`}><KChip word={pr.label} tone={pr.tone} /></span> : task && <KChip word={task.statusWord} tone={task.statusTone} />}
             {hasProp("priority") && <PriorityBars priority={card.priority} />}
             {details}
           </>}
@@ -1302,7 +1321,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
               <span className="rm-toolbar-spacer" />
               {addToColumn(col)}
             </header>
-            {!collapsed && col.items.map(renderListRow)}
+            {!collapsed && col.items.map((item, idx) => renderListRow(item, idx, col.items))}
             {!collapsed && moreInGroup(col)}
           </section>
         );
