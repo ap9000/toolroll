@@ -603,7 +603,9 @@ export function browserFirstRunAgentsFromCache(
     let how: string | null = null;
 
     if (seen !== undefined) {
-      if (seen.state === "signed-in") {
+      // Ready means it can take a task now: a checked ACP agent (Copilot, Kiro…) is, though its sign-in reads "unknown",
+      // so every consumer (rows, summary, recommendation, the agent step) sees the same answer.
+      if (seen.state === "signed-in" || seen.ready) {
         status = "ready";
         how = seen.how;
       } else if (seen.state === "signed-out" || seen.state === "unknown") {

@@ -56,3 +56,11 @@ test("the remaining fixes are numbered in a disclosure, only when there are more
   expect(document.querySelector("[data-agent-fixes] ol")!.getAttribute("start")).toBe("2");
   expect(document.querySelector("[data-agent-first-fix]")!.textContent).toBe("npm i -g codex");
 });
+
+test("only the exact code or the whole canonical named sentence counts as a blocked tool", () => {
+  const named = `The agent's own settings blocked "run_shell_command", so the build failed before the work was done. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
+  expect(isToolDenied({ line: named })).toBe(true);
+  expect(isToolDenied({ line: named.replace(/Allow that[\s\S]*$/, "Unrelated.") })).toBe(false);
+  expect(isToolDenied({ reason: "tool-denied-other", line: named })).toBe(false);
+  expect(isToolDenied({ reason: "tool-denied", line: "anything" })).toBe(true);
+});
