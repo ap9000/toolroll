@@ -73,8 +73,9 @@ describe("projectRulesInstructions keeps repository text fenced and bounded", ()
     expect(body.every(line => line.startsWith("|"))).toBe(true);
   });
 
-  test("Gemini never sees an @ reference it could expand past the fence", () => {
-    const out = projectRulesInstructions(repo({ "CLAUDE.md": "@docs/rules.md\nMail a@b.c\n" }), "gemini");
+  test.each(["gemini", "claude", "cline"])("%s never sees an @ reference it could expand past the fence", provider => {
+    const dir = provider === "claude" ? repo({ "AGENTS.md": "@docs/rules.md\nMail a@b.c\n", "CLAUDE.md": C }) : repo({ "CLAUDE.md": "@docs/rules.md\nMail a@b.c\n" });
+    const out = projectRulesInstructions(dir, provider);
     expect(out).not.toContain("@");
     expect(out).toContain("docs/rules.md");
   });
