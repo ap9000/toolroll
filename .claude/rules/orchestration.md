@@ -8,4 +8,4 @@
 - Effort tiering: lookups and status on Haiku/Sonnet at low effort; routine builds on Sonnet or Codex; large reads or investigation on Gemini; Opus high only for planning, architecture, and final review.
 - Have a different model review each worker's diff (e.g. `codex review --base main`).
 - Before proposing a merge: `npm run gate:premerge` passes and `git status --porcelain` is empty.
-- Before compacting, write active state (open tasks, branches, pending decisions) to `.git/toolroll-handoff.md`.
+- Compact the thread (`/compact`) once its context passes 700k tokens. Before compacting, write active state (open tasks, branches, pending decisions) to `.git/toolroll-handoff.md`.
