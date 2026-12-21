@@ -277,6 +277,11 @@ function restoreCloneTree(binding: TrustedCloneBinding, tree: string): boolean {
     return snapshotCloneTree(binding) === tree && assertTrustedCloneGit(binding).ok;
   } catch { return false; }
 }
+/** Drops a discarded turn's kept snapshot ref, so gc can reclaim its tree. Best effort: a leftover ref is only wasted space. */
+function dropTurnSnapshot(binding: TrustedCloneBinding, turnId: string): void {
+  if (!HEX32.test(turnId)) return;
+  try { runTrustedCloneGit(binding, ["update-ref", "-d", snapshotRefOf(turnId)]); } catch { /* already gone or untrusted binding */ }
+}
 function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, toTreeSha: string): DirectChatDiffSummary {
   if (fromTreeSha === toTreeSha || !existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return { ...EMPTY_DIFF };
   try {
@@ -1446,6 +1451,8 @@ export class DirectChatHost {
     if (mode !== "conversation" && snap === null) return { ok: false, status: 409, error: this.bindingOf(thread) === null ? "This chat has no isolated clone workspace, so its files can't be rewound." : "No file snapshot was kept for that turn, so its files can't be restored." };
     if (snap !== null && !restoreCloneTree(snap.binding, snap.tree)) return { ok: false, status: 409, error: "Toolroll couldn't restore this chat's files to that turn. Nothing in the conversation changed." };
     const later = turns.filter(t => t.seq > target.seq);
+    // Files-only keeps the conversation, so it keeps provider_session_id too: the agent's session saw the same
+    // conversation, and only the files moved. Conversation and both clear it below, so the next reply replays.
     if (mode !== "files") {
       this.store.handle.exec("BEGIN IMMEDIATE");
       try {
@@ -1457,6 +1464,9 @@ export class DirectChatHost {
       this.pendingHandoffPrompt.delete(thread.id); this.pendingSwitchFrom.delete(thread.id);
       this.setQueuedFollowUp(thread.id, null);
       for (const t of later) { try { rmSync(this.turnDiffPath(thread.id, t.id), { force: true }); } catch {} }
+      // The removed turns can never be rewound to again: drop their kept snapshots (git I/O, after the commit).
+      const binding = this.bindingOf(thread);
+      if (binding !== null) for (const t of later) dropTurnSnapshot(binding, t.id);
     }
     this.refreshDiffCache(this.getThreadRecord(asked.owner, thread.id) ?? thread);
     this.touchAndNotify(thread.id);
@@ -1477,7 +1487,7 @@ export class DirectChatHost {
     let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
     try { prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: thread.repo, clonePath, gitDir, branch }); }
     catch (e) { discard(); return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` }; }
-    const fresh = this.getThreadRecord(asked.owner, thread.id);
+    const sourceNow = this.getThreadRecord(asked.owner, thread.id);
     const binding: TrustedCloneBinding = { stateRoot: this.stateRoot, clonePath, gitDir: prep.gitDir, configSha256: prep.configSha256 };
     let restored = false;
     try {
@@ -1486,26 +1496,34 @@ export class DirectChatHost {
       restored = keptTurnSnapshot(binding, target.id) === snap.tree && restoreCloneTree(binding, snap.tree);
     } catch { restored = false; }
     // Cloning took time: refuse if the source started a turn or went away meanwhile.
-    if (!restored || fresh === null || this.isTurnRunning(thread.id)) {
+    if (!restored || sourceNow === null || this.isTurnRunning(thread.id)) {
       discard();
       return { ok: false, status: 409, error: restored ? "This chat changed while it was being forked. Try again." : "Toolroll couldn't copy this chat's files at that turn, so nothing was forked." };
     }
     const stamp = this.now().toISOString(), kept = turns.filter(t => t.seq <= target.seq);
+    const copies = kept.map(t => ({ turn: t, id: randomBytes(16).toString("hex") }));
+    // Each copied turn keeps its own file snapshot in the new clone, so the fork can be rewound and forked too.
+    // All git subprocess I/O happens here, before the write transaction: never hold a SQLite write lock across it.
+    for (const { turn: t, id } of copies) {
+      const own = keptTurnSnapshot(source, t.id) ?? (t.id === target.id ? snap.tree : null);
+      if (own === null) continue;
+      try {
+        if (own !== snap.tree) runTrustedCloneGit(binding, ["fetch", "--no-tags", "--no-write-fetch-head", managed.realClone, `+${snapshotRefOf(t.id)}:${snapshotRefOf(id)}`]);
+        else runTrustedCloneGit(binding, ["update-ref", snapshotRefOf(id), own]);
+      } catch { /* that copied turn has no snapshot: rewinding the fork to it will say so */ }
+    }
+    // Copying took time too: refuse if the source started a turn or went away meanwhile.
+    if (this.getThreadRecord(asked.owner, thread.id) === null || this.isTurnRunning(thread.id)) {
+      discard();
+      return { ok: false, status: 409, error: "This chat changed while it was being forked. Try again." };
+    }
     this.store.handle.exec("BEGIN IMMEDIATE");
     try {
       this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)",
         threadId, thread.owner, thread.localGeneration, thread.accountGeneration, sanitizeLine(`${thread.title} (fork)`).slice(0, 80), thread.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, thread.provider, thread.modelId, thread.effort ?? "", stamp, stamp);
-      for (const t of kept) {
-        const id = randomBytes(16).toString("hex"), dir = join(this.stateRoot, "direct-chat", "turns", threadId);
+      for (const { turn: t, id } of copies) {
+        const dir = join(this.stateRoot, "direct-chat", "turns", threadId);
         this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at, usage_json) SELECT ?, ?, seq, NULL, user_prompt, switched_from_provider, ?, ?, 0, NULL, NULL, NULL, NULL, CASE WHEN status = 'running' THEN 'interrupted' ELSE status END, stop_requested_at, assistant_text, error_text, created_at, finished_at, usage_json FROM direct_chat_turn WHERE id = ?", id, threadId, join(dir, `${id}.jsonl`), join(dir, `${id}.stderr`), t.id);
-        // Each copied turn keeps its own file snapshot in the new clone, so the fork can be rewound and forked too.
-        const own = keptTurnSnapshot(source, t.id) ?? (t.id === target.id ? snap.tree : null);
-        if (own !== null) {
-          try {
-            if (own !== snap.tree) runTrustedCloneGit(binding, ["fetch", "--no-tags", "--no-write-fetch-head", managed.realClone, `+${snapshotRefOf(t.id)}:${snapshotRefOf(id)}`]);
-            else runTrustedCloneGit(binding, ["update-ref", snapshotRefOf(id), own]);
-          } catch {}
-        }
       }
       this.store.handle.exec("COMMIT");
     } catch (e) { this.store.handle.exec("ROLLBACK"); discard(); throw e; }

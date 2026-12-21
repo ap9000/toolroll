@@ -1,17 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
-import { createDemoSandbox } from "../demo.js";
+import { describe, expect, test } from "vitest";
 import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
-import { launchOf } from "../acp-attest.js";
-import { register } from "../runner.js";
 
 const GIT_ENV = {
   ...process.env,

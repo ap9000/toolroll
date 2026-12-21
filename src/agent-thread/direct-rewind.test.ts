@@ -51,6 +51,10 @@ describe("Direct Chat rewind and fork", () => {
       const after = host.getThread("alex", threadId)!;
       expect(after.turns.map(t => t.userPrompt)).toEqual(["First question"]);
       expect(after.thread.providerSessionId).toBeNull();
+      // The removed turns' kept snapshots are pruned; the kept turn's stays.
+      const refs = gitOut(detail.thread.clonePath, "for-each-ref", "--format=%(refname)", "refs/toolroll/turns/");
+      expect(refs).toContain(`refs/toolroll/turns/${detail.turns[0]!.id}/after`);
+      expect(refs).not.toContain(detail.turns[1]!.id); expect(refs).not.toContain(detail.turns[2]!.id);
       expect(existsSync(join(detail.thread.clonePath, "turn-3.txt"))).toBe(true);
       const next = await host.sendMessage({ owner: "alex", threadId, requestId: "4".repeat(32), prompt: "Again" });
       expect(next.ok).toBe(true);
@@ -71,7 +75,12 @@ describe("Direct Chat rewind and fork", () => {
       expect(readFileSync(join(clone, "notes.txt"), "utf8")).toBe("notes after 2\n");
       expect(gitOut(clone, "branch", "--show-current")).toBe(detail.thread.branch); expect(existsSync(join(clone, ".git"))).toBe(true);
       const after = host.getThread("alex", threadId)!;
-      expect(after.turns).toHaveLength(3); expect(after.thread.providerSessionId).toBe("sess-1");
+      expect(after.turns).toHaveLength(3);
+      // Files-only keeps the conversation, so the provider session stays: the next reply continues it.
+      expect(after.thread.providerSessionId).toBe("sess-1");
+      // Later turns are still in the conversation, so their snapshots stay.
+      const refs = gitOut(clone, "for-each-ref", "--format=%(refname)", "refs/toolroll/turns/");
+      for (const t of detail.turns) expect(refs).toContain(`refs/toolroll/turns/${t.id}/after`);
     } finally { host.close(); store.close(); }
   });
 
