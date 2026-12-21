@@ -1278,12 +1278,12 @@ export function createChatHandlers(
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         ...(prepared.entries.length > 0 ? { attachmentFiles: prepared.entries } : {}),
         ...(files !== null ? { attachments: files } : {}),
-        onAdmitted: (_turn, messageId) => {
+        onAdmitted: (admitted, messageId) => {
           if (messageId !== undefined) {
             if (attachmentIds.length > 0) attachConsoleReady(store, who.name, attachmentIds, messageId, opened.thread.id, clock());
             if (userImages.length > 0 && files !== null) attachConsoleImages(store, files, { account: who.name, message: messageId, thread: opened.thread.id, images: userImages }, clock());
           }
-          onProgress = beginLiveTurn(opened.thread.id, liveShape);
+          onProgress = beginLiveTurn(opened.thread.id, liveShape, false, admitted);
           finishAdmission({ queued: false });
         }, onProgress: event => onProgress?.(event), channel: "console", requestId,
         // The workbench's look and safe reversible local actions are this computer's person's own: a browser session
@@ -1588,10 +1588,10 @@ export function createChatHandlers(
   /** Which live display each progress handle started: ending a turn ends only its own display (a turn stopped from
    * another window that settles late can never end the next turn's). */
   const progressOf = new WeakMap<(event: LeadProgress) => void, LiveTurn>();
-  function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false): (event: LeadProgress) => void {
+  function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false, turn?: number): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { automatic, steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
+    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);

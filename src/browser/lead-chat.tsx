@@ -510,7 +510,9 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   };
   // A reply in progress doesn't block sending: the next message joins or waits in the lead queue.
   const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
-  const activeTurnId = chat.pendingTurnId ?? (live !== null && !live.done && live.turn !== undefined ? live.turn : null);
+  // A quick reply handing off to the main model makes the live turn newer than the pending one: Stop names the running one.
+  const liveTurnId = live !== null && !live.done && live.turn !== undefined ? live.turn : null;
+  const activeTurnId = chat.pendingTurnId === null ? liveTurnId : liveTurnId === null ? chat.pendingTurnId : Math.max(chat.pendingTurnId, liveTurnId);
   const working = activeTurnId !== null;
   const showingLive = busy || live !== null;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.

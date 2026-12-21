@@ -1858,6 +1858,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
   const firstPrompt = "What are the next key improvements we should focus on?";
   const secondPrompt = "Can you also search the latest GitHub commits for the web UI?";
   const thirdPrompt = "Audit the retry handler for timeout edge cases.";
+  const earlyPrompt = "Draft the changelog for this week.";
   script(
     { role: "lead", when: [/What are the next key improvements/], answer: { steps: [
       { hold: "join-first", text: "I'll check the open tasks and recent release notes first.", calls: [{ name: "list_tasks", arguments: {} }] },
@@ -1868,6 +1869,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       { text: "Checking the retry handler and timeout bounds.", calls: [{ name: "list_tasks", arguments: {} }] },
       { hold: "stop-turn", text: "Completed full retry audit.", calls: [] },
     ] } },
+    { role: "lead", when: [/Draft the changelog for this week/], answer: { steps: [{ hold: "early-stop", text: "Changelog drafted.", calls: [] }] } },
   );
   const release = name => writeFileSync(join(w.provider.dir, "release-" + name), "");
   const desk = await signIn("alex", { width: 1440, height: 900 }, "light");
@@ -1884,13 +1886,15 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
     await until("first turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
     await waitFor(desk.locator("[data-live-reply] [data-live-row]"), "live row for first answer", { timeoutMs: 15_000 });
     const firstTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
-    const composerCheck = await desk.evaluate(() => {
+    // The composer shows Stop beside Send from the moment the live row is there (no wait for a later refresh).
+    const readComposer = () => desk.evaluate(() => {
       const shown = el => el !== null && getComputedStyle(el).visibility === "visible" && el.getBoundingClientRect().width > 0;
       const stop = document.querySelector(".k-stop");
       const send = document.querySelector('.k-send:not(.k-stop)');
       const status = document.querySelector("[data-live-status]")?.textContent ?? "";
       return { both: shown(stop) && shown(send), status };
     });
+    const composerCheck = await readComposer();
     if (!composerCheck.both) throw new Error("Stop and Send are not both visible while working");
     if (/working on it/i.test(composerCheck.status)) throw new Error(`live row showed forbidden placeholder: ${composerCheck.status}`);
 
@@ -1986,6 +1990,28 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       throw new Error(`stopped answer check failed: ${JSON.stringify(stopFacts)}`);
     }
 
+    // 5b. A Stop tapped the moment the button shows still stops the turn: the first live snapshot already names its turn,
+    // and the answer is still held at its first step (never released) while the tap lands.
+    await box.fill(earlyPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for the early-stop prompt", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await waitFor(desk.locator(".k-composer.working .k-stop"), "Stop beside Send", { timeoutMs: 15_000 });
+    // Tap the moment Stop shows; the turn it names is whatever the page posts, and that exact turn must end stopped.
+    const [stopPost] = await Promise.all([
+      desk.waitForRequest(r => new URL(r.url()).pathname === "/chat/mate/stop" && r.method() === "POST"),
+      desk.locator(".k-stop").click(),
+    ]);
+    const earlyTurnId = Number(new URLSearchParams(stopPost.postData() ?? "").get("turn"));
+    if (!Number.isInteger(earlyTurnId) || earlyTurnId <= 0) throw new Error(`Stop named no turn: ${stopPost.postData()}`);
+    // The turn the Stop names must be the one answering this prompt, found apart from the page (an earlier, already
+    // stopped turn would otherwise pass the check below while this one ran on).
+    const promptTurnId = rows(`SELECT turn FROM lead_message WHERE role = 'operator' AND text = '${earlyPrompt.replaceAll("'", "''")}' ORDER BY id DESC LIMIT 1`)[0]?.turn;
+    if (promptTurnId !== earlyTurnId) throw new Error(`Stop named turn ${earlyTurnId}, but the early prompt is answered by turn ${promptTurnId}`);
+    await until("the early Stop to end that turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
+    const earlyEnd = rows(`SELECT state, failure_reason FROM mate_turn WHERE id = ${earlyTurnId}`)[0];
+    if (earlyEnd?.failure_reason !== "stopped") throw new Error(`an early Stop did not stop the turn it named: ${JSON.stringify(earlyEnd)}`);
+    release("early-stop");
+
     // 6. Desktop light & dark screenshots (1440x900).
     await saveShot(desk, "desktop-light");
     await desk.emulateMedia({ colorScheme: "dark" });
@@ -2025,7 +2051,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       await watchHydration(phone);
       await phone.goto(`${base}/chat`);
       await untilHydrated(phone);
-      await waitFor(phone.locator("[data-stopped-answer]"), "stopped answer on phone", { timeoutMs: 15_000 });
+      await waitFor(phone.locator("[data-stopped-answer]").first(), "stopped answer on phone", { timeoutMs: 15_000 });
       const phoneFacts = await phone.evaluate(() => ({
         overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
         scrollerHeight: Math.round(document.querySelector(".lc-scroll-body").getBoundingClientRect().height),
@@ -3179,16 +3205,17 @@ await journey("maya", SCRIPTED, "The lead and its subagents in one place: Settin
   return { section: section.slice(0, 160), answer };
 });
 
-await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead answers wait with Remove, can be moved Earlier, and join the same answer in the order shown", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  // The held step is the answer's only step until the journey releases it, so the lead cannot read a waiting message
+  // before the person has had the chance to remove or reorder it; at release, the step ends and both join, in the order shown.
   const [hold] = script(
-    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }] } },
+    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }, { text: "Overdue refunds and open questions covered, in the order you gave them.", calls: [] }] } },
     { role: "lead", when: [/Check which refunds are overdue/], answer: { steps: [{ text: "Overdue refunds checked.", calls: [] }] } },
     { role: "lead", when: [/Then list the open questions/], answer: { steps: [{ text: "Open questions listed.", calls: [] }] } },
   );
   await page.goto(`${base}/chat`);
   await page.waitForSelector("[data-workspace-composer] textarea");
   const messages = page.locator("[data-workspace-chat] [data-message-id]");
-  const before = await messages.count();
   // Send takes the message once the box is ready for it: while the previous message's delivery is still being
   // confirmed, Send is marked disabled and a press does nothing (as a person sees it). Then the box empties.
   const say = async text => {
@@ -3200,12 +3227,20 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   };
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-  // The composer stays usable while the lead answers; the second message is saved and waits its turn.
+  const firstTurn = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+  // The composer stays usable while the lead answers; each message is saved and waits, with Remove.
   await say("Then list the open questions.");
-  await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown Queued", { timeoutMs: 15_000 });
-  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 1) throw new Error("the queued message has no Remove");
+  await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
   await say("Check which refunds are overdue.");
+  // A third message is taken back with Remove: it leaves the waiting list and never reaches the model.
+  await say("Also email every customer a coupon.");
+  const unwanted = messages.filter({ hasText: "Also email every customer a coupon." });
+  await waitFor(unwanted.locator('[data-queue-state="queued"] .so-queued-remove'), "Remove on the third waiting message", { timeoutMs: 15_000 });
+  await unwanted.locator('[data-queue-state="queued"] .so-queued-remove').click();
+  await until("the removed message to leave the page", async () => (await unwanted.count()) === 0 || (await unwanted.locator('[data-queue-state="queued"]').count()) === 0, { timeoutMs: 15_000, everyMs: 200 });
   const waiting = messages.filter({ has: page.locator('[data-queue-state="queued"]') });
+  await until("both messages shown waiting", async () => (await waiting.count()) === 2, { timeoutMs: 15_000, everyMs: 200 });
+  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 2) throw new Error("a waiting message has no Remove, or the removed one still waits");
   const overdue = waiting.filter({ hasText: "Check which refunds are overdue." });
   const [edit] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === "/engine/chat/reorder" && r.request().method() === "POST"),
@@ -3214,40 +3249,37 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   if (!edit.ok() || !(await edit.json()).ok) throw new Error(`Queue move failed (HTTP ${edit.status()})`);
   await until("the moved message to come first", async () =>
     (await waiting.first().innerText()).includes("Check which refunds are overdue."));
+  // Nothing joined before the step ended: both still wait, and the running turn is the first one alone.
+  if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
+  const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
+  const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");
-  await until("the three replies in the chosen order", async () => (await messages.count()) >= before + 6 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 2, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
-  const order = (await messages.allInnerTexts()).slice(before).map(one => one.replace(/\s+/g, " "));
-  // The order the product guarantees, whatever a real lead says: the queued message waited for the first turn to end
-  // and got the next turn of its own; each turn's reply is recorded under its turn, and the thread shows them in order.
-  const asked = rows("SELECT id, turn FROM lead_message WHERE role = 'operator' AND text = 'Summarise the refunds, slowly.' ORDER BY id DESC LIMIT 1")[0];
-  const queued = rows("SELECT m.id AS id, m.turn AS turn, q.turn_id AS admitted, q.status AS status FROM lead_queue q JOIN lead_message m ON m.id = q.message WHERE m.text = 'Then list the open questions.'");
-  if (asked?.turn == null || queued.length !== 1 || queued[0].status !== "answered" || queued[0].turn !== queued[0].admitted || !(queued[0].turn > asked.turn))
-    throw new Error(`the queued message didn't get a turn of its own after the first: asked ${JSON.stringify(asked)}, queued ${JSON.stringify(queued)}`);
-  const [first, second] = [asked.turn, queued[0].turn];
-  const turns = rows(`SELECT id, state, created_at, finished_at FROM mate_turn WHERE id IN (${first}, ${second}) ORDER BY id`);
-  if (turns.length !== 2 || turns.some(turn => turn.state !== "answered") || !(turns[0].finished_at <= turns[1].created_at))
-    throw new Error(`the second turn didn't wait for the first to end: ${JSON.stringify(turns)}`);
-  const replyOf = turn => rows(`SELECT id FROM lead_message WHERE role = 'assistant' AND turn = ${turn} AND text <> '' ORDER BY id`).map(row => row.id);
-  const [replyOne, replyTwo] = [replyOf(first), replyOf(second)];
-  if (replyOne.length === 0 || replyTwo.length === 0 || !(replyOne.at(-1) < replyTwo[0])) throw new Error(`the replies, by turn: ${JSON.stringify({ [first]: replyOne, [second]: replyTwo })}`);
-  const shown = await messages.evaluateAll(nodes => nodes.map(node => Number(node.getAttribute("data-message-id"))));
-  const where = id => shown.indexOf(id);
-  if ([asked.id, queued[0].id, replyOne[0], replyTwo[0]].some(id => where(id) < 0) || !(where(asked.id) < where(replyOne[0]) && where(replyOne.at(-1)) < where(replyTwo[0]) && where(queued[0].id) < where(replyTwo[0])))
-    throw new Error(`out of order on the page: ${JSON.stringify({ shown, asked: asked.id, queued: queued[0].id, replyOne, replyTwo, order })}`);
-  // A scripted lead's words are known, so a scripted run checks them word for word too.
-  const at = words => order.findIndex(one => one.includes(words));
-  if (w.scripted && !(at("Summarise the refunds") < at("Refunds summarised") && at("Refunds summarised") < at("Open questions listed") && at("Then list the open questions") < at("Open questions listed")))
-    throw new Error(`out of order: ${JSON.stringify(order)}`);
-  const statuses = rows("SELECT status FROM lead_queue").map(one => one.status);
-  const moved = rows("SELECT turn FROM lead_message WHERE role = 'operator' AND text = 'Check which refunds are overdue.'")[0];
-  if (!(moved?.turn > first && moved.turn < second && (!w.scripted || (at("Refunds summarised") < at("Overdue refunds checked") && at("Overdue refunds checked") < at("Open questions listed")))))
-    throw new Error("Delivery did not follow the edited queue.");
-  if (statuses.length !== 2 || statuses.some(status => status !== "answered")) throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
+  await until("the answer to finish and save its reply", async () => {
+    const row = rows(`SELECT state FROM mate_turn WHERE id = ${firstTurn}`)[0];
+    return row?.state === "answered" && rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant'`).length === 1;
+  }, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS, everyMs: 250 });
+  // One turn answered all three messages: no second turn, both queue rows answered inside it.
+  if (rows(`SELECT COUNT(*) AS n FROM mate_turn WHERE id > ${firstTurn}`)[0].n !== 0) throw new Error("a joined message was answered by a second turn");
+  const joined = rows("SELECT message, status, turn_id FROM lead_queue WHERE status <> 'cancelled' ORDER BY message");
+  if (joined.length !== 2 || joined.some(row => row.status !== "answered" || row.turn_id !== firstTurn)) throw new Error(`lead queue rows: ${JSON.stringify(joined)}`);
+  if (rows("SELECT 1 FROM lead_queue WHERE status = 'cancelled' AND turn_id IS NULL").length !== 1) throw new Error("the removed message is not cancelled");
+  const replyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
+  await waitFor(page.locator(`[data-message-id="${replyId}"] [data-joined-message]`).nth(1), "both joined messages inside the reply", { timeoutMs: 15_000 });
+  const shownOrder = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-joined-message]`)].map(one => Number(one.getAttribute("data-joined-message"))), replyId);
+  if (JSON.stringify(shownOrder) !== JSON.stringify([overdueId, questionsId])) throw new Error(`joined in the wrong order: ${JSON.stringify({ shownOrder, overdueId, questionsId })}`);
+  if (await page.locator('[data-queue-state="queued"]').count() !== 0) throw new Error("a joined message still shows as waiting");
+  // What the model was sent: the joined follow-up carries both messages in the chosen order, and never the removed one.
+  const sent = readdirSync(join(w.provider.dir, "prompts")).filter(name => name.endsWith("-lead.txt")).map(name => readFileSync(join(w.provider.dir, "prompts", name), "utf8"));
+  if (sent.some(text => text.includes("Also email every customer a coupon."))) throw new Error("the removed message reached the model");
+  const followUps = sent.filter(text => text.includes("Check which refunds are overdue.") || text.includes("Then list the open questions."));
+  if (followUps.length === 0 || followUps.some(text => !(text.includes("Check which refunds are overdue.") && text.includes("Then list the open questions.") && text.indexOf("Check which refunds are overdue.") < text.indexOf("Then list the open questions."))))
+    throw new Error(`the model was not sent the joined messages in the chosen order (${followUps.length} prompts carried them)`);
+  if (!(await page.locator(`[data-message-id="${replyId}"]`).innerText()).includes("in the order you gave them")) throw new Error("the joined step did not answer the follow-ups");
   await shot("lead-queue-answered");
-  return { order };
+  return { shownOrder };
 });
 
-await journey("maya", SCRIPTED, "On a phone the chat box rides above the keyboard: the box and Send stay in view while typing, the newest message sits just above them, and the full screen comes back when the keyboard goes", ["The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order"], async () => {
+await journey("maya", SCRIPTED, "On a phone the chat box rides above the keyboard: the box and Send stay in view while typing, the newest message sits just above them, and the full screen comes back when the keyboard goes", ["The lead queue: messages sent while the lead answers wait with Remove, can be moved Earlier, and join the same answer in the order shown"], async () => {
   const phone = await alexPhone("light");
   await phone.goto(`${base}/chat`);
   const box = phone.locator("[data-workspace-composer] textarea");
