@@ -5279,7 +5279,10 @@ if (prompt.includes("Run the long audit")) {
   say({ type: "result", subtype: "success", is_error: false, duration_ms: 1400, duration_api_ms: 1200, num_turns: 1, result: text, session_id: session, total_cost_usd: 0.004, usage });
 }
 `;
-  writeFileSync(join(bin, "claude"), scriptSource);
+  // The command is a /bin/sh wrapper, as the scripted provider's are: a `#!` naming this Node directly makes Toolroll
+  // check that Node's folders, and a CI runner's tool cache is group-writable, so its sign-in check rightly refuses it.
+  writeFileSync(join(bin, "claude-stand-in.cjs"), scriptSource.replace(/^#![^\n]*\n/, ""));
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`);
   chmodSync(join(bin, "claude"), 0o755);
 }
 
@@ -5764,8 +5767,8 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
       }
     } catch { /* no database yet */ }
   };
-  writeFileSync(join(bin, "claude"), `#!${process.execPath}
-const fs = require("node:fs");
+  // A /bin/sh wrapper around the stand-in (see liveDirectChatAgents): a `#!` naming this Node is refused on a CI runner.
+  writeFileSync(join(bin, "claude-stand-in.cjs"), `const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 // Which process this is, across pid namespaces (on Linux the fence gives the agent its own, where it is pid 2).
@@ -5835,7 +5838,8 @@ async function readBrief() {
     process.exit(0);
   }, 50);
 })();
-`, { mode: 0o755 });
+`, { mode: 0o644 });
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`, { mode: 0o755 });
 
   // Seed scratch git repo.
   writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
