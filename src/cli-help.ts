@@ -275,7 +275,7 @@ Machine
                                (--editor vscode with --runner: file links
                                open in VS Code on the device you browse from)
   toolroll watch / daemon install   run only the builder
-  toolroll doctor           check that Toolroll's service holds no key a build could read
+  toolroll doctor           check no key is readable by builds, and each agent's install, PATH and sign-in
   toolroll reconcile        recover what the last stretch left behind`;
 
 /** Dedicated per-noun help for `toolroll config --help`. */
