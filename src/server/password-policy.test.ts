@@ -57,6 +57,8 @@ const COOKIE_ONLY_POSTS = [
   'settings.provider-key-send', 'settings.telegram-token-send', 'settings.email-send', 'settings.google-send',
   // Release approval: an approver's project switch, from a browser (automatic proves a typed password in the handler).
   'settings.release-approval-send', 'settings.fast-approvals',
+  // Turbo Mode: read, turn on, pause, criteria and undo, from a person's browser only (on and criteria prove a typed password).
+  'engine.turbo',
   // Finish green results automatically: an approver's project switch, from a browser (on proves a typed password in the handler).
   'settings.computer-pair', 'settings.computer-stop', 'settings.computer-use', 'settings.auto-finish-send',
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).

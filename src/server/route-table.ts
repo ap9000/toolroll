@@ -622,6 +622,10 @@ del("tasks", "engine.roadmap.views-delete", `^\\/engine\\/roadmap\\/views\\/${RM
 patch("tasks", "engine.roadmap.config", "/engine/roadmap/config", ROADMAP_ACT);
 // Swipe to decide deck: read-only projection over Needs-you + Roadmap Inbox, admitted as Work is (project-scoped).
 get("tasks", "engine.decide.deck", "/engine/decide/deck", { limited: "collection", ...free });
+// Turbo Mode (RM-TURBO-MODE): the pill and the Auto-approved feed read and change it from a person's own browser session
+// only. Turning it on and changing criteria also take the password typed now (server/decide.ts). Never a token or agent.
+post("tasks", "engine.turbo", "/engine/turbo", { callers: ["cookie"], project: "none", limited: "deny", role: "approver", roleBrowser: true,
+  roleRefusal: { status: 403, type: "application/json; charset=utf-8", body: JSON.stringify({ ok: false, error: "An approver changes Turbo Mode." }) } });
 // Agent-to-agent task handoff API (Web + CLI/bearer + TUI engine mirror).
 get("tasks", "api.tasks.handoff-preview", `^\\/api\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/api/tasks/one/handoff-preview", ...free });
 get("tasks", "engine.tasks.handoff-preview", `^\\/engine\\/tasks\\/${TASK}\\/handoff-preview$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", sample: "/engine/tasks/one/handoff-preview", ...free });

@@ -1189,6 +1189,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
   return (
     <section className="dd-shell" aria-label={`Swipe to decide — ${projectName}`} data-decide-deck={reducedMotion ? "reduced" : "ready"}>
+      <TurboAutoApprovedFeed csrf={csrf} />
       {/* Compact navigation bar: move between cards without answering */}
       <div className="dd-bar">
         <div className="dd-nav" role="group" aria-label="Card navigation">
@@ -1557,4 +1558,68 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
       )}
     </section>
   );
+}
+
+type TurboFeedRow = { id: number; at: string; summary: string; criterion: string; undone: boolean };
+type TurboFeedState = { ok: boolean; mode: "manual" | "turbo"; canChange: boolean; feed: TurboFeedRow[] };
+
+/** The compact "Auto-approved" audit feed under the deck: what Turbo Mode approved, when, by which criterion, with
+ * one-tap Pause Turbo and Undo / Revert. */
+export function TurboAutoApprovedFeed({ csrf }: { csrf: string }) {
+  const [state, setState] = useState<TurboCriteriaState | null>(null);
+  const send = useCallback(async (fields: Record<string, string>) => {
+    const res = await fetch("/engine/turbo", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+      body: new URLSearchParams({ csrf, ...fields }),
+    });
+    setState(await res.json() as TurboCriteriaState);
+  }, [csrf]);
+  useEffect(() => { send({ op: "read" }).catch(() => undefined); }, [send]);
+  if (state === null) return null;
+  const tap = { minHeight: 44, minWidth: 44 } as const;
+  return <details className="k-note" data-turbo-auto-approved="">
+    <summary style={tap}>Auto-approved ({state.feed.filter(row => !row.undone).length}) · {state.mode === "turbo" ? "⚡ Turbo" : "Manual"}</summary>
+    {state.canChange && state.mode === "turbo" && <button type="button" style={tap} onClick={() => { void send({ op: "pause" }); }}>Pause Turbo</button>}
+    {state.feed.length === 0 ? <p>Nothing has been auto-approved.</p> : <ul>
+      {state.feed.map(row => <li key={row.id}>
+        <span>{row.summary}{row.undone ? " (undone)" : ""} · <time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time> · {row.criterion}</span>
+        {state.canChange && !row.undone && <button type="button" style={tap} onClick={() => { void send({ op: "undo", approval: String(row.id) }); }}>Undo / Revert</button>}
+      </li>)}
+    </ul>}
+    {state.canChange && <TurboCriteriaEditor csrf={csrf} state={state} reload={setState} />}
+  </details>;
+}
+
+type TurboCriteriaState = TurboFeedState & { criteria: { id: string; repo: string; surface: string; label: string }[]; surfaces: { key: string; label: string }[]; projects: { path: string; name: string }[]; error?: string };
+
+/** Criteria editor under the deck: a person saves the projects and surfaces Turbo Mode may approve, with their password. */
+function TurboCriteriaEditor({ csrf, state, reload }: { csrf: string; state: TurboCriteriaState; reload: (next: TurboCriteriaState) => void }) {
+  const [draft, setDraft] = useState(state.criteria);
+  const [password, setPassword] = useState("");
+  const tap = { minHeight: 44, minWidth: 44 } as const;
+  const save = async () => {
+    const res = await fetch("/engine/turbo", { method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+      body: new URLSearchParams({ csrf, op: "criteria", password, criteria: JSON.stringify(draft) }) });
+    reload(await res.json() as TurboCriteriaState);
+    setPassword("");
+  };
+  return <div data-turbo-criteria="">
+    <p><strong>Turbo criteria</strong> · {state.mode === "turbo" ? "⚡ Turbo" : "Manual"}</p>
+    {state.error !== undefined && <p role="alert">{state.error}</p>}
+    {draft.map((one, at) => <p key={at}>
+      <select aria-label="Project" style={tap} value={one.repo} onChange={e => setDraft(draft.map((c, i) => i === at ? { ...c, repo: e.target.value } : c))}>
+        <option value="">Project…</option>{state.projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
+      </select>
+      <select aria-label="Surface" style={tap} value={one.surface} onChange={e => setDraft(draft.map((c, i) => i === at ? { ...c, surface: e.target.value } : c))}>
+        {state.surfaces.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+      </select>
+      <input aria-label="Label" style={tap} value={one.label} onChange={e => setDraft(draft.map((c, i) => i === at ? { ...c, label: e.target.value } : c))} />
+      <button type="button" style={tap} onClick={() => setDraft(draft.filter((_, i) => i !== at))}>Remove</button>
+    </p>)}
+    <button type="button" style={tap} onClick={() => setDraft([...draft, { id: "", repo: state.projects[0]?.path ?? "", surface: state.surfaces[0]?.key ?? "roadmap_triage", label: "" }])}>Add criterion</button>
+    <input type="password" autoComplete="current-password" aria-label="Your Toolroll password to save criteria" placeholder="Password" style={tap} value={password} onChange={e => setPassword(e.target.value)} />
+    <button type="button" style={tap} onClick={() => { void save(); }}>Save criteria</button>
+  </div>;
 }

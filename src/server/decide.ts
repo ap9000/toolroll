@@ -17,7 +17,11 @@ import type { ProjectAccess } from "../project-access.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
-import { jsonBodyOf, respond } from "./http.js";
+import {
+  pauseTurbo, rememberTurboPause, saveTurboCriteria, setTurboMode, TURBO_SURFACES, TURBO_SURFACE_LABELS,
+  turboAuditFeed, turboCriteria, turboMode, undoTurboApproval,
+} from "../turbo-mode.js";
+import { jsonBodyOf, respond, safeReturn } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { readWork } from "./work-read.js";
 import { askInputs, workVisit } from "./work-visit.js";
@@ -200,8 +204,66 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true }));
   };
 
+  /**
+   * Turbo Mode from a person's browser: `op` is read, on, pause, criteria or undo. `on` and `criteria` need the password
+   * typed now; pause and undo only narrow, so they are one tap. The answer is always the current state and feed.
+   */
+  async function turbo(ctx: HandlerContext): Promise<void> {
+    const { who, posted, response, now } = ctx;
+    const reply = (status: number, error: string | null) => {
+      response.setHeader("Cache-Control", "no-store");
+      const mode = turboMode(store);
+      respond(response, status, "application/json", JSON.stringify({
+        ok: error === null, ...(error === null ? {} : { error }), mode,
+        criteria: turboCriteria(store),
+        surfaces: TURBO_SURFACES.map(key => ({ key, label: TURBO_SURFACE_LABELS[key] })),
+        projects: runtime.consoleProjects().filter(path => runtime.visible(path)).map(path => ({ path, name: projectName(path) })),
+        feed: turboAuditFeed(store, 20),
+        canChange: who.via === "cookie" && who.authority === "full" && who.role === "approver",
+      }));
+    };
+    if (who.via !== "cookie") return reply(403, "Only a person signed in to the console uses Turbo Mode.");
+    const op = posted.get("op") ?? "read";
+    if (op === "read") return reply(200, null);
+    if (who.authority !== "full") return reply(403, "Sign in with your password to change Turbo Mode.");
+    const by = who.name;
+    const proved = () => {
+      const password = posted.get("password") ?? "";
+      return password !== "" && runtime.authenticateCredential(who, password).ok;
+    };
+    let result: { ok: true } | { ok: false; error: string };
+    if (op === "on") result = setTurboMode(store, { by, via: "cookie", mode: "turbo", passwordProved: proved() }, now);
+    else if (op === "pause") {
+      result = pauseTurbo(store, { by, via: "cookie" }, now);
+      if (result.ok) for (const repo of new Set(turboCriteria(store).map(one => one.repo))) rememberTurboPause(store, repo, by, now);
+    } else if (op === "criteria") {
+      let criteria: unknown = null;
+      if (posted.has("repo")) {
+        // The pill's form posts one repo, surface and label per row; a row with no project or no label is dropped.
+        const repos = posted.getAll("repo"), surfaces = posted.getAll("surface"), labels = posted.getAll("label");
+        criteria = repos.map((repo, at) => ({ repo: repo.trim(), surface: surfaces[at] ?? "", label: (labels[at] ?? "").trim() }))
+          .filter(one => one.repo !== "" && one.label !== "");
+      } else try { criteria = JSON.parse(posted.get("criteria") ?? "[]"); } catch { criteria = null; }
+      result = Array.isArray(criteria)
+        ? saveTurboCriteria(store, { by, via: "cookie", criteria, passwordProved: proved() }, now)
+        : { ok: false, error: "Send the criteria as a list." };
+    } else if (op === "undo") {
+      result = undoTurboApproval(store, { by, via: "cookie", approval: Number(posted.get("approval")) }, now);
+    } else result = { ok: false, error: "Unknown Turbo Mode action." };
+    // A plain form post from the server-drawn pill goes back to the page it came from.
+    const back = posted.get("back");
+    if (back !== null && !(ctx.request.headers.accept ?? "").includes("application/json")) {
+      const safe = safeReturn(back);
+      response.statusCode = 303;
+      response.setHeader("Location", result.ok ? safe : `${safe}${safe.includes("?") ? "&" : "?"}turboProblem=${encodeURIComponent(result.error)}`);
+      response.end();
+      return;
+    }
+    return reply(result.ok ? 200 : 403, result.ok ? null : result.error);
+  }
+
   return {
-    registrations: [...handlersOf("tasks", { "engine.decide.deck": decideDeck }),
+    registrations: [...handlersOf("tasks", { "engine.decide.deck": decideDeck, "engine.turbo": turbo }),
       ...handlersOf("chat", { "engine.chat.tray": chatTray, "engine.chat.tray-draft": trayDraft("save"), "engine.chat.tray-draft-remove": trayDraft("remove") })],
   };
 }

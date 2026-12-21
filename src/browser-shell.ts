@@ -357,7 +357,7 @@ export function serveBrowserAsset(request: IncomingMessage, response: ServerResp
  * document is the no-JavaScript/unloaded-bundle fallback, and React replaces its root once the local module has loaded.
  * The data script is escaped for HTML parsing, not merely valid JSON. */
 export function browserWorkspaceDocument(document: Html, workspace: BrowserWorkspace, nonce: string, functionalScript: string, beside: Html = html``,
-  drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null): Html {
+  drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null, besideRoot: Html = html``): Html {
   // The kit's script runs here (html.k-js, kit.css): said before the first paint, so a page the server drew is laid out
   // as the app will keep it (a gated form's idle save bar hidden), never re-laid out once the bundle arrives.
   // The browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
@@ -408,7 +408,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
+    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div>${besideRoot}<noscript data-so-native>`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
   out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream">`);

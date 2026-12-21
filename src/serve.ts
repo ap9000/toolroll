@@ -65,6 +65,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createDecideHandlers } from "./server/decide.js";
+import { turboPillMarkup } from "./turbo-pill.js";
 import { createChatThreadHandlers, readMarkOf, threadWindowExtras } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
@@ -2203,8 +2204,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const preloadStyles = [WORKSPACE_STYLE.path, browserAssetPath('workspace.css'), ...browserStylePaths(lazyPartsOf(workspace))];
       response.setHeader('Link', preloadStyles.map(href => `<${href}>; rel=preload; as=style`).join(', '));
       const initialWorkspace = liveRevision === undefined ? workspace : { ...workspace, liveRevision };
+      // The Manual / Turbo pill (turbo-pill.ts): beside the workspace root, never on a password page or for a bearer read.
+      const turboPillFor = (w: typeof workspace) => !w.sensitive && requestFacts?.browser === true
+        ? turboPillMarkup(store, { back: w.path, 
+          canChange: requestFacts?.sharedThreadsHref !== undefined && store.accountOf(requestFacts.actor ?? '')?.role === 'approver' && !store.isDemo() })
+        : html``;
       return page(response, status, browserWorkspaceDocument(document, initialWorkspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn,
+        turboPillFor(workspace)), nonce, true, compression);
     }
     if (s.forceSensitive === true) {
       const fill = keyFill !== "" && /<form\b[^>]*method="post"/i.test(htmlString(bodyNow)) ? keyFill : "";
