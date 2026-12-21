@@ -115,6 +115,28 @@ describe("the work behind an answer", () => {
     go.step(); go.say("One of them isn't yours to see.");
     expect(log.saved(1).parts).toMatchObject([{ summary: "Read “Public”", calls: [{ state: "succeeded" }, { state: "failed" }] }]);
   });
+  test("a step the lead put right itself leaves no trouble behind; one it didn't, or another thing, still shows", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step(); go.say("Email isn't connected yet."); go.refuse("propose_flow", "Use a template or steps, not both.");
+    expect(JSON.stringify(log.live())).toContain("Had trouble");
+    go.step(); go.call("propose_flow", {}); go.step(); go.say("Drafted.");
+    expect(JSON.stringify(log.saved(1))).not.toContain("Had trouble");
+    // What it said beside the refused step stays.
+    expect(JSON.stringify(log.saved(1))).toContain("Email isn't connected yet.");
+    const other = createLeadWorkLog(), two = drive(other);
+    two.step(); two.call("get_task", { title: "Public" }); two.refuse("get_task", "That task isn't available in your projects.");
+    two.step(); two.call("get_task", { title: "Mine" }); two.step(); two.say("Done.");
+    expect(JSON.stringify(other.saved(1))).toContain("Had trouble reading a task");
+  });
+  test("a web page that wouldn't open is no trouble once another web read worked; alone it still shows", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step(); go.say("Looking at the npm page."); go.refuse("read_web_page", "The page answered 403.");
+    go.call("read_github", { repo: "vitest-dev/vitest", what: "releases" }); go.step(); go.say("5.1.2.");
+    expect(JSON.stringify(log.saved(1))).not.toContain("Had trouble");
+    const alone = createLeadWorkLog(), two = drive(alone);
+    two.step(); two.refuse("read_web_page", "The page answered 403."); two.step(); two.say("I couldn't open it.");
+    expect(JSON.stringify(alone.saved(1))).toContain("Had trouble reading a web page");
+  });
   test("narration that looks like a secret is never shown, whole or split across two sentences", () => {
     const secret = `sk-${"a1B2".repeat(12)}`;
     const whole = createLeadWorkLog(), one = drive(whole);
@@ -138,6 +160,29 @@ describe("the work behind an answer", () => {
     go.step(); go.say("Looking."); go.call("get_task", { title: "A", state: "done" }); go.step(); go.say("Done.");
     const saved = log.saved(900);
     expect(readLeadWork(JSON.stringify(saved))).toEqual(saved);
+    // A message that joined the answer keeps its place; one that names no message is left out, the rest stays.
+    const joined = { v: 1, ms: 5, parts: [{ kind: "message", id: "m7", message: 7, text: "Also check the logs" }, { kind: "message", id: "m8", text: "No number" }] };
+    expect(readLeadWork(joined)?.parts).toEqual([joined.parts[0]]);
     for (const bad of ["", "{", "null", "{\"v\":2}", null, undefined]) expect(readLeadWork(bad)).toBeNull();
+  });
+  test("checkpoint keeps finished calls, joined messages, and settled streaming text while dropping still-running calls", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step();
+    go.say("Checking first.");
+    go.call("list_repos", { count: 2 });
+    log.push({ kind: "message", turn, message: 12, text: "Also check tests" });
+    go.step();
+    go.say("Checking tests now.");
+    log.push({ kind: "tool", turn, step: 2, id: "running-1", label: "Checking", words: callWords("queue") });
+    // Before running-1 completes: checkpoint omits running-1, keeps prior work, message, and step 2's say.
+    const mid = log.checkpoint(500);
+    expect(mid.parts.map(p => p.kind)).toEqual(["say", "work", "message", "say"]);
+    expect(mid.parts[2]).toEqual({ kind: "message", id: "m12", message: 12, text: "Also check tests" });
+    // Partial streaming text on a no-calls final step is kept in checkpoint (settled words) and omitted in saved.
+    const stream = createLeadWorkLog();
+    stream.push({ kind: "step", turn, step: 1 });
+    stream.push({ kind: "text", turn, step: 1, text: "I checked the build and found " });
+    expect(stream.checkpoint(250).parts).toEqual([{ kind: "say", id: "s1", text: "I checked the build and found" }]);
+    expect(stream.saved(250).parts).toEqual([]);
   });
 });

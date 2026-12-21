@@ -22,11 +22,8 @@ final class VoiceInputController {
     private var prefixText = ""
     private var onUpdateText: ((String) -> Void)?
 
-    init() {
-        let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-        self.speechRecognizer = recognizer
-        self.isUsingOnDevice = recognizer?.supportsOnDeviceRecognition ?? false
-    }
+    /// Nothing is built until voice input starts: a composer's `@State` runs this on every redraw and keeps only the first.
+    init() {}
 
     func toggle(currentText: String, onUpdate: @escaping @MainActor (String) -> Void) {
         if isListening {

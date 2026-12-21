@@ -300,10 +300,40 @@ private struct SoftTopScrollEdge: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            content.scrollEdgeEffectStyle(.soft, for: .top)
+            content
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .overlay(alignment: .top) { TopToolbarBackdrop() }
                 .background(colors.surfaceWindow.ignoresSafeArea())
         } else {
             content.background(colors.surfaceWindow.ignoresSafeArea())
         }
+    }
+}
+
+// Keeps scrolled bubbles from bleeding unreadably behind the toolbar title, glass buttons and clock while preserving a
+// short top fade right under the navigation bar.
+private struct TopToolbarBackdrop: View {
+    @Environment(\.toolrollThemeColors) private var colors
+
+    var body: some View {
+        GeometryReader { proxy in
+            let top = proxy.safeAreaInsets.top
+            VStack(spacing: 0) {
+                colors.surfaceWindow
+                    .frame(height: max(0, top))
+                LinearGradient(
+                    stops: [
+                        .init(color: colors.surfaceWindow, location: 0),
+                        .init(color: colors.surfaceWindow.opacity(0.55), location: 0.45),
+                        .init(color: colors.surfaceWindow.opacity(0), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 18)
+            }
+            .offset(y: -top)
+        }
+        .allowsHitTesting(false)
     }
 }

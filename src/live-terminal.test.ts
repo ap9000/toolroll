@@ -47,6 +47,23 @@ describe("the screen a later page gets", () => {
     } finally { mirror.dispose(); }
   });
 
+  test("the visible screen reads a hint in an empty prompt as empty, and typed text as typed", async () => {
+    const draw = async (text: string) => {
+      const mirror = new ScreenMirror(60, 3, 10);
+      mirror.write(text);
+      await vi.waitFor(() => expect(mirror.pending).toBe(0));
+      const seen = mirror.visibleText().split("\n")[0]!.trimEnd();
+      mirror.dispose();
+      return seen;
+    };
+    expect(await draw("❯ \x1b[7mT\x1b[27m\x1b[2mry \"fix lint errors\"\x1b[22m")).toBe("❯");
+    expect(await draw("❯ \x1b[2mTry \"fix lint errors\"\x1b[22m")).toBe("❯");
+    expect(await draw("❯ fix it\x1b[7m \x1b[27m")).toBe("❯ fix it");
+    expect(await draw("❯ \x1b[7mf\x1b[27mix it")).toBe("❯ fix it");
+    expect(await draw("❯ \x1b[7mf\x1b[27m")).toBe("❯ f");
+    expect(await draw("❯ fix\x1b[2m it with tests\x1b[22m")).toBe("❯ fix it with tests");
+  });
+
   test("is the screen and its kept lines, with an escape sequence written in pieces whole", async () => {
     const mirror = new ScreenMirror(20, 3, 10);
     for (let n = 0; n < 30; n += 1) mirror.write(`row-${n}\r\n`);

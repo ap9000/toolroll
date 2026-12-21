@@ -1150,9 +1150,37 @@ describe("scout tasks, against real git", () => {
     // No browser, but its web traffic still goes through the scout's proxy (review 827).
     expect(envSeen?.["HTTPS_PROXY"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(argvSeen[0]).toBe("exec");
+    // Codex research tasks explicitly enable server-side web search when the scout proxy runs.
+    expect(argvSeen).toEqual(expect.arrayContaining(["-c", 'web_search="live"']));
+    expect(argvSeen).not.toContain('web_search="disabled"');
     expect(argvSeen).not.toContain("--json-schema");
     expect(prompts.at(-1)).toMatch(/write JSON to a file named exactly\n`STANDING-ORDERS-REPORT-/);
     expect(prompts.at(-1)).not.toContain("structured");
+  });
+
+  test("codex shorten turn disables web_search after the initial research turn enabled it", async () => {
+    const { runnerToken } = await setup("codex");
+    const launches: string[][] = [];
+    const codexScout: Runner = async (_file, args, options) => {
+      launches.push([...args]);
+      const prompt = String(args.at(-1) ?? "");
+      const name = REPORT_FILE.exec(prompt)?.[0];
+      if (name !== undefined) {
+        const body = launches.length === 1 ? { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 1) } : FOUND;
+        await writeFile(join(options?.cwd ?? "", name), JSON.stringify(body));
+      }
+      const lines = [
+        { type: "thread.started", thread_id: "0199a213-81c0-7800-8aa1-bbab2a035a54" },
+        { type: "item.completed", item: { type: "agent_message", text: "Report written." } },
+        { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+      ];
+      return { ...OK, stdout: lines.map(one => JSON.stringify(one)).join("\n") + "\n" };
+    };
+    expect(await tick(runnerToken, codexScout)).toBe(EXIT.ok);
+    expect(launches).toHaveLength(2);
+    expect(launches[0]).toEqual(expect.arrayContaining(["-c", 'web_search="live"']));
+    expect(launches[1]).toEqual(expect.arrayContaining(["-c", 'web_search="disabled"']));
+    expect(launches[1]).not.toContain('web_search="live"');
   });
 
   test("a builder never takes a report task: the claim gate refuses the role", async () => {

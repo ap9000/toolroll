@@ -34,7 +34,5 @@ export {
   CodeThreadView,
   CodeShippingView,
   CodeNoticeView,
-  DirectChatsListView,
-  DirectChatDetailView,
   DirectChatShipView,
 } from "./agent-threads-view.js";

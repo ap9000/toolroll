@@ -8,6 +8,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js";
+import { cancelFallenJoinedPhoneWork, livePersonalTurnFor, onLeadQueueMessagesLeft, turnAnsweredMessage, waitingDetailForRow, WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
@@ -52,7 +53,7 @@ export type PersonalQueueRuntimeOptions = {
   contextStands: (account: string, context: LeadQueueContext) => boolean;
   names: { project: (path: string) => string; modes: ComposerModes };
   /** The console's live reply display: started per turn, ended with the progress handle it returned. */
-  live?: { begin: (thread: number, asked: string) => (event: LeadProgress) => void; end: (thread: number, ok: boolean, progress: (event: LeadProgress) => void) => void };
+  live?: { begin: (thread: number, asked: string, turn: number) => (event: LeadProgress) => void; end: (thread: number, ok: boolean, progress: (event: LeadProgress) => void) => void };
   subscriptionRunner?: LeadTurnInput["subscriptionRunner"];
   fetcher?: typeof fetch;
   clock?: () => Date;
@@ -78,6 +79,21 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
   const runner = `personal:${process.pid}:${randomUUID()}`;
   /** A deferred message's admission stamp: it is not tried again until something that refused it changes. */
   const waiting = new Map<number, string>();
+  const unsubQueueLeave = onLeadQueueMessagesLeft(store, messages => {
+    for (const id of messages) waiting.delete(id);
+  });
+  const pruneWaiting = (): void => {
+    if (waiting.size === 0) return;
+    const ids = [...waiting.keys()];
+    const placeholders = ids.map(() => "?").join(",");
+    const stillQueued = new Set(
+      (store.handle.prepare(`SELECT message FROM lead_queue WHERE status = 'queued' AND message IN (${placeholders})`).all(...ids) as { message: unknown }[])
+        .map(row => Number(row.message)),
+    );
+    for (const id of ids) {
+      if (!stillQueued.has(id)) waiting.delete(id);
+    }
+  };
   let timer: ReturnType<typeof setInterval> | null = null, closed = false, passing = false;
   /** The server's own async context, captured at start (no request in it). A wake from inside a browser request runs
    * its pass from here, so no request's session facts (its actor, form token or Passwordless session) ever reach a
@@ -123,6 +139,15 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // An update is being installed (or the console is stopping): the message waits for the next start, words kept.
       const holding = () => closed || updateAdmissionPaused(store.raw());
       if (holding()) { if (queue.defer(claim, UPDATE_WAIT)) waiting.set(claim.message, stamp(claim)); return; }
+      // Another personal turn of this person is already running: defer synchronously (no await) so the running turn
+      // can join this message cleanly at its next step boundary and the live display is never touched.
+      const liveTurn = livePersonalTurnFor(store, claim.approver);
+      if (liveTurn !== null) {
+        const threadRows = queue.forThread(claim.thread).filter(one => one.status === "queued" || one.message === claim.message);
+        const detail = waitingDetailForRow(store, claim, liveTurn, threadRows, provider.config) ?? WILL_BE_READ_NEXT;
+        if (queue.defer(claim, `Waiting: ${detail}`)) waiting.set(claim.message, stamp(claim));
+        return;
+      }
       let held = false;
       const session = store.getLeadSession(claim.session)!, thread = store.getLeadThread(claim.thread)!;
       const context = leadTurnContext(store, claim.context, options.names);
@@ -138,11 +163,12 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         ...(attachmentFiles() === null ? {} : { attachments: attachmentFiles()! }),
         ...(message === claim.text ? {} : { queuedText: claim.text }),
         queuedMessageId: claim.message, queueClaim: { message: claim.message, runner: claim.runner, generation: claim.generation },
+        queueContext: claim.context,
         // The live reply display starts only once this message holds the turn: a refused attempt never blanks the display
         // of a turn that is still running in the same conversation.
         onAdmitted: turn => {
           if (!queue.bindTurn(claim, turn)) throw new Error("The queued message changed before admission.");
-          progress = options.live?.begin(claim.thread, claim.text);
+          progress = options.live?.begin(claim.thread, claim.text, turn);
         },
         ...(context === undefined ? {} : { context }), channel: "console", clock, evidenceRoot: options.evidenceRoot,
         ...(options.live === undefined ? {} : { onProgress: (event: LeadProgress) => progress?.(event) }),
@@ -163,12 +189,17 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         else queue.finish(claim, { status: "failed", error: `Not sent: ${outcome.message}` }, clock());
         return;
       }
-      // After admission: settled from the turn's record; an unknown outcome is never sent again.
+      // After admission: settled from the turn's record; only a message that received a finished answer is "answered".
+      if ("turn" in outcome && turnAnsweredMessage(store, outcome.turn, claim.message)) {
+        queue.finish(claim, { status: "answered", turnId: outcome.turn }, clock());
+        return;
+      }
       queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
     } catch {
       queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
     } finally {
       if (progress !== undefined) options.live?.end(claim.thread, outcome?.ok === true, progress);
+      if (!closed && detached !== null) kickNow();
     }
   }
 
@@ -182,6 +213,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         queue.reconcile(clock(), TURN_WALL_CLOCK_MS + 60_000);
         // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
         cancelFallenPhoneWork(store, clock());
+        cancelFallenJoinedPhoneWork(store, clock());
+        pruneWaiting();
       }, 25);
       for (;;) {
         if (writerRecentlyBusy(store)) break;
@@ -198,15 +231,17 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     } finally { passing = false; }
   }
 
+  const kickNow = (): void => {
+    const scope = detached;
+    if (scope === null || closed) return;
+    scope.runInAsyncScope(() => { setImmediate(() => { void pass().catch(() => undefined); }); });
+  };
+
   return {
     queue,
     /** Look now (a turn just ended, a message was just queued): the next message of each person may start. Safe to call
      * from a request: the pass runs in the server's own context, never the caller's. Before start, the timer will look. */
-    kick(): void {
-      const scope = detached;
-      if (scope === null || closed) return;
-      scope.runInAsyncScope(() => { setImmediate(() => { void pass().catch(() => undefined); }); });
-    },
+    kick: kickNow,
     /** One pass now, finished: every message it claimed has run (or waits again). For a caller that must know the queue
      * looked (a phone's send answers after its message was offered to the queue) and for tests. */
     async drain(): Promise<void> {
@@ -219,6 +254,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // A pass that fails (a busy database) is tried again on the next beat: a rejection from a timer would end the process.
       detached.runInAsyncScope(() => { timer = setInterval(() => { void pass().catch(() => undefined); }, options.everyMs ?? 2_000); timer.unref(); });
     },
-    async close(): Promise<void> { closed = true; if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
+    /** Current number of deferred message stamps held in memory (for diagnostics and tests). */
+    waitingSize: (): number => waiting.size,
+    async close(): Promise<void> { closed = true; unsubQueueLeave(); waiting.clear(); if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
   };
 }

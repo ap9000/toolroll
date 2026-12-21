@@ -55,6 +55,7 @@ public struct ThreadLive: Decodable, Sendable {
 
     public var status: ThreadStatus {
         switch state {
+        case "asking": .asking
         case "running", "stopping": .working
         case "completed": .fine
         case "held", "interrupted", "failed", "stopped": .stuck
@@ -102,9 +103,15 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         title = chat.title
         agent = chat.agent
         let live = chat.readOnly ? nil : chat.live
-        status = chat.readOnly ? .fine : live?.status ?? .unknown
-        steps = live?.state == "running" ? live?.steps ?? [] : []
+        let needsAnswer = !chat.readOnly && (chat.sessionView?.needsAnswer == true || live?.state == "asking")
+        status = chat.readOnly ? .fine : (needsAnswer ? .asking : live?.status ?? .unknown)
+        steps = (!needsAnswer && live?.state == "running") ? live?.steps ?? [] : []
         signal = RelativeTime.date(live?.signalAt)
+        if needsAnswer {
+            activity = live?.activity ?? chat.sessionView?.pendingPrompt?.chatHeadline(agentName: chat.agent)
+            summary = "\(chat.agent) · \(SessionViewWords.needsYouLabel)"
+            return
+        }
         activity = live?.state == "running" ? (live?.activity == "Working" ? nil : live?.activity)
             : live?.problem == "Stopped" ? nil : live?.problem
         switch live?.state {

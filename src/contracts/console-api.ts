@@ -162,7 +162,8 @@ export const CONSOLE_FORMS = {
   threadSave: formContract("POST /agents/live/thread/<id>/save", []),
   threadClose: formContract("POST /agents/live/thread/<id>/stop, /agents/live/thread/<id>/end, /agents/live/thread/<id>/ship/cancel", []),
   // T4: a take-over names its task and build (task, run) instead of a project (repo).
-  term: formContract("POST /term/start, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run"]),
+  // One session, two views: opening a Direct Chat as a terminal names `thread` (and optionally `wait`).
+  term: formContract("POST /term/start, /term/cancel-switch, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run", "thread", "wait"]),
   // The Agents screen: an agent's own sign-in, or its install with the exact command the person confirmed.
   termAgent: formContract("POST /term/agent/sign-in, /term/agent/install", ["agent", "password", "confirm"]),
   agentsCheck: formContract("POST /engine/agents/check", []),
@@ -298,6 +299,7 @@ export const CONSOLE_FORMS = {
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
   leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),
+  engineLeadQueuedRemove: formContract("POST /engine/chat/queued-remove", ["message"]),
   leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are

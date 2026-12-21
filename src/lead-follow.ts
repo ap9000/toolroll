@@ -372,7 +372,7 @@ export type LeadFollowInput = {
   store: Store; repos: () => readonly string[]; evidenceRoot: string; clock?: () => Date;
   provider: () => { config: ChatConfig; key: string | null } | null;
   live?: {
-    begin: (thread: number) => NonNullable<LeadTurnInput["onProgress"]>;
+    begin: (thread: number, turn: number) => NonNullable<LeadTurnInput["onProgress"]>;
     end: (thread: number, ok: boolean, progress: NonNullable<LeadTurnInput["onProgress"]>) => void;
   };
   runTurn?: (input: LeadTurnInput) => Promise<LeadTurnOutcome>;
@@ -591,7 +591,7 @@ async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date,
       result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
       requestId: request, message: LEAD_FOLLOW_MESSAGE, automatic: true, ...(updateTasks ? { updateTasks } : {}), ...(stuckTasks.length ? { stuckTasks } : {}),
       ...(input.live ? {
-        onAdmitted: () => { progress = input.live!.begin(grant.thread); },
+        onAdmitted: turn => { progress = input.live!.begin(grant.thread, turn); },
         onProgress: event => progress?.(event),
       } : {}),
       context: context(), effort: "low", revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const },
