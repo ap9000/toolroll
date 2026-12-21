@@ -1632,7 +1632,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const states = { claude: current[0]!, codex: current[1]! };
         const [claudeSeen, codexSeen] = answers.map((value, index) => heldSignIn(LOCAL_AGENTS[index]!, value, at));
         const claude = answers[0]?.state ?? "unverified", codex = answers[1]?.state ?? "unverified";
-        const signIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
+        // Claude Code's and Codex's own answers are published as soon as they are read, as before: the detection of every
+        // other agent can take longer than a person's Check again waits (8 s), and the rows must not keep the last answer.
+        localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
         // policy and door, only while no models were ever chosen here, never touching the lead (one turned off stays
@@ -1659,18 +1661,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           acpChecked: acpCheckedHere(store, { runner: options.localRunner, home: providerHome }),
           acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
         });
-        // One snapshot: the sign-in answer, the detection and each agent's build-readiness are published together, so a page
-        // never sees a half-updated one. signedIn keeps its meaning (Claude Code or Codex: the lead can run); the first-run
+        // One snapshot: the detection and each agent's build-readiness are published together, so a page never sees a
+        // half-updated one. signedIn keeps its meaning (Claude Code or Codex: the lead can run); the first-run
         // step also counts any build-ready agent (localStepSignedIn).
         readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner, pathFacts: pathFactsFromDetection });
         } catch (error) {
           // A failed detection never keeps an earlier positive answer: the page falls back to checking.
-          localAgents = null; localReadiness = null; localSignIn = signIn;
+          localAgents = null; localReadiness = null;
           throw error;
         }
         localAgents = detected;
         localReadiness = readiness;
-        localSignIn = signIn;
         // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
         // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
         if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents)
