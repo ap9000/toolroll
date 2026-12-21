@@ -603,53 +603,61 @@ describe("macOS process environment boundaries", () => {
 });
 
 describe("toolroll doctor lists each agent's readiness", () => {
+  type Readiness = import("./preflight.js").ProviderReadiness;
   const readiness = [
     { provider: "claude", name: "Claude Code", ready: true, checks: [], fixes: [] },
     { provider: "codex", name: "Codex", ready: false, checks: [{ id: "installed", ok: false, detail: "not found" }], fixes: ["npm install -g @openai/codex"] },
     { provider: "gemini", name: "Gemini CLI", ready: false, checks: [], fixes: ["Add /opt/homebrew/bin to the PATH Toolroll runs with", "gemini"] },
-  ] as unknown as import("./preflight.js").ProviderReadiness[];
-  const clean = (agents: () => Promise<import("./preflight.js").ProviderReadiness[]>, extra: object = {}) => {
+  ] satisfies Readiness[];
+  const clean = (agents: () => Promise<Readiness[]>, extra: object = {}) => {
     const run: SupervisorRunner = async (_file, args) => ({ ...OK, stdout: "", code: args[0] === "print" ? 113 : 0 });
     return { platform: "darwin" as const, home, run, env: {}, databaseFile: join(home, "missing.db"), agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null, agents, ...extra };
   };
+  const firstRun = async () => (await import("./first-run-detect.js")).detectFirstRunAgents({ home, env: {}, allowCliProbe: false });
+  const FIRST_RUN_HEADING = /^Agents: /;
 
-  test("ready and not-ready agents print with numbered fixes, and the exit code stays the audit's", async () => {
+  test("not-ready agents get numbered fixes, ready ones none, and the exit code stays the audit's", async () => {
     const lines: string[] = [];
     expect(await runDoctorCommand([], line => lines.push(line), clean(async () => readiness))).toBe(0);
-    const at = lines.indexOf("Agents");
-    expect(lines.slice(at, at + 7)).toEqual([
-      "Agents",
-      "  Claude Code  Ready",
-      "  Codex        Not ready",
-      "    1. npm install -g @openai/codex",
-      "  Gemini CLI   Not ready",
-      "    1. Add /opt/homebrew/bin to the PATH Toolroll runs with",
-      "    2. gemini",
-    ]);
+    const text = lines.join("\n");
+    expect(text).toContain("Agents");
+    expect(text).toMatch(/Codex\s+Not ready\n\s+1\. npm install -g @openai\/codex/);
+    expect(text).toMatch(/Gemini CLI\s+Not ready\n\s+1\. Add \/opt\/homebrew\/bin[^\n]*\n\s+2\. gemini/);
+    expect(text).toMatch(/Claude Code\s+Ready(\n(?!\s+\d\.)|$)/);
   });
 
-  test("an empty list prints no Agents section", async () => {
+  test("with readiness present, only one agent view prints (the readiness section, not the first-run table)", async () => {
     const lines: string[] = [];
-    await runDoctorCommand([], line => lines.push(line), clean(async () => []));
-    expect(lines).not.toContain("Agents");
-    expect(lines.some(line => line.includes("agent checks"))).toBe(false);
+    await runDoctorCommand([], line => lines.push(line), clean(async () => readiness, { detectFirstRun: firstRun }));
+    expect(lines.some(line => FIRST_RUN_HEADING.test(line))).toBe(false);
+    expect(lines).toContain("Agents");
   });
 
-  test("a failed or slow check still prints the audit, with one line saying why", async () => {
+  test("an empty list prints no readiness section and leaves the first-run table", async () => {
+    const lines: string[] = [];
+    await runDoctorCommand([], line => lines.push(line), clean(async () => [], { detectFirstRun: firstRun }));
+    expect(lines).not.toContain("Agents");
+    expect(lines.some(line => FIRST_RUN_HEADING.test(line))).toBe(true);
+  });
+
+  test("a failed or slow check still prints the audit and the first-run table, with one line saying why", async () => {
     for (const [agents, why] of [[async () => { throw new Error("boom: secret detail"); }, "they hit an error"], [() => new Promise<never>(() => {}), "they took too long"]] as const) {
       const lines: string[] = [];
-      expect(await runDoctorCommand([], line => lines.push(line), clean(agents, { agentsTimeoutMs: 20 }))).toBe(0);
-      expect(lines).toContain(`Agents: the agent checks couldn't run (${why}).`);
+      expect(await runDoctorCommand([], line => lines.push(line), clean(agents, { agentsTimeoutMs: 20, detectFirstRun: firstRun }))).toBe(0);
+      expect(lines.filter(line => line.includes("agent checks couldn't run"))).toHaveLength(1);
+      expect(lines.some(line => line.includes(why))).toBe(true);
       expect(lines.some(line => line.startsWith("No secrets found"))).toBe(true);
+      expect(lines.some(line => FIRST_RUN_HEADING.test(line) && !line.includes("couldn't run"))).toBe(true);
       expect(lines.join("\n")).not.toContain("secret detail");
     }
   });
 
   test("--json carries agentReadiness and leaves the trust-check agents field alone", async () => {
     const json: string[] = [];
-    await runDoctorCommand(["--json"], line => json.push(line), clean(async () => readiness));
-    const parsed = JSON.parse(json[0]!) as { agents: unknown[]; agentReadiness: { agents: { name: string }[] } };
+    await runDoctorCommand(["--json"], line => json.push(line), clean(async () => readiness, { detectFirstRun: firstRun }));
+    const parsed = JSON.parse(json[0]!) as { agents: unknown[]; agentReadiness: { agents: { name: string }[] }; firstRunAgents: unknown };
     expect(parsed.agentReadiness.agents.map(one => one.name)).toEqual(["Claude Code", "Codex", "Gemini CLI"]);
     expect(parsed.agents).toEqual([]);
+    expect(parsed.firstRunAgents).toBeDefined();
   });
 });

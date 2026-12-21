@@ -487,8 +487,10 @@ export function doctorLines(report: DoctorReport): string[] {
   for (const one of report.builders ?? []) {
     lines.push("", `Builder: ${one.project}'s builder stopped; Toolroll is restarting it.${one.ready === 0 ? "" : ` ${one.ready === 1 ? "1 ready task waits" : `${one.ready} ready tasks wait`} for it.`}`);
   }
-  if (report.firstRunAgents !== undefined) lines.push("", ...formatFirstRunAgentsTable(report.firstRunAgents));
   const readiness = report.agentReadiness;
+  const hasReadiness = readiness !== undefined && readiness.failed === undefined && readiness.agents.length > 0;
+  // One agent view: the readiness section when it has agents, else the first-run table (also the fallback when it failed).
+  if (report.firstRunAgents !== undefined && !hasReadiness) lines.push("", ...formatFirstRunAgentsTable(report.firstRunAgents));
   if (readiness?.failed !== undefined) lines.push("", `Agents: the agent checks couldn't run (${readiness.failed}).`);
   else if (readiness !== undefined && readiness.agents.length > 0) {
     const width = Math.max(...readiness.agents.map(one => one.name.length));
