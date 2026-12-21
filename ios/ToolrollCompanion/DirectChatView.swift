@@ -3,6 +3,44 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
+@MainActor
+private final class DemoDirectTerminalLineBuffer {
+    private var line = ""
+
+    func handle(
+        _ data: Data,
+        threadId: String,
+        feed: @escaping @MainActor (Data) -> Void,
+        onTurnRecorded: @escaping @MainActor () -> Void
+    ) {
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0D, 0x0A: // Enter / Return
+                let submitted = line
+                line = ""
+                Task { @MainActor in
+                    let reply = await DemoDirectChatBook.shared.recordTerminalLine(threadId: threadId, line: submitted)
+                    if !reply.isEmpty { feed(Data(reply.utf8)) }
+                    onTurnRecorded()
+                }
+            case 0x7F, 0x08: // Backspace
+                if !line.isEmpty {
+                    line.removeLast()
+                    feed(Data("\u{08} \u{08}".utf8))
+                }
+            case 0x03: // Ctrl-C
+                line = ""
+                feed(Data("^C\r\n❯ ".utf8))
+            default:
+                let ch = String(scalar)
+                line.append(ch)
+                feed(Data(ch.utf8))
+            }
+        }
+    }
+}
+
 struct DirectChatView: View {
     private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "DirectChat")
 
@@ -19,7 +57,7 @@ struct DirectChatView: View {
     @State private var busy = false
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
-    @State private var scrollFollow = ChatScrollFollowState()
+    @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var prewarmTask: Task<Void, Never>?
@@ -27,6 +65,12 @@ struct DirectChatView: View {
     @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
+    @State private var showingTerminal = false
+    @State private var mountedTerminalID: String? = nil
+    @State private var waitingToOpenTerminal = false
+    @State private var showStartTerminalSheet = false
+    @State private var terminalError: String? = nil
+    @State private var demoLineBuffer = DemoDirectTerminalLineBuffer()
 
     init(app: CompanionAppState, chat: LeadChatModel, id: String, scope: String?) {
         self.app = app
@@ -69,67 +113,22 @@ struct DirectChatView: View {
     }
 
     var body: some View {
-        Group {
-            if app.isOffline && snapshot == nil {
-                ContentUnavailableView {
-                    Label("Mac unreachable", systemImage: "wifi.slash")
-                } actions: {
-                    Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(PillButtonStyle(filled: true))
-                }
-            } else if let snapshot {
-                conversation(snapshot)
-            } else if let readError {
-                ContentUnavailableView {
-                    Label("Chat unavailable", systemImage: "bubble.left")
-                } description: { Text(readError) } actions: {
-                    Button("Try again") { retryRead() }.buttonStyle(PillButtonStyle(filled: true))
-                }
-            } else {
-                ProgressView()
-            }
+        ZStack {
+            chatLayer
+            terminalLayer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .themedGroupedSurface()
-        .softTopScrollEdge()
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let info = snapshot?.chat {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
-                        Text(info.title).font(.headline)
-                        Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
-                    }.lineLimit(1)
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
-                        Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
-                    }
-                    Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
-                } label: {
-                    AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Chat options")
-            }
+        .toolbar { directToolbar }
+        .composerBar { directComposerBar }
+        .sheet(isPresented: $showStartTerminalSheet) { startTerminalSheet }
+        .onChange(of: snapshot?.sessionView) { _, nextView in
+            syncMountedTerminal(nextView)
         }
-        .composerBar {
-            if let snapshot {
-                DirectComposerDock(
-                    app: app,
-                    chat: chat,
-                    id: id,
-                    snapshot: snapshot,
-                    canAct: canAct(on: snapshot),
-                    cachedSavedAt: cachedSavedAt,
-                    readError: readError,
-                    writeError: writeError,
-                    focusRequest: focusRequest,
-                    onRetryRead: { retryRead() },
-                    onSend: { write($0) },
-                    onStop: { write(nil) }
-                )
+        .onChange(of: snapshot?.running) { wasRunning, isRunning in
+            if wasRunning == true, isRunning == false, waitingToOpenTerminal {
+                waitingToOpenTerminal = false
+                requestOpenTerminal()
             }
         }
         .navigationDestination(isPresented: $changes) { DirectChanges(app: app, chat: chat, id: id, scope: scope) }
@@ -180,51 +179,223 @@ struct DirectChatView: View {
         .onChange(of: app.chatScope) { _, currentScope in
             readLifecycle.noteAccessChanged(currentScope: currentScope, threadListedByMac: false)
         }
-        .task(id: readTaskID) {
-            guard active, app.isDemoMode || app.connection == .connected,
-                  scope == app.chatScope, let pairingTicket = chat.ticket(),
-                  let capturedContext = currentAuthorityContext
-            else { return }
-            let readTicket = chat.beginDirectRead()
-            do {
-                try await DirectChat.follow(pushed: app.pushesThreads, visible: {
-                    active && chat.admits(pairingTicket) && chat.admitsDirectRead(readTicket)
-                        && scope == app.chatScope && currentAuthorityContext == capturedContext
-                }, read: { version in
-                    let tag = version ?? authority.readVersion(pushed: app.pushesThreads, for: currentAuthorityContext)
-                    let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
-                    guard active, !Task.isCancelled,
-                          chat.admits(pairingTicket), chat.admitsDirectRead(readTicket),
-                          scope == app.chatScope, currentAuthorityContext == capturedContext
-                    else { throw CancellationError() }
-                    readError = nil
-                    return read
-                }, update: { next in
-                    guard chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope else { return }
-                    guard authority.confirm(next, captured: capturedContext, current: currentAuthorityContext, allowEmptyVersion: app.isDemoMode) else {
-                        return
+        .task(id: readTaskID) { await followDirectRead() }
+    }
+
+    @ViewBuilder
+    private var chatLayer: some View {
+        Group {
+            if app.isOffline && snapshot == nil {
+                ContentUnavailableView {
+                    Label("Mac unreachable", systemImage: "wifi.slash")
+                } actions: {
+                    Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(PillButtonStyle(filled: true))
+                }
+            } else if let snapshot {
+                conversation(snapshot)
+            } else if let readError {
+                ContentUnavailableView {
+                    Label("Chat unavailable", systemImage: "bubble.left")
+                } description: { Text(readError) } actions: {
+                    Button("Try again") { retryRead() }.buttonStyle(PillButtonStyle(filled: true))
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .themedGroupedSurface()
+        .softTopScrollEdge()
+        .opacity(showingTerminal ? 0 : 1)
+        .allowsHitTesting(!showingTerminal)
+        .accessibilityHidden(showingTerminal)
+    }
+
+    @ViewBuilder
+    private var terminalLayer: some View {
+        if let termID = mountedTerminalID {
+            InteractiveTerminalScreen(
+                store: app.phoneTerminals,
+                sessionID: termID,
+                direction: .fullWidth,
+                onReturnToChat: {
+                    showingTerminal = false
+                    readLifecycle.requestRefresh()
+                    Task { await chat.readDirectList() }
+                },
+                onEndDirectTerminal: {
+                    try await endDirectTerminal(termID)
+                },
+                onDemoInput: app.isDemoMode ? { data, feed in
+                    demoLineBuffer.handle(data, threadId: id, feed: { bytes in
+                        app.phoneTerminals.appendDemoTranscript(terminalId: termID, data: bytes)
+                        feed(bytes)
+                    }) {
+                        readLifecycle.requestRefresh()
+                        Task { await chat.readDirectList() }
                     }
-                    snapshot = next
-                    cachedSavedAt = Date()
-                    readError = nil
-                    readLifecycle.noteAuthorizedRead()
-                    chat.recordDirectSnapshot(next, readTicket: readTicket, pairingTicket: pairingTicket, scope: scope)
-                    prewarmMarkdown(for: next)
-                })
-            } catch {
-                guard !Task.isCancelled else { return }
-                guard chat.admits(pairingTicket), scope == app.chatScope else { return }
-                authority.invalidate()
-                if let refusal = DirectAccessRefusal.of(error, threadId: id) {
-                    _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
-                    snapshot = nil
-                    cachedSavedAt = nil
-                    readLifecycle.noteRefusal(scope: scope)
+                } : nil,
+                isActiveInContainer: showingTerminal
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(showingTerminal ? 1 : 0)
+            .allowsHitTesting(showingTerminal)
+            .accessibilityHidden(!showingTerminal)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var directToolbar: some ToolbarContent {
+        if !showingTerminal, let info = snapshot?.chat {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(info.title).font(.headline)
+                    Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
+                }.lineLimit(1)
+            }
+        }
+        if !showingTerminal, snapshot?.sessionView?.offersTerminal == true {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    requestOpenTerminal()
+                } label: {
+                    Image(systemName: "terminal")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Terminal")
+                .accessibilityIdentifier("direct.terminal")
+            }
+        }
+        if !showingTerminal {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
+                        Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
+                    }
+                    Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
+                } label: {
+                    AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Chat options")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var directComposerBar: some View {
+        if !showingTerminal, let snapshot {
+            DirectComposerDock(
+                app: app,
+                chat: chat,
+                id: id,
+                snapshot: snapshot,
+                canAct: canAct(on: snapshot),
+                cachedSavedAt: cachedSavedAt,
+                readError: readError,
+                writeError: writeError ?? terminalError,
+                waitingToOpenTerminal: waitingToOpenTerminal || snapshot.sessionView?.isWaitingToSwitch == true,
+                focusRequest: focusRequest,
+                onRetryRead: { retryRead() },
+                onSend: { write($0) },
+                onStop: { write(nil) },
+                onOpenTerminal: { requestOpenTerminal() },
+                onCancelWaitingTerminal: { waitingToOpenTerminal = false }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var startTerminalSheet: some View {
+        if let snapshot {
+            DirectTerminalStartSheet(
+                app: app,
+                threadID: id,
+                snapshot: snapshot,
+                scope: scope
+            ) { outcome in
+                showStartTerminalSheet = false
+                switch outcome {
+                case .started(let termID):
+                    if app.isDemoMode {
+                        _ = app.phoneTerminals.ensureDemoDirectChatSession(
+                            terminalId: termID,
+                            projectName: snapshot.chat.project
+                        )
+                    }
+                    mountedTerminalID = termID
+                    showingTerminal = true
+                    terminalError = nil
+                    readLifecycle.requestRefresh()
+                case .waiting:
+                    waitingToOpenTerminal = true
+                    terminalError = nil
+                }
+            }
+        }
+    }
+
+    private func syncMountedTerminal(_ nextView: SessionView?) {
+        guard let nextView else { return }
+        if let openID = nextView.activeTerminalId {
+            if app.isDemoMode, let snap = snapshot {
+                _ = app.phoneTerminals.ensureDemoDirectChatSession(
+                    terminalId: openID,
+                    projectName: snap.chat.project
+                )
+            }
+            mountedTerminalID = openID
+        } else if !nextView.open {
+            mountedTerminalID = nil
+            showingTerminal = false
+        }
+    }
+
+    private func followDirectRead() async {
+        guard active, app.isDemoMode || app.connection == .connected,
+              scope == app.chatScope, let pairingTicket = chat.ticket(),
+              let capturedContext = currentAuthorityContext
+        else { return }
+        let readTicket = chat.beginDirectRead()
+        do {
+            try await DirectChat.follow(pushed: app.pushesThreads, visible: {
+                active && chat.admits(pairingTicket) && chat.admitsDirectRead(readTicket)
+                    && scope == app.chatScope && currentAuthorityContext == capturedContext
+            }, read: { version in
+                let tag = version ?? authority.readVersion(pushed: app.pushesThreads, for: currentAuthorityContext)
+                let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
+                guard active, !Task.isCancelled,
+                      chat.admits(pairingTicket), chat.admitsDirectRead(readTicket),
+                      scope == app.chatScope, currentAuthorityContext == capturedContext
+                else { throw CancellationError() }
+                readError = nil
+                return read
+            }, update: { next in
+                guard chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope else { return }
+                guard authority.confirm(next, captured: capturedContext, current: currentAuthorityContext, allowEmptyVersion: app.isDemoMode) else {
+                    return
+                }
+                snapshot = next
+                cachedSavedAt = Date()
+                readError = nil
+                readLifecycle.noteAuthorizedRead()
+                chat.recordDirectSnapshot(next, readTicket: readTicket, pairingTicket: pairingTicket, scope: scope)
+                prewarmMarkdown(for: next)
+            })
+        } catch {
+            guard !Task.isCancelled else { return }
+            guard chat.admits(pairingTicket), scope == app.chatScope else { return }
+            authority.invalidate()
+            if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
+                snapshot = nil
+                cachedSavedAt = nil
+                readLifecycle.noteRefusal(scope: scope)
+                readError = loadFailureMessage(error)
+            } else if active {
+                if snapshot == nil || !app.isOffline {
                     readError = loadFailureMessage(error)
-                } else if active {
-                    if snapshot == nil || !app.isOffline {
-                        readError = loadFailureMessage(error)
-                    }
                 }
             }
         }
@@ -240,6 +411,49 @@ struct DirectChatView: View {
             refreshTick: app.refreshTick,
             pushesThreads: app.pushesThreads
         )
+    }
+
+    private func requestOpenTerminal() {
+        guard let current = snapshot, let sv = current.sessionView, sv.offersTerminal else { return }
+        dismissKeyboard()
+        terminalError = nil
+        if let openID = sv.activeTerminalId {
+            if app.isDemoMode {
+                _ = app.phoneTerminals.ensureDemoDirectChatSession(terminalId: openID, projectName: current.chat.project)
+                mountedTerminalID = openID
+                showingTerminal = true
+                return
+            }
+            mountedTerminalID = openID
+            showingTerminal = true
+            if app.phoneTerminals.session(id: openID) == nil {
+                Task { await app.phoneTerminals.refresh() }
+            }
+            return
+        }
+        if current.running || sv.isWaitingToSwitch {
+            waitingToOpenTerminal = true
+            return
+        }
+        showStartTerminalSheet = true
+    }
+
+    private func endDirectTerminal(_ termID: String) async throws {
+        if app.isDemoMode {
+            _ = try await DemoDirectChatBook.shared.closeTerminal(id)
+            app.phoneTerminals.removeDemoDirectChatSession(terminalId: termID)
+            mountedTerminalID = nil
+            showingTerminal = false
+            readLifecycle.requestRefresh()
+            await chat.readDirectList()
+            return
+        }
+        _ = try await app.chatFetch(scope: scope) { [id] in try await $0.directTerminalClose(id) }
+        mountedTerminalID = nil
+        showingTerminal = false
+        readLifecycle.requestRefresh()
+        await app.phoneTerminals.refresh()
+        await chat.readDirectList()
     }
 
     private func retryRead() {
@@ -378,13 +592,15 @@ struct DirectChatView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 8)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(
-                follow: $scrollFollow,
+                follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 coordinateSpaceName: "directChatScroll",
                 onCatchUp: {
@@ -396,14 +612,14 @@ struct DirectChatView: View {
             ))
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
-            .modifier(KeepsEndInView { proxy.scrollTo("end", anchor: .bottom) })
+            .modifier(KeepsEndInView(following: scrollFollow.followingBottom) { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onChange(of: userScrolling) { _, scrolling in
                 if scrolling { scrollThrottler.cancel() }
             }
             .onChange(of: value.version) { _, _ in
-                guard scrollFollow.noteReplyUpdate(userScrolling: userScrolling) else {
+                guard scrollFollow.state.noteReplyUpdate(userScrolling: userScrolling) else {
                     scrollThrottler.cancel()
                     return
                 }
@@ -413,16 +629,30 @@ struct DirectChatView: View {
                 }
             }
             .onChange(of: sentTick) { _, _ in
-                scrollFollow.jumpToBottom()
+                guard scrollFollow.state.noteUserSend() else { return }
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
-            .overlay(alignment: .bottom) {
-                if !scrollFollow.followingBottom {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if scrollFollow.showsJumpButton {
                     JumpToLatestButton(newReply: scrollFollow.newReply) {
-                        scrollFollow.jumpToBottom()
+                        scrollFollow.state.jumpToBottom()
                         scrollThrottler.reset()
                         proxy.scrollTo("end", anchor: .bottom)
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity)
+                    .background(ToolrollTheme.paper)
+                    .overlay(alignment: .top) {
+                        LinearGradient(
+                            colors: [ToolrollTheme.paper.opacity(0), ToolrollTheme.paper],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 14)
+                        .offset(y: -14)
+                        .allowsHitTesting(false)
                     }
                 }
             }
@@ -530,15 +760,59 @@ private struct DirectComposerDock: View {
     let cachedSavedAt: Date?
     let readError: String?
     let writeError: String?
+    let waitingToOpenTerminal: Bool
     let focusRequest: Int
     let onRetryRead: () -> Void
     let onSend: (String) -> Void
     let onStop: () -> Void
+    let onOpenTerminal: () -> Void
+    let onCancelWaitingTerminal: () -> Void
 
     private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            if waitingToOpenTerminal {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(snapshot.sessionView?.switchingHeadline ?? SessionViewWords.waitingToSwitchLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Cancel", action: onCancelWaitingTerminal)
+                        .buttonStyle(ThemeButtonStyle(.secondary))
+                        .accessibilityIdentifier("direct.terminal.cancelWait")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+            }
+            if let prompt = snapshot.sessionView?.pendingPrompt {
+                HStack(spacing: 10) {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.statusNeeds)
+                        .accessibilityHidden(true)
+                    Text(prompt.chatHeadline(agentName: snapshot.chat.agent))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("direct.pendingPrompt")
+                    Spacer(minLength: 8)
+                    if snapshot.sessionView?.offersTerminal == true {
+                        Button(SessionViewWords.answerInTerminalLabel, action: onOpenTerminal)
+                            .buttonStyle(ThemeButtonStyle(.secondary))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("direct.pendingPrompt.answer")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+            }
             if app.isOffline {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     HStack(spacing: 8) {
@@ -575,6 +849,155 @@ private struct DirectComposerDock: View {
         if !draft.isEmpty { return "Offline · Draft not sent" }
         guard let cachedSavedAt else { return "Offline" }
         return "Offline · Updated \(RelativeTime.ago(cachedSavedAt, now: now))"
+    }
+}
+
+private enum DirectTerminalStartOutcome {
+    case started(String)
+    case waiting
+}
+
+private struct DirectTerminalStartSheet: View {
+    let app: CompanionAppState
+    let threadID: String
+    let snapshot: DirectSnapshot
+    let scope: String?
+    let onDone: (DirectTerminalStartOutcome) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var review: PhoneTerminalReview? = nil
+    @State private var loading = false
+    @State private var busy = false
+    @State private var errorText: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Open Claude Code in this chat's isolated copy. Returning to Chat leaves the terminal running.")
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    row("Chat", snapshot.chat.title)
+                    Divider().overlay(ToolrollTheme.hairline)
+                    row("Project", review?.scope.name ?? snapshot.chat.project)
+                    if let machine = review?.scope.machine, !machine.isEmpty {
+                        Divider().overlay(ToolrollTheme.hairline)
+                        row("Mac", machine)
+                    }
+                    Divider().overlay(ToolrollTheme.hairline)
+                    row("Control lease", "5 minutes (locks after 60 s idle)")
+                }
+                .padding(14)
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Preparing confirmation…").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                    }
+                }
+                if let errorText {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    Task { await confirm() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if busy { ProgressView().controlSize(.small) }
+                        Text(busy ? "Opening…" : "Open terminal")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
+                }
+                .buttonStyle(PillButtonStyle(filled: true))
+                .disabled(loading || busy || (!app.isDemoMode && review == nil))
+                .accessibilityIdentifier("direct.terminal.confirmStart")
+            }
+            .padding(20)
+            .themedGroupedSurface()
+            .navigationTitle("Open terminal")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(busy)
+                }
+            }
+            .task {
+                guard !app.isDemoMode else { return }
+                await loadChallenge()
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label).font(.subheadline).foregroundStyle(ToolrollTheme.muted)
+            Spacer(minLength: 8)
+            Text(value).font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink).multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func loadChallenge() async {
+        loading = true
+        errorText = nil
+        defer { loading = false }
+        do {
+            review = try await app.chatFetch(scope: scope) { [threadID] in
+                try await $0.directTerminalChallenge(threadID)
+            }
+        } catch {
+            errorText = (error as? CompanionRPCError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func confirm() async {
+        guard !busy else { return }
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        do {
+            if app.isDemoMode {
+                let res = try await DemoDirectChatBook.shared.openTerminal(threadID)
+                if res.waiting == true {
+                    onDone(.waiting)
+                } else if res.ok, let termID = res.terminalId {
+                    onDone(.started(termID))
+                } else {
+                    errorText = res.error ?? "Couldn't open terminal."
+                }
+                return
+            }
+            guard let review else {
+                await loadChallenge()
+                return
+            }
+            let assertion = try await app.signTerminal(review)
+            let result = try await app.chatFetch(scope: scope) {
+                try await $0.directTerminalCommit(review: review, assertion: assertion, wait: false)
+            }
+            if result.waiting == true {
+                onDone(.waiting)
+            } else if result.ok, let termID = result.terminalId {
+                await app.phoneTerminals.refresh()
+                onDone(.started(termID))
+            } else {
+                errorText = result.error ?? "Couldn't open terminal."
+                await loadChallenge()
+            }
+        } catch is CancellationError {
+        } catch {
+            errorText = (error as? CompanionRPCError)?.message ?? error.localizedDescription
+            if !app.isDemoMode { await loadChallenge() }
+        }
     }
 }
 

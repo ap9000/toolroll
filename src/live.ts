@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto";
 import { type BigIntStats, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { scanForSecrets } from "./evidence.js";
-import { CLAUDE_KINDS, HIDDEN_TARGET, safeProgress, createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
+import { acpIsWebSearch, CLAUDE_KINDS, HIDDEN_TARGET, isWebFetchToolName, isWebSearchToolName, safeProgress, createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
 import { childLogWriter, createChildRecorder } from "./live-children.js";
 import { topLevelEvent } from "./stream-scope.js";
 
@@ -61,7 +61,8 @@ export function legacyLiveLogPath(root: string, runId: number): string {
 
 export { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live-records.js";
 
-const toolKind = (name: unknown): LiveActivityKind => CLAUDE_KINDS.get(typeof name === "string" ? name : "") ?? "tool";
+const toolKind = (name: unknown): LiveActivityKind =>
+  CLAUDE_KINDS.get(typeof name === "string" ? name : "") ?? (isWebSearchToolName(name) || isWebFetchToolName(name) ? "lookup" : "tool");
 
 /**
  * What one stream event says the agent just did, as one fixed kind: the
@@ -72,6 +73,23 @@ export function liveActivityKind(event: Record<string, unknown>): LiveActivityKi
   try {
     // A subagent's events, of every type, are not this run's activity (stream-scope.ts).
     if (!topLevelEvent(event)) return null;
+    const acp = event["acp"];
+    if (acp !== null && typeof acp === "object" && !Array.isArray(acp)) {
+      const update = acp as Record<string, unknown>;
+      if (update["sessionUpdate"] === "tool_call" || update["sessionUpdate"] === "tool_call_update") {
+        if (acpIsWebSearch(update)) return "lookup";
+        const kind = update["kind"];
+        if (kind === "read") return "read";
+        if (kind === "edit" || kind === "delete" || kind === "move") return "edit";
+        if (kind === "search") return "search";
+        if (kind === "execute") return "command";
+        if (kind === "fetch") return "lookup";
+        if (kind === "think") return "plan";
+        return update["sessionUpdate"] === "tool_call" ? "tool" : null;
+      }
+      if (update["sessionUpdate"] === "plan") return "plan";
+      return null;
+    }
     const type = String(event["type"] ?? "");
     if ((type === "system" && String(event["subtype"] ?? "") === "init") || type === "thread.started" || type === "init") return "session";
     if (type === "item.completed") {
@@ -80,14 +98,14 @@ export function liveActivityKind(event: Record<string, unknown>): LiveActivityKi
       return kind === "agent_message" ? "message" : kind === "command_execution" ? "command" : kind === "file_change" ? "edit" : kind === "web_search" ? "lookup" : null;
     }
     if (type === "message") return String(event["role"] ?? "") === "assistant" && event["delta"] !== true ? "message" : null;
-    if (type === "tool_call" || type === "tool_use") return toolKind(event["name"] ?? (event["tool"] as Record<string, unknown> | undefined)?.["name"]);
+    if (type === "tool_call" || type === "tool_use") return toolKind(event["tool_name"] ?? event["name"] ?? (event["tool"] as Record<string, unknown> | undefined)?.["name"]);
     if (type !== "assistant") return null;
     const content = (event["message"] as Record<string, unknown> | undefined)?.["content"];
     if (!Array.isArray(content)) return null;
     let last: LiveActivityKind | null = null;
     for (const block of content as Record<string, unknown>[]) {
       if (block === null || typeof block !== "object") continue;
-      if (block["type"] === "tool_use") last = toolKind(block["name"]);
+      if (block["type"] === "tool_use" || block["type"] === "server_tool_use") last = toolKind(block["name"]);
       else if (block["type"] === "text" && typeof block["text"] === "string" && block["text"].trim() !== "") last = "message";
     }
     return last;

@@ -193,6 +193,7 @@ export function createLiveReply(shape: ShapeOptions = {}, options: { queued?: bo
       queued = false;
       switch (event.kind) {
         case "started": break;
+        case "message": break; // The next step opens right after it, with nothing shown yet.
         case "step": steps.push({ calls: [], raw: "", shown: "", ...(event.reason === undefined ? {} : { reason: event.reason }) }); break;
         case "tool": current().calls.push({ id: event.id, label: event.label, state: "running" }); break;
         case "tool-result":

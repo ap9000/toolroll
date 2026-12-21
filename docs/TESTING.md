@@ -493,8 +493,9 @@ failure; replay it with `{ ...PROPERTY, seed, path }` (proptest saves its own un
 A flaky test is never fixed by a longer timeout, an added sleep or a rerun: it waits on a fact (a state, an event, a
 file; a background pass says when it finished through `onBackgroundPass`), or it goes, with the reason in the commit.
 
-Prefer `test.each` tables to near-identical tests, and assert outcomes, not steps. A new feature gets an
-end-to-end check, not a unit test. A wording, layout or styling change gets no test.
+Prefer `test.each` tables to near-identical tests, and assert outcomes, not steps. A new feature or a user-visible
+fix gets one end-to-end journey (failing before, passing after), not a unit test; a bug in one of the kept rules
+above adds one case to that rule's table. A wording, layout or styling change gets no test.
 
 ## Runtime verification: scripts/verify.mjs
 

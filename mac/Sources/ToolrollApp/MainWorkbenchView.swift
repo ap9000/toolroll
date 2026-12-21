@@ -98,13 +98,15 @@ public struct MainWorkbenchView: View {
         .sheet(item: $store.pendingTerminalStart) { pending in
             StepUpConfirmationSheet(
                 store: store,
-                title: pending.agentSetupKind == nil
-                    ? "Start \(pending.program) terminal"
-                    : (pending.agentSetupKind == "install"
-                        ? "Install \(pending.agentName ?? pending.program)"
-                        : "Sign in to \(pending.agentName ?? pending.program)"),
+                title: pending.directChatThreadId != nil
+                    ? "Open Claude Code terminal"
+                    : (pending.agentSetupKind == nil
+                        ? "Start \(pending.program) terminal"
+                        : (pending.agentSetupKind == "install"
+                            ? "Install \(pending.agentName ?? pending.program)"
+                            : "Sign in to \(pending.agentName ?? pending.program)")),
                 message: pending.message,
-                confirmLabel: "Start terminal",
+                confirmLabel: pending.directChatThreadId != nil ? "Open terminal" : "Start terminal",
                 onTouchID: nil,
                 onSubmitPassword: { pw in
                     await store.submitPendingTerminalStart(password: pw, request: pending.id)

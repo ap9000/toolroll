@@ -182,7 +182,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
-  "chat.stop", "chat.reorder", "chat.new",
+  "chat.stop", "chat.reorder", "chat.queued.remove", "chat.new",
   "chat.card.confirm",
   "chat.card.dismiss",
   "chat.watch.subscribe",
@@ -1526,7 +1526,10 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
-    if (method === "passkey.lock") peer.terminals?.lock();
+    if (method === "passkey.lock") {
+      peer.terminals?.lock();
+      if (peer.principal) this.directChat?.lock?.(peer.principal.deviceId);
+    }
     if (peer.terminals && TERMINAL_METHODS.has(method)) {
       await this.dispatchTerminal(peer, peer.terminals, frame.streamId, method, params);
       return;
@@ -1714,7 +1717,7 @@ export class CompanionDaemonEngine {
               "agents.check.v1": () => a.agents!.check(p, params),
             } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
-            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.queued.remove": () => c.chatQueuedRemove(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
             "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
@@ -1722,7 +1725,7 @@ export class CompanionDaemonEngine {
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
-                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params)
+                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)

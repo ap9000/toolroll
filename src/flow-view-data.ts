@@ -29,6 +29,7 @@ import { canCheckTrigger, canPressTrigger, describeTrigger, FLOW_TRIGGER_KINDS, 
 import { activeUnattendedGrant, unattendedViewOf } from "./flow-unattended.js";
 import { deciderOf, FLOW_COLORS, FLOW_KIND_WORDS, FLOW_STAGE_KINDS, type FlowStage } from "./flows.js";
 import { nightlyHealthWords } from "./nightly-check.js";
+import { scaledMs } from "./flow-clock.js";
 import { projectName } from "./project.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow, Store, SubagentQuestionRow } from "./store.js";
 
@@ -215,7 +216,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     const decision = parseSortDecision(decisions.get(card.id)?.decisionJson ?? null);
     const shown = stage?.kind === "approval" && definition !== null ? draftFor(definition, stage) : null;
     const clock = stage?.wait?.for === "hours" ? stage.limit : stage?.wait ?? stage?.limit;
-    const until = card.state !== "active" || stage === undefined || clock === undefined ? null : new Date(Date.parse(store.flowCardEnteredAt(card.id) ?? card.updatedAt) + clock.minutes * 60_000);
+    const until = card.state !== "active" || stage === undefined || clock === undefined ? null : new Date(Date.parse(store.flowCardEnteredAt(card.id) ?? card.updatedAt) + scaledMs(clock.minutes * 60_000));
     const deadline = until === null || until.getTime() <= Date.now() ? null : {
       at: until.toISOString(),
       label: stage!.wait !== undefined && stage!.wait.for !== "hours" ? (stage!.wait.for === "reply" ? "No reply by" : "Moves on at") : stage!.limit!.to !== null ? `Moves to ${title(stage!.limit!.to)} at` : "Reminder at",

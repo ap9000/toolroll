@@ -185,10 +185,9 @@ struct WorkHomeView: View {
                 if store.leadChat.canSend, let problem = store.leadChat.problem, !problem.isEmpty, problem != store.workDraft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
-                let waiting = store.leadChat.queued.filter { $0.status == "queued" }
-                if waiting.count == 1 {
-                    LeadWaitingMessage(message: waiting[0])
-                } else if waiting.count > 1 {
+                let joined = LeadTranscriptLayout.joinedMessageIDs(messages: store.leadChat.messages, live: store.liveLeadTurn)
+                let waiting = store.leadChat.queued.filter { $0.status == "queued" && !joined.contains($0.id) }
+                if waiting.count > 1 {
                     let ids = waiting.map(\.id)
                     DisclosureGroup("Queued (\(waiting.count))") {
                         ScrollView {

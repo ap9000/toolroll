@@ -158,6 +158,13 @@ describe("the one command that gets an agent signed in here", () => {
     expect(signInCommandFor(none, "darwin", [seen("gemini", "signed-out")])).toBe("gemini");
     expect(signInCommandFor(null, "darwin", [seen("claude", "not-installed"), seen("gemini", "unknown")])).toBe("gemini");
     expect(signInCommandFor(none, "darwin", [seen("copilot", "signed-out"), seen("grok", "signed-out")])).toBe("grok login");
+    // The readiness snapshot's own fix wins, so the step asks what the row asks: Gemini in API-key mode needs a key, not a Google sign-in.
+    const keyFix = { id: "gemini", ready: false, fixes: ["Set GEMINI_API_KEY, or save a key: run `toolroll keys set gemini < key.txt`."] };
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "signed-in")], [keyFix])).toBe("toolroll keys set gemini < key.txt");
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "signed-out")], [{ id: "gemini", ready: true, fixes: [] }])).toBe("gemini");
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "signed-out")], [{ id: "gemini", ready: false, fixes: ["Toolroll couldn't read its sign-in just now. Check again in a moment."] }])).toBe("gemini");
+    // An install whose sign-in couldn't be read (e.g. a refused binary) is never offered its login: the repair points at toolroll agents.
+    expect(signInCommandFor(none, "darwin", [seen("gemini", "unknown")], [{ id: "gemini", ready: false, fixes: ["See why Toolroll can't check it: run `toolroll agents` and follow its repair."] }])).toBe("toolroll agents");
     for (const [id, command] of [["kiro", "kiro-cli login"], ["amp", "amp login"], ["droid", "droid"], ["copilot", "copilot"]] as const) {
       expect(signInCommandFor(none, "darwin", [seen(id, "signed-out")])).toBe(command);
     }

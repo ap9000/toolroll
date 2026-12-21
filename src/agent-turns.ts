@@ -38,7 +38,7 @@ export function turnSignalOf(event: Record<string, unknown>): Exclude<AgentTurn,
     case "thread.started": case "turn.started": case "item.started": case "item.updated": case "item.completed": return "busy";
     case "turn.completed": case "turn.failed": return "idle";
     // Gemini stream-json, which the same live log reads.
-    case "init": case "tool_use": case "tool_call": case "message": return "busy";
+    case "init": case "tool_use": case "tool_call": case "tool_result": case "message": return "busy";
     default: return null;
   }
 }
@@ -46,7 +46,7 @@ export function turnSignalOf(event: Record<string, unknown>): Exclude<AgentTurn,
 /** At most this many open calls are tracked; past it, a new one is not (the oldest still holds the long threshold). */
 export const OPEN_TOOLS_CAP = 64;
 const CODEX_TOOL_ITEMS: ReadonlyMap<unknown, ToolKind> = new Map([["command_execution", "command"], ["mcp_tool_call", "tool"], ["web_search", "tool"], ["file_change", "tool"]]);
-const COMMAND_TOOLS = new Set(["Bash", "BashOutput"]);
+const COMMAND_TOOLS = new Set(["Bash", "BashOutput", "run_shell_command"]);
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const callId = (value: unknown): string | null => typeof value === "string" && value !== "" && value.length <= 200 ? value : null;
 
@@ -64,10 +64,10 @@ export function toolCallsOf(event: Record<string, unknown>): { opened: { id: str
     for (const part of Array.isArray(content) ? content : []) {
       const block = object(part);
       if (block === null) continue;
-      if (type === "assistant" && block["type"] === "tool_use") {
+      if (type === "assistant" && (block["type"] === "tool_use" || block["type"] === "server_tool_use")) {
         const id = callId(block["id"]);
         if (id !== null) opened.push({ id, kind: COMMAND_TOOLS.has(String(block["name"])) ? "command" : "tool" });
-      } else if (type === "user" && block["type"] === "tool_result") {
+      } else if ((type === "user" && block["type"] === "tool_result") || ((type === "assistant" || type === "user") && block["type"] === "web_search_tool_result")) {
         const id = callId(block["tool_use_id"]);
         if (id !== null) closed.push(id);
       }
@@ -76,6 +76,13 @@ export function toolCallsOf(event: Record<string, unknown>): { opened: { id: str
     const item = object(event["item"]);
     const id = callId(item?.["id"]), kind = CODEX_TOOL_ITEMS.get(item?.["type"]);
     if (id !== null && kind !== undefined) { if (type === "item.started") opened.push({ id, kind }); else closed.push(id); }
+  } else if (type === "tool_use" || type === "tool_call") {
+    const id = callId(event["tool_id"] ?? event["id"]);
+    const name = String(event["tool_name"] ?? event["name"] ?? object(event["tool"])?.["name"] ?? "");
+    if (id !== null) opened.push({ id, kind: COMMAND_TOOLS.has(name) ? "command" : "tool" });
+  } else if (type === "tool_result") {
+    const id = callId(event["tool_id"] ?? event["id"]);
+    if (id !== null) closed.push(id);
   }
   return { opened, closed };
 }
