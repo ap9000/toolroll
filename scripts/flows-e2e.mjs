@@ -32,7 +32,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, REAL_MODEL, SCRIPTED, Skip, sleep, world } from "./e2e-kit.mjs";
+import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, REAL_MODEL, SCRIPTED, Skip, world } from "./e2e-kit.mjs";
 
 /** The groups, in the order they're listed, with how many journeys each has (the first-run setup included), how many of
  * those are real-model, and how many scripted ones every group shares (checked at the end of every run). */
@@ -488,6 +488,9 @@ await journey("triggers", SCRIPTED, "A script that starts a browser waits until 
   return { status };
 });
 
+/** How long after its page was shown a public form's submission is accepted (receiveFlowForm in src/flow-triggers.ts). */
+const FORM_MIN_AGE_MS = 2000;
+
 const trigger = async (flow, fill) => {
   await page.goto(`${base}/flows/${flow}`); await page.waitForSelector("[data-zone]");
   await page.click("[data-open-triggers]"); await page.waitForSelector("[data-flow-triggers]");
@@ -498,8 +501,11 @@ const trigger = async (flow, fill) => {
   // A trigger that opens a way in (a webhook, a public form) is a credential act: its form asks for the password.
   const asks = form.locator('input[type="password"]');
   if (await asks.count()) await asks.first().fill(alexPassword);
+  // Wait for the save itself: the flow lists one more trigger once the console has saved it.
+  const listed = page.locator("[data-flow-triggers] [data-trigger-row]");
+  const before = await listed.count();
   await form.locator('button[type="submit"]').click();
-  await sleep(1200);
+  await until("the new trigger to be listed", async () => (await listed.count()) > before, { timeoutMs: 15_000 });
 };
 const pick = (form, label, value) => form.locator("label", { hasText: label }).locator("select").selectOption(value);
 const type = (form, label, value) => form.locator("label", { hasText: label }).locator("input, textarea").first().fill(value);
@@ -518,7 +524,9 @@ await journey("triggers", SCRIPTED, "A button shared as a public form makes a ca
   const html = await form.text();
   if (form.status !== 200 || !html.includes("What happened?") || html.includes("Checks")) throw new Error(`the public form page is wrong (${form.status})`);
   const shown = /name="t" value="(\d+)"/.exec(html)[1];
-  await sleep(2500);
+  // The form drops a submission sent less than 2 s after its page was shown (it takes it for a bot's) and still says
+  // "Thanks", so wait until the page's own shown time says it is old enough, not for a fixed pause.
+  await until("the form to be old enough to send", async () => Date.now() - Number(shown) >= FORM_MIN_AGE_MS, { timeoutMs: 15_000 });
   const sent = await fetch(`${base}${path}`, { method: "POST", body: new URLSearchParams({ t: shown, website: "", a0: "Search is slow on the phone", a1: "The search page" }) });
   if (!(await sent.text()).includes("Thanks")) throw new Error("the form didn't thank the sender");
   const card = await until("the form's card", async () => (await flowView(checksFlow)).cards.find(one => one.title === "Search is slow on the phone"));
