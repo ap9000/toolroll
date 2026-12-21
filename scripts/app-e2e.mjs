@@ -2924,15 +2924,21 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await shot("follow-ups-waiting");
     const asked = await until("Priya's email", async () => (await mail.inbox("priya@example.com")).find(one => one.subject === "Question about order 42"), { timeoutMs: 60_000, everyMs: 2000 });
     const asked43 = await until("Sam's email", async () => (await mail.inbox("sam@example.com")).find(one => one.subject === "Question about order 43"), { timeoutMs: 60_000, everyMs: 2000 });
-    // A reply must arrive just after a read: wait for a mailbox read to complete first, then send, and expect a LATER read to take it.
-    const readAt = () => rows("SELECT updated_at AS at FROM flow_mail_watch WHERE id = 1")[0]?.at ?? null;
-    const firstRead = await until("a mailbox read to complete", async () => readAt(), { timeoutMs: fast ? 60_000 : 150_000, everyMs: 1000 });
+    // A reply must arrive just after a read: wait for a SUCCESSFUL read (a cursor, no failures) first, then send, and expect a LATER
+    // successful read to take it. Only flow-replies.ts may take it: the Email inbox journey's trigger reads this mailbox too, so
+    // its triggers are paused here and the journey says which path took the reply.
+    sql("UPDATE flow_trigger SET state = 'paused' WHERE kind = 'email'");
+    if (rows("SELECT id FROM flow_trigger WHERE kind = 'email' AND state = 'active'").length > 0) throw new Error("an email trigger is still active");
+    const watched = () => rows("SELECT cursor, failures, last_outcome AS outcome, updated_at AS at FROM flow_mail_watch WHERE id = 1")[0] ?? null;
+    const firstRead = await until("a successful mailbox read", async () => { const one = watched(); return one !== null && one.cursor !== null && one.failures === 0 && one.outcome !== null ? one : null; }, { timeoutMs: fast ? 60_000 : 150_000, everyMs: 1000 });
     // A stranger names Sam's email as if replying: it isn't Sam, so it isn't a reply.
     await mail.smtp.sendMail({ from: "Mallory <mallory@example.com>", to: "support@shop.example", subject: "Re: Question about order 43", inReplyTo: asked43.messageId, references: [asked43.messageId], text: "Yes, go ahead." });
     await mail.smtp.sendMail({ from: "Priya Shah <priya@example.com>", to: "support@shop.example", subject: "Re: Question about order 42", inReplyTo: asked.messageId, references: [asked.messageId],
       text: "Yes, please go ahead with order 42.\n\nOn Tue, Support <support@shop.example> wrote:\n> Hi, can we go ahead with order 42?" });
     const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: fast ? 60_000 : 150_000, everyMs: fast ? 1000 : 3000 });
-    if (!(readAt() > firstRead)) throw new Error("the reply was taken without a later mailbox read");
+    // The mailbox watch (flow-replies.ts) read it: a later successful read that says it took one reply, not the inbox trigger.
+    const laterRead = watched();
+    if (laterRead === null || laterRead.failures !== 0 || !(laterRead.at > firstRead.at) || laterRead.cursor === firstRead.cursor || !/^1 reply taken/.test(laterRead.outcome ?? "")) throw new Error(`the reply wasn't taken by a later successful mailbox read: first ${JSON.stringify(firstRead)}, later ${JSON.stringify(laterRead)}`);
     const kept = answered.outputs.find(one => one.stage === "wait")?.text ?? "";
     if (!/Yes, please go ahead with order 42/.test(kept) || /can we go ahead/.test(kept)) throw new Error(`the reply kept on the card: ${kept}`);
     if (!answered.comments.some(one => one.author === "priya@example.com")) throw new Error("the reply isn't in the card's discussion");

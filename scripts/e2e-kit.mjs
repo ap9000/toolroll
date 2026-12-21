@@ -457,7 +457,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   let isolation = null, residue = null;
   ownRoot(root);
   if (provider.mode === "scripted") {
-    isolation = isolatedEnvironment({ root, first: [provider.bin], tools: group === null || group === "mail" ? ["docker"] : [], set: {
+    isolation = isolatedEnvironment({ root, flowSpeedup, first: [provider.bin], tools: group === null || group === "mail" ? ["docker"] : [], set: {
       XDG_CONFIG_HOME: join(root, "config"),
       // The run's own temp folder (a suite's root: short, so the console's socket paths fit), else this world's.
       ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR, TMP: process.env.TMPDIR, TEMP: process.env.TMPDIR } : {}),
@@ -466,10 +466,9 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     residue = residueCheck({ root, repos: [repo], homes: PERSON_HOMES, acceptUnreadable: process.env.TOOLROLL_RESIDUE_UNREADABLE === "accept" });
     for (const name of Object.keys(process.env)) delete process.env[name];
     Object.assign(process.env, isolation.env);
-    // Only a scripted, isolated world may pass a flow's minutes faster (src/flow-clock.ts checks this pair again, and that
-    // this root is in the temp folder with HOME inside it). Real-model journeys never get it, and agents are never given it.
-    if (flowSpeedup > 1) Object.assign(process.env, { TOOLROLL_FLOW_CLOCK_SPEEDUP: String(flowSpeedup), TOOLROLL_FLOW_CLOCK_WORLD: root });
   } else {
+    // A real-model world never runs a faster flow clock, whatever the caller's environment held.
+    delete process.env.TOOLROLL_FLOW_CLOCK_SPEEDUP; delete process.env.TOOLROLL_FLOW_CLOCK_WORLD;
     realModelHome = process.env.HOME;
     process.env.PATH = `${provider.bin}${delimiter}${process.env.PATH ?? ""}`;
     // gh keeps its own sign-in in a real-model run (the person's own computer, on purpose).
@@ -597,6 +596,15 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     "--for", String(120 * 60_000), "--tick-every", journeys === "scripted" ? "500" : "2000", "--reconcile-every", "5000", "--bridge-every", "3600000"]);
   await until("the console to answer", async () => (await fetch(`${base}/login`)).ok, { timeoutMs: 30_000, everyMs: 500 });
   say(`console ${base}, worker running`);
+  // The speed each process actually applies (src/flow-clock.ts writes it beside the world's marker): never assume the
+  // harness's ask took effect; a journey that expects seconds must not run at real speed.
+  const speedNow = flowSpeedup > 1 && provider.mode === "scripted" ? await (async () => {
+    const seen = label => { try { return Number(readFileSync(join(root, `.toolroll-flow-clock-${label}`), "utf8")); } catch { return null; } };
+    await until("the console and worker to report their flow clock", async () => seen("serve") !== null && seen("watch") !== null, { timeoutMs: 30_000, everyMs: 250 });
+    const speeds = [seen("serve"), seen("watch")];
+    if (speeds.some(one => one !== flowSpeedup)) throw new Error(`the harness asked for a flow clock x${flowSpeedup}, but the console runs x${speeds[0]} and the worker x${speeds[1]}`);
+    return flowSpeedup;
+  })() : 1;
 
   const browser = await chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   const problems = [];
@@ -733,7 +741,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   }
 
   return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
-    journeys, scripted: provider.mode === "scripted", flowSpeedup: provider.mode === "scripted" ? flowSpeedup : 1, provider, agentProvider, agentModel, leadProvider, script, listing: false };
+    journeys, scripted: provider.mode === "scripted", flowSpeedup: speedNow, provider, agentProvider, agentModel, leadProvider, script, listing: false };
 }
 
 /** The journeys to run again from a failed group's report: the failed ones, the ones skipped because of them, and everything

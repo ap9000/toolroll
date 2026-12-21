@@ -89,6 +89,7 @@ import { packageVersion, startMonitoring, targetOf } from "./monitoring.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
 import { logEvent } from "./log.js";
 import type { FlowAdvance } from "./flow-engine.js";
+import { bindFlowClock } from "./flow-clock.js";
 import { flowBeatMs, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
 import { NO_YOUIYOUX_PASS, youiyouxOnboardLine } from "./youiyoux-intake.js";
 import { readHooksBase, scheduleFromWords, type TriggerIo } from "./flow-triggers.js";
@@ -1385,6 +1386,7 @@ async function runOperateLocal(
     return fail(write, json, command, "refused", "Set a password, or sign in with your password, to do this.", EXIT.refused);
   }
   const file = text(flags, "db") ?? options.databaseFile ?? databasePath(process.env, homedir());
+  bindFlowClock(file, command, process.env);
   const now = options.clock?.() ?? options.now ?? new Date();
   try { applyProjectProfile(command, positional, flags, file); }
   catch (error) { return fail(write, json, command, "configuration", describe(error), EXIT.refused); }
