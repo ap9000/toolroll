@@ -213,6 +213,34 @@ function snapshotCloneTree(binding: TrustedCloneBinding): string | null {
     return /^[0-9a-f]{40}$/i.test(tree) ? tree : null;
   } catch { return null; } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
+type DirectChatRewindMode = "conversation" | "files" | "both";
+const isRewindMode = (m: unknown): m is DirectChatRewindMode => m === "conversation" || m === "files" || m === "both";
+const snapshotRefOf = (turnId: string) => `refs/toolroll/turns/${turnId}/after`;
+/** Keeps the clone's file state as this turn left it: a tree pinned by a ref in the clone's own git-dir, so gc never drops it. */
+function keepTurnSnapshot(binding: TrustedCloneBinding, turnId: string): void {
+  if (!HEX32.test(turnId)) return;
+  const tree = snapshotCloneTree(binding);
+  if (tree === null) return;
+  try { runTrustedCloneGit(binding, ["update-ref", snapshotRefOf(turnId), tree]); } catch { /* no snapshot: rewind/fork to this turn will say so */ }
+}
+/** The tree this turn left, or null when none was kept (turns from before snapshots, read-only chats). */
+function keptTurnSnapshot(binding: TrustedCloneBinding, turnId: string): string | null {
+  if (!HEX32.test(turnId)) return null;
+  try {
+    const tree = runTrustedCloneGit(binding, ["rev-parse", "--verify", "--quiet", `${snapshotRefOf(turnId)}^{tree}`]).trim();
+    return /^[0-9a-f]{40}$/i.test(tree) && runTrustedCloneGit(binding, ["cat-file", "-t", tree]).trim() === "tree" ? tree : null;
+  } catch { return null; }
+}
+/** Makes the working tree and index match `tree` (tracked, untracked and deleted files alike). HEAD, the branch and
+ * the git-dir binding are untouched; ignored files (node_modules) stay. */
+function restoreCloneTree(binding: TrustedCloneBinding, tree: string): boolean {
+  if (!assertTrustedCloneGit(binding).ok) return false;
+  try {
+    runTrustedCloneGit(binding, ["read-tree", "-u", "--reset", tree]);
+    runTrustedCloneGit(binding, ["clean", "-fdq"]);
+    return snapshotCloneTree(binding) === tree && assertTrustedCloneGit(binding).ok;
+  } catch { return false; }
+}
 function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, toTreeSha: string): DirectChatDiffSummary {
   if (fromTreeSha === toTreeSha || !existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return { ...EMPTY_DIFF };
   try {
@@ -1086,6 +1114,103 @@ export class DirectChatHost {
     const leader = ownProcess ? before.members.filter(m => m.pid === updated.pid) : [];
     if (before.state === "alive" && before.members.length > 0) this.custody.signal(leader.length > 0 ? leader : before.members, "SIGTERM");
   }
+  /** The thread, its turns and the target turn, or the refusal (running turn, legacy, unknown target). */
+  private rewindTargetOf(owner: string, threadId: string, turnId: string): { ok: true; thread: DirectChatThreadRow; turns: DirectChatTurnRow[]; target: DirectChatTurnRow } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    const thread = found.thread;
+    if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    if (!HEX32.test(turnId)) return { ok: false, status: 400, error: "Invalid turn id." };
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before rewinding or forking this chat." };
+    const turns = this.loadTurns(thread.id), target = turns.find(t => t.id === turnId);
+    if (target === undefined) return { ok: false, status: 409, error: "That turn isn't part of this chat." };
+    return { ok: true, thread, turns, target };
+  }
+  /** The snapshot a file restore to `target` uses: the one kept when it settled, or, for the newest turn of a chat
+   * from before snapshots, the files as they are now. Null when there is none. */
+  private fileSnapshotOf(thread: DirectChatThreadRow, turns: readonly DirectChatTurnRow[], target: DirectChatTurnRow): { binding: TrustedCloneBinding; tree: string } | null {
+    const binding = this.bindingOf(thread); if (binding === null || !assertTrustedCloneGit(binding).ok) return null;
+    const kept = keptTurnSnapshot(binding, target.id); if (kept !== null) return { binding, tree: kept };
+    if (turns.at(-1)?.id !== target.id) return null;
+    const now = snapshotCloneTree(binding); if (now === null) return null;
+    try { runTrustedCloneGit(binding, ["update-ref", snapshotRefOf(target.id), now]); } catch { return null; }
+    return { binding, tree: now };
+  }
+  rewindThread(asked: { owner: string; threadId: string; turnId: string; mode: string }): { ok: true; said: string; removedTurns: number; restoredFiles: boolean } | { ok: false; status: number; error: string } {
+    if (!isRewindMode(asked.mode)) return { ok: false, status: 400, error: "Choose what to rewind: conversation, files, or both." };
+    const found = this.rewindTargetOf(asked.owner, asked.threadId, asked.turnId); if (!found.ok) return found;
+    const { thread, turns, target } = found, mode = asked.mode;
+    const snap = mode === "conversation" ? null : this.fileSnapshotOf(thread, turns, target);
+    if (mode !== "conversation" && snap === null) return { ok: false, status: 409, error: this.bindingOf(thread) === null ? "This chat has no isolated clone workspace, so its files can't be rewound." : "No file snapshot was kept for that turn, so its files can't be restored." };
+    if (snap !== null && !restoreCloneTree(snap.binding, snap.tree)) return { ok: false, status: 409, error: "Toolroll couldn't restore this chat's files to that turn. Nothing in the conversation changed." };
+    const later = turns.filter(t => t.seq > target.seq);
+    if (mode !== "files") {
+      this.store.handle.exec("BEGIN IMMEDIATE");
+      try {
+        for (const t of later) this.qRun("DELETE FROM direct_chat_turn WHERE id = ? AND thread_id = ?", t.id, thread.id);
+        // No provider session: the next reply starts fresh and replays the turns that remain (buildTurnPrompt).
+        this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
+        this.store.handle.exec("COMMIT");
+      } catch (e) { this.store.handle.exec("ROLLBACK"); throw e; }
+      this.pendingHandoffPrompt.delete(thread.id); this.pendingSwitchFrom.delete(thread.id);
+      this.setQueuedFollowUp(thread.id, null);
+      for (const t of later) { try { rmSync(this.turnDiffPath(thread.id, t.id), { force: true }); } catch {} }
+    }
+    this.refreshDiffCache(this.getThreadRecord(asked.owner, thread.id) ?? thread);
+    this.touchAndNotify(thread.id);
+    const said = mode === "files" ? "Files restored to that turn." : mode === "conversation" ? `Conversation rewound to that turn; ${later.length} later ${later.length === 1 ? "turn" : "turns"} removed.` : `Rewound to that turn: files restored, ${later.length} later ${later.length === 1 ? "turn" : "turns"} removed.`;
+    return { ok: true, said, removedTurns: mode === "files" ? 0 : later.length, restoredFiles: snap !== null };
+  }
+  async forkThread(asked: { owner: string; threadId: string; turnId: string }): Promise<{ ok: true; thread: DirectChatThreadRow; said: string } | { ok: false; status: number; error: string }> {
+    const found = this.rewindTargetOf(asked.owner, asked.threadId, asked.turnId); if (!found.ok) return found;
+    const { thread, turns, target } = found;
+    const source = this.bindingOf(thread);
+    if (source === null) return { ok: false, status: 409, error: "This chat has no isolated clone workspace, so it can't be forked." };
+    const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (!managed.ok) return { ok: false, status: 409, error: managed.error };
+    const snap = this.fileSnapshotOf(thread, turns, target);
+    if (snap === null) return { ok: false, status: 409, error: "No file snapshot was kept for that turn, so this chat can't be forked from it." };
+    const threadId = randomBytes(16).toString("hex"), shortId = threadId.slice(0, 8), safeRepo = basename(thread.repo).replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
+    const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
+    const discard = () => { if (!quarantined(clonePath)) for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(p); };
+    let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
+    try { prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: thread.repo, clonePath, gitDir, branch }); }
+    catch (e) { discard(); return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` }; }
+    const fresh = this.getThreadRecord(asked.owner, thread.id);
+    const binding: TrustedCloneBinding = { stateRoot: this.stateRoot, clonePath, gitDir: prep.gitDir, configSha256: prep.configSha256 };
+    let restored = false;
+    try {
+      // The snapshot's objects live in the source clone's git-dir: bring that one tree over, pinned in the new clone.
+      runTrustedCloneGit(binding, ["fetch", "--no-tags", "--no-write-fetch-head", managed.realClone, `+${snapshotRefOf(target.id)}:${snapshotRefOf(target.id)}`]);
+      restored = keptTurnSnapshot(binding, target.id) === snap.tree && restoreCloneTree(binding, snap.tree);
+    } catch { restored = false; }
+    // Cloning took time: refuse if the source started a turn or went away meanwhile.
+    if (!restored || fresh === null || this.isTurnRunning(thread.id)) {
+      discard();
+      return { ok: false, status: 409, error: restored ? "This chat changed while it was being forked. Try again." : "Toolroll couldn't copy this chat's files at that turn, so nothing was forked." };
+    }
+    const stamp = this.now().toISOString(), kept = turns.filter(t => t.seq <= target.seq);
+    this.store.handle.exec("BEGIN IMMEDIATE");
+    try {
+      this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)",
+        threadId, thread.owner, thread.localGeneration, thread.accountGeneration, sanitizeLine(`${thread.title} (fork)`).slice(0, 80), thread.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, thread.provider, thread.modelId, thread.effort ?? "", stamp, stamp);
+      for (const t of kept) {
+        const id = randomBytes(16).toString("hex"), dir = join(this.stateRoot, "direct-chat", "turns", threadId);
+        this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at, usage_json) SELECT ?, ?, seq, NULL, user_prompt, switched_from_provider, ?, ?, 0, NULL, NULL, NULL, NULL, CASE WHEN status = 'running' THEN 'interrupted' ELSE status END, stop_requested_at, assistant_text, error_text, created_at, finished_at, usage_json FROM direct_chat_turn WHERE id = ?", id, threadId, join(dir, `${id}.jsonl`), join(dir, `${id}.stderr`), t.id);
+        // Each copied turn keeps its own file snapshot in the new clone, so the fork can be rewound and forked too.
+        const own = keptTurnSnapshot(source, t.id) ?? (t.id === target.id ? snap.tree : null);
+        if (own !== null) {
+          try {
+            if (own !== snap.tree) runTrustedCloneGit(binding, ["fetch", "--no-tags", "--no-write-fetch-head", managed.realClone, `+${snapshotRefOf(t.id)}:${snapshotRefOf(id)}`]);
+            else runTrustedCloneGit(binding, ["update-ref", snapshotRefOf(id), own]);
+          } catch {}
+        }
+      }
+      this.store.handle.exec("COMMIT");
+    } catch (e) { this.store.handle.exec("ROLLBACK"); discard(); throw e; }
+    const made = this.getThreadRecord(asked.owner, threadId)!;
+    this.refreshDiffCache(made);
+    this.touchAndNotify(threadId);
+    return { ok: true, thread: this.getThreadRecord(asked.owner, threadId)!, said: `Forked into a new chat with ${kept.length} ${kept.length === 1 ? "turn" : "turns"}.` };
+  }
   deleteThread(input: { owner: string; threadId: string; discardChanges?: boolean; keepClone?: boolean }): { ok: true; removedClone: boolean } | { ok: false; status: number; error: string; code?: string } {
     const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
@@ -1113,7 +1238,8 @@ export class DirectChatHost {
     // Without final usage, keep the reservation or a higher reading already saved.
     if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
-    this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
+    this.captureTurnDiff(thread, turn.id); { const binding = this.bindingOf(thread); if (binding !== null) keepTurnSnapshot(binding, turn.id); }
+    const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
     if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.errorText, diff, this.now());
     this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ? AND settled_at IS NULL", this.now().toISOString(), turn.id);
     this.cleanupTurnState(turn.id);

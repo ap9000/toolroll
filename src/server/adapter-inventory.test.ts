@@ -47,7 +47,9 @@ test("every route row is marked for the local owner; an allow names one of its a
     // Shared Browser (`browser.v1`): open, human takeover/input, host-side 1Password fill, and close.
     "api.browser.close=shared-browser", "api.browser.open=shared-browser", "api.browser.takeover=shared-browser",
     // Agent-to-agent handoffs (Direct Chat + Task): transfer worktree/clone to another agent.
+    "api.direct-chats.fork=direct-chat-manage",
     "api.direct-chats.handoff=direct-chat-manage",
+    "api.direct-chats.rewind=direct-chat-manage",
     // Standing Directions: global and project rules managed via HTTP / Engine API.
     "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
     "api.tasks.handoff=change-task-agents",
@@ -69,7 +71,9 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.chat.reorder=lead-send", "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
     // Where the owner has read to in a thread (chat-thread.ts re-checks the thread's admission).
     "engine.chat.thread-read=mark-seen", "engine.chat.tray-draft-remove=lead-send", "engine.chat.tray-draft=lead-send",
+    "engine.direct-chats.fork=direct-chat-manage",
     "engine.direct-chats.handoff=direct-chat-manage",
+    "engine.direct-chats.rewind=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
     "engine.lead.provider=choose-default-agent",
     // Roadmap: managing items/views/import/split/config uses `roadmap-manage`; filter-preview & promote-preview are `read`; promote uses `file-task`.

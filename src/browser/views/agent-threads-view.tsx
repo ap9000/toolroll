@@ -724,6 +724,52 @@ function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
   </>;
 }
 
+/** Per-turn Rewind (conversation / files / both) and Fork. Rewinding the conversation removes the later turns, so each
+ * action asks once before it runs. */
+function TurnHistoryActions({ threadId, turnId, csrf, last }: { threadId: string; turnId: string; csrf: string; last: boolean }) {
+  const [armed, setArmed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  async function run(action: "rewind" | "fork", mode?: string) {
+    const key = mode ?? action;
+    if (armed !== key) { setArmed(key); setProblem(null); return; }
+    setBusy(true);
+    try {
+      const body = new URLSearchParams({ csrf, turnId, ...(mode === undefined ? {} : { mode }) });
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(threadId)}/${action}`, {
+        method: "POST", headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }), body,
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string; threadId?: string };
+      if (!res.ok || !data.ok) { setProblem(data.error ?? "That didn't work. Refresh and try again."); setArmed(null); return; }
+      if (action === "fork" && data.threadId) window.location.assign(`/direct-chats/${encodeURIComponent(data.threadId)}`);
+      else window.location.reload();
+    } catch {
+      setProblem("Could not reach the Toolroll console.");
+      setArmed(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const tap = { minHeight: 44, minWidth: 44 } as const;
+  const choices: Array<[string, string, "rewind" | "fork", string | undefined]> = [
+    ["conversation", "Rewind chat", "rewind", "conversation"],
+    ["files", "Rewind files", "rewind", "files"],
+    ["both", "Rewind both", "rewind", "both"],
+    ["fork", "Fork", "fork", undefined],
+  ];
+  return (
+    <div className="k-note" data-direct-chat-turn-actions={turnId}>
+      <KActs>
+        {choices.filter(([key]) => !(last && key !== "fork" && key !== "files")).map(([key, label, action, mode]) => (
+          <KButton key={key} type="button" style={tap} disabled={busy} label={armed === key ? `Confirm: ${label}` : label} onClick={() => { void run(action, mode); }} />
+        ))}
+      </KActs>
+      {armed !== null && problem === null && <p role="status">{armed === "fork" ? "Press again to start a new chat from this reply." : armed === "files" ? "Press again to restore the files to this reply." : "Press again to remove every later turn."}</p>}
+      {problem !== null && <KNotice>{problem}</KNotice>}
+    </div>
+  );
+}
+
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
   const paths = useMemo(() => patchIndex(view.diff.diffText), [view.diff.diffText]);
   const csrf = useContext(FormToken);
@@ -839,6 +885,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               </>
             )}
             {t.errorText && <KNotice>{capacityProblem(t.providerLabel ?? view.providerLabel, t.errorText) ?? t.errorText}</KNotice>}
+            {!view.isLegacy && !view.running && <TurnHistoryActions threadId={view.id} turnId={t.id} csrf={csrf} last={t.id === view.turns.at(-1)?.id} />}
           </section>
         </div>
       ))}
