@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_GROUPS, baseOf, changedSince, CORE_GROUPS, dirtyTree, RUST_FILES, premergePlan } from "../scripts/gate-premerge.mjs";
@@ -110,5 +110,33 @@ describe("the pre-merge gate", () => {
       expect(changed.some(file => RUST_FILES.some(pattern => pattern.test(file)))).toBe(true);
       expect(["src/a.ts", "docs/tui.md", "trust.rs.txt"].some(file => RUST_FILES.some(pattern => pattern.test(file)))).toBe(false);
     } finally { r.done(); }
+  });
+});
+
+/**
+ * The gate's journey groups against the workflows it predicts: journeys.yml's core lane names its app groups, and
+ * journeys-app.yml names the advisory app groups. A workflow edit that renames, drops or moves a group fails here
+ * instead of letting gate:premerge silently run a different set than GitHub CI.
+ */
+describe("the pre-merge gate's journey groups match the workflow files", () => {
+  const root = join(import.meta.dirname, "..");
+  const read = (file: string) => readFileSync(join(root, file), "utf8");
+  const groupsIn = (text: string, pattern: RegExp, what: string) => {
+    const found = [...text.matchAll(pattern)];
+    expect(found, `${what}: expected exactly one group list`).toHaveLength(1);
+    return found[0]![1]!.split(",").map(one => one.trim()).filter(Boolean);
+  };
+
+  test("CORE_GROUPS is exactly journeys.yml's core lane app groups", () => {
+    const core = groupsIn(read(".github/workflows/journeys.yml"), /scripts\/app-e2e\.mjs[^\n]*--run-groups "([^"]+)"/g, "journeys.yml core lane");
+    expect([...CORE_GROUPS].sort((a, b) => a.localeCompare(b))).toEqual([...core].sort((a, b) => a.localeCompare(b)));
+  });
+
+  test("APP_GROUPS is a non-empty subset of journeys-app.yml's groups", () => {
+    const app = groupsIn(read(".github/workflows/journeys-app.yml"), /^\s*groups="([^"]+)"\s*$/gm, "journeys-app.yml");
+    expect(APP_GROUPS.length).toBeGreaterThan(0);
+    for (const group of APP_GROUPS) expect(app, `${group} isn't a journeys-app.yml group`).toContain(group);
+    // The gate's two app lists don't overlap, so no group runs twice locally while GitHub runs it once.
+    for (const group of APP_GROUPS) expect(CORE_GROUPS).not.toContain(group);
   });
 });

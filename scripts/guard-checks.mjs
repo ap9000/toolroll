@@ -22,6 +22,7 @@ export const FIXES = Object.freeze({
   9: "renumber the new schema migration to the next free version — see AGENTS.md Database migrations",
   10: "name the behaviour under test, not a version or review finding; add one case to the rule's table test — see docs/TESTING.md Unit tests",
   11: "assert what the page shows or does, not mock calls — see docs/TESTING.md implementation checks",
+  12: "move synchronous subprocess or git I/O out of the SQLite write transaction (BEGIN IMMEDIATE, transact, savepoint): run it before the transaction begins, so the write lock isn't held across it",
 });
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
@@ -565,6 +566,132 @@ function versionOrFindingName(text, path) {
     && !/\b(?:migrat\w*|upgrad\w*|schema|database|baseline)\b/i.test(text)) return true;
   return false;
 }
+/** Rule 12: synchronous subprocess calls. */
+const SYNC_SUBPROCESS = new Set(["execFileSync", "spawnSync", "execSync"]);
+/** Imported git helpers that run git as a synchronous subprocess. */
+const SYNC_GIT_HELPERS = new Set(["runTrustedCloneGit", "runHardenedMainGit", "checkoutGitSync", "viewedGitSync", "readGit"]);
+/** Calls whose callback argument runs inside a SQLite write transaction. */
+const TRANSACTION_CALLBACKS = new Set(["transact", "transactRoadmap", "savepoint", "transaction"]);
+const BEGIN_IMMEDIATE = /^["'`]\s*BEGIN(\s+(IMMEDIATE|EXCLUSIVE))?\s*;?\s*["'`]$/i;
+const END_TRANSACTION = /^["'`]\s*(COMMIT|END|ROLLBACK)(\s+TRANSACTION)?\s*;?\s*["'`]$/i;
+
+/**
+ * Rule 12 spans and calls, lexically. Returns [{ line, call, opener }] for each synchronous subprocess call (directly,
+ * through an import alias, or through a function in the same file that reaches one) that sits inside a
+ * `BEGIN IMMEDIATE` block (from that statement to the next COMMIT/END/ROLLBACK in the same block or function, or the
+ * end of its block) or inside the callback of transact/transactRoadmap/savepoint/transaction (or a same-file callback
+ * passed to one of those). `opener` is the line that opened the transaction.
+ */
+export function subprocessesInTransactions(ts, pairs) {
+  const n = ts.length;
+  const code = at => isCode(ts[at]);
+  // Brace depth before each token: a transaction never reaches past the block it began in.
+  const depth = new Int32Array(n);
+  { let d = 0; for (let at = 0; at < n; at++) { if (code(at) && ts[at].value === "}") d = Math.max(0, d - 1); depth[at] = d; if (code(at) && ts[at].value === "{") d++; } }
+  // Names bound to a synchronous subprocess function by import or alias.
+  const syncNames = new Set(SYNC_SUBPROCESS);
+  for (let at = 0; at < n; at++) {
+    if (!code(at)) continue;
+    // import { execFileSync as run } / const run = spawnSync / const run = cp.execFileSync
+    if (SYNC_SUBPROCESS.has(ts[at].value) && code(at + 1) && ts[at + 1].value === "as" && code(at + 2)) syncNames.add(ts[at + 2].value);
+    if (code(at + 1) && ts[at + 1].value === "=" && code(at + 2)) {
+      const direct = SYNC_SUBPROCESS.has(ts[at + 2].value) && !(code(at + 3) && ts[at + 3].value === "(");
+      const prop = ts[at + 2].value !== undefined && code(at + 3) && ts[at + 3].value === "." && code(at + 4) && SYNC_SUBPROCESS.has(ts[at + 4].value);
+      if ((direct || prop) && (ts[at - 1]?.value === "const" || ts[at - 1]?.value === "let" || ts[at - 1]?.value === "var")) syncNames.add(ts[at].value);
+    }
+  }
+  const isSyncCall = at => {
+    if (!code(at) || !(code(at + 1) && ts[at + 1].value === "(")) return false;
+    if (!(at > 0 && code(at - 1) && ts[at - 1].value === ".") && ts[at - 1]?.value === "function") return false;
+    if (syncNames.has(ts[at].value)) return true;
+    if (SYNC_GIT_HELPERS.has(ts[at].value)) return true;
+    return false;
+  };
+  // Same-file functions: name -> body [start, end] of braces, and the calls inside.
+  const functions = new Map();
+  const addFunction = (name, open) => { const close = pairs.get(open); if (close !== undefined && !functions.has(name)) functions.set(name, [open, close]); };
+  for (let at = 0; at < n; at++) {
+    if (!code(at)) continue;
+    if (ts[at].value === "function" && code(at + 1) && code(at + 2) && ts[at + 2].value === "(") {
+      const close = pairs.get(at + 2);
+      if (close !== undefined && code(close + 1) && ts[close + 1].value === "{") addFunction(ts[at + 1].value, close + 1);
+    }
+    // const name = (...) => { / const name = function (...) {
+    if ((ts[at].value === "const" || ts[at].value === "let") && code(at + 1) && code(at + 2) && ts[at + 2].value === "=" ) {
+      let k = at + 3;
+      if (ts[k]?.value === "async") k++;
+      if (ts[k]?.value === "function") { k++; if (code(k) && ts[k].value !== "(") k++; }
+      if (ts[k]?.value === "(") { const close = pairs.get(k); if (close !== undefined) { let b = close + 1; if (ts[b]?.value === "=>") b++; if (ts[b]?.value === "{") addFunction(ts[at + 1].value, b); } }
+      else if (code(k) && ts[k + 1]?.value === "=>" && ts[k + 2]?.value === "{") addFunction(ts[at + 1].value, k + 2);
+    }
+    // method name(...) {
+    if (code(at + 1) && ts[at + 1].value === "(" && !(at > 0 && ts[at - 1]?.value === ".") && !["if", "for", "while", "switch", "catch", "function", "return"].includes(ts[at].value)) {
+      const close = pairs.get(at + 1);
+      if (close !== undefined && ts[close + 1]?.value === "{") addFunction(ts[at].value, close + 1);
+    }
+  }
+  const syncFunctions = new Set();
+  const bodyHasSync = ([open, close], names) => {
+    for (let at = open; at < close; at++) {
+      if (isSyncCall(at)) return true;
+      if (code(at) && ts[at + 1]?.value === "(" && names.has(ts[at].value) && ts[at - 1]?.value !== "function") return true;
+    }
+    return false;
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [name, body] of functions) if (!syncFunctions.has(name) && bodyHasSync(body, syncFunctions)) { syncFunctions.add(name); changed = true; }
+  }
+  const syncCallName = at => {
+    if (isSyncCall(at)) return ts[at].value;
+    if (code(at) && ts[at + 1]?.value === "(" && syncFunctions.has(ts[at].value) && ts[at - 1]?.value !== "function"
+      && !(at > 0 && ts[at - 1]?.value === "." && !functions.has(ts[at].value))) {
+      // A method call this.helper() counts when the file defines that method.
+      return ts[at].value;
+    }
+    return null;
+  };
+  const spans = [];
+  for (let at = 0; at < n; at++) {
+    const token = ts[at];
+    if (token.kind === "string" && BEGIN_IMMEDIATE.test(token.value)) {
+      const d = depth[at];
+      let end = at + 1;
+      while (end < n && depth[end] >= d && !(ts[end].kind === "string" && END_TRANSACTION.test(ts[end].value))) end++;
+      spans.push({ start: at + 1, end, opener: token.line });
+      continue;
+    }
+    if (!code(at) || !TRANSACTION_CALLBACKS.has(token.value) || ts[at + 1]?.value !== "(") continue;
+    if (ts[at - 1]?.value === "function") continue;
+    const close = pairs.get(at + 1);
+    if (close === undefined) continue;
+    // A definition (`transact<T>(body: () => T): T {`) is not a call that opens a transaction.
+    if (ts[close + 1]?.value === "{" || ts[close + 1]?.value === ":") continue;
+    let found = false;
+    for (let k = at + 2; k < close && !found; k++) {
+      // Inline arrow or function: its body is the transaction.
+      if (ts[k].value === "=>" || ts[k].value === "function") {
+        let b = k + 1;
+        if (ts[k].value === "function") { while (b < close && ts[b].value !== ")") b++; b = (pairs.get(k + 1) ?? b) + 1; }
+        if (ts[b]?.value === "{") { const end = pairs.get(b); if (end !== undefined) spans.push({ start: b, end, opener: token.line }); }
+        else spans.push({ start: b, end: close, opener: token.line });
+        found = true;
+      }
+    }
+    if (found) continue;
+    // A named callback defined in this file: store.transact(write).
+    for (let k = at + 2; k < close; k++) if (code(k) && functions.has(ts[k].value)) { const [open, end] = functions.get(ts[k].value); spans.push({ start: open, end, opener: token.line }); }
+  }
+  const hits = [];
+  for (const span of spans) {
+    for (let at = span.start; at < span.end; at++) {
+      const name = syncCallName(at);
+      if (name !== null) hits.push({ line: ts[at].line, call: name, opener: span.opener });
+    }
+  }
+  return hits;
+}
+
 /** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
  * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
  * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null }} input
@@ -702,6 +829,17 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
           emit(6, line, ` (${raises.join(", ")})`);
         }
       } catch { emit(6, all ? 1 : [...added][0] ?? 1, "; repair the ceiling JSON so its numeric changes can be compared"); }
+    }
+    if (jsPath(path) && sourcePath(path)) {
+      for (const hit of subprocessesInTransactions(ts, pairs)) {
+        // Diff-only: the call itself, or the statement that opened the transaction around it, is an added line.
+        if (!changed(hit.line) && !changed(hit.opener)) continue;
+        const line = changed(hit.line) ? hit.line : hit.opener;
+        const key = `12:${line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        findings.push({ rule: 12, path, line, severity: all ? "report" : "error", message: `${FIXES[12]} (${hit.call} at line ${hit.line}, transaction opened at line ${hit.opener})` });
+      }
     }
     if (jsTestPath(path) && sourcePath(path) && !migrationTestPath(path)) {
       for (const title of testTitles(ts, pairs)) if (versionOrFindingName(title.text, path)) emit(10, title.line);
