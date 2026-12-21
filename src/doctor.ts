@@ -28,6 +28,7 @@ import { run as runCommand } from "./exec.js";
 import { OWN_KEY_ENV } from "./keys.js";
 import { processIdentityProblem } from "./process-identity.js";
 import { readProtectedStorageState, storageAccessHolder, storageBoundedWords, storageWholeRootWords, type ProtectedStorageState } from "./protected-storage.js";
+import { providersReadiness, type ProviderReadiness } from "./preflight.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS } from "./provider.js";
 import { SANDBOX_RUNTIME, sandboxAdviceLines, sandboxRuntimeDiagnosis, sandboxRuntimeWords, UNCONFINED_OPT_IN } from "./sandbox-runtime.js";
 
@@ -51,6 +52,9 @@ export type DoctorReport = { ok: boolean; checked: string[]; findings: DoctorFin
   /** Self-healing: projects whose builder checks in while its loop there stopped (no live watch lease), each with the
    * queued tasks waiting on it. Absent when the database couldn't be read; Toolroll restarts these by itself. */
   builders?: { project: string; repo: string; ready: number }[];
+  /** Each supported agent's readiness (install, PATH, sign-in, set-up) with numbered fixes (preflight.ts). Named apart from
+   * `agents` above, which is the trust check. `failed` is fixed words when the check couldn't run; absent when it ran. */
+  agentReadiness?: { agents: ProviderReadiness[]; failed?: string };
   /** Fast parallel Tier-1 coding CLI detection (first-run-detect.ts): ready, needs-sign-in, and not-installed agents. */
   firstRunAgents?: FirstRunDetection;
   /** Protected-storage walk state (protected-storage.ts): the holder program, whether builds are denying whole roots
@@ -82,6 +86,10 @@ export type DoctorDeps = {
   /** Agent installs that fail their trust check (a test's stand-in; by default status-probe.ts statusBinaryDiagnosis
    * over this doctor's PATH). */
   agentProblems?: () => Promise<{ name: string; problem: string }[]>;
+  /** A test's stand-in for preflight.ts providersReadiness. */
+  agents?: () => Promise<ProviderReadiness[]>;
+  /** How long the agent checks may take before the doctor moves on, in ms (default 15000). */
+  agentsTimeoutMs?: number;
   /** A test's stand-in for process-identity.ts processIdentityProblem. */
   processIdentityProblem?: string | null;
   /** A test's stand-in for first-run-detect.ts detectFirstRunAgents. */
@@ -480,11 +488,21 @@ export function doctorLines(report: DoctorReport): string[] {
     lines.push("", `Builder: ${one.project}'s builder stopped; Toolroll is restarting it.${one.ready === 0 ? "" : ` ${one.ready === 1 ? "1 ready task waits" : `${one.ready} ready tasks wait`} for it.`}`);
   }
   if (report.firstRunAgents !== undefined) lines.push("", ...formatFirstRunAgentsTable(report.firstRunAgents));
+  const readiness = report.agentReadiness;
+  if (readiness?.failed !== undefined) lines.push("", `Agents: the agent checks couldn't run (${readiness.failed}).`);
+  else if (readiness !== undefined && readiness.agents.length > 0) {
+    const width = Math.max(...readiness.agents.map(one => one.name.length));
+    lines.push("", "Agents");
+    for (const one of readiness.agents) {
+      lines.push(`  ${one.name.padEnd(width)}  ${one.ready ? "Ready" : "Not ready"}`);
+      if (!one.ready) one.fixes.forEach((fix, index) => lines.push(`    ${index + 1}. ${fix}`));
+    }
+  }
   if (report.checked.length > 0) lines.push("", "Checked:", ...report.checked.map(one => `  ${one}`));
   return lines;
 }
 
-export const DOCTOR_HELP = "toolroll doctor [--json]\nChecks that Toolroll's service holds no API key, token or password a build could read: its service definitions, what `daemon install` writes, the environment its manager hands it, and its running process. Reads only: it names what it finds and the steps to fix it, and never changes a file or restarts anything.";
+export const DOCTOR_HELP = "toolroll doctor [--json]\nChecks that Toolroll's service holds no API key, token or password a build could read: its service definitions, what `daemon install` writes, the environment its manager hands it, and its running process. It also checks each agent's install, PATH and sign-in, and lists the fixes for any that aren't ready. Reads only: it names what it finds and the steps to fix it, and never changes a file or restarts anything.";
 
 export async function runDoctorCommand(argv: readonly string[], write: (line: string) => void, deps: DoctorDeps = {}): Promise<number> {
   const json = argv.includes("--json");
@@ -542,9 +560,24 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
     home: deps.home ?? homedir(),
     allowCliProbe: deps.home === undefined,
   })))();
+  // Agents not being ready never changes the exit code: it stays the credential audit's.
+  report.agentReadiness = await agentReadiness(deps);
   if (json) write(envelopeJson({ command: "doctor", ...report }));
   else for (const line of doctorLines(report)) write(line);
   return report.ok ? 0 : 1;
+}
+
+/** Each agent's readiness, or fixed words for why it couldn't be read (never an error's own text). */
+async function agentReadiness(deps: DoctorDeps): Promise<{ agents: ProviderReadiness[]; failed?: string }> {
+  const read = deps.agents ?? (() => providersReadiness({ ...deps.env === undefined ? {} : { env: deps.env }, ...deps.home === undefined ? {} : { home: deps.home } }));
+  const ms = deps.agentsTimeoutMs ?? 15_000;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const slow = new Promise<"slow">(resolve => { timer = setTimeout(() => resolve("slow"), ms); });
+    const answer = await Promise.race([read(), slow]);
+    return answer === "slow" ? { agents: [], failed: "they took too long" } : { agents: answer };
+  } catch { return { agents: [], failed: "they hit an error" }; }
+  finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
 /** The projects whose builder stopped (dispatch.ts watchStalledProjects), from a database opened without migrating; null

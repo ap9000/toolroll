@@ -601,3 +601,55 @@ describe("macOS process environment boundaries", () => {
   });
 
 });
+
+describe("toolroll doctor lists each agent's readiness", () => {
+  const readiness = [
+    { provider: "claude", name: "Claude Code", ready: true, checks: [], fixes: [] },
+    { provider: "codex", name: "Codex", ready: false, checks: [{ id: "installed", ok: false, detail: "not found" }], fixes: ["npm install -g @openai/codex"] },
+    { provider: "gemini", name: "Gemini CLI", ready: false, checks: [], fixes: ["Add /opt/homebrew/bin to the PATH Toolroll runs with", "gemini"] },
+  ] as unknown as import("./preflight.js").ProviderReadiness[];
+  const clean = (agents: () => Promise<import("./preflight.js").ProviderReadiness[]>, extra: object = {}) => {
+    const run: SupervisorRunner = async (_file, args) => ({ ...OK, stdout: "", code: args[0] === "print" ? 113 : 0 });
+    return { platform: "darwin" as const, home, run, env: {}, databaseFile: join(home, "missing.db"), agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null, agents, ...extra };
+  };
+
+  test("ready and not-ready agents print with numbered fixes, and the exit code stays the audit's", async () => {
+    const lines: string[] = [];
+    expect(await runDoctorCommand([], line => lines.push(line), clean(async () => readiness))).toBe(0);
+    const at = lines.indexOf("Agents");
+    expect(lines.slice(at, at + 7)).toEqual([
+      "Agents",
+      "  Claude Code  Ready",
+      "  Codex        Not ready",
+      "    1. npm install -g @openai/codex",
+      "  Gemini CLI   Not ready",
+      "    1. Add /opt/homebrew/bin to the PATH Toolroll runs with",
+      "    2. gemini",
+    ]);
+  });
+
+  test("an empty list prints no Agents section", async () => {
+    const lines: string[] = [];
+    await runDoctorCommand([], line => lines.push(line), clean(async () => []));
+    expect(lines).not.toContain("Agents");
+    expect(lines.some(line => line.includes("agent checks"))).toBe(false);
+  });
+
+  test("a failed or slow check still prints the audit, with one line saying why", async () => {
+    for (const [agents, why] of [[async () => { throw new Error("boom: secret detail"); }, "they hit an error"], [() => new Promise<never>(() => {}), "they took too long"]] as const) {
+      const lines: string[] = [];
+      expect(await runDoctorCommand([], line => lines.push(line), clean(agents, { agentsTimeoutMs: 20 }))).toBe(0);
+      expect(lines).toContain(`Agents: the agent checks couldn't run (${why}).`);
+      expect(lines.some(line => line.startsWith("No secrets found"))).toBe(true);
+      expect(lines.join("\n")).not.toContain("secret detail");
+    }
+  });
+
+  test("--json carries agentReadiness and leaves the trust-check agents field alone", async () => {
+    const json: string[] = [];
+    await runDoctorCommand(["--json"], line => json.push(line), clean(async () => readiness));
+    const parsed = JSON.parse(json[0]!) as { agents: unknown[]; agentReadiness: { agents: { name: string }[] } };
+    expect(parsed.agentReadiness.agents.map(one => one.name)).toEqual(["Claude Code", "Codex", "Gemini CLI"]);
+    expect(parsed.agents).toEqual([]);
+  });
+});
