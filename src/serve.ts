@@ -810,7 +810,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }),
     names: { project: projectName, modes: TASK_COMPOSER_MODES },
     // A queued message's partials are shaped as its final reply will be: for its words, with this console's own addresses.
-    live: { begin: (thread, asked) => chatHandlers.beginLiveTurn(thread, { asked, appOrigin: [publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)] }), end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
+    live: { begin: (thread, asked, turn) => chatHandlers.beginLiveTurn(thread, { asked, appOrigin: [publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)] }, false, turn), end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
   });
@@ -2658,7 +2658,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     team.start();
     personalQueue.start();
     const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
-      live: { begin: thread => chatHandlers.beginLiveTurn(thread, {}, true),
+      live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
         end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
       provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
       fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),

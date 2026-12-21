@@ -1858,6 +1858,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
   const firstPrompt = "What are the next key improvements we should focus on?";
   const secondPrompt = "Can you also search the latest GitHub commits for the web UI?";
   const thirdPrompt = "Audit the retry handler for timeout edge cases.";
+  const earlyPrompt = "Draft the changelog for this week.";
   script(
     { role: "lead", when: [/What are the next key improvements/], answer: { steps: [
       { hold: "join-first", text: "I'll check the open tasks and recent release notes first.", calls: [{ name: "list_tasks", arguments: {} }] },
@@ -1868,6 +1869,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       { text: "Checking the retry handler and timeout bounds.", calls: [{ name: "list_tasks", arguments: {} }] },
       { hold: "stop-turn", text: "Completed full retry audit.", calls: [] },
     ] } },
+    { role: "lead", when: [/Draft the changelog for this week/], answer: { steps: [{ hold: "early-stop", text: "Changelog drafted.", calls: [] }] } },
   );
   const release = name => writeFileSync(join(w.provider.dir, "release-" + name), "");
   const desk = await signIn("alex", { width: 1440, height: 900 }, "light");
@@ -1988,6 +1990,19 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       throw new Error(`stopped answer check failed: ${JSON.stringify(stopFacts)}`);
     }
 
+    // 5b. A Stop tapped the moment the button shows still stops the turn: the first live snapshot already names its turn,
+    // and the answer is still held at its first step (never released) while the tap lands.
+    await box.fill(earlyPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for the early-stop prompt", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await until("the early-stop turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
+    const earlyTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+    await waitFor(desk.locator("[data-live-reply] .k-stop, .k-composer.working .k-stop"), "Stop beside Send", { timeoutMs: 15_000 });
+    await desk.locator(".k-stop").click();
+    await until("the early Stop to end the turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
+    if (rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state === "answered") throw new Error("an early Stop was lost: the held answer completed");
+    release("early-stop");
+
     // 6. Desktop light & dark screenshots (1440x900).
     await saveShot(desk, "desktop-light");
     await desk.emulateMedia({ colorScheme: "dark" });
@@ -2027,7 +2042,7 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       await watchHydration(phone);
       await phone.goto(`${base}/chat`);
       await untilHydrated(phone);
-      await waitFor(phone.locator("[data-stopped-answer]"), "stopped answer on phone", { timeoutMs: 15_000 });
+      await waitFor(phone.locator("[data-stopped-answer]").first(), "stopped answer on phone", { timeoutMs: 15_000 });
       const phoneFacts = await phone.evaluate(() => ({
         overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
         scrollerHeight: Math.round(document.querySelector(".lc-scroll-body").getBoundingClientRect().height),
@@ -3185,7 +3200,7 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   // The held step is the answer's only step until the journey releases it, so the lead cannot read a waiting message
   // before the person has had the chance to remove or reorder it; at release, the step ends and both join, in the order shown.
   const [hold] = script(
-    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }] } },
+    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }, { text: "Overdue refunds and open questions covered, in the order you gave them.", calls: [] }] } },
     { role: "lead", when: [/Check which refunds are overdue/], answer: { steps: [{ text: "Overdue refunds checked.", calls: [] }] } },
     { role: "lead", when: [/Then list the open questions/], answer: { steps: [{ text: "Open questions listed.", calls: [] }] } },
   );
@@ -3208,9 +3223,15 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
   await say("Check which refunds are overdue.");
+  // A third message is taken back with Remove: it leaves the waiting list and never reaches the model.
+  await say("Also email every customer a coupon.");
+  const unwanted = messages.filter({ hasText: "Also email every customer a coupon." });
+  await waitFor(unwanted.locator('[data-queue-state="queued"] .so-queued-remove'), "Remove on the third waiting message", { timeoutMs: 15_000 });
+  await unwanted.locator('[data-queue-state="queued"] .so-queued-remove').click();
+  await until("the removed message to leave the page", async () => (await unwanted.count()) === 0 || (await unwanted.locator('[data-queue-state="queued"]').count()) === 0, { timeoutMs: 15_000, everyMs: 200 });
   const waiting = messages.filter({ has: page.locator('[data-queue-state="queued"]') });
   await until("both messages shown waiting", async () => (await waiting.count()) === 2, { timeoutMs: 15_000, everyMs: 200 });
-  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 2) throw new Error("a waiting message has no Remove");
+  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 2) throw new Error("a waiting message has no Remove, or the removed one still waits");
   const overdue = waiting.filter({ hasText: "Check which refunds are overdue." });
   const [edit] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === "/engine/chat/reorder" && r.request().method() === "POST"),
@@ -3230,13 +3251,21 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   }, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS, everyMs: 250 });
   // One turn answered all three messages: no second turn, both queue rows answered inside it.
   if (rows(`SELECT COUNT(*) AS n FROM mate_turn WHERE id > ${firstTurn}`)[0].n !== 0) throw new Error("a joined message was answered by a second turn");
-  const joined = rows("SELECT message, status, turn_id FROM lead_queue ORDER BY message");
+  const joined = rows("SELECT message, status, turn_id FROM lead_queue WHERE status <> 'cancelled' ORDER BY message");
   if (joined.length !== 2 || joined.some(row => row.status !== "answered" || row.turn_id !== firstTurn)) throw new Error(`lead queue rows: ${JSON.stringify(joined)}`);
+  if (rows("SELECT 1 FROM lead_queue WHERE status = 'cancelled' AND turn_id IS NULL").length !== 1) throw new Error("the removed message is not cancelled");
   const replyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
   await waitFor(page.locator(`[data-message-id="${replyId}"] [data-joined-message]`).nth(1), "both joined messages inside the reply", { timeoutMs: 15_000 });
   const shownOrder = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-joined-message]`)].map(one => Number(one.getAttribute("data-joined-message"))), replyId);
   if (JSON.stringify(shownOrder) !== JSON.stringify([overdueId, questionsId])) throw new Error(`joined in the wrong order: ${JSON.stringify({ shownOrder, overdueId, questionsId })}`);
   if (await page.locator('[data-queue-state="queued"]').count() !== 0) throw new Error("a joined message still shows as waiting");
+  // What the model was sent: the joined follow-up carries both messages in the chosen order, and never the removed one.
+  const sent = readdirSync(join(w.provider.dir, "prompts")).filter(name => name.endsWith("-lead.txt")).map(name => readFileSync(join(w.provider.dir, "prompts", name), "utf8"));
+  if (sent.some(text => text.includes("Also email every customer a coupon."))) throw new Error("the removed message reached the model");
+  const followUps = sent.filter(text => text.includes("Check which refunds are overdue.") || text.includes("Then list the open questions."));
+  if (followUps.length === 0 || followUps.some(text => !(text.includes("Check which refunds are overdue.") && text.includes("Then list the open questions.") && text.indexOf("Check which refunds are overdue.") < text.indexOf("Then list the open questions."))))
+    throw new Error(`the model was not sent the joined messages in the chosen order (${followUps.length} prompts carried them)`);
+  if (!(await page.locator(`[data-message-id="${replyId}"]`).innerText()).includes("in the order you gave them")) throw new Error("the joined step did not answer the follow-ups");
   await shot("lead-queue-answered");
   return { shownOrder };
 });
