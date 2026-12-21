@@ -9,13 +9,14 @@ import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runnerPathOf } from "./acp-inspect.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
+import { attestationOf } from "./attest.js";
 import { AGENT_SETUP, agentSetupOf, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
 import { OWN_KEY_ENV, readAuthModeStrict, readProviderKey, type AuthMode } from "./keys.js";
 import type { Store } from "./store.js";
 import { noBrowserReason } from "./browser-open.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { processIdentityProblem } from "./process-identity.js";
-import type { ProviderId } from "./provider.js";
+import { isProviderId, type ProviderId } from "./provider.js";
 
 /** Each blocker as its lines (what, then how to fix it); advisories as one line each. */
 export type Prerequisites = { blockers: string[][]; advisories: string[] };
@@ -252,7 +253,9 @@ export async function dispatchReadiness(provider: string, options: PreflightOpti
 export function refusalFixes(provider: string, cause: "install" | "sign-in"): string[] {
   const setup = agentSetupOf(provider);
   if (setup === null) return [];
-  const command = cause === "install" ? setup.install : setup.signIn;
+  // An install pins the attested minor (attest.ts) so it never installs a release Toolroll then refuses.
+  const pin = cause === "install" && isProviderId(provider) ? attestationOf(provider) : null;
+  const command = cause === "install" ? (pin === null || setup.install === null ? setup.install : `${setup.install}@${pin.floor.split(".").slice(0, 2).join(".")}`) : setup.signIn;
   if (command === null) return [];
   return [cause === "install" ? `Install it: run ${code(command)}.` : `Sign in: run ${code(command)}.`];
 }

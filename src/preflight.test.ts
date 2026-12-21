@@ -88,6 +88,8 @@ describe("a pre-launch refusal gains the agent's fix commands", () => {
     expect(withFixes("x", refusalFixes("claude", "sign-in"))).toMatch(/1\. Sign in: run `claude auth login`/);
     expect(withFixes("x", refusalFixes("openrouter", "sign-in"))).toBe("x");
     expect(withFixes("x", refusalFixes("nope", "install"))).toBe("x");
+    // An install pins the attested minor, so it never installs a release Toolroll refuses (Gemini 0.60 is not attested).
+    expect(refusalFixes("gemini", "install")).toEqual(["Install it: run `npm install -g @google/gemini-cli@0.57`."]);
   });
 });
 
