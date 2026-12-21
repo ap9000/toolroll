@@ -1995,12 +1995,17 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
     await box.fill(earlyPrompt);
     await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for the early-stop prompt", { timeoutMs: 15_000 });
     await box.press("Enter");
-    await until("the early-stop turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-    const earlyTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
-    await waitFor(desk.locator("[data-live-reply] .k-stop, .k-composer.working .k-stop"), "Stop beside Send", { timeoutMs: 15_000 });
-    await desk.locator(".k-stop").click();
-    await until("the early Stop to end the turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
-    if (rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state === "answered") throw new Error("an early Stop was lost: the held answer completed");
+    await waitFor(desk.locator(".k-composer.working .k-stop"), "Stop beside Send", { timeoutMs: 15_000 });
+    // Tap the moment Stop shows; the turn it names is whatever the page posts, and that exact turn must end stopped.
+    const [stopPost] = await Promise.all([
+      desk.waitForRequest(r => new URL(r.url()).pathname === "/chat/mate/stop" && r.method() === "POST"),
+      desk.locator(".k-stop").click(),
+    ]);
+    const earlyTurnId = Number(new URLSearchParams(stopPost.postData() ?? "").get("turn"));
+    if (!Number.isInteger(earlyTurnId) || earlyTurnId <= 0) throw new Error(`Stop named no turn: ${stopPost.postData()}`);
+    await until("the early Stop to end that turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
+    const earlyEnd = rows(`SELECT state, failure_reason FROM mate_turn WHERE id = ${earlyTurnId}`)[0];
+    if (earlyEnd?.failure_reason !== "stopped") throw new Error(`an early Stop did not stop the turn it named: ${JSON.stringify(earlyEnd)}`);
     release("early-stop");
 
     // 6. Desktop light & dark screenshots (1440x900).
