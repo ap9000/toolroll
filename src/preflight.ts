@@ -7,8 +7,11 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { runnerPathOf } from "./acp-inspect.js";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
-import { AGENT_SETUP, detectAgents, type DetectedAgent } from "./agent-detect.js";
+import { AGENT_SETUP, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
+import { keyStatus, OWN_KEY_ENV, readAuthMode, type AuthMode } from "./keys.js";
+import type { Store } from "./store.js";
 import { noBrowserReason } from "./browser-open.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { processIdentityProblem } from "./process-identity.js";
@@ -37,7 +40,7 @@ export type ReadinessCheckId = "installed" | "path" | "signed-in" | "set-up";
 export type ReadinessCheck = { id: ReadinessCheckId; ok: boolean; detail: string };
 export type ProviderReadiness = { provider: ProviderId; name: string; ready: boolean; checks: ReadinessCheck[]; fixes: string[] };
 
-/** Where the command was (or wasn't) found: on Toolroll's own PATH, or only in one of the usual install folders. */
+/** Where the command was (or wasn't) found: on the runner's PATH, or only in one of the usual install folders (a description, see describeFolder). */
 export type PathFacts = { resolved: string | null; foundElsewhere: string | null };
 
 /** The command an agent runs as, from the tables agent-detect.ts and acp-agents.ts already keep (OpenRouter runs through Codex). */
@@ -48,102 +51,172 @@ export function binaryOf(provider: DetectedAgent["id"]): string {
 }
 
 const code = (command: string): string => `\`${command}\``;
-/** A sentence about the agent's install: its command, or (for an agent with none) the note or a plain instruction. */
-function installFix(agent: DetectedAgent): string {
-  const setup = AGENT_SETUP[agent.id];
-  if (agent.id === "openrouter") return `Install Codex first (${code(AGENT_SETUP.codex.install ?? "npm install -g @openai/codex")}): OpenRouter runs through it.`;
-  if (setup.install !== null) return `Install ${agent.name}: run ${code(setup.install)}.`;
-  return `Install ${agent.name} (${code(binaryOf(agent.id))}) on this computer.`;
+const NVM_FOLDER = "nvm's active Node folder";
+/** The words detection uses when Toolroll refuses to run an install (agent-detect.ts agentTrustWords): its repair is in `next`. */
+const TRUST_PREFIX = "Toolroll won't run its sign-in check";
+
+/** A folder as it may be shown: under home with ~, one of the two public system folders, or nvm's fixed words; never another raw path. */
+export function describeFolder(folder: string, home: string): string {
+  if (folder === NVM_FOLDER || folder === "/opt/homebrew/bin" || folder === "/usr/local/bin") return folder;
+  if (home !== "" && folder.startsWith(`${home}/`)) return `~${folder.slice(home.length)}`;
+  return "a folder that isn't on the PATH";
 }
 
+/** What readinessOf needs besides the agent: the rest of the detection, Toolroll's records, and the credentials Toolroll holds. */
+export type ReadinessContext = {
+  home?: string;
+  all?: readonly DetectedAgent[];
+  facts?: AgentUseFacts;
+  /** Keyed agents' auth mode (keys.ts readAuthMode). Default: subscription. */
+  authMode?: AuthMode;
+  /** Whether the key a Toolroll run of this agent would use is there (gemini: GEMINI_API_KEY or the saved key; openrouter: its key). */
+  keyUsable?: boolean;
+};
+
+function installFix(agent: DetectedAgent): string {
+  const setup = AGENT_SETUP[agent.id === "openrouter" ? "codex" : agent.id];
+  const name = agent.id === "openrouter" ? "Codex" : agent.name;
+  if (setup.install !== null) return `Install ${name}: run ${code(setup.install)}.`;
+  return `Install ${name} (${code(binaryOf(agent.id))}) on this computer.`;
+}
+const keyFix = (id: string): string => `Save an API key: pipe it in with ${code(`toolroll keys set ${id} < key.txt`)}.`;
+
 /**
- * The mapping from what detection and the PATH look-up found to the four checks and numbered fixes. No I/O.
- * Fix order: install, PATH, sign in, set up; each once.
+ * The mapping from what detection, Toolroll's own build-eligibility rule (agent-detect.ts agentUsesOf) and the PATH
+ * look-up found to the four checks and the numbered fixes. No I/O. `ready` is exactly the build rule's answer, plus the
+ * PATH check. Fix order: trust repair (alone), install, PATH, sign in / key, set up; each once.
  */
-export function readinessOf(agent: DetectedAgent, facts: PathFacts, home = ""): ProviderReadiness {
-  const setup = AGENT_SETUP[agent.id];
-  const binary = binaryOf(agent.id);
-  const installed = agent.state !== "not-installed";
+export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: ReadinessContext = {}): ProviderReadiness {
+  const home = context.home ?? "";
+  const build = agentUsesOf(agent, context.all ?? [agent], context.facts ?? {}).build;
   const checks: ReadinessCheck[] = [];
   const fixes: string[] = [];
-  const addFix = (fix: string): void => { if (!fixes.includes(fix)) fixes.push(fix); };
-  const shown = (folder: string): string => (home !== "" && (folder === home || folder.startsWith(`${home}/`)) ? `~${folder.slice(home.length)}` : folder);
-
-  checks.push({ id: "installed", ok: installed, detail: installed ? `${agent.name} is installed.` : `${agent.name} isn't installed on this computer.` });
-  if (!installed) addFix(installFix(agent));
-
+  const addFix = (fix: string | null): void => { if (fix !== null && fix !== "" && !fixes.includes(fix)) fixes.push(fix); };
+  const binary = binaryOf(agent.id);
+  const elsewhere = facts.foundElsewhere;
+  const installed = agent.state !== "not-installed";
+  const trust = agent.state === "unknown" && agent.next !== null && agent.next.startsWith(TRUST_PREFIX);
   const onPath = facts.resolved !== null;
+  const acp = isAcpProvider(agent.id);
+
+  // Trust first: Toolroll refused to run this install, so no sign-in command is offered until the repair is done.
+  if (trust) {
+    return { provider: agent.id, name: agent.name, ready: false, fixes: [agent.next ?? ""], checks: [
+      { id: "installed", ok: true, detail: `${agent.name} is installed.` },
+      { id: "path", ok: onPath, detail: onPath ? `${code(binary)} is on the PATH Toolroll runs with.` : `${code(binary)} isn't on the PATH Toolroll runs with.` },
+      { id: "signed-in", ok: false, detail: "Toolroll won't run this install until it's trusted." },
+      { id: "set-up", ok: false, detail: "Waiting on the repair above." },
+    ] };
+  }
+
+  const found = installed || elsewhere !== null;
+  checks.push({ id: "installed", ok: found, detail: found ? `${agent.name} is installed.` : `${agent.name} isn't installed on this computer.` });
+  // OpenRouter runs through Codex: Codex first, then its own key, each listed while missing.
+  if (!found) addFix(installFix(agent));
+
   if (onPath) checks.push({ id: "path", ok: true, detail: `${code(binary)} is on the PATH Toolroll runs with.` });
-  else if (facts.foundElsewhere !== null) {
-    checks.push({ id: "path", ok: false, detail: `${code(binary)} is in ${shown(facts.foundElsewhere)}, which isn't on the PATH Toolroll runs with.` });
-    addFix(`Add ${shown(facts.foundElsewhere)} to the PATH Toolroll runs with, then restart Toolroll.`);
+  else if (elsewhere !== null) {
+    const where = describeFolder(elsewhere, home);
+    checks.push({ id: "path", ok: false, detail: `${code(binary)} is in ${where}, which isn't on the PATH Toolroll runs with.` });
+    addFix(`Add ${where} to the PATH Toolroll runs with, then restart Toolroll.`);
   } else {
     checks.push({ id: "path", ok: false, detail: `${code(binary)} isn't on the PATH Toolroll runs with.` });
-    if (installed) addFix(`Add the folder holding ${code(binary)} to the PATH Toolroll runs with, then restart Toolroll.`);
+    if (found) addFix(`Add the folder holding ${code(binary)} to the PATH Toolroll runs with, then restart Toolroll.`);
   }
 
-  if (!installed) {
-    checks.push({ id: "signed-in", ok: false, detail: "Install it first." });
-    checks.push({ id: "set-up", ok: false, detail: "Install it first." });
+  const mode = context.authMode ?? "subscription";
+  const geminiKeyless = agent.id === "gemini" && agent.state === "signed-in" && agent.how === "API key" && context.keyUsable === false;
+  const acpUnknownOk = acp && agent.state === "unknown" && build.ready;
+  const signedIn = (agent.state === "signed-in" && build.mark !== "sign in" && !geminiKeyless) || acpUnknownOk;
+  if (agent.state === "not-installed") {
+    checks.push({ id: "signed-in", ok: false, detail: "Needs it installed on the PATH first." });
+    if (agent.id === "openrouter" && context.keyUsable === false) addFix(keyFix("openrouter"));
   } else {
-    if (agent.state === "signed-in") checks.push({ id: "signed-in", ok: true, detail: agent.how === null ? "Signed in." : `Signed in (${agent.how}).` });
-    else if (agent.state === "unknown") {
-      checks.push({ id: "signed-in", ok: false, detail: "Couldn't tell whether it's signed in." });
-      addFix(`Check again in a moment${agent.signIn === null ? "" : `; if it stays unclear, run ${code(agent.signIn)}`}.`);
-    } else {
-      checks.push({ id: "signed-in", ok: false, detail: agent.id === "openrouter" ? "No OpenRouter key is set." : "Not signed in." });
-      if (agent.id === "openrouter") { if (setup.key !== null) addFix(setup.key); }
-      else {
-        const command = agent.signIn ?? setup.signIn;
-        if (command !== null) addFix(`Sign in: run ${code(command)}.`);
-        if (setup.key !== null) addFix(setup.key);
+    const detail = signedIn ? (acpUnknownOk ? "Its one-time check passed here." : agent.how === null ? "Signed in." : `Signed in (${agent.how}).`)
+      : geminiKeyless ? "Only GOOGLE_API_KEY is set, and Toolroll's Gemini runs use GEMINI_API_KEY."
+      : agent.state === "unknown" ? (acp ? "Its sign-in can't be read here; the one-time check proves it." : "Couldn't tell whether it's signed in.")
+      : agent.id === "openrouter" ? "No OpenRouter key is set." : mode === "api-key" && agent.id !== "pi" ? "No API key is saved." : "Not signed in.";
+    checks.push({ id: "signed-in", ok: signedIn, detail });
+    if (!signedIn) {
+      if (geminiKeyless) addFix(`Set GEMINI_API_KEY, or save a key: run ${code("toolroll keys set gemini < key.txt")}.`);
+      else if (agent.id === "openrouter") addFix(keyFix("openrouter"));
+      else if (agent.state === "unknown" && !acp) addFix(`Check again in a moment${agent.signIn === null ? "" : `; if it stays unclear, run ${code(agent.signIn)}`}.`);
+      else if (agent.state === "signed-out" || build.mark === "sign in") {
+        if ((agent.id === "claude" || agent.id === "codex" || agent.id === "gemini") && mode === "api-key") addFix(agent.id === "gemini" ? AGENT_SETUP.gemini.key : keyFix(agent.id));
+        else addFix(build.fix === null ? null : `Sign in: run ${code(build.fix)}.`);
       }
     }
-    // "Settings → Models" is a routing choice, not something missing: it never blocks a task named for this agent.
-    const missing = agent.next !== null && !agent.next.includes("Settings → Models");
-    if (!missing) checks.push({ id: "set-up", ok: true, detail: "Nothing else to set up." });
-    else {
-      checks.push({ id: "set-up", ok: false, detail: agent.next ?? "One more step to set up." });
-      // A signed-out agent's one-time check can't pass yet: sign-in comes first, and its fix is already listed.
-      if (agent.state === "signed-in" || setup.check !== null) addFix(setup.check !== null ? `Check it once: run ${code(setup.check)}.` : agent.next ?? "");
-    }
   }
-  return { provider: agent.id, name: agent.name, ready: checks.every(one => one.ok), checks, fixes: checks.every(one => one.ok) ? [] : fixes };
+  const checkOnce = acp && build.mark === "check it first";
+  checks.push(agent.state === "not-installed" ? { id: "set-up", ok: false, detail: "Needs it installed on the PATH first." }
+    : { id: "set-up", ok: !checkOnce, detail: checkOnce ? "Its one-time check hasn't passed on this computer." : "Nothing else to set up." });
+  if (checkOnce) addFix(build.fix === null ? null : `Check it once: run ${code(build.fix)}.`);
+
+  const ready = build.ready && checks.every(one => one.ok);
+  if (!ready && fixes.length === 0 && build.reason !== null) fixes.push(build.reason);
+  return { provider: agent.id, name: agent.name, ready, checks, fixes: ready ? [] : fixes };
 }
 
 export type PreflightOptions = {
   env?: NodeJS.ProcessEnv;
   home?: string;
-  /** Detection (default: detectAgents with this env and home). */
-  detect?: () => Promise<{ agents: DetectedAgent[] }>;
+  /** Toolroll's records: with them an ACP agent's earlier one-time check counts (as in `toolroll agents`). */
+  store?: Store;
+  databaseFile?: string;
+  /** Detection (default: detectAgents on the runner PATH, with the store's check evidence when there is one). */
+  detect?: (env: NodeJS.ProcessEnv) => Promise<{ agents: DetectedAgent[] }>;
+  /** What each agent can be used for needs these (default: the store's ACP models when there is a store). */
+  facts?: AgentUseFacts;
   /** Whether a file is an executable file (default: stat and the execute bit; nothing is run). */
   isExecutable?: (file: string) => boolean;
+  authMode?: (provider: DetectedAgent["id"]) => AuthMode;
+  /** Whether the key a run would use is there (default: keys.ts and the environment). */
+  keyUsable?: (provider: "gemini" | "openrouter") => boolean;
 };
 
 function executableFile(file: string): boolean {
   try { if (!statSync(file).isFile()) return false; accessSync(file, constants.X_OK); return true; } catch { return false; }
 }
 
-/** The usual install folders, besides the PATH: npm's global bin under home, the user bins, Homebrew, and the active nvm version. */
-export function knownInstallFolders(home: string, env: NodeJS.ProcessEnv): string[] {
+/** The usual install folders besides the PATH, as [folder, how it may be shown]. */
+export function knownInstallFolders(home: string, env: NodeJS.ProcessEnv): { folder: string; shown: string }[] {
   const nvm = env["NVM_BIN"];
-  return [join(home, ".npm-global", "bin"), join(home, ".local", "bin"), join(home, ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin", ...(nvm !== undefined && isAbsolute(nvm) ? [nvm] : [])];
+  const own = [".npm-global/bin", ".local/bin", ".bun/bin"].map(rel => ({ folder: join(home, rel), shown: join(home, rel) }));
+  const system = ["/opt/homebrew/bin", "/usr/local/bin"].map(folder => ({ folder, shown: folder }));
+  return [...own, ...system, ...(nvm !== undefined && isAbsolute(nvm) ? [{ folder: nvm, shown: NVM_FOLDER }] : [])];
 }
 
-/** Resolve a command on the PATH, else in a usual install folder. Looks at files only. */
+/** Resolve a command on `env.PATH` (the runner's), else in a usual install folder not already on it. Looks at files only. */
 export function locateBinary(binary: string, env: NodeJS.ProcessEnv, home: string, isExecutable: (file: string) => boolean = executableFile): PathFacts {
   const onPath = (env["PATH"] ?? "").split(delimiter).filter(one => one !== "" && isAbsolute(one));
   for (const folder of onPath) if (isExecutable(join(folder, binary))) return { resolved: join(folder, binary), foundElsewhere: null };
-  for (const folder of knownInstallFolders(home, env)) if (!onPath.includes(folder) && isExecutable(join(folder, binary))) return { resolved: null, foundElsewhere: folder };
+  for (const { folder, shown } of knownInstallFolders(home, env)) if (!onPath.includes(folder) && isExecutable(join(folder, binary))) return { resolved: null, foundElsewhere: shown };
   return { resolved: null, foundElsewhere: null };
 }
 
-/** Every supported agent's readiness: detection, then the PATH look-up for each, mapped by readinessOf. */
+/** Every supported agent's readiness, the way `toolroll agents` detects them (runner PATH, the store's check evidence). */
 export async function providersReadiness(options: PreflightOptions = {}): Promise<ProviderReadiness[]> {
-  const env = options.env ?? process.env;
-  const home = options.home ?? env["HOME"] ?? homedir();
-  const detection = await (options.detect ?? (() => detectAgents({ env, home })))();
-  return detection.agents.map(agent => readinessOf(agent, locateBinary(binaryOf(agent.id), env, home, options.isExecutable), home));
+  const baseEnv = options.env ?? process.env;
+  const home = options.home ?? baseEnv["HOME"] ?? homedir();
+  const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: runnerPathOf({ env: baseEnv, home }) };
+  let facts = options.facts;
+  let detect = options.detect;
+  if (detect === undefined) {
+    const store = options.store;
+    const welcome = store === undefined ? null : await import("./welcome-facts.js");
+    detect = async runEnv => detectAgents({ env: runEnv, home,
+      ...(store === undefined || welcome === null ? {} : { acpChecked: welcome.acpCheckedHere(store, { env: runEnv }), acpCheckEvidence: welcome.acpCheckEvidenceHere(store), store }),
+      ...(options.databaseFile === undefined ? {} : { databaseFile: options.databaseFile }) });
+    if (facts === undefined && store !== undefined && welcome !== null) facts = { acpModels: welcome.acpModelsHere(store) };
+  }
+  const detection = await detect(env);
+  const keyUsable = options.keyUsable ?? ((provider: "gemini" | "openrouter") => keyStatus(provider, home).set || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== "")));
+  const authMode = options.authMode ?? ((provider: DetectedAgent["id"]) => readAuthMode(provider, home));
+  return detection.agents.map(agent => readinessOf(agent, locateBinary(binaryOf(agent.id), env, home, options.isExecutable), {
+    home, all: detection.agents, authMode: authMode(agent.id),
+    ...(facts === undefined ? {} : { facts }),
+    ...(agent.id === "gemini" || agent.id === "openrouter" ? { keyUsable: keyUsable(agent.id) } : {}),
+  }));
 }
 
 export type DispatchReadiness = { ready: true } | { ready: false; message: string; fixes: string[] };
