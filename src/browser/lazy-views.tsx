@@ -61,6 +61,8 @@ function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
 /** Every part given at once, for the server's render (ssr.tsx), which bundles them all and never suspends. */
 export function provideParts(modules: Modules): void { Object.assign(loaded, modules); }
 
+/** What a deferred part's own code carries from its copy into itself (chat-parts.tsx, deferred-typing.ts). */
+type Carry = { typedInto: (box: HTMLElement | null) => unknown; carryTyped: (box: HTMLElement, typed: unknown) => void };
 /** Parts the first hydration goes without (deferredPartsOf): asked for in a task of their own once the page has
  * hydrated, so the request starts when the page is already interactive. */
 const deferred = new Set<LazyPart>();
@@ -91,29 +93,6 @@ function usePart<P extends LazyPart>(part: P): Modules[P] | null {
   return loaded[part] ?? use(load(part));
 }
 
-type Typed = { values: { at: number; value: string }[]; focused: number | null };
-const FIELDS = "textarea, input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])";
-/** What a person typed into the copy's fields (by their order in it), and which one held the focus. */
-function typedInto(box: HTMLElement | null): Typed | null {
-  if (box === null) return null;
-  const fields = [...box.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FIELDS)];
-  const values = fields.flatMap((field, at) => field.value !== field.defaultValue ? [{ at, value: field.value }] : []);
-  const focused = fields.findIndex(field => field === document.activeElement);
-  return values.length === 0 && focused < 0 ? null : { values, focused: focused < 0 ? null : focused };
-}
-/** Put it into the real part's same fields as if typed there, so its own state (a draft) has it. */
-function carryTyped(box: HTMLElement, typed: Typed): void {
-  const fields = [...box.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FIELDS)];
-  for (const { at, value } of typed.values) {
-    const field = fields[at];
-    if (field === undefined || field.value !== field.defaultValue) continue;
-    // Through the element's own value setter, which React's change tracking reads, not the instance's.
-    Reflect.set(Object.getPrototypeOf(field) as object, "value", value, field);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-  if (typed.focused !== null) fields[typed.focused]?.focus();
-}
-
 /**
  * Where a deferred part is drawn (deferredPartsOf, the Lead chat's code beside a task or a result). On a page the server
  * drew, the first hydration adopts the server's markup for it as it stands (a copy, inert), so the page hydrates and
@@ -130,26 +109,22 @@ export function DeferredPart({ part = "chat", children }: { part?: LazyPart; chi
   // real part replaces it, a moment after the page answers.
   const box = useRef<HTMLDivElement>(null);
   // Typed before the page's code had even arrived (inert comes with it): carried into the real part's same fields.
-  const typed = useRef<Typed | null>(null);
+  const typed = useRef<unknown>(null);
   useLayoutEffect(() => {
     if (box.current === null) return;
     box.current.inert = !ready;
-    if (ready && typed.current !== null) { carryTyped(box.current, typed.current); typed.current = null; }
+    if (ready && typed.current !== null) { (loaded[part] as Partial<Carry> | undefined)?.carryTyped?.(box.current, typed.current); typed.current = null; }
   }, [ready]);
   useEffect(() => {
     if (ready) return;
     let live = true;
     void loadAfterHydration(part).then(() => {
       if (!live) return;
-      typed.current = typedInto(box.current);
+      typed.current = (loaded[part] as Partial<Carry> | undefined)?.typedInto?.(box.current) ?? null;
       setReady(true);
     });
     return () => { live = false; };
   }, [part, ready]);
-  useEffect(() => {
-    // What binds the server's markup from outside React (kit behavior, lazy diffs) binds the real part too.
-    if (ready && copy !== "") window.dispatchEvent(new CustomEvent("standing-orders:workspace-rendered"));
-  }, [ready, copy]);
   return ready
     ? <div ref={box} data-deferred-part={id} className="contents">{children}</div>
     : <div ref={box} data-deferred-part={id} className="contents" dangerouslySetInnerHTML={{ __html: copy }} suppressHydrationWarning />;
