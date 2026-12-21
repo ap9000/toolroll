@@ -9,13 +9,14 @@ import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runnerPathOf } from "./acp-inspect.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
-import { AGENT_SETUP, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
+import { attestationOf } from "./attest.js";
+import { AGENT_SETUP, agentSetupOf, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
 import { OWN_KEY_ENV, readAuthModeStrict, readProviderKey, type AuthMode } from "./keys.js";
 import type { Store } from "./store.js";
 import { noBrowserReason } from "./browser-open.js";
 import { installedGitFloorProblem } from "./git-floor.js";
 import { processIdentityProblem } from "./process-identity.js";
-import type { ProviderId } from "./provider.js";
+import { isProviderId, type ProviderId } from "./provider.js";
 
 /** Each blocker as its lines (what, then how to fix it); advisories as one line each. */
 export type Prerequisites = { blockers: string[][]; advisories: string[] };
@@ -242,4 +243,24 @@ export async function dispatchReadiness(provider: string, options: PreflightOpti
   if (found.ready) return { ready: true };
   const first = found.checks.find(one => !one.ok);
   return { ready: false, message: `${found.name} isn't ready: ${first?.detail ?? "it needs a step first."}`, fixes: found.fixes };
+}
+
+/**
+ * The numbered fixes to append to a refusal Toolroll already makes before a launch (invoke.ts): fixed words and the commands
+ * from AGENT_SETUP only, never a probe, a path or anything the agent said, so it can neither block nor disagree with the launch.
+ * "install": the command isn't there. "sign-in": the plan login isn't proven. Empty for an agent with no such command.
+ */
+export function refusalFixes(provider: string, cause: "install" | "sign-in"): string[] {
+  const setup = agentSetupOf(provider);
+  if (setup === null) return [];
+  // An install pins the attested minor (attest.ts) so it never installs a release Toolroll then refuses.
+  const pin = cause === "install" && isProviderId(provider) ? attestationOf(provider) : null;
+  const command = cause === "install" ? (pin === null || setup.install === null ? setup.install : `${setup.install}@${pin.floor.split(".").slice(0, 2).join(".")}`) : setup.signIn;
+  if (command === null) return [];
+  return [cause === "install" ? `Install it: run ${code(command)}.` : `Sign in: run ${code(command)}.`];
+}
+
+/** A refusal's own words, then its numbered fixes (unchanged when there are none). */
+export function withFixes(diagnostic: string, fixes: readonly string[]): string {
+  return fixes.length === 0 ? diagnostic : [diagnostic, ...fixes.map((fix, index) => `${index + 1}. ${fix}`)].join("\n");
 }

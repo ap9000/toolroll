@@ -58,6 +58,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { refusalFixes, withFixes } from "./preflight.js";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
@@ -643,7 +644,8 @@ export async function invokeAgent(
       kind: "refused",
       reason: "provider-unattested",
       providerVersion: attested.version,
-      diagnostic: attested.problem,
+      // Only the exact missing-command refusal (attest.ts) gets the install step, never an installed CLI's other problem.
+      diagnostic: attested.problem.endsWith(" is not installed on this runner's PATH") ? withFixes(attested.problem, refusalFixes(spec.provider, "install")) : attested.problem,
     };
   }
 
@@ -790,7 +792,7 @@ export async function invokeAgent(
     if (live !== "subscription") {
       closeWalkSignedOut(store, runId, clock());
       return { kind: "refused", reason: "auth-mode", providerVersion: attested === null ? null : attested.version,
-        diagnostic: `this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}` };
+        diagnostic: withFixes(`this fallback agent is approved on its plan, and ${spec.provider} isn't signed in to one here${live === "api-key" ? " (it's signed in another way)" : ""}`, live === null && attested !== null ? refusalFixes(spec.provider, "sign-in") : []) };
     }
   }
   // Resume XOR mint, enforced at the GATEWAY (Codex gemini verify round 2,

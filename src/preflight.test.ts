@@ -6,7 +6,7 @@ import { launchOf } from "./acp-attest.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
 import type { DetectedAgent } from "./agent-detect.js";
-import { dispatchReadiness, locateBinary, providersReadiness, readinessOf, type PathFacts, type ReadinessContext } from "./preflight.js";
+import { dispatchReadiness, refusalFixes, withFixes, locateBinary, providersReadiness, readinessOf, type PathFacts, type ReadinessContext } from "./preflight.js";
 
 const agent = (over: Partial<DetectedAgent> = {}): DetectedAgent => ({ id: "claude", name: "Claude Code", state: "signed-in", how: "Claude account", signIn: null, ready: true, next: null, ...over });
 const found: PathFacts = { resolved: "/usr/local/bin/x", foundElsewhere: null };
@@ -79,6 +79,17 @@ describe("providersReadiness and dispatchReadiness", () => {
     expect(result.ready === false && result.fixes[0]).toMatch(/claude auth login/);
     expect((await providersReadiness(options))[0]?.provider).toBe("claude");
     expect(await dispatchReadiness("nope", options)).toMatchObject({ ready: false });
+  });
+});
+
+describe("a pre-launch refusal gains the agent's fix commands", () => {
+  it("appends numbered fixes from fixed commands, and leaves the words alone when there is none", () => {
+    expect(withFixes("claude is not installed", refusalFixes("claude", "install"))).toMatch(/^claude is not installed\n1\. Install it: run `[^`]*claude-code`\.$/);
+    expect(withFixes("x", refusalFixes("claude", "sign-in"))).toMatch(/1\. Sign in: run `claude auth login`/);
+    expect(withFixes("x", refusalFixes("openrouter", "sign-in"))).toBe("x");
+    expect(withFixes("x", refusalFixes("nope", "install"))).toBe("x");
+    // An install pins the attested minor, so it never installs a release Toolroll refuses (Gemini 0.60 is not attested).
+    expect(refusalFixes("gemini", "install")).toEqual(["Install it: run `npm install -g @google/gemini-cli@0.57`."]);
   });
 });
 
