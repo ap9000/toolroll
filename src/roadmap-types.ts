@@ -231,12 +231,6 @@ export type RoadmapRankedRead = {
   canEdit: boolean;
 };
 
-export type RoadmapQueueDiff = {
-  itemId: string;
-  title: string;
-  before: { rank: number | null; columnId: string; position: number; tier: RoadmapQueueTier | null; approval: RoadmapQueueApproval | null };
-  after: { rank: number | null; columnId: string; position: number; tier: RoadmapQueueTier | null; approval: RoadmapQueueApproval | null };
-};
 
 export type RoadmapColumnSummary = {
   id: string;

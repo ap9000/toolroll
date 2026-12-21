@@ -4,10 +4,64 @@ pub use crate::task_overview::*;
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const CONTRACT_DIGEST: &str = "a602589651dfc9000377c72fbf8c02991c934e00b3533e478ec78e60198be8a4";
-pub const CONTRACT_RESPONSES: &[&str] = &["agents", "approvalCard", "automations", "chatThread", "chatTray", "decideDeck", "directChatAttached", "directChatDetail", "directChatMutated", "directChatShipPreview", "directChatShipped", "directChatStarted", "directChatsList", "hello", "leadChat", "linkRedemption", "liveSessionWindow", "liveThreads", "models", "projects", "refusal", "resultDiff", "resultDiffContext", "resultDiffFile", "roadmapBatch", "roadmapBoard", "roadmapColumnPage", "roadmapEvents", "roadmapFilterPreview", "roadmapImport", "roadmapItemDetail", "roadmapMutated", "roadmapPromotePreview", "roadmapPromoted", "roadmapRanked", "roadmapReorderProposal", "roadmapSchema", "roadmapSplit", "roadmapViews", "stepCards", "taskResult", "termStarted", "termState", "workRows"];
+pub const CONTRACT_DIGEST: &str =
+    "a602589651dfc9000377c72fbf8c02991c934e00b3533e478ec78e60198be8a4";
+pub const CONTRACT_RESPONSES: &[&str] = &[
+    "agents",
+    "approvalCard",
+    "automations",
+    "chatThread",
+    "chatTray",
+    "decideDeck",
+    "directChatAttached",
+    "directChatDetail",
+    "directChatMutated",
+    "directChatShipPreview",
+    "directChatShipped",
+    "directChatStarted",
+    "directChatsList",
+    "hello",
+    "leadChat",
+    "linkRedemption",
+    "liveSessionWindow",
+    "liveThreads",
+    "models",
+    "projects",
+    "refusal",
+    "resultDiff",
+    "resultDiffContext",
+    "resultDiffFile",
+    "roadmapBatch",
+    "roadmapBoard",
+    "roadmapColumnPage",
+    "roadmapEvents",
+    "roadmapFilterPreview",
+    "roadmapImport",
+    "roadmapItemDetail",
+    "roadmapMutated",
+    "roadmapPromotePreview",
+    "roadmapPromoted",
+    "roadmapRanked",
+    "roadmapReorderProposal",
+    "roadmapSchema",
+    "roadmapSplit",
+    "roadmapViews",
+    "stepCards",
+    "taskResult",
+    "termStarted",
+    "termState",
+    "workRows",
+];
 pub const WORK_ROW_GROUPS: &[&str] = &["decide", "review", "unblock", "building", "rest"];
-pub const WORK_STATUS_TONES: &[&str] = &["attention", "problem", "live", "ready", "done", "muted", "neutral"];
+pub const WORK_STATUS_TONES: &[&str] = &[
+    "attention",
+    "problem",
+    "live",
+    "ready",
+    "done",
+    "muted",
+    "neutral",
+];
 
 pub fn contract_digest() -> String {
     CONTRACT_DIGEST.to_string()
@@ -63,14 +117,8 @@ pub enum DefaultChain {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum SessionRef {
-    Run {
-        id: i64,
-        task: Option<String>,
-    },
-    Thread {
-        id: String,
-        task: Option<String>,
-    },
+    Run { id: i64, task: Option<String> },
+    Thread { id: String, task: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1516,14 +1564,8 @@ pub struct TermState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TermStarted {
-    Started {
-        ok: TrueOnly,
-        id: String,
-    },
-    Refused {
-        ok: FalseOnly,
-        error: String,
-    },
+    Started { ok: TrueOnly, id: String },
+    Refused { ok: FalseOnly, error: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2100,19 +2142,10 @@ pub struct RoadmapColumnPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum RoadmapMarkdownInline {
-    Text {
-        text: String,
-    },
-    Bold {
-        text: String,
-    },
-    Code {
-        text: String,
-    },
-    Link {
-        label: String,
-        url: String,
-    },
+    Text { text: String },
+    Bold { text: String },
+    Code { text: String },
+    Link { label: String, url: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2981,4 +3014,3 @@ pub struct RoadmapSplitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
-

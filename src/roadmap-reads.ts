@@ -330,7 +330,7 @@ function readLatestReleaseCi(store: Store, taskId: string): ReleaseCiSnapshot | 
 }
 
 /** Live PR + CI pill status for a linked task, computed directly from store publications & release CI ledger. */
-export function readTaskLivePrStatus(store: Store, taskId: string): RoadmapTaskPrStatus | undefined {
+function readTaskLivePrStatus(store: Store, taskId: string): RoadmapTaskPrStatus | undefined {
   const prView = newestPullRequestOf(store, [taskId]);
   const ci = readLatestReleaseCi(store, taskId);
   if (prView === null && ci === null) return undefined;

@@ -50,7 +50,6 @@ import {
 import { approvalOf, approvalWindowCovers, liveChainFromJson, localWorkEligible, releaseCheckScope, type Scope } from "./scope.js";
 import { relativeAge } from "./server/chrome-helpers.js";
 import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "./server/home-asks.js";
-import { taskHref } from "./server/http.js";
 import type { Decision, Store } from "./store.js";
 import { taskLinkOf } from "./task-link.js";
 import { workIndexPage, type WorkIndexItem } from "./work-index.js";
@@ -836,7 +835,7 @@ function buildPlanCard(input: {
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
   const taskId = item.activeTaskId;
-  const href = taskHref(item.rootId);
+  const href = taskLinkOf({ task: item.rootId });
   const scope = store.getScope(taskId);
   const ref = store.lookupRef(taskId);
   const canAct = viewer.role === "approver" && !store.isDemo();
@@ -1038,7 +1037,7 @@ function buildResultCard(input: {
   const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos }, evidenceRoot);
   const receipt = assignment?.receipt ?? null;
   const runId = receipt?.runId ?? item.primaryAction?.target.runId ?? null;
-  const href = runId !== null ? taskLinkOf({ task: taskId, run: runId }) : taskHref(item.rootId);
+  const href = runId !== null ? taskLinkOf({ task: taskId, run: runId }) : taskLinkOf({ task: item.rootId });
 
   const alreadyAnswered = assignment !== null && assignment.completion !== null && assignment.completion.historical !== true;
   const openQuestions = openDecisionsForTask(store, taskId);
@@ -1231,7 +1230,7 @@ function buildFindingOrUnblockCard(input: {
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
   const taskId = item.activeTaskId;
-  const href = taskHref(item.rootId);
+  const href = taskLinkOf({ task: item.rootId });
   const canAct = viewer.role === "approver" && !store.isDemo();
   const actionCode = item.primaryAction?.code ?? null;
   const secFindings = openSecurityFindingsForTask(store, taskId);
