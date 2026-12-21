@@ -198,6 +198,8 @@
     "get_roadmap_schema": [{}, { "board": "global" }],
     "list_roadmap": [{}, { "repo": "/repo/demo", "column": "inbox", "limit": 10 }],
     "get_roadmap_item": [{ "id": "rm-1" }],
-    "file_roadmap_item": [{ "repo": "/repo/demo", "title": "Verify retry jitter", "schema": "bug@1", "fields": { "severity": "medium" }, "labels": ["area=worker"], "idempotency_key": "rm-coord-1" }]
+    "file_roadmap_item": [{ "repo": "/repo/demo", "title": "Verify retry jitter", "schema": "bug@1", "fields": { "severity": "medium" }, "labels": ["area=worker"], "idempotency_key": "rm-coord-1" }],
+    "search_memory": [{ "query": "sqlite" }, { "query": "atomic writes", "repo": "/repo/demo", "category": "decision", "limit": 10 }],
+    "list_memory_decisions": [{}, { "repo": "/repo/demo", "status": "active", "include_history": true, "limit": 25 }]
   }
 }

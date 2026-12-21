@@ -76,6 +76,18 @@ export const GATEWAY_TOOL_INPUTS = {
     fields: z.object({}).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
     dedupe_key: z.string().max(120).optional(), idempotency_key: text("idempotencyKey").min(8),
   }),
+  search_memory: z.strictObject({
+    query: text("contextQuery").min(1),
+    repo: text("gatewayRepo").optional(),
+    category: z.enum(["all", "decision", "lesson", "instruction", "reference"]).optional(),
+    limit: limit(50).optional(),
+  }),
+  list_memory_decisions: z.strictObject({
+    repo: text("gatewayRepo").optional(),
+    status: z.enum(["active", "superseded", "retired", "all"]).optional(),
+    include_history: z.boolean().optional(),
+    limit: limit(100).optional(),
+  }),
 } as const;
 
 export type GatewayToolName = keyof typeof GATEWAY_TOOL_INPUTS;
@@ -120,6 +132,15 @@ export const GATEWAY_TOOL_OUTPUTS = {
   list_roadmap: z.looseObject({ boardId: str, columns: list, totalCount: int, notice: str }),
   get_roadmap_item: z.looseObject({ item: z.looseObject({ id: str, title: str, columnId: str }), notice: str }),
   file_roadmap_item: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean(), provenance: str }),
+  search_memory: z.looseObject({
+    hits: rows({ kind: str, ref: str, repo: str, title: str, snippet: str }),
+    notice: str,
+  }),
+  list_memory_decisions: z.looseObject({
+    decisions: rows({ id: int, repo: str, claim: str, why: str, status: str, decidedBy: str, decidedAt: str }),
+    superseded: list,
+    notice: str,
+  }),
 } as const satisfies Record<GatewayToolName, z.ZodType>;
 
 // ------------------------------------------------------------- a person's tools

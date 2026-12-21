@@ -6,6 +6,7 @@ import { canvasReads } from "./canvas.js";
 import { canvasProjectId, savedCanvas } from "../canvas-reads.js";
 import { AttachmentFiles, attachmentRow, attachmentTextOf, chatAttachmentsRootFor } from "../companion/attachments.js";
 import { readKnowledge } from "../contracts/project-knowledge.js";
+import { readMemorySnapshotFile, renderMemorySnapshot } from "../memory-snapshot.js";
 import { readVerifiedReport } from "../evidence.js";
 import { acceptedIdentities, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
@@ -105,6 +106,44 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
             policy:source,creator:String(k["actor"]),title:ref.title,body:ref.content,at:String(k["at"])});
         }
       } catch { /* Unreadable knowledge is never imported. */ }
+    }
+    const snapshotFile = readMemorySnapshotFile(repo);
+    if (snapshotFile !== null) {
+      emit({
+        kind: "reference",
+        repo,
+        identity,
+        addedAt,
+        native: "toolroll:memory.md",
+        version: "1",
+        digest: learningSha(snapshotFile.content),
+        policy: identity,
+        creator: null,
+        title: `${name} — Project Memory`,
+        body: snapshotFile.content,
+        at: snapshotFile.updatedAt,
+      });
+    } else {
+      const memRow = db.prepare("SELECT COUNT(*) AS n, MAX(decided_at) AS at FROM project_decision WHERE repo=? AND status='active'").get(repo) as
+        | { n?: number; at?: string | null }
+        | undefined;
+      if (Number(memRow?.n ?? 0) > 0) {
+        const rendered = renderMemorySnapshot(store, repo);
+        emit({
+          kind: "reference",
+          repo,
+          identity,
+          addedAt,
+          native: "toolroll:memory.md",
+          version: "1",
+          digest: learningSha(rendered),
+          policy: identity,
+          creator: null,
+          title: `${name} — Project Memory`,
+          body: rendered,
+          at: typeof memRow?.at === "string" && memRow.at ? memRow.at : addedAt,
+        });
+      }
     }
   }
   for (const row of db.prepare(`SELECT DISTINCT t.id,t.repo,t.external_id FROM artifact a JOIN run r ON r.id=a.run

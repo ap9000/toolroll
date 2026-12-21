@@ -16,6 +16,7 @@ import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
 import { learningIdentity } from './project-learning.js';
 import { endNoteWatch } from './lesson-notes.js';
+import { syncProjectMemoryFiles } from './memory-snapshot.js';
 import { TEXT_LIMITS } from './text-limits.js';
 import { contractError } from './contracts/contract.js';
 import { DECISION_CHANGE_VERSION, decisionChangeSchema, decisionRecordSchema, decisionSchema, type Decision, type DecisionChange, type DecisionDraft, type DecisionLine, type DecisionRecord } from './contracts/project-memory.js';
@@ -91,7 +92,7 @@ export function recordDecision(store: Store, args: { repo: string; actor: string
   if (!/^\d{4}-\d{2}-\d{2}T/.test(decidedAt)) throw Error('When it was decided must be an ISO timestamp.');
   const sourceKind = args.draft.sourceKind ?? 'manual';
   const sourceRef = args.draft.sourceRef === undefined || args.draft.sourceRef === null ? null : clean(String(args.draft.sourceRef), TEXT_LIMITS.decisionSourceBytes, 'The source');
-  return store.transact(() => {
+  const created = store.transact(() => {
     refuseLeadMemoryWrite();
     admission(store, args.repo, args.actor, true);
     let supersedes: number | null = null;
@@ -109,6 +110,8 @@ export function recordDecision(store: Store, args: { repo: string; actor: string
     reindexProjectMemory(store, args.repo);
     return { id, ...record };
   });
+  syncProjectMemoryFiles(store, args.repo);
+  return created;
 }
 /** A decision no longer active, with its history row. Inside the caller's transaction; memory-tidy.ts merges through it. */
 export function changeDecisionStatus(store: Store, repo: string, actor: string, id: number, status: 'superseded' | 'retired', reason: string, now: Date): Decision {
@@ -142,7 +145,9 @@ export function retireDecision(store: Store, args: { repo: string; actor: string
   refuseLeadMemoryWrite();
   admission(store, args.repo, args.actor, true);
   const reason = clean(args.reason, TEXT_LIMITS.decisionRetireBytes, 'The reason');
-  return store.transact(() => { refuseLeadMemoryWrite(); admission(store, args.repo, args.actor, true); const d = changeStatus(store, args.repo, args.actor, args.id, 'retired', reason, now); reindexProjectMemory(store, args.repo); return d; });
+  const retired = store.transact(() => { refuseLeadMemoryWrite(); admission(store, args.repo, args.actor, true); const d = changeStatus(store, args.repo, args.actor, args.id, 'retired', reason, now); reindexProjectMemory(store, args.repo); return d; });
+  syncProjectMemoryFiles(store, args.repo);
+  return retired;
 }
 export function decisionHistory(store: Store, repo: string, actor: string, id: number): { revision: number; actor: string; at: string; action: string }[] {
   admission(store, repo, actor);
@@ -333,4 +338,68 @@ export function relevantMemoryHits(store: Store, args: { actor: string; repos: r
   } catch {
     return [];
   }
+}
+
+export type ProjectMemoryCategory = 'all' | 'decision' | 'lesson' | 'instruction' | 'reference';
+
+/** Read-only verified decisions across explicitly authorized repositories (e.g. MCP coordinator allowlist). */
+export function listDecisionsForRepos(
+  store: Store,
+  repos: readonly string[],
+  options: { status?: Decision['status'] | 'all'; limit?: number } = {},
+): Decision[] {
+  if (!store.schemaCurrent() || repos.length === 0) return [];
+  const status = options.status ?? 'active';
+  const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+  return store.handle
+    .prepare(
+      `SELECT * FROM project_decision WHERE repo IN (SELECT value FROM json_each(?)) AND (?='all' OR status=?) ORDER BY id DESC LIMIT ?`,
+    )
+    .all(JSON.stringify(repos), status, status, limit)
+    .flatMap(row => {
+      const r = row as Record<string, unknown>;
+      const d = decisionOf(r);
+      if (d === null || digestOf(d) !== String(r['sha'])) return [];
+      return [d];
+    });
+}
+
+/** Read-only FTS search over project-scoped memory across explicitly authorized repositories (never conversations). */
+export function searchProjectMemoryScoped(
+  store: Store,
+  args: { repos: readonly string[]; query: string; category?: ProjectMemoryCategory; limit?: number },
+): MemoryHit[] {
+  if (!store.schemaCurrent() || args.repos.length === 0) return [];
+  const query = args.query.trim().slice(0, 300);
+  if (!query) return [];
+  const match = ftsQuery(query);
+  if (!match) return [];
+  for (const repo of args.repos) reindexProjectMemory(store, repo);
+  const limit = Math.min(50, Math.max(1, args.limit ?? 12));
+  const category = args.category ?? 'all';
+  const rows = store.handle
+    .prepare(
+      `SELECT kind, ref, repo, scope, title, snippet(memory_search, 5, '[', ']', '…', 24) AS snippet
+       FROM memory_search
+       WHERE memory_search MATCH ? AND scope = 'project' AND repo IN (SELECT value FROM json_each(?))
+         AND (? = 'all' OR kind = ?)
+       ORDER BY bm25(memory_search) LIMIT ?`,
+    )
+    .all(match, JSON.stringify(args.repos), category, category, limit * 2);
+  const seen = new Set<string>();
+  return rows
+    .filter(row => {
+      const key = `${row['kind']}\u0000${row['ref']}\u0000${row['repo']}\u0000${row['scope']}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, limit)
+    .map(row => ({
+      kind: row['kind'] as MemoryHit['kind'],
+      ref: String(row['ref']),
+      repo: String(row['repo']),
+      title: String(row['title']).slice(0, 200),
+      snippet: String(row['snippet']).slice(0, 400),
+    }));
 }

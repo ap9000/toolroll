@@ -6,6 +6,7 @@ import { AttachmentFiles, attachmentRow, attachmentTextOf, chatAttachmentsRootFo
 import type { LibraryDetail, LibraryItemView } from "../contracts/library-types.js";
 import { readVerifiedReport } from "../evidence.js";
 import { knowledgeView } from "../project-knowledge.js";
+import { readMemorySnapshotFile, renderMemorySnapshot } from "../memory-snapshot.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
 import { admitted, authorizeItem, type Item, type LibraryActor } from "./access.js";
 import { libraryRow } from "./search.js";
@@ -41,6 +42,10 @@ function detailOf(actor: LibraryActor, item: Item, root: string, now: Date, home
       break;
     }
     case "reference": {
+      if (item.native_id === "toolroll:memory.md" && item.repo) {
+        const content = readMemorySnapshotFile(item.repo)?.content ?? renderMemorySnapshot(store, item.repo);
+        return { type: "reference", content, revision: 1 };
+      }
       const view = asReadOnlyRequest(()=>knowledgeView(store,item.repo!,actor.name));
       const ref = view.knowledge.references.find(one=>one.id === item.native_id);
       if (ref && String(view.revision) === item.version) return {type:"reference",content:ref.content,revision:view.revision};

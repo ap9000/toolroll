@@ -19,6 +19,7 @@ import { adoptLeadOpenRouterKey, readOpenRouterKey } from './openrouter-key.js';
 import type { Store } from './store.js';
 import { scanForSecrets, readVerifiedArtifact } from './evidence.js';
 import { changeKnowledge, knowledgeView } from './project-knowledge.js';
+import { flushProjectMemoryFiles } from './memory-snapshot.js';
 import { listDecisions, recordDecision, refuseLeadMemoryWrite } from './project-memory.js';
 import { composeLeadRequest, performLeadRequest, isDirectChatProvider, CHAT_KEY_ENV } from './converse.js';
 import { performSubscriptionLeadRequest } from './subscription-chat.js';
@@ -48,10 +49,12 @@ const sha = (text: string): string => createHash('sha256').update(text).digest('
 
 // ---- 1. collect ------------------------------------------------------------------
 
-type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
+type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'gemini' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
 
 /** The Claude Code project directory for a checkout: the path with every slash turned into a dash. */
 export const claudeProjectDir = (cwd: string, home = homedir()): string => join(home, '.claude', 'projects', cwd.replaceAll('/', '-'));
+/** The Gemini CLI project temp directory for a checkout: sha256(cwd) under ~/.gemini/tmp. */
+export const geminiProjectDir = (cwd: string, home = homedir()): string => join(home, '.gemini', 'tmp', sha(cwd));
 
 /** Coarse by design: a line that trips the secret scanner is dropped whole, named by pattern. */
 function redact(text: string): string {
@@ -94,7 +97,86 @@ function distillCodex(path: string): string {
   return redact(lines.join('\n'));
 }
 
-function fileSources(repo: string, kind: 'claude' | 'codex', home: string): MemorySource[] {
+/** Extract plain text from a Gemini CLI message content field (string or parts array). */
+function geminiContentText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(part => {
+      if (typeof part === 'string') return part;
+      const p = obj(part);
+      return typeof p['text'] === 'string' ? p['text'] : '';
+    })
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+}
+
+/** Gemini CLI: session JSON (messages[]) or JSONL; user/assistant text verbatim, tool calls/results clipped. */
+function distillGemini(path: string): string {
+  const lines: string[] = [];
+  const pushMessage = (raw: unknown): void => {
+    const row = obj(raw);
+    const roleRaw = String(row['type'] ?? row['role'] ?? '').toLowerCase();
+    const role = roleRaw === 'user' ? 'user' : (roleRaw === 'gemini' || roleRaw === 'assistant' || roleRaw === 'model') ? 'assistant' : null;
+    if (role !== null) {
+      const text = geminiContentText(row['content'] ?? row['parts'] ?? row['text']);
+      if (text) lines.push(`${role}: ${clip(text, 4000)}`);
+    }
+    const toolCalls = Array.isArray(row['toolCalls']) ? row['toolCalls'] : [];
+    for (const tc of toolCalls.map(obj)) {
+      const name = typeof tc['name'] === 'string' ? tc['name'] : 'tool';
+      lines.push(`tool ${name}: ${clip(JSON.stringify(tc['args'] ?? tc['input'] ?? {}), 160)}`);
+      if (tc['result'] !== undefined) {
+        const res = tc['result'];
+        lines.push(`result: ${clip(typeof res === 'string' ? res : JSON.stringify(res), 200)}`);
+      }
+    }
+  };
+  let rawText = '';
+  try {
+    rawText = readFileSync(path, 'utf8');
+  } catch {
+    return '';
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  if (path.endsWith('.jsonl')) {
+    for (const item of jsonLines(path)) pushMessage(item);
+  } else {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const root = obj(parsed);
+      const messages = Array.isArray(root['messages']) ? root['messages'] : Array.isArray(parsed) ? parsed : [];
+      for (const msg of messages) pushMessage(msg);
+    } catch {
+      return '';
+    }
+  }
+  return redact(lines.join('\n'));
+}
+
+/**
+ * A Gemini CLI session belongs to a checkout when its header names the checkout (cwd or projectRoot) or carries
+ * its projectHash, the sha256 of the project path. The JSONL log's first line is that header, and it holds no cwd.
+ */
+function geminiSessionMatchesRepo(path: string, repo: string): boolean {
+  const names = (meta: Record<string, unknown>): boolean =>
+    meta['cwd'] === repo || meta['projectRoot'] === repo || meta['projectHash'] === sha(repo);
+  try {
+    const raw = readFileSync(path, 'utf8');
+    if (path.endsWith('.jsonl')) {
+      const first = raw.split('\n').find(line => line.trim() !== '') ?? '';
+      const meta = obj(JSON.parse(first));
+      return names(meta) || names(obj(meta['payload']));
+    }
+    return names(obj(JSON.parse(raw)));
+  } catch {
+    return false;
+  }
+}
+
+function fileSources(repo: string, kind: 'claude' | 'codex' | 'gemini', home: string): MemorySource[] {
   const out: MemorySource[] = [];
   if (kind === 'claude') {
     const dir = claudeProjectDir(repo, home);
@@ -103,6 +185,74 @@ function fileSources(repo: string, kind: 'claude' | 'codex', home: string): Memo
       if (!name.endsWith('.jsonl')) continue;
       const path = join(dir, name), st = statSync(path);
       out.push({ id: `claude:${sha(path)}:${st.mtimeMs}:${st.size}`, repo, kind, source: path, at: st.mtime.toISOString(), trace: () => distillClaude(path) });
+    }
+    return out;
+  }
+  if (kind === 'gemini') {
+    const seen = new Set<string>();
+    const addFile = (path: string): void => {
+      if (seen.has(path)) return;
+      seen.add(path);
+      try {
+        const st = statSync(path);
+        if (!st.isFile()) return;
+        out.push({ id: `gemini:${sha(path)}:${st.mtimeMs}:${st.size}`, repo, kind, source: path, at: st.mtime.toISOString(), trace: () => distillGemini(path) });
+      } catch {
+        /* ignore unreadable session file */
+      }
+    };
+    const scanChatsDir = (chatsDir: string, trustedRepoMatch: boolean): void => {
+      if (!existsSync(chatsDir)) return;
+      try {
+        for (const entry of readdirSync(chatsDir, { withFileTypes: true })) {
+          // Subagent sessions sit one folder down, in chats/<parent session id>/.
+          if (entry.isDirectory()) { scanChatsDir(join(chatsDir, entry.name), trustedRepoMatch); continue; }
+          if (!entry.isFile() || (!entry.name.endsWith('.json') && !entry.name.endsWith('.jsonl'))) continue;
+          const filePath = join(chatsDir, entry.name);
+          if (trustedRepoMatch || geminiSessionMatchesRepo(filePath, repo)) addFile(filePath);
+        }
+      } catch {
+        /* ignore unreadable directory */
+      }
+    };
+    const hashDir = geminiProjectDir(repo, home);
+    scanChatsDir(join(hashDir, 'chats'), true);
+    const tmpRoot = join(home, '.gemini', 'tmp');
+    if (existsSync(tmpRoot)) {
+      try {
+        for (const entry of readdirSync(tmpRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const dir = join(tmpRoot, entry.name);
+          if (dir === hashDir) continue;
+          let matchedByRootFile = false;
+          const rootMarker = join(dir, '.project_root');
+          if (existsSync(rootMarker)) {
+            try {
+              matchedByRootFile = readFileSync(rootMarker, 'utf8').trim() === repo;
+            } catch {
+              matchedByRootFile = false;
+            }
+          }
+          scanChatsDir(join(dir, 'chats'), matchedByRootFile);
+        }
+      } catch {
+        /* ignore unreadable ~/.gemini/tmp */
+      }
+    }
+    const sessionsRoot = join(home, '.gemini', 'sessions');
+    if (existsSync(sessionsRoot)) {
+      const walkGemini = (dir: string): void => {
+        try {
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const p = join(dir, entry.name);
+            if (entry.isDirectory()) walkGemini(p);
+            else if ((entry.name.endsWith('.json') || entry.name.endsWith('.jsonl')) && geminiSessionMatchesRepo(p, repo)) addFile(p);
+          }
+        } catch {
+          /* ignore unreadable directory */
+        }
+      };
+      walkGemini(sessionsRoot);
     }
     return out;
   }
@@ -151,7 +301,7 @@ function planeSources(store: Store, repo: string, evidenceRoot: string | undefin
 
 function collectSessions(store: Store, repo: string, options: { evidenceRoot?: string; home?: string; local?: boolean } = {}): MemorySource[] {
   const home = options.home ?? homedir();
-  const sources = [...planeSources(store, repo, options.evidenceRoot), ...(options.local === false ? [] : [...fileSources(repo, 'claude', home), ...fileSources(repo, 'codex', home)])];
+  const sources = [...planeSources(store, repo, options.evidenceRoot), ...(options.local === false ? [] : [...fileSources(repo, 'claude', home), ...fileSources(repo, 'codex', home), ...fileSources(repo, 'gemini', home)])];
   return sources.sort((a, b) => b.at.localeCompare(a.at));
 }
 
@@ -400,7 +550,7 @@ export function listProposals(store: Store, repo: string, status: 'pending' | 'a
 /** The one writer: accept applies the edit through the knowledge or decision store as the person; reject remembers the fingerprint and its corroboration. */
 export function decideProposal(store: Store, args: { repo: string; actor: string; id: number; decision: 'accept' | 'reject'; claim?: string }, now = new Date()): MemoryProposal {
   refuseLeadMemoryWrite();
-  return store.transact(() => {
+  const outcome = store.transact(() => {
     refuseLeadMemoryWrite();
     // A person who may change this project's memory, read inside the write (a revoked account or lost access refuses).
     if (!store.accountCanAccess(args.actor, args.repo) || store.accountOf(args.actor)?.role !== 'approver') throw Error('Project memory is outside your access.');
@@ -434,6 +584,8 @@ export function decideProposal(store: Store, args: { repo: string; actor: string
     store.handle.prepare('UPDATE memory_proposal SET status=?, decided_by=?, decided_at=? WHERE id=?').run(args.decision === 'accept' ? 'accepted' : 'rejected', args.actor, now.toISOString(), proposal.id);
     return { ...proposal, status: args.decision === 'accept' ? 'accepted' : 'rejected' };
   });
+  flushProjectMemoryFiles(store);
+  return outcome;
 }
 
 export function memoryStatus(store: Store, repo: string, actor: string): { surface: string; instructionBytes: number; budgetBytes: number; sessions: { total: number; analyzed: number; failed: number }; openGaps: number; pending: number; included: { kind: string; item: string; title: string; words: string }[] } {

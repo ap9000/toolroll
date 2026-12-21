@@ -3,6 +3,7 @@ import { codeMapAdmission } from './code-map-admission.js';
 import { checkoutGitSync } from './teardown-git.js';
 import { acceptedIdentities, carryProject, learningIdentity, learningSha } from './project-learning.js';
 import { currentActor } from './actor.js';
+import { syncProjectMemoryFiles } from './memory-snapshot.js';
 import { decisionLines, getDecision, listDecisions } from './project-memory.js';
 import { scanForSecrets } from './evidence.js';
 import { repositoryContextRead } from './repository-context.js';
@@ -141,6 +142,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
     store.handle.prepare('INSERT INTO knowledge_change(repo,identity,revision,actor,at,payload,sha) VALUES (?,?,?,?,?,?,?)').run(args.repo,identity,revision,args.actor,now.toISOString(),payload,sha);
     store.handle.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,revision=excluded.revision,payload=excluded.payload,sha=excluded.sha').run(args.repo,identity,revision,payload,sha);
   });
+  syncProjectMemoryFiles(store, args.repo);
 }
 /**
  * An approver carries the latest saved knowledge forward under the current

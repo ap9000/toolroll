@@ -21,6 +21,7 @@ import { lastIncludedWords, memoryUseOf } from "./memory-use.js";
 import { personProof } from "./person-proof.js";
 import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
 import { changeLearning, learningIdentity } from "./project-learning.js";
+import { flushProjectMemoryFiles } from "./memory-snapshot.js";
 import { changeDecisionStatus, getDecision, reactivateDecision, recordDecision, refuseLeadMemoryWrite, reindexProjectMemory, retireDecision, type Decision } from "./project-memory.js";
 import { scanForSecrets } from "./evidence.js";
 import type { Store } from "./store.js";
@@ -261,7 +262,7 @@ function bringBack(store: Store, repo: string, actor: string, id: number, action
 /** One new decision from several; each old one superseded with a "merged into" history row; every member listed. */
 export function mergeDecisions(store: Store, args: { repo: string; actor: string; ids: readonly number[]; claim: string; why: string; proof: string }, now: Date): Decision {
   if (new Set(args.ids).size < 2) throw Error("Choose at least two decisions to merge.");
-  return store.transact(() => {
+  const merged = store.transact(() => {
     proveMemoryPerson(store, args.repo, args.actor, args.proof);
     const olds = args.ids.map(id => needDecision(store, args.repo, args.actor, id));
     if (olds.some(one => one.status !== "active")) throw Error("Every decision being merged must be active.");
@@ -274,6 +275,8 @@ export function mergeDecisions(store: Store, args: { repo: string; actor: string
     reindexProjectMemory(store, args.repo);
     return made;
   });
+  flushProjectMemoryFiles(store);
+  return merged;
 }
 
 export type ExpandedChange = { restored: false; proposal: number; items: TidyItem[] };
@@ -317,7 +320,7 @@ function finishUnmerge(store: Store, repo: string, actor: string, rows: readonly
  * refused and changes nothing.
  */
 export function unmergeDecisions(store: Store, args: { repo: string; actor: string; merge: number; proof: string }, now: Date): { restored: true; successor: number } | ExpandedChange {
-  return store.transact(() => {
+  const outcome = store.transact(() => {
     proveMemoryPerson(store, args.repo, args.actor, args.proof);
     const rows = mergeRows(store, args.merge);
     if (rows.length === 0 || decisionItem(store, args.repo, rows[0]!.successor) === null) throw Error("That merge is unavailable.");
@@ -340,6 +343,8 @@ export function unmergeDecisions(store: Store, args: { repo: string; actor: stri
       .run(args.repo, JSON.stringify(items), `Decision #${first.successor} changed since the merge${later.length === 0 ? "" : ` and was merged on (${later.map(one => `merge ${one}`).join(", ")})`}.${tail.length === 0 ? "" : ` Choose what happens to ${tail.map(one => `#${one}`).join(", ")}.`}`, JSON.stringify({ merge: args.merge, tail, later }), now.toISOString());
     return { restored: false, proposal: Number(inserted.lastInsertRowid), items };
   });
+  flushProjectMemoryFiles(store);
+  return outcome as { restored: true; successor: number } | ExpandedChange;
 }
 
 /** A disabled lesson back in use (re-checks its support, bound to its version and sha). */
@@ -450,6 +455,7 @@ export function decideTidy(store: Store, root: string, args: TidyDecision, now: 
     return { ...proposal, status: "accepted", decidedBy: args.actor };
   });
   if (outcome === "stale") throw Error(TIDY_STALE);
+  flushProjectMemoryFiles(store);
   return outcome;
 }
 

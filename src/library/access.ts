@@ -67,6 +67,8 @@ function sourceStands(actor: LibraryActor, item: Item): boolean {
     case "page": case "deck": case "board": return false;
     case "canvas": return item.repo !== null && item.policy_ref === item.project_identity;
     case "reference": {
+      // The generated project memory snapshot (.toolroll/memory.md) stands while its checkout identity does.
+      if (item.native_id === "toolroll:memory.md") return item.repo !== null && item.policy_ref === item.project_identity;
       if (!item.repo || !item.policy_ref) return false;
       const row = db.prepare(`SELECT k.payload FROM project_knowledge k JOIN knowledge_change c
         USING(repo,identity,revision,sha) WHERE k.repo=? AND k.revision=? AND k.sha=? AND k.identity=?`)
