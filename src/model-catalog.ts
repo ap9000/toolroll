@@ -64,8 +64,9 @@ function claudeIdOf(openrouterId: string): string | null {
   const hit = /^anthropic\/(claude-(?:opus|sonnet|haiku|fable)-[0-9][0-9.]*)$/.exec(openrouterId);
   return hit === null ? null : hit[1]!.replaceAll(".", "-");
 }
+/** `google/gemini-4-neon` → `gemini-4-neon`; a versionless codename (`google/gemini-helium`) counts too. */
 function geminiIdOf(openrouterId: string): string | null {
-  const hit = /^google\/(gemini-[0-9][0-9a-z.-]*)$/.exec(openrouterId);
+  const hit = /^google\/(gemini-[0-9a-z][0-9a-z.-]*)$/.exec(openrouterId);
   return hit === null || /image|tts|audio|embed/.test(hit[1]!) ? null : hit[1]!;
 }
 
@@ -174,10 +175,14 @@ export function modelWords(store: Store, provider: string, model: string | null)
     return seenModel(store, "claude", model)?.name ?? model;
   }
   if (provider === "antigravity") {
-    return readCapturedAgyCatalog(store).find(one => one.id === model)?.label ?? model;
+    // A base id (`gemini-helium`) when agy lists only its effort variants (`gemini-helium-high`) reads as the model.
+    const captured = readCapturedAgyCatalog(store);
+    const exact = captured.find(one => one.id === model) ?? captured.find(one => agyBaseId(one.id) === model);
+    return exact === undefined ? knownGeminiModel(model)?.label ?? model : exact.id === model ? exact.label : stripAgyTier(exact.label) || model;
   }
   const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" || provider === "gemini-subscription" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
-  return source === null ? model : seenModel(store, source, model)?.name ?? model;
+  const named = source === null ? null : seenModel(store, source, model)?.name ?? null;
+  return named ?? (source === "gemini" ? knownGeminiModel(model)?.label : undefined) ?? model;
 }
 
 export type ModelOption = { value: string; label: string; isNew: boolean };
@@ -470,9 +475,43 @@ const AGY_EFFORT_LABELS: Readonly<Record<string, string>> = {
   low: "Low",
   medium: "Medium",
   high: "High",
-  xhigh: "XHigh",
+  xhigh: "Extra High",
   max: "Max",
 };
+/** A trailing effort tier in an agy label, as agy or Toolroll writes it: "(High)", "(XHigh)", "(Extra High)". */
+const AGY_TIER_SUFFIX = /\s*\((?:low|medium|high|xhigh|x-high|extra[ -]?high|max)\)\s*$/i;
+/** An agy model id's effort suffix: `gemini-helium-xhigh` → `gemini-helium` + `xhigh`. */
+const AGY_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/;
+/** `gemini-helium-high` → `gemini-helium`; an id without an effort suffix is its own base. */
+export const agyBaseId = (id: string): string => AGY_EFFORT_SUFFIX.exec(id)?.[1] ?? id;
+/** "Gemini Helium (Extra High)" → "Gemini Helium". */
+export const stripAgyTier = (label: string): string => label.replace(AGY_TIER_SUFFIX, "").trim();
+
+export type GeminiEffort = "low" | "medium" | "high" | "xhigh";
+export type KnownGeminiModel = { id: string; label: string; efforts: readonly GeminiEffort[] };
+const UP_TO_HIGH: readonly GeminiEffort[] = Object.freeze(["low", "medium", "high"]);
+const UP_TO_XHIGH: readonly GeminiEffort[] = Object.freeze(["low", "medium", "high", "xhigh"]);
+/**
+ * The Gemini models agy runs, by base id, offered before `agy models` has been captured here (agent-thread/providers.ts
+ * geminiAgyModels). Ids carry no version pattern: Gemini Helium is `gemini-helium`. Each defaults to `high`. Gemini
+ * Helium (agy 1.6.0) replaced Gemini 4 Hydrogen as the fast model.
+ */
+export const GEMINI_AGY_MODELS: readonly KnownGeminiModel[] = Object.freeze([
+  { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: UP_TO_XHIGH },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: UP_TO_HIGH },
+  { id: "gemini-4-argon", label: "Gemini 4 Argon", efforts: UP_TO_HIGH },
+  { id: "gemini-helium", label: "Gemini Helium", efforts: UP_TO_XHIGH },
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", efforts: UP_TO_HIGH },
+]);
+/** No longer offered, still named and run for a chat or setting saved with it. */
+const GEMINI_AGY_RETIRED: readonly KnownGeminiModel[] = Object.freeze([
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: UP_TO_XHIGH },
+]);
+/** A known Gemini model by its base id or an effort variant of it (`gemini-helium-xhigh`). */
+export function knownGeminiModel(id: string): KnownGeminiModel | null {
+  const base = agyBaseId(id.trim());
+  return GEMINI_AGY_MODELS.find(one => one.id === base) ?? GEMINI_AGY_RETIRED.find(one => one.id === base) ?? null;
+}
 
 /** Parse `agy models` stdout into exact listed model ids and human labels (strips ANSI; never invents unlisted ids). */
 export function parseAgyCatalog(stdout: string): AgyCatalogModel[] {
@@ -491,7 +530,7 @@ export function parseAgyCatalog(stdout: string): AgyCatalogModel[] {
     if (rawLabel !== "") {
       const eff = /^.+-(low|medium|high|xhigh|max)$/i.exec(rawId);
       const tier = eff ? AGY_EFFORT_LABELS[eff[1]!.toLowerCase()] : undefined;
-      if (tier !== undefined && !new RegExp(`\\(${tier}\\)$`, "i").test(rawLabel)) {
+      if (tier !== undefined && !AGY_TIER_SUFFIX.test(rawLabel)) {
         label = `${rawLabel} (${tier})`;
       }
     }

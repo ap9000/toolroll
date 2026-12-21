@@ -602,6 +602,8 @@ describe("Antigravity headroom counts the windows that bind its model", () => {
     ].sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider as ProviderId) - PROVIDER_ID_LIST.indexOf(b.provider as ProviderId)));
     expect(roomFor(rooms, { provider: "antigravity", model: "claude-opus-5-5" })).toEqual({ provider: "antigravity", fiveHour: 95, weekly: 0, partnerModels: true });
     expect(roomFor(rooms, { provider: "antigravity", model: "gemini-3-pro" })).toEqual({ provider: "antigravity", fiveHour: 10, weekly: 10 });
+    expect(roomFor(rooms, { provider: "antigravity", model: "gemini-helium" })).toEqual({ provider: "antigravity", fiveHour: 10, weekly: 10 });
+    expect(roomFor(rooms, { provider: "antigravity", model: "gemini-helium-xhigh" })).toEqual({ provider: "antigravity", fiveHour: 10, weekly: 10 });
     expect(roomFor(rooms, { provider: "codex", model: "gpt-5.6" })).toEqual({ provider: "codex", fiveHour: 30, weekly: null });
   });
 

@@ -16,7 +16,7 @@ import { currentBootId } from "../boot-identity.js";
 import { createContainer, currentContainment, type Container } from "../containment.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
-import { parseAgyCatalog, readCapturedAgyCatalog, type AgyCatalogModel } from "../model-catalog.js";
+import { GEMINI_AGY_MODELS, knownGeminiModel, parseAgyCatalog, readCapturedAgyCatalog, stripAgyTier, type AgyCatalogModel } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
 import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -239,7 +239,7 @@ function groupAgyModels(rows: readonly AgyCatalogModel[]): AgyParsedCatalog {
     if (m) {
       const baseId = m[1]!, eff = m[2]!;
       variantMap.set(`${baseId}:${eff}`, rawId);
-      const clean = (rawLabel || baseId).replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim();
+      const clean = stripAgyTier(rawLabel || baseId);
       let entry = grouped.get(baseId);
       if (!entry) { entry = { id: baseId, label: clean || baseId, efforts: [], contextWindow: baseId.startsWith("gemini-") ? 1_000_000 : null }; grouped.set(baseId, entry); order.push(baseId); }
       if (!entry.efforts.includes(eff)) entry.efforts.push(eff);
@@ -259,9 +259,11 @@ export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffo
   const eff = effort ?? "high", baseId = /^(.+)-(low|medium|high|xhigh|max)$/.exec(trimmed)?.[1] ?? trimmed;
   const variant = agyCatalog(store).variantMap.get(`${baseId}:${eff}`);
   if (variant) return variant;
-  if (baseId === "gemini-4-neon" || baseId === "gemini-4-hydrogen") return `${baseId}-${eff === "max" ? "xhigh" : eff}`;
-  if (baseId === "gemini-4-carbon" || baseId === "gemini-4-argon" || baseId === "gemini-3.8-flash") return `${baseId}-${(eff === "xhigh" || eff === "max") ? "high" : eff}`;
-  return trimmed;
+  // A known model without a captured catalogue: the effort asked, else its highest (max → xhigh, xhigh → high).
+  const known = knownGeminiModel(baseId);
+  if (known === null) return trimmed;
+  const offered: readonly string[] = known.efforts;
+  return `${baseId}-${offered.includes(eff) ? eff : offered.at(-1)!}`;
 }
 
 export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessEnv = process.env): DirectChatModelOption[] {
@@ -371,10 +373,7 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
  * known list. Ids are base ids; a turn adds the effort (resolveAgyModelForEffort). */
 export function geminiAgyModels(store?: Store): DirectChatModelOption[] {
   const { models } = agyCatalog(store);
-  return models.length > 0 ? models : [
-    ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
-    ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
-  ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
+  return models.length > 0 ? models : GEMINI_AGY_MODELS.map(one => ({ provider: "gemini" as const, id: one.id, label: one.label, efforts: [...one.efforts], defaultEffort: "high", contextWindow: 1_000_000 }));
 }
 export function defaultContextWindowFor(provider: DirectChatProvider, modelId: string, homeDir = homedir()): number | null {
   const lower = modelId.trim().toLowerCase();

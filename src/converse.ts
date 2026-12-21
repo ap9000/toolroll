@@ -52,7 +52,7 @@ export function maxOutputTokensForModel(model: string): number {
   if (/^claude-(?:(?:opus|sonnet)-(?:[4-9]|\d{2,})|fable|mythos)\b/.test(normalized)) return 32_000;
   if (/^claude-(?:3[.-]7-|haiku-(?:[5-9]|\d{2,}))\b/.test(normalized)) return 16_384;
   if (/^claude-haiku-4\b/.test(normalized)) return 8_192;
-  if (/^(?:o[134](?:[-.]|$)|gpt-(?:[5-9]|\d{2,})|gemini-(?:2\.5|[3-9]|\d{2,})|deepseek-r1|qwq)/.test(normalized)) return 16_384;
+  if (/^(?:o[134](?:[-.]|$)|gpt-(?:[5-9]|\d{2,})|gemini-(?:2\.5|[3-9]|\d{2,}|helium\b)|deepseek-r1|qwq)/.test(normalized)) return 16_384;
   return MAX_OUTPUT_TOKENS;
 }
 
