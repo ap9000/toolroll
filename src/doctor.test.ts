@@ -401,6 +401,7 @@ describe("macOS process environment boundaries", () => {
       gitFloorProblem: null,
       processIdentityProblem: null,
       detectFirstRun: mockDetect,
+      agents: async () => [],
     });
     expect(lines).toContain("Agents: 1 agent ready (Claude Code) — pick a repo to start.");
     expect(lines).toContain("  ✓ Claude Code (ready, default)");
@@ -604,59 +605,64 @@ describe("macOS process environment boundaries", () => {
 
 describe("toolroll doctor lists each agent's readiness", () => {
   type Readiness = import("./preflight.js").ProviderReadiness;
+  // Distinct fixture values, so the tests tell which view printed without depending on its headings or wording.
   const readiness = [
-    { provider: "claude", name: "Claude Code", ready: true, checks: [], fixes: [] },
-    { provider: "codex", name: "Codex", ready: false, checks: [{ id: "installed", ok: false, detail: "not found" }], fixes: ["npm install -g @openai/codex"] },
-    { provider: "gemini", name: "Gemini CLI", ready: false, checks: [], fixes: ["Add /opt/homebrew/bin to the PATH Toolroll runs with", "gemini"] },
+    { provider: "claude", name: "Ready Fixture Agent", ready: true, checks: [], fixes: [] },
+    { provider: "codex", name: "One Fix Fixture Agent", ready: false, checks: [{ id: "installed", ok: false, detail: "fixture" }], fixes: ["fixture-step-alpha"] },
+    { provider: "gemini", name: "Two Fix Fixture Agent", ready: false, checks: [], fixes: ["fixture-step-beta", "fixture-step-gamma"] },
   ] satisfies Readiness[];
   const clean = (agents: () => Promise<Readiness[]>, extra: object = {}) => {
     const run: SupervisorRunner = async (_file, args) => ({ ...OK, stdout: "", code: args[0] === "print" ? 113 : 0 });
     return { platform: "darwin" as const, home, run, env: {}, databaseFile: join(home, "missing.db"), agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null, agents, ...extra };
   };
   const firstRun = async () => (await import("./first-run-detect.js")).detectFirstRunAgents({ home, env: {}, allowCliProbe: false });
-  const FIRST_RUN_HEADING = /^Agents: /;
-
-  test("not-ready agents get numbered fixes, ready ones none, and the exit code stays the audit's", async () => {
+  const doctor = async (agents: () => Promise<Readiness[]>, extra: object = {}): Promise<{ code: number; lines: string[] }> => {
     const lines: string[] = [];
-    expect(await runDoctorCommand([], line => lines.push(line), clean(async () => readiness))).toBe(0);
+    const code = await runDoctorCommand([], line => lines.push(line), clean(agents, { detectFirstRun: firstRun, ...extra }));
+    return { code, lines };
+  };
+  const readinessShown = (lines: readonly string[]): boolean => readiness.some(one => lines.some(line => line.includes(one.name)));
+
+  test("not-ready agents get their fixes numbered in order, ready ones none, and the exit code stays the audit's", async () => {
+    const { code, lines } = await doctor(async () => readiness);
+    expect(code).toBe(0);
     const text = lines.join("\n");
-    expect(text).toContain("Agents");
-    expect(text).toMatch(/Codex\s+Not ready\n\s+1\. npm install -g @openai\/codex/);
-    expect(text).toMatch(/Gemini CLI\s+Not ready\n\s+1\. Add \/opt\/homebrew\/bin[^\n]*\n\s+2\. gemini/);
-    expect(text).toMatch(/Claude Code\s+Ready(\n(?!\s+\d\.)|$)/);
+    expect(text).toMatch(/One Fix Fixture Agent[^\n]*\n\s+1\. fixture-step-alpha/);
+    expect(text).toMatch(/Two Fix Fixture Agent[^\n]*\n\s+1\. fixture-step-beta\n\s+2\. fixture-step-gamma/);
+    expect(text).toMatch(/Ready Fixture Agent[^\n]*(\n(?!\s+\d\.)|$)/);
   });
 
-  test("with readiness present, only one agent view prints (the readiness section, not the first-run table)", async () => {
-    const lines: string[] = [];
-    await runDoctorCommand([], line => lines.push(line), clean(async () => readiness, { detectFirstRun: firstRun }));
-    expect(lines.some(line => FIRST_RUN_HEADING.test(line))).toBe(false);
-    expect(lines).toContain("Agents");
+  test("with readiness present only one agent view prints; without it the first-run view is the fallback", async () => {
+    const withReadiness = await doctor(async () => readiness);
+    const fallback = await doctor(async () => []);
+    expect(readinessShown(withReadiness.lines)).toBe(true);
+    expect(readinessShown(fallback.lines)).toBe(false);
+    // The first-run view's lines appear only in the fallback.
+    const firstRunOnly = fallback.lines.filter(line => line !== "" && !withReadiness.lines.includes(line));
+    expect(firstRunOnly.length).toBeGreaterThan(0);
   });
 
-  test("an empty list prints no readiness section and leaves the first-run table", async () => {
-    const lines: string[] = [];
-    await runDoctorCommand([], line => lines.push(line), clean(async () => [], { detectFirstRun: firstRun }));
-    expect(lines).not.toContain("Agents");
-    expect(lines.some(line => FIRST_RUN_HEADING.test(line))).toBe(true);
-  });
-
-  test("a failed or slow check still prints the audit and the first-run table, with one line saying why", async () => {
-    for (const [agents, why] of [[async () => { throw new Error("boom: secret detail"); }, "they hit an error"], [() => new Promise<never>(() => {}), "they took too long"]] as const) {
-      const lines: string[] = [];
-      expect(await runDoctorCommand([], line => lines.push(line), clean(agents, { agentsTimeoutMs: 20, detectFirstRun: firstRun }))).toBe(0);
-      expect(lines.filter(line => line.includes("agent checks couldn't run"))).toHaveLength(1);
-      expect(lines.some(line => line.includes(why))).toBe(true);
-      expect(lines.some(line => line.startsWith("No secrets found"))).toBe(true);
-      expect(lines.some(line => FIRST_RUN_HEADING.test(line) && !line.includes("couldn't run"))).toBe(true);
+  test("a failed or slow check still prints the audit and the first-run view, adds one line, and never shows the error", async () => {
+    const fallback = await doctor(async () => []);
+    const extras: string[] = [];
+    for (const agents of [async () => { throw new Error("boom: secret detail"); }, () => new Promise<never>(() => {})]) {
+      const { code, lines } = await doctor(agents, { agentsTimeoutMs: 20 });
+      expect(code).toBe(0);
+      for (const line of fallback.lines) expect(lines).toContain(line);
+      const added = lines.filter(line => !fallback.lines.includes(line));
+      expect(added).toHaveLength(1);
+      extras.push(added[0]!);
       expect(lines.join("\n")).not.toContain("secret detail");
     }
+    // An error and a timeout read differently.
+    expect(extras[0]).not.toBe(extras[1]);
   });
 
   test("--json carries agentReadiness and leaves the trust-check agents field alone", async () => {
     const json: string[] = [];
     await runDoctorCommand(["--json"], line => json.push(line), clean(async () => readiness, { detectFirstRun: firstRun }));
     const parsed = JSON.parse(json[0]!) as { agents: unknown[]; agentReadiness: { agents: { name: string }[] }; firstRunAgents: unknown };
-    expect(parsed.agentReadiness.agents.map(one => one.name)).toEqual(["Claude Code", "Codex", "Gemini CLI"]);
+    expect(parsed.agentReadiness.agents.map(one => one.name)).toEqual(readiness.map(one => one.name));
     expect(parsed.agents).toEqual([]);
     expect(parsed.firstRunAgents).toBeDefined();
   });
