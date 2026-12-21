@@ -255,7 +255,8 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
   delete env.TOOLROLL_FLOW_CLOCK_SPEEDUP; delete env.TOOLROLL_FLOW_CLOCK_WORLD;
   if (flowSpeedup > 1) {
     const token = randomBytes(24).toString("hex");
-    writeFileSync(join(base, ".toolroll-flow-clock"), `${token}\n`, { mode: 0o600 });
+    // Exclusive create: never written through a link or over a file already there.
+    writeFileSync(join(base, ".toolroll-flow-clock"), `${token}\n`, { mode: 0o600, flag: "wx" });
     Object.assign(env, { TOOLROLL_FLOW_CLOCK_SPEEDUP: String(flowSpeedup), TOOLROLL_FLOW_CLOCK_WORLD: `${base}:${token}` });
   }
   return { env, root: base, home, tmp, bin, tools: toolDir, opened, ghCalls: join(base, "gh-calls.txt") };

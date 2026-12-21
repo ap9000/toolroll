@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 
 /** The two variables a scripted journey world sets together, and that an agent's child environment never gets. */
@@ -12,8 +12,18 @@ const within = (child: string, parent: string): boolean => { const rel = relativ
 let database: string | null = null;
 const proven = new Map<string, boolean>();
 
-/** A database file that may not exist yet, as its real path. */
-const realDatabase = (file: string): string | null => { const folder = real(dirname(file)); return folder === null ? null : join(folder, basename(file)); };
+/** The database file SQLite really opens, as its real path: an existing one must be a regular file, never a link (a link
+ * inside the world could point at a real install's database); one that doesn't exist yet is made where it is named. */
+const realDatabase = (file: string): string | null => {
+  try {
+    const info = lstatSync(file);
+    return info.isFile() ? real(file) : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    const folder = real(dirname(file));
+    return folder === null ? null : join(folder, basename(file));
+  }
+};
 
 /**
  * How many times faster a flow's minutes pass: 1 everywhere but a scripted journey world. A speedup (a whole number from
@@ -47,17 +57,22 @@ function markerHolds(root: string, token: string, db: string): boolean {
 /**
  * Where the store is opened: remember the database file, and, only for a world that was asked for a speedup, write the
  * speed this process actually applies beside the world's marker (`.toolroll-flow-clock-<command>`), so the journey harness
- * can fail loudly if it asked for more than the process runs at. A world with no valid marker file gets nothing written.
+ * can fail loudly if it asked for more than the process runs at. A world whose speedup isn't honored gets nothing written.
  */
 export function bindFlowClock(file: string, command: string, env: Readonly<Record<string, string | undefined>> = process.env): void {
   database = file;
   const world = env["TOOLROLL_FLOW_CLOCK_WORLD"] ?? "", cut = world.lastIndexOf(":");
   if (cut < 1 || !/^[a-z0-9-]{1,20}$/.test(command)) return;
   const root = world.slice(0, cut);
+  // Written only when the speedup is honored (a rejected world writes nothing, and the harness fails waiting for it), and
+  // never through a link or into a pipe: no-follow, non-blocking, and only into a regular file.
+  const speed = flowClockSpeedup(env, file);
+  if (speed === 1) return;
+  let fd: number | null = null;
   try {
-    if (!isAbsolute(root) || !lstatSync(join(root, FLOW_CLOCK_MARKER)).isFile()) return;
-    writeFileSync(join(root, `${FLOW_CLOCK_MARKER}-${command}`), `${flowClockSpeedup(env, file)}\n`, { mode: 0o600 });
-  } catch { /* the marker isn't there: nothing to say */ }
+    fd = openSync(join(real(root) ?? root, `${FLOW_CLOCK_MARKER}-${command}`), constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    if (fstatSync(fd).isFile()) writeSync(fd, `${speed}\n`);
+  } catch { /* nothing to say */ } finally { if (fd !== null) closeSync(fd); }
 }
 
 /** A duration in milliseconds as this world passes it: unchanged unless sped up, then a positive whole number of ms. */

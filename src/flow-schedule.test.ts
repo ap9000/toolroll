@@ -2,11 +2,11 @@
  * Schedules (flow-owned since v115): the schedule algebra a schedule trigger fires on, and a standing order's digest —
  * the same bytes a routine's was, so an approval moved over from a routine still verifies.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { FLOW_CLOCK_MARKER, flowClockSpeedup, scaledMs } from "./flow-clock.js";
+import { bindFlowClock, FLOW_CLOCK_MARKER, flowClockSpeedup, scaledMs } from "./flow-clock.js";
 import { firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
 import { parseAcceptanceCriteria, type ExecutionProfile } from "./scope.js";
 import type { PhaseRoute } from "./phase-routing.js";
@@ -86,6 +86,18 @@ describe("a journey world's faster flow clock", () => {
       expect(flowClockSpeedup(env("7"), join(root, "..", "orders.db"))).toBe(1);
       expect(flowClockSpeedup({ TOOLROLL_FLOW_CLOCK_SPEEDUP: "7" }, db)).toBe(1); // no world named
       expect(flowClockSpeedup(env("61"), db)).toBe(1);
+      // A database link inside the world pointing at a real install's database: never sped up.
+      const realDb = join(other, "real.db"), linked = join(root, "state", "linked.db");
+      writeFileSync(realDb, ""); symlinkSync(realDb, linked);
+      expect(flowClockSpeedup(env("7"), linked)).toBe(1);
+      // The speed record is written only when the speedup is honored, and never through a link.
+      bindFlowClock(join(other, "orders.db"), "watch", env("7"));
+      expect(existsSync(join(root, `${FLOW_CLOCK_MARKER}-watch`))).toBe(false);
+      symlinkSync(join(other, "elsewhere"), join(root, `${FLOW_CLOCK_MARKER}-serve`));
+      bindFlowClock(db, "serve", env("7"));
+      expect(existsSync(join(other, "elsewhere"))).toBe(false);
+      bindFlowClock(db, "watch", env("7"));
+      expect(readFileSync(join(root, `${FLOW_CLOCK_MARKER}-watch`), "utf8")).toBe("7\n");
       expect(scaledMs(60_000, {})).toBe(60_000);
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
   });
