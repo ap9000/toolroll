@@ -13,6 +13,9 @@
  * A rename, copy, deletion, type change or unmerged entry, any other file, an empty diff, or a diff that can't be read
  * whole runs every lane. The lanes it spares report as skipped, which main's protection accepts for a merge and the
  * release gate never accepts (src/release.ts prChecksVerdict): a release needs every lane executed on its exact head.
+ * Also prints release_files=true|false: a pull request (release-* branches included) whose diff from the merge base to
+ *   the head only modifies package.json, package-lock.json or CHANGELOG.md. ci.yml leaves the macOS engine build and the
+ *   macOS shards of such a pull request out; its required macOS join still runs and concludes success.
  *
  * Trust: ci.yml runs the trusted base revision's copy of this file, as it does the shard verifier. Git runs with no
  * system or global config, no hooks, no external diff or text conversion.
@@ -79,6 +82,24 @@ export function areaLanes({ event, headRef, entries }) {
   return { run: false, areas: "web-only", why: `${entries.length} web/browser UI file${entries.length === 1 ? "" : "s"} only` };
 }
 
+/** The files a version/changelog-only release pull request may modify. */
+export const RELEASE_FILES = Object.freeze(["package.json", "package-lock.json", "CHANGELOG.md"]);
+
+/**
+ * Whether a pull request only modifies release files (a version bump and its changelog), and why. `entries` is
+ * parseNameStatus's answer (null: the diff couldn't be read). Fails closed: only in-place modifications of those files.
+ */
+export function releaseFilesOnly({ event, entries }) {
+  if (event !== "pull_request") return { only: false, why: `a ${String(event)} run tests everything` };
+  if (!Array.isArray(entries)) return { only: false, why: "the diff couldn't be read whole" };
+  if (entries.length === 0) return { only: false, why: "the diff is empty" };
+  for (const entry of entries) {
+    if (entry.status !== "M") return { only: false, why: `${entry.paths.join(" -> ")} was not modified in place` };
+    for (const path of entry.paths) if (!RELEASE_FILES.includes(path)) return { only: false, why: `${path} isn't a release file` };
+  }
+  return { only: true, why: `${entries.length} release file(s) modified only` };
+}
+
 /** The pull request's changes from its merge base to its head, or null when git can't give them whole. */
 export function diffEntries(root, base, head) {
   if (!SHA.test(base ?? "") || !SHA.test(head ?? "")) return null;
@@ -97,8 +118,14 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   if (command !== "decide") { console.error("usage: ci-scope.mjs decide --event <event> --head-ref <branch> --base <sha> --head <sha> --root <checkout>"); process.exit(2); }
   const event = flag(args, "event"), headRef = flag(args, "head-ref") ?? "";
   // Only a pull request's diff is read; anything else runs everything before git is asked.
-  const entries = event === "pull_request" && !headRef.startsWith("release-") ? diffEntries(flag(args, "root") ?? ".", flag(args, "base"), flag(args, "head")) : [];
+  const root = flag(args, "root") ?? ".", base = flag(args, "base"), head = flag(args, "head");
+  const entries = event === "pull_request" && !headRef.startsWith("release-") ? diffEntries(root, base, head) : [];
   const verdict = areaLanes({ event, headRef, entries });
   console.error(`ci-scope: ${verdict.areas} (${verdict.why})`);
   console.log(`areas=${verdict.areas}`);
+  // Release branches count here, so their diff is read even though the area lanes always run for them.
+  const releaseEntries = event === "pull_request" ? (headRef.startsWith("release-") ? diffEntries(root, base, head) : entries) : [];
+  const release = releaseFilesOnly({ event, entries: releaseEntries });
+  console.error(`ci-scope: release_files=${release.only} (${release.why})`);
+  console.log(`release_files=${release.only}`);
 }
