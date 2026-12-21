@@ -4627,6 +4627,13 @@ const laptopTask = id => laptopRows(`SELECT t.state, s.approved_by, s.goal FROM 
 const laptopBuild = id => laptopRows(`SELECT r.id, r.outcome, r.reason, r.finished_at FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id DESC LIMIT 1`)[0] ?? null;
 /** What the page says, for a failure message. */
 const saysNow = async on => (await on.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
+// What the console's own inventory says of Claude Code and Codex (state, how, its words): a sign-in wait that times out
+// says why the row isn't signed in, not only what the page shows.
+const agentsSaid = async (on, base) => {
+  const read = await (await on.request.get(`${base}/engine/agents`, { headers: { accept: "application/json" } }).catch(() => null))?.json().catch(() => null);
+  const rows = (read?.agents ?? []).filter(one => one.id === "claude" || one.id === "codex");
+  return rows.length === 0 ? "no inventory" : JSON.stringify(rows).slice(0, 1200);
+};
 /** `toolroll <argv>` typed at this install's own terminal (script's pseudo-terminal; nothing of this run above it, as
  * startUp does); resolves with what it printed once it has ended. */
 async function atLaptopTerminal(install, argv, name, whileRunning = async () => {}) {
@@ -4781,7 +4788,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
     if (state === "signed-in") return true;
     await on.reload();
     return false;
-  }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+  }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
   await bothSizes(on, "1-welcome", "easy-start");
   const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
   if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
@@ -5296,7 +5303,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
       await on.reload();
       return await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1;
-    }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
     const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
     if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
