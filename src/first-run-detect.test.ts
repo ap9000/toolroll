@@ -406,6 +406,19 @@ describe("detectFirstRunAgents", () => {
     });
   });
 
+  test("a checked agent whose state stays unknown is ready, with no fix; a signed-out Copilot's fix is the plain command", () => {
+    const agents = (copilot: { state: "unknown" | "signed-out"; ready: boolean }) => browserFirstRunAgentsFromCache(
+      { agents: [{ id: "copilot", name: "GitHub Copilot", state: copilot.state, how: null, signIn: "copilot", ready: copilot.ready, next: null }], firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 }, null)!.agents.find(one => one.id === "copilot")!;
+    expect(agents({ state: "unknown", ready: true })).toMatchObject({ ready: true, status: "ready", command: null });
+    // The summary, recommendation and agent step read the same answer as the row.
+    const whole = browserFirstRunAgentsFromCache({ agents: [{ id: "copilot", name: "GitHub Copilot", state: "unknown", how: null, signIn: "copilot", ready: true, next: null }], firstTask: "copilot", routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 }, null)!;
+    expect(whole.recommendedDefault).toBe("copilot");
+    expect(whole.summary).toContain("GitHub Copilot");
+    const out = agents({ state: "signed-out", ready: false });
+    expect(out).toMatchObject({ ready: false, command: "copilot" });
+    expect(out.words).toContain("/login");
+  });
+
   test("discovers binaries installed in ~/.grok/bin on real filesystem", async () => {
     const dir = mkdtempSync(join(tmpdir(), "so-grok-bin-"));
     try {

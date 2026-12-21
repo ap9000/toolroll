@@ -483,6 +483,9 @@ export function failingCheckSuggestion(line: string): string {
  * stop reason), the evidence line behind it, and one suggestion of what to change (Retry's note starts with it). */
 export type FailureExplanation = {
   kind: "requirement" | "check" | "reason";
+  /** A recognised run reason code behind a "reason" explanation (only "tool-denied" today), so a page can tell kinds apart
+   * without its words. Never the stored reason's own text: that can hold an internal error with local paths. */
+  reason?: string;
   line: string;
   evidence: string | null;
   suggestion: string;

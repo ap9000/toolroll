@@ -14,7 +14,7 @@ import { AGENT_SETUP, type AgentDetection, type DetectedAgent } from "./agent-de
 import { resolveExecutable } from "./attest.js";
 import { run as execRun, type ExecResult } from "./exec.js";
 import { keyStatus, OWN_KEY_ENV } from "./keys.js";
-import { FIRST_RUN_AGENT_IDS } from "./first-run.js";
+import { FIRST_RUN_AGENT_IDS, plainSignInOf } from "./first-run.js";
 import { fillDefaultRouting, type AcpOfferedModels } from "./model-choices.js";
 import { acpModelsHere } from "./welcome-facts.js";
 import { signInFacts, type ProviderConnection } from "./provider-connection.js";
@@ -35,6 +35,8 @@ export type FirstRunDetectedAgent = {
   binary: string;
   executablePath: string | null;
   status: FirstRunAgentStatus;
+  /** Set by the browser projection: the agent can take a task now, whatever its state. */
+  ready?: boolean;
   how: string | null;
   signInCommand: string | null;
   installCommand: string | null;
@@ -560,9 +562,15 @@ type BrowserFirstRunAgentItem = {
   id: FirstRunAgentId;
   name: string;
   status: FirstRunAgentStatus;
+  /** Whether it can take a task now: a checked ACP agent (Copilot, Kiro...) is ready though its state stays "unknown". */
+  ready: boolean;
   recommended: boolean;
   how: string | null;
   command: string | null;
+  /** The in-CLI step said in plain words beside the command (plainSignInOf), never part of what is run. */
+  words?: string | null;
+  /** Every fix in order (ProviderReadiness.fixes, src/preflight.ts); unfilled until the integrator wires it. */
+  fixes?: string[];
 };
 
 export type BrowserFirstRunAgentsSummary = {
@@ -595,7 +603,9 @@ export function browserFirstRunAgentsFromCache(
     let how: string | null = null;
 
     if (seen !== undefined) {
-      if (seen.state === "signed-in") {
+      // Ready means it can take a task now: a checked ACP agent (Copilot, Kiro…) is, though its sign-in reads "unknown",
+      // so every consumer (rows, summary, recommendation, the agent step) sees the same answer.
+      if (seen.state === "signed-in" || seen.ready) {
         status = "ready";
         how = seen.how;
       } else if (seen.state === "signed-out" || seen.state === "unknown") {
@@ -617,6 +627,7 @@ export function browserFirstRunAgentsFromCache(
       binary: spec.binary,
       executablePath: null,
       status,
+      ready: status === "ready" || seen?.ready === true,
       how,
       signInCommand: status === "needs-sign-in" ? signInCommand : null,
       installCommand: status === "not-installed" ? installCommand : null,
@@ -631,9 +642,11 @@ export function browserFirstRunAgentsFromCache(
       id: one.id,
       name: one.name,
       status: one.status,
+      ready: one.status === "ready" || one.ready === true,
       recommended: one.recommended,
       how: one.how,
-      command: one.status === "needs-sign-in" ? one.signInCommand : one.status === "not-installed" ? one.installCommand : null,
+      ...(one.ready !== true && one.status === "needs-sign-in" && plainSignInOf(one.id).words !== null ? { words: plainSignInOf(one.id).words } : {}),
+      command: one.ready === true ? null : one.status === "needs-sign-in" ? (plainSignInOf(one.id).command ?? one.signInCommand) : one.status === "not-installed" ? one.installCommand : null,
     })),
     recommendedDefault,
     summary: buildReadinessSummary(agents),
