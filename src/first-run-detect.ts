@@ -590,9 +590,10 @@ const READY_CONNECTIONS = new Set<ProviderConnection["state"]>(["connected", "ke
 export function browserFirstRunAgentsFromCache(
   localAgents: AgentDetection | null,
   localSignIn: { states: Record<"claude" | "codex", ProviderConnection["state"]> } | null,
-  fixesById: ReadonlyMap<string, readonly string[]> = new Map(),
+  readiness: readonly AgentReadiness[] | null = null,
 ): BrowserFirstRunAgentsSummary | null {
   if (localAgents === null && localSignIn === null) return null;
+  const fixesById = new Map((readiness ?? []).map(one => [one.id, one.fixes] as const));
   const byId = new Map<string, DetectedAgent>();
   for (const agent of localAgents?.agents ?? []) byId.set(agent.id, agent);
 
@@ -657,26 +658,29 @@ export function browserFirstRunAgentsFromCache(
   };
 }
 
+/** One agent's cached build-readiness (preflight.ts readinessOf): sanitized, no raw paths, key or auth contents. */
+export type AgentReadiness = { id: string; ready: boolean; fixes: string[] };
+
 /**
- * The first-run agent step and the Lead line, decided from the same cached answer the agent rows use: the step is done
- * when any agent there can take a task (Gemini and checked ACP agents such as Copilot included), and Chat says plainly
- * that the lead needs Claude Code or Codex when those are the only ones missing.
+ * The first-run agent step and the Lead line, decided from the stored readiness snapshot (not from the eight displayed
+ * rows, not from routing): done when any agent can take a build now; Chat says the lead needs Claude Code or Codex
+ * when those are not among them.
  */
 export const LEAD_NEEDS_NOTE = "Lead chat needs Claude Code or Codex. Your other agents can still build.";
-export function firstRunAgentDecision(summary: Pick<BrowserFirstRunAgentsSummary, "agents"> | null): { signedIn: boolean; leadNote: string | null } {
-  const ready = (summary?.agents ?? []).filter(one => one.ready);
+export function firstRunAgentDecision(readiness: readonly AgentReadiness[] | null): { signedIn: boolean; leadNote: string | null } {
+  const ready = (readiness ?? []).filter(one => one.ready);
   const signedIn = ready.length > 0;
   return { signedIn, leadNote: signedIn && !ready.some(one => one.id === "claude" || one.id === "codex") ? LEAD_NEEDS_NOTE : null };
 }
 
 /**
- * Numbered fixes per agent that isn't ready, from what is already cached: the detected list, a stat-only look at the
- * PATH, and Toolroll's saved facts. No agent command runs and nothing leaves the computer (preflight.ts readinessOf).
+ * Readiness per detected agent, computed in the background detection pass only (never on a page GET): the detected
+ * list, a stat-only PATH look, saved key and auth-mode files, the store's saved facts. No agent command runs.
  */
-export function cachedReadinessFixes(
+export function readinessSnapshot(
   agents: readonly DetectedAgent[],
   context: { store: Store; home: string; env?: NodeJS.ProcessEnv; localRunner?: string | undefined },
-): Map<string, string[]> {
+): AgentReadiness[] {
   const baseEnv = context.env ?? process.env;
   const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: runnerPathOf({ env: baseEnv, home: context.home }) };
   const checked = acpCheckedHere(context.store, { env: baseEnv, home: context.home, ...(context.localRunner === undefined ? {} : { runner: context.localRunner }) });
@@ -684,14 +688,12 @@ export function cachedReadinessFixes(
   const facts: AgentUseFacts = { acpModels: provider => checked(provider) ? models(provider) : null };
   const saved = (provider: KeyedProviderId): boolean => { try { return readProviderKey(provider, context.home) !== null; } catch { return false; } };
   const keyUsable = (provider: KeyedProviderId): boolean => saved(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== ""));
-  const out = new Map<string, string[]>();
-  for (const agent of agents) {
+  return agents.map(agent => {
     const mode = readAuthModeStrict(agent.id, context.home);
     const found = readinessOf(agent, locateBinary(binaryOf(agent.id), env, context.home), {
       home: context.home, all: agents, facts, authMode: mode.ok ? mode.mode : "unreadable",
       ...(isKeyedProvider(agent.id) ? { keyUsable: keyUsable(agent.id) } : {}),
     });
-    if (!found.ready && found.fixes.length > 0) out.set(agent.id, found.fixes);
-  }
-  return out;
+    return { id: agent.id, ready: found.ready, fixes: found.ready ? [] : [...found.fixes] };
+  });
 }

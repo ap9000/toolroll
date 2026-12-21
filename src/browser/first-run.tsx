@@ -112,9 +112,9 @@ const plain = (fix: string) => fix.replace(/`/g, "");
 export function AgentRow({ agent, shownBelow = null }: { agent: AgentRowData; shownBelow?: string | null }) {
   const fixes = agent.fixes ?? (agent.command !== null ? [agent.command] : []);
   const first = fixes[0] ?? null, rest = fixes.slice(1);
-  // A numbered fix is a sentence (preflight.ts); the bare detection command is code. The step below already says one command.
+  // A numbered fix is a sentence (preflight.ts); the bare detection command is code. A fix equal to the step's command is not said twice.
   const sentence = agent.fixes != null && first !== null;
-  const showFirst = first !== null && first !== shownBelow && !(sentence && shownBelow !== null && first.includes(shownBelow));
+  const showFirst = first !== null && first !== shownBelow;
   return <li className="so-first-run-agent" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
     <KIcon small mark={agent.ready ? VOCABULARY.status.ready : VOCABULARY.status.notInstalled} />
     <span className="so-first-run-agent-name">{agent.name}</span>
@@ -166,6 +166,7 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
       </li>)}
     </ol>
     {waiting && <p className="so-first-run-recheck" role="status" data-first-run-recheck><span className="so-live-dot" aria-hidden="true" />Checking for a signed-in agent</p>}
+    {!waiting && firstRun.lead?.href === "" && <p className="so-first-run-recheck" data-lead-note>{firstRun.lead.words}</p>}
   </section>;
 }
 

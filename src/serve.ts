@@ -181,7 +181,7 @@ import { authPauseOf, noteSignInProbe, signInNotices } from "./provider-auth.js"
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
-import { browserFirstRunAgentsFromCache, detectedFillPicks, fillFirstDetected, firstRunAgentDecision } from "./first-run-detect.js";
+import { detectedFillPicks, fillFirstDetected, firstRunAgentDecision, readinessSnapshot, type AgentReadiness } from "./first-run-detect.js";
 import { givenRepos } from "./status-probe.js";
 import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
@@ -1579,6 +1579,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Every supported agent on this computer, as the last detection saw them (agent-detect.ts): what the welcome and the
    * engine's agents read show. Null until the first detection answers. */
   let localAgents: AgentDetection | null = null;
+  /** Each agent's build-readiness and numbered fixes, computed with `localAgents` (first-run-detect.ts readinessSnapshot); page reads only. */
+  let localReadiness: AgentReadiness[] | null = null;
   let leadRecheckedAt = 0;
   /** Each agent's last signed-in answer, and when it was last seen: what an inconclusive check keeps (heldSignIn). */
   const signedInSeen = new Map<LocalAgent, { at: number; value: ProviderConnection }>();
@@ -1621,7 +1623,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const states = { claude: current[0]!, codex: current[1]! };
         const [claudeSeen, codexSeen] = answers.map((value, index) => heldSignIn(LOCAL_AGENTS[index]!, value, at));
         const claude = answers[0]?.state ?? "unverified", codex = answers[1]?.state ?? "unverified";
-        localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
+        const signIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
         // policy and door, only while no models were ever chosen here, never touching the lead (one turned off stays
@@ -1636,7 +1638,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const held: Partial<Record<ProviderId, ProviderConnection>> = { ...(claudeSeen ? { claude: claudeSeen } : {}), ...(codexSeen ? { codex: codexSeen } : {}) };
         const check = (provider: ProviderId, again?: boolean): Promise<ProviderConnection> => { const kept = held[provider]; return kept !== undefined ? Promise.resolve(kept) : checkConnection(provider, again); };
         const answerFor = (binary: string) => held[binary as ProviderId];
-        localAgents = await detectAgents({
+        const detected = await detectAgents({
           check,
           installed: (binary, path) => status.installed(answerFor(binary), binary, path),
           trustProblem: async binary => status.display(answerFor(binary))?.problem ?? null,
@@ -1646,9 +1648,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           acpChecked: acpCheckedHere(store, { runner: options.localRunner, home: providerHome }),
           acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
         });
-        // The first-run agent step is done when any agent that can take a task is signed in (first-run-detect.ts
-        // firstRunAgentDecision), the answer the agent rows show; Claude Code and Codex alone still drive the lead.
-        if (localSignIn !== null && !localSignIn.signedIn && firstRunAgentDecision(browserFirstRunAgentsFromCache(localAgents, localSignIn)).signedIn) localSignIn = { ...localSignIn, signedIn: true };
+        // One snapshot: the sign-in answer, the detection and each agent's build-readiness are published together, so a page
+        // never sees a half-updated one. The first-run agent step is done when any agent can build (firstRunAgentDecision);
+        // Claude Code and Codex alone still drive the lead (leadByDefault below reads `states`).
+        const readiness = readinessSnapshot(detected.agents, { store, home: providerHome, localRunner: options.localRunner });
+        localAgents = detected;
+        localReadiness = readiness;
+        localSignIn = firstRunAgentDecision(readiness).signedIn ? { ...signIn, signedIn: true } : signIn;
         // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
         // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
         if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents)
@@ -2868,6 +2874,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get catalogCache() { return catalogCache; }, set catalogCache(value) { catalogCache = value; },
     get peekCacheBytes() { return peekCacheBytes; }, set peekCacheBytes(value) { peekCacheBytes = value; },
     get localAgents() { return localAgents; },
+    get localReadiness() { return localReadiness; },
     get defaultProject() { return defaultProject(); },
   };
   const tasksHandlers = createTasksHandlers(handlerRuntime);

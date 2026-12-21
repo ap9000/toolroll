@@ -6,7 +6,7 @@ import {
   autoSelectFirstRunDefault,
   browserFirstRunAgentsFromCache,
   buildReadinessSummary,
-  cachedReadinessFixes,
+  readinessSnapshot,
   firstRunAgentDecision,
   LEAD_NEEDS_NOTE,
   detectFirstRunAgents,
@@ -409,38 +409,43 @@ describe("detectFirstRunAgents", () => {
     });
   });
 
-  test("which ready agents mark the agent step done, and when Chat says the lead needs Claude Code or Codex", () => {
-    const detection = (...ready: Array<[string, "signed-in" | "unknown" | "signed-out", boolean]>) => ({
-      agents: ready.map(([id, state, ok]) => ({ id, name: id, state, how: null, signIn: id, ready: ok, next: null })),
-      firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5,
-    }) as unknown as Parameters<typeof browserFirstRunAgentsFromCache>[0];
-    const cases: Array<[string, Parameters<typeof detection>, boolean, string | null]> = [
-      ["nothing detected", [], false, null],
-      ["Gemini signed in only", [["gemini", "signed-in", true]], true, LEAD_NEEDS_NOTE],
-      ["checked Copilot only", [["copilot", "unknown", true]], true, LEAD_NEEDS_NOTE],
-      ["Copilot signed out only", [["copilot", "signed-out", false]], false, null],
-      ["Claude Code signed in", [["claude", "signed-in", true]], true, null],
-      ["Codex and Gemini signed in", [["codex", "signed-in", true], ["gemini", "signed-in", true]], true, null],
-    ];
-    for (const [name, found, signedIn, leadNote] of cases) {
-      expect(firstRunAgentDecision(browserFirstRunAgentsFromCache(detection(...found), null)), name).toEqual({ signedIn, leadNote });
-    }
-  });
-
-  test("numbered fixes come from cached detection with no probe; a ready agent has none", () => {
+  test("the agent step and Lead note follow real readiness: which agents are build-ready here", () => {
+    const home = mkdtempSync(join(tmpdir(), "so-readiness-"));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    for (const name of ["claude", "gemini", "grok"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const store = openStore(":memory:");
     try {
-      const agents = [
-        { id: "gemini", name: "Gemini", state: "signed-in", how: "Google account", signIn: "gemini", ready: true, next: null },
-        { id: "copilot", name: "GitHub Copilot", state: "signed-out", how: null, signIn: "copilot", ready: false, next: null },
-      ] as unknown as Parameters<typeof cachedReadinessFixes>[0];
-      const fixes = cachedReadinessFixes(agents, { store, home: "/nonexistent-home", env: { PATH: "/nonexistent-bin" } });
-      expect(fixes.has("copilot")).toBe(true);
-      expect(fixes.get("copilot")!.length).toBeGreaterThan(0);
-      const row = browserFirstRunAgentsFromCache({ agents, firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 } as never, null, fixes)!.agents;
-      expect(row.find(one => one.id === "copilot")!.fixes).toEqual(fixes.get("copilot"));
-      expect(row.find(one => one.id === "gemini")!.fixes).toBeUndefined();
-    } finally { store.close(); }
+      const agent = (id: string, state: string, how: string | null) => ({ id, name: id, state, how, signIn: id, ready: state === "signed-in", next: null }) as never;
+      const decide = (...agents: unknown[]) => firstRunAgentDecision(readinessSnapshot(agents as never, { store, home, env: { PATH: bin } }));
+      expect(decide()).toEqual({ signedIn: false, leadNote: null });
+      expect(decide(agent("claude", "signed-in", "Claude account"))).toEqual({ signedIn: true, leadNote: null });
+      expect(decide(agent("gemini", "signed-in", "Google account"))).toEqual({ signedIn: true, leadNote: LEAD_NEEDS_NOTE });
+      expect(decide(agent("gemini", "signed-in", "Google account"), agent("claude", "signed-in", "Claude account"))).toEqual({ signedIn: true, leadNote: null });
+      expect(decide(agent("claude", "signed-out", null))).toEqual({ signedIn: false, leadNote: null });
+      expect(decide(agent("copilot", "signed-out", null))).toEqual({ signedIn: false, leadNote: null });
+      // Not installed anywhere: not ready, with an install fix.
+      const missing = readinessSnapshot([agent("codex", "not-installed", null)], { store, home, env: { PATH: bin } });
+      expect(missing[0]).toMatchObject({ id: "codex", ready: false });
+      expect(missing[0]!.fixes.length).toBeGreaterThan(0);
+    } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a page reads only the stored snapshot: the rows and fixes do not change when the files they came from go away", () => {
+    const home = mkdtempSync(join(tmpdir(), "so-readiness-"));
+    const store = openStore(":memory:");
+    try {
+      const agents = [{ id: "gemini", name: "Gemini", state: "signed-out", how: null, signIn: "gemini", ready: false, next: null }] as never;
+      const detection = { agents, firstTask: null, routed: null, checkedAt: "2026-12-01T12:00:00Z", tookMs: 5 } as never;
+      const snapshot = readinessSnapshot(agents, { store, home, env: { PATH: join(home, "none") } });
+      rmSync(home, { recursive: true, force: true });
+      const first = browserFirstRunAgentsFromCache(detection, null, snapshot)!;
+      const second = browserFirstRunAgentsFromCache(detection, null, snapshot)!;
+      expect(second).toEqual(first);
+      expect(first.agents.find(one => one.id === "gemini")!.fixes).toEqual(snapshot.find(one => one.id === "gemini")!.fixes);
+      expect(first.agents.find(one => one.id === "gemini")!.fixes!.length).toBeGreaterThan(0);
+      expect(first.agents.find(one => one.id === "claude")!.fixes).toBeUndefined();
+    } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
   });
 
   test("a checked agent whose state stays unknown is ready, with no fix; a signed-out Copilot's fix is the plain command", () => {

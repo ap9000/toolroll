@@ -1,5 +1,4 @@
 import { dispatchDirectCard } from "../direct-chat-card.js";
-import { homedir } from "node:os";
 import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
 import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -57,7 +56,7 @@ import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
-import { browserFirstRunAgentsFromCache, cachedReadinessFixes, firstRunAgentDecision } from "../first-run-detect.js";
+import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
@@ -1557,12 +1556,9 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
-    // Cached answers only (docs/plans/get-side-effects.md): the last detection, a stat-only PATH look, saved facts. No probe.
-    const fixes = runtime.localAgents === null ? new Map<string, string[]>()
-      : cachedReadinessFixes(runtime.localAgents.agents, { store, home: options.connectionHome ?? homedir(), localRunner: options.localRunner });
-    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn, fixes);
-    // Gemini or a checked Copilot is enough to build, but not to run the lead: say so once, in one line.
-    const leadNote = lead === null && store.getChatConfig() === null ? firstRunAgentDecision(detectedAgents).leadNote : null;
+    // Stored answers only (the background detection's snapshot): a page never probes or reads files for them.
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn, runtime.localReadiness);
+    const leadNote = lead === null && store.getChatConfig() === null ? firstRunAgentDecision(runtime.localReadiness).leadNote : null;
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
