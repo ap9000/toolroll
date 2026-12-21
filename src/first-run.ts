@@ -44,10 +44,11 @@ export function signInCommandFor(
     const seen = id === "claude" ? installed(states?.claude) : id === "codex" ? installed(states?.codex) : false;
     const found = detected?.some(one => one.id === id && one.state !== "not-installed") ?? false;
     if (!seen && !found) continue;
-    // Only for an agent already signed in but still not ready (its sign-in can't be the fix), and only a fix's "run `…`".
+    // For an agent signed in but still not ready (its sign-in can't be the fix), or whose sign-in couldn't be read (a refused
+    // or untrusted install: its login could sign in the wrong program), the readiness fix's "run `…`" wins.
     const own = readiness?.find(one => one.id === id);
-    const signedInHere = detected?.some(one => one.id === id && one.state === "signed-in") ?? false;
-    const fixCommand = signedInHere && own !== undefined && !own.ready ? own.fixes.map(fix => /\brun `([^`\n]+)`/.exec(fix)?.[1]).find(one => one !== undefined) : undefined;
+    const state = detected?.find(one => one.id === id)?.state;
+    const fixCommand = (state === "signed-in" || state === "unknown") && own !== undefined && !own.ready ? own.fixes.map(fix => /\brun `([^`\n]+)`/.exec(fix)?.[1]).find(one => one !== undefined) : undefined;
     if (fixCommand !== undefined) return fixCommand;
     const signIn = plainSignInOf(id).command;
     if (signIn !== null) return signIn;
