@@ -75,6 +75,16 @@ test("the page's own row is kept for a message it holds; others get the named ro
   expect(loaded).toBe(1);
 });
 
+test("renderMessage returning null omits the row wrapper completely so joined messages never double", () => {
+  render({
+    items: [message(1, "alex", 0), message(2, "alex", 5), message(3, "lead", 10)],
+    readMark: null,
+    renderMessage: item => item.key === "lm:2" ? null : createElement("article", { "data-own": item.key }, item.text),
+  });
+  expect(keys()).toEqual(["lm:1", "lm:3"]);
+  expect(host.querySelector("[data-message-key='lm:2']")).toBeNull();
+});
+
 test("keyboard: j and k move between rows, Enter opens the focused decision, and typing in a field is left alone", () => {
   render({ items: [message(1, "alex", 0), decision(1, 3, "open"), message(2, "lead", 10)], readMark: null });
   const log = host.querySelector<HTMLElement>("[role=log]")!;

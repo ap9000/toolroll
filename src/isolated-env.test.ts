@@ -42,6 +42,17 @@ describe("isolatedEnvironment", () => {
     expect(passes("PATH", "/usr/bin")).toBe(false);
   });
 
+  it("a flow clock speedup is bound to a marker at the world's root and never comes from the caller's environment", () => {
+    const plain = isolatedEnvironment({ root: join(dir, "plain"), outer: { ...outer, TOOLROLL_FLOW_CLOCK_SPEEDUP: "30", TOOLROLL_FLOW_CLOCK_WORLD: "/x:y" } });
+    expect((plain.env as Env)["TOOLROLL_FLOW_CLOCK_SPEEDUP"]).toBeUndefined();
+    expect((plain.env as Env)["TOOLROLL_FLOW_CLOCK_WORLD"]).toBeUndefined();
+    expect(existsSync(join(plain.root, ".toolroll-flow-clock"))).toBe(false);
+    const fast = isolatedEnvironment({ root: join(dir, "fast"), outer, flowSpeedup: 12 });
+    const token = readFileSync(join(fast.root, ".toolroll-flow-clock"), "utf8").trim();
+    expect((fast.env as Env)["TOOLROLL_FLOW_CLOCK_SPEEDUP"]).toBe("12");
+    expect((fast.env as Env)["TOOLROLL_FLOW_CLOCK_WORLD"]).toBe(`${fast.root}:${token}`);
+  });
+
   it("puts only run-owned folders on PATH: the stand-ins, and approved tools by exact name, each by its resolved path", () => {
     const world = isolatedEnvironment({ root: join(dir, "world"), outer });
     const env = world.env as Env;

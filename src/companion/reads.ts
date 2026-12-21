@@ -17,6 +17,7 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
 import { directChatProviderLabel, isDirectChatProvider } from "../agent-thread/direct-host.js";
+import type { SessionViewState } from "../contracts/session-view.js";
 import { directThreadRoom, phoneChatText } from "./direct-chat.js";
 import { ACTIVITY_WORDS } from "../activity-line.js";
 import { agentsLiveOf } from "../agents-live.js";
@@ -76,6 +77,8 @@ export interface CompanionReadDeps {
   /** The console's room stream (server/live.ts deviceStream) for workspace.events; absent: the route is unsupported. */
   joinLive?: (principal: PairedDevicePrincipal, device: LiveDevice, rooms: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void) =>
     { ok: true; close: () => void } | { ok: false; code: string; message: string };
+  /** The chat's terminal side (server/terminals.ts): included in directThreadRoom fingerprints so live phone views update. */
+  sessionViewOf?: (owner: string, threadId: string) => SessionViewState | null;
 }
 
 // Checkpoints were validated against the signed plan on write. Send states only, never ids, notes or plan text.
@@ -805,7 +808,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }
       if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
       let joined: { close: () => void } | null = null, ended = false;
-      const device: LiveDevice = { threads: () => directThreadRoom(runtime, principal), name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
+      const device: LiveDevice = { threads: () => directThreadRoom(runtime, principal, deps.sessionViewOf), name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
       const result = deps.joinLive(principal, device, rooms as string[], record => {
         if (!ended) emit(Buffer.from(JSON.stringify(record), "utf8"));
       }, () => {

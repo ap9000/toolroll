@@ -237,11 +237,11 @@ console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
       }
       return map;
     };
-    const ciNames = ciJobNames(ciYml);
+    const ciNames = ciJobNames(ciYml, "pull_request");
     const journeyNames = ciJobNames(journeysYml);
     const journeyAppNames = ciJobNames(journeysAppYml);
     const upgradeNames = ciJobNames(upgradeYml);
-    const ciSteps = collectSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
+    const ciSteps = collectSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macosPr]);
     const journeySteps = collectSteps(CI_PART_EVIDENCE.journeys);
     const journeyAppSteps = collectSteps(CI_PART_EVIDENCE.journeysApp);
     const upgradeSteps = collectSteps(CI_PART_EVIDENCE.upgrade);
@@ -806,16 +806,20 @@ describe("release check speed without weakening checks", () => {
     const upgradeText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8");
 
     // Contract: every job and step name in CI_PART_EVIDENCE matches the real workflow definitions.
-    const workflowStepsByJob = (workflowText: string): Map<string, Set<string>> => {
-      const parsed = parseYaml(workflowText) as { jobs?: Record<string, { name?: string; strategy?: { matrix?: Record<string, unknown[]> }; steps?: { name?: string; run?: string }[] }> };
+    const PR_MACOS_SHARDS_EXPR = "${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4, 5]') }}";
+    const workflowStepsByJob = (workflowText: string, event: "push" | "pull_request" = "push"): Map<string, Set<string>> => {
+      const parsed = parseYaml(workflowText) as { jobs?: Record<string, { name?: string; strategy?: { matrix?: Record<string, unknown> }; steps?: { name?: string; run?: string }[] }> };
       const map = new Map<string, Set<string>>();
       for (const [id, job] of Object.entries(parsed?.jobs ?? {})) {
         let rows: Record<string, unknown>[] = [{}];
-        for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
+        for (const [axis, rawValues] of Object.entries(job.strategy?.matrix ?? {})) {
+          const values = rawValues === PR_MACOS_SHARDS_EXPR ? (event === "pull_request" ? [1, 2] : [1, 2, 3, 4, 5]) : rawValues as unknown[];
           rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
         }
         for (const row of rows) {
-          const expand = (s: string) => s.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, k: string) => String(row[k]));
+          const expand = (s: string) => s
+            .replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, k: string) => String(row[k]))
+            .replace(/\$\{\{\s*github\.event_name == 'pull_request' && 2 \|\| 5\s*\}\}/g, () => (event === "pull_request" ? "2" : "5"));
           const jobName = expand(job.name ?? id);
           const stepNames = new Set<string>();
           for (const step of job.steps ?? []) {
@@ -827,7 +831,7 @@ describe("release check speed without weakening checks", () => {
       }
       return map;
     };
-    const ciStepMap = workflowStepsByJob(ciText);
+    const ciStepMap = workflowStepsByJob(ciText, "push");
     for (const reqs of [CI_PART_EVIDENCE.typecheck, CI_PART_EVIDENCE.build.darwin, CI_PART_EVIDENCE.build.linux, CI_PART_EVIDENCE.units, CI_PART_EVIDENCE.macos]) {
       for (const { job, steps } of reqs) {
         const defined = ciStepMap.get(job);
@@ -836,6 +840,16 @@ describe("release check speed without weakening checks", () => {
           for (const stepName of Array.isArray(req) ? req : [req]) {
             expect(defined!.has(stepName), `ci.yml job ${job} missing step ${stepName}`).toBe(true);
           }
+        }
+      }
+    }
+    const ciPrStepMap = workflowStepsByJob(ciText, "pull_request");
+    for (const { job, steps } of CI_PART_EVIDENCE.macosPr) {
+      const defined = ciPrStepMap.get(job);
+      expect(defined, `ci.yml (pull_request) missing job ${job}`).toBeDefined();
+      for (const req of steps) {
+        for (const stepName of Array.isArray(req) ? req : [req]) {
+          expect(defined!.has(stepName), `ci.yml (pull_request) job ${job} missing step ${stepName}`).toBe(true);
         }
       }
     }
@@ -930,27 +944,39 @@ describe("release check speed without weakening checks", () => {
   test("CI API is pinned by sha and latest attempt; unknown workflows, skipped steps, dirty trees and --full run locally", () => {
     const sha = "a".repeat(40), requests: string[][] = [];
     const ciText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
-    const ciNames = ciJobNames(ciText);
-    const allCiReqs = [...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos];
-    const stepMap = new Map<string, { name: string; status: string; conclusion: string }[]>();
-    for (const { job, steps } of allCiReqs) {
-      const list = stepMap.get(job) ?? [];
-      for (const req of steps) {
-        const name = Array.isArray(req) ? req[0]! : req;
-        if (!list.some(one => one.name === name)) list.push({ name, status: "completed", conclusion: "success" });
+    const buildStepMap = (event: string) => {
+      const allCiReqs = [
+        ...CI_PART_EVIDENCE.typecheck,
+        ...CI_PART_EVIDENCE.build.darwin,
+        ...CI_PART_EVIDENCE.build.linux,
+        ...CI_PART_EVIDENCE.units,
+        ...(event === "pull_request" ? CI_PART_EVIDENCE.macosPr : CI_PART_EVIDENCE.macos),
+      ];
+      const map = new Map<string, { name: string; status: string; conclusion: string }[]>();
+      for (const { job, steps } of allCiReqs) {
+        const list = map.get(job) ?? [];
+        for (const req of steps) {
+          const name = Array.isArray(req) ? req[0]! : req;
+          if (!list.some(one => one.name === name)) list.push({ name, status: "completed", conclusion: "success" });
+        }
+        map.set(job, list);
       }
-      stepMap.set(job, list);
-    }
+      return map;
+    };
     const workflow = () => ciText;
     const run = { event: "pull_request", id: 7, run_attempt: 2, head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
-    const makeJobs = (stepConclusion = "success") => ciNames.map(name => ({
-      name,
-      head_sha: sha,
-      run_id: 7,
-      status: "completed",
-      conclusion: "success",
-      steps: (stepMap.get(name) ?? []).map(step => ({ ...step, conclusion: step.name === "Tested commit" ? "success" : stepConclusion })),
-    }));
+    const makeJobs = (stepConclusion = "success") => {
+      const names = ciJobNames(ciText, run.event);
+      const stepMap = buildStepMap(run.event);
+      return names.map(name => ({
+        name,
+        head_sha: sha,
+        run_id: 7,
+        status: "completed",
+        conclusion: "success",
+        steps: (stepMap.get(name) ?? []).map(step => ({ ...step, conclusion: step.name === "Tested commit" ? "success" : stepConclusion })),
+      }));
+    };
     let jobMode: "ok" | "skipped-steps" | "cancelled-steps" | "no-steps" = "ok";
     const exec = (_: string, args: string[]) => {
       requests.push(args);
@@ -958,7 +984,7 @@ describe("release check speed without weakening checks", () => {
         const jobs = jobMode === "ok" ? makeJobs("success")
           : jobMode === "skipped-steps" ? makeJobs("skipped")
           : jobMode === "cancelled-steps" ? makeJobs("cancelled")
-          : ciNames.map(name => ({ name, head_sha: sha, run_id: 7, status: "completed", conclusion: "success" }));
+          : ciJobNames(ciText, run.event).map(name => ({ name, head_sha: sha, run_id: 7, status: "completed", conclusion: "success" }));
         return JSON.stringify([{ jobs }]);
       }
       return JSON.stringify([{ workflow_runs: [run] }]);
@@ -1013,7 +1039,7 @@ describe("release check speed without weakening checks", () => {
       journeysApp: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys-app.yml"), "utf8"),
       upgrade: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8"),
     };
-    const ciNames = ciJobNames(workflows.ci());
+    const ciNames = ciJobNames(workflows.ci(), "pull_request");
     const journeyNames = ciJobNames(workflows.journeys());
     const journeyAppNames = ciJobNames(workflows.journeysApp());
     const upgradeNames = ciJobNames(workflows.upgrade());
@@ -1029,7 +1055,7 @@ describe("release check speed without weakening checks", () => {
       }
       return map;
     };
-    const ciStepMap = buildSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
+    const ciStepMap = buildSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macosPr]);
     const journeyStepMap = buildSteps(CI_PART_EVIDENCE.journeys);
     const journeyAppStepMap = buildSteps(CI_PART_EVIDENCE.journeysApp);
     const upgradeStepMap = buildSteps(CI_PART_EVIDENCE.upgrade);

@@ -39,6 +39,8 @@ import { sharedActionPayload } from "../chat-actions.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
+import { abortRunningLeadTurn, flushRunningTurnWorkForStop, livePersonalTurnFor, waitingDetailForRow } from "../lead-join.js";
+import { leadFailureText } from "../lead-failure-copy.js";
 import { fitWork, WAITING_FOR_ANSWER, type LeadWork } from "../lead-work.js";
 import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
@@ -49,7 +51,7 @@ import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
-import { LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
+import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -63,6 +65,8 @@ export type CompanionChatError = EngineError;
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatReorder: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
+  /** Removes the person's own message while it still waits: false once the lead has read it. */
+  chatQueuedRemove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatStop: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   /** New conversation: this place's conversation moves to Earlier, words kept; the next message starts a fresh one. */
   chatNew: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => { ok: true; past: number | null };
@@ -138,12 +142,14 @@ const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
 /** A chat watch re-reads with no wake-up this often: only a missed signal waits for it. */
 /** The rows of one saved answer, and of the running one (lead-work.ts): the oldest go first. */
-const READ_WORK_BYTES = 8 * 1024, WATCH_WORK_BYTES = 16 * 1024;
+const READ_WORK_BYTES = 8 * 1024, READ_TRANSCRIPT_WORK_BYTES = 64 * 1024, WATCH_WORK_BYTES = 24 * 1024;
+const hasTranscriptParts = (work: LeadWork): boolean =>
+  work.parts.some(part => part.kind === "message" || (part.kind === "say" && part.answer === true));
 const CHAT_WATCH_SAFETY_NET_MS = 15_000;
 
 type ThreadAsked = { kind: "lead" } | { kind: "project"; project: string } | { kind: "task"; task: string };
 type ThreadResolved = { project?: { id: string; name: string }; scope: LeadThreadScope; key: string; family: TaskFamily | null };
-type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "not_sent" | "uncertain"; detail: string | null };
+type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "stopped" | "no_answer" | "not_sent" | "uncertain"; detail: string | null };
 
 const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 const clip = (text: string, chars: number): string => (text.length <= chars ? text : text.slice(0, chars));
@@ -185,15 +191,43 @@ function attachmentsParam(params: Record<string, unknown>): string[] {
 }
 
 /** How a queued operator message reads on the phone. */
-function deliveryOf(row: LeadQueueRow, ahead: boolean): Delivery {
+function deliveryOf(
+  store: Store,
+  row: LeadQueueRow,
+  ahead: boolean,
+  liveTurn: LeadTurn | null = null,
+  threadWaitingRows?: readonly LeadQueueRow[],
+): Delivery {
   switch (row.status) {
-    case "queued":
-      if (row.error?.startsWith("Waiting: ") === true) return { state: "waiting", detail: row.error.slice("Waiting: ".length) };
+    case "queued": {
+      const detail = waitingDetailForRow(store, row, liveTurn, threadWaitingRows);
+      if (detail !== null) return { state: "waiting", detail };
       return ahead ? { state: "waiting", detail: WAITING_FOR_ANSWER } : { state: "saved", detail: null };
+    }
     case "running": return { state: "replying", detail: null };
-    case "answered": return { state: "answered", detail: null };
+    case "answered":
+      if (
+        liveTurn !== null
+        && row.turnId === liveTurn.id
+        && (row.runner?.startsWith(LEAD_JOIN_PENDING_PREFIX) === true || row.runner?.startsWith(LEAD_JOIN_SENT_PREFIX) === true)
+      ) {
+        return { state: "replying", detail: null };
+      }
+      return { state: "answered", detail: null };
     case "uncertain": return { state: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again." };
-    default: return { state: "not_sent", detail: row.error ?? "It was not sent." };
+    default:
+      // "Not sent" is reserved strictly for messages that never reached a turn (`turnId === null`).
+      if (row.status === "failed" && row.turnId !== null) {
+        const turn = store.getLeadTurn(row.turnId);
+        if (turn?.failureReason === "stopped") {
+          return { state: "stopped", detail: row.error ?? LEAD_STOPPED_NOTICE };
+        }
+        return {
+          state: "no_answer",
+          detail: row.error ?? leadFailureText(turn?.failureReason ?? null, turn?.failureDetail ?? null),
+        };
+      }
+      return { state: "not_sent", detail: row.error ?? "It was not sent." };
   }
 }
 
@@ -309,7 +343,7 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
     ...(message.automatic ? { automatic: true } : {}),
     ...(message.updateTitle ? { updateTitle: clip(message.updateTitle, READ_LIMITS.label) } : {}),
     ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
-    ...(message.work === undefined ? {} : { work: fitWork(message.work, READ_WORK_BYTES) }),
+    ...(message.work === undefined ? {} : { work: fitWork(message.work, hasTranscriptParts(message.work) ? READ_TRANSCRIPT_WORK_BYTES : READ_WORK_BYTES) }),
     ...(message.details?.length ? { details: message.details.slice(-WATCH_STEPS * WATCH_TOOLS).map(line => clip(line, WATCH_LABEL_CHARS)) } : {}),
     createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
@@ -546,10 +580,14 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       messages, proposals, decisions: decisionsFor(store, proposals), pending, ask: null, asks });
     const queueRows = deps.queue.queue.forThread(thread.id);
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
+    const waitingRows = queueRows.filter(row => row.status === "queued");
+    const liveTurn = readOnly ? null : (pending ?? livePersonalTurnFor(store, who.name));
     const keys = chatKeysOf(store.handle, principal.deviceId, thread.id);
     const files = filesOf(messages);
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
-    const phoneMessages: PhoneMessage[] = projected.messages.map(message => {
+    // A message removed while it waited has no words left: it leaves the conversation.
+    const removed = (id: number, text: string): boolean => text === "" && queued.get(id)?.status === "cancelled";
+    const phoneMessages: PhoneMessage[] = projected.messages.filter(message => !removed(message.id, message.text)).map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
       const key = keys.get(message.id);
@@ -562,7 +600,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(message.earlierUpdate ? { earlierUpdate: true as const } : {}),
         ...(message.automatic ? { automatic: true as const } : {}), ...(details.length ? { details } : {}),
         ...(key === undefined ? {} : { key }),
-        ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
+        ...(row === undefined ? {} : { delivery: deliveryOf(store, row, ahead, liveTurn, waitingRows) }),
         ...(attached === undefined ? {} : { attachments: attached }),
         ...(message.ask === null ? {} : { ask: { turn: message.ask.turn, question: message.ask.question, options: message.ask.options,
           open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
@@ -733,7 +771,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (receipt !== null) {
       if (receipt.requestHash !== hash) throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
       const row = deps.queue.queue.get(receipt.message);
-      return { message: receipt.message, key, replayed: true, delivery: row === null ? { state: "not_sent", detail: "It was not sent." } : deliveryOf(row, false) };
+      const liveTurn = livePersonalTurnFor(store, who.name);
+      const waitingRows = row === null ? undefined : deps.queue.queue.forThread(row.thread).filter(one => one.status === "queued");
+      return { message: receipt.message, key, replayed: true, delivery: row === null ? { state: "not_sent", detail: "It was not sent." } : deliveryOf(store, row, false, liveTurn, waitingRows) };
     }
     // 4. A new send's attachments: this iPhone's own, finished and unsent, within a message's limits.
     const engineHere = attachmentIds.length === 0 ? null : attachmentEngine().engine;
@@ -762,6 +802,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const decided = deps.queue.queue.queueFromPhone({
         approver: conversation.who.name, approverGeneration: conversation.who.generation, session: conversation.session.id, ceilingDigest: conversation.who.ceilingDigest,
         thread: conversation.thread.id, text, requestId: createHash("sha256").update(`${principal.deviceId}\0${key}`).digest("hex").slice(0, 32), context,
+        ...(attachmentIds.length > 0 ? { hasAttachments: true } : {}),
         origin: { deviceId: principal.deviceId, account: principal.accountName, accountGeneration: device.accountGeneration, workspaceId: identity.id,
           recoveryGeneration: identity.recoveryGeneration, idempotencyKey: key, requestHash: hash, session: conversation.session.id, thread: conversation.thread.id, threadKey: resolved.key },
       }, now);
@@ -773,7 +814,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     });
     deps.queue.kick();
     for (const watcher of watchers) watcher();
-    return { message: queued.row.message, key, replayed: queued.already, delivery: deliveryOf(queued.row, false) };
+    const liveTurn = livePersonalTurnFor(store, who.name);
+    const waitingRows = deps.queue.queue.forThread(queued.row.thread).filter(one => one.status === "queued");
+    return { message: queued.row.message, key, replayed: queued.already, delivery: deliveryOf(store, queued.row, false, liveTurn, waitingRows) };
   }
 
   // ---- watch -------------------------------------------------------------------------------------------------------
@@ -1207,7 +1250,22 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       if (ok) deps.onMutated?.();
       return ok;
     },
+    chatQueuedRemove: (principal, params) => {
+      onlyKeys(params, ["thread", "message"]);
+      const message = params["message"];
+      const ok = store.transact(() => {
+        admit(principal);
+        const who = approverOf(principal);
+        const { scope } = resolveThread(principal, threadParam(params));
+        const thread = store.liveLeadThreadFor(who.name, scope);
+        return typeof message === "number" && Number.isSafeInteger(message) && !!thread && who.acceptsHistory(thread.ceilingDigest) &&
+          deps.queue.queue.get(message)?.thread === thread.id && deps.queue.queue.remove(who.name, message, runtime.clock()) === "removed";
+      });
+      if (ok) deps.onMutated?.();
+      return ok;
+    },
     chatStop: (principal, params) => {
+      let stoppedTurnId: number | null = null;
       const stopped = store.transact(() => {
         admit(principal);
         const who = approverOf(principal);
@@ -1216,9 +1274,22 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         const live = store.liveLeadTurnFor(who.name);
         if (!thread || !who.acceptsHistory(thread.ceilingDigest) || !live || live.thread !== thread.id ||
           live.id !== params["turn"] || sendProblem(who, scope) !== null) return false;
-        return store.failLiveLeadTurnsFor(who.name, "stopped", runtime.clock(), true, live.id) === 1;
+        const now = runtime.clock();
+        const liveView = deps.liveTurns.get(thread.id);
+        const screenCheckpoint = liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined
+          ? liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()))
+          : null;
+        flushRunningTurnWorkForStop(store, live, now, screenCheckpoint);
+        const ok = store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id) === 1;
+        if (ok) stoppedTurnId = live.id;
+        return ok;
       });
-      if (stopped) deps.onMutated?.();
+      if (stopped) {
+        if (stoppedTurnId !== null) abortRunningLeadTurn(stoppedTurnId);
+        deps.queue.kick();
+        deps.onMutated?.();
+        for (const watcher of watchers) watcher();
+      }
       return stopped;
     },
     chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },

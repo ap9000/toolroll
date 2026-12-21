@@ -44,12 +44,12 @@
       "paintBytes": 76290
     },
     "Settings": {
-      "criticalBytes": 330700,
+      "criticalBytes": 345656,
       "criticalRequests": 6,
       "paintBytes": 111421
     },
     "Settings: models": {
-      "criticalBytes": 370026,
+      "criticalBytes": 389523,
       "criticalRequests": 6,
       "paintBytes": 151414
     },
@@ -59,12 +59,12 @@
       "paintBytes": 79219
     },
     "Settings: sessions": {
-      "criticalBytes": 337800,
+      "criticalBytes": 352524,
       "criticalRequests": 6,
       "paintBytes": 115740
     },
     "Spend": {
-      "criticalBytes": 349222,
+      "criticalBytes": 366754,
       "criticalRequests": 6,
       "paintBytes": 130610
     },

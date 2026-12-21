@@ -1,6 +1,6 @@
 {
   "name": "toolroll",
-  "version": "0.9.207",
+  "version": "0.9.208",
   "description": "Your agents build. You decide. A control plane for coding agents \u2014 Claude Code, Codex, Gemini: approve the exact scope once, get results back Ready with the diff, the passing check and screenshots. Runs on your machine.",
   "directories": {
     "doc": "docs"
@@ -18,6 +18,7 @@
     "test:perf:speed": "npm run build && node scripts/speed-budget.mjs",
     "test:git": "vitest run test/attacks/checkout-git- test/attacks/fence-git-views test/attacks/repository-context-git test/attacks/discover-dirty src/teardown-git.test.ts src/worktree.slow.test.ts",
     "check:quick": "node scripts/quick-check.mjs",
+    "gate:premerge": "node scripts/gate-premerge.mjs",
     "check:clean": "node scripts/clean-gates.mjs && node scripts/lint-comments.mjs mac/Sources mac/Tests",
     "check:fast": "npm run typecheck && npm run check:clean && vitest run src/public-hygiene.test.ts src/spawn-env-lint.test.ts src/password-freshness.test.ts src/fake-pid.test.ts src/lead-budget.test.ts src/store-baseline.slow.test.ts src/update-safe-migrations.test.ts src/migration-v193-phone-approvals.test.ts src/migration-v195-acp-providers.test.ts src/migration-v196-every-agent.test.ts src/migration-v226-chat-timeline.test.ts src/migration-v227-passkey-flow.test.ts src/server/adapter-inventory.test.ts src/contracts/tools.test.ts src/ci-workflow.test.ts",
     "lint:comments": "node scripts/lint-comments.mjs mac/Sources mac/Tests",

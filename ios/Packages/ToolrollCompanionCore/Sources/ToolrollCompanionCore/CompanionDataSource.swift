@@ -151,6 +151,9 @@ public protocol CompanionDataSource: Sendable {
     func directStart(card: Int, stamp: String, key: String) async throws -> String
     func directSend(_ id: String, message: String, key: String) async throws -> String
     func directStop(_ id: String) async throws
+    func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview
+    func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool) async throws -> DirectTerminalStartResult
+    func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
     /// `chat.card.dismiss`: dismisses a lead card.
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult
@@ -167,6 +170,8 @@ public protocol CompanionDataSource: Sendable {
 
     // MARK: Lead chat (chat.v1)
     func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool
+    /// `chat.queued.remove`: the person's own message, while it still waits. False once the lead has read it.
+    func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool
     /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool
     /// `chat.new` (chat.new.v1): this place's conversation moves to Earlier, words kept; the next message starts fresh.
@@ -356,6 +361,9 @@ public extension CompanionDataSource {
 public extension CompanionDataSource {
     func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to move messages.")
+    }
+    func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to remove messages.")
     }
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Stop this turn on your Mac.")
@@ -1032,6 +1040,11 @@ public struct LiveCompanionSource: CompanionDataSource {
         return try await client.call("chat.reorder", params: Params(thread: thread, expected: expected, order: order))
     }
 
+    public func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
+        struct Params: Encodable, Sendable { let thread: ChatThread; let message: Int }
+        return try await client.call("chat.queued.remove", params: Params(thread: thread, message: message))
+    }
+
     public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         struct Params: Encodable, Sendable { let thread: ChatThread; let turn: Int }
         return try await client.call("chat.stop", params: Params(thread: thread, turn: turn))
@@ -1630,6 +1643,24 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await Task.sleep(for: latency)
         return try CompanionDemoResult.image(artifact: artifact)
+    }
+
+    public func directList() async throws -> [DirectChatSummary] {
+        await DemoDirectChatBook.shared.list()
+    }
+
+    public func directRead(_ id: String, version: String?) async throws -> DirectRead {
+        try await DemoDirectChatBook.shared.read(id, version: version)
+    }
+
+    public func directSend(_ id: String, message: String, key: String) async throws -> String {
+        try await DemoDirectChatBook.shared.send(id, message: message)
+    }
+
+    public func directStop(_ id: String) async throws {}
+
+    public func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult {
+        try await DemoDirectChatBook.shared.closeTerminal(id)
     }
 }
 

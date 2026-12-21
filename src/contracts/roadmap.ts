@@ -19,6 +19,10 @@ import {
   ROADMAP_LIMITS,
   ROADMAP_ORDERING_VALUES,
   ROADMAP_PRIORITIES,
+  ROADMAP_QUEUE_APPROVALS,
+  ROADMAP_QUEUE_BUILD_STATES,
+  ROADMAP_QUEUE_EFFORTS,
+  ROADMAP_QUEUE_TIERS,
   ROADMAP_PROVENANCE,
   ROADMAP_SCHEMA_FIELD_KINDS,
   ROADMAP_SCHEMA_ID_RE,
@@ -560,4 +564,37 @@ export const ROADMAP_BUILTIN_SCHEMAS: readonly RoadmapSchemaDef[] = Object.freez
       { name: "source_task", kind: "text", required: false },
     ],
   },
+  {
+    id: "roadmap@1",
+    title: "Roadmap queue item",
+    fields: [
+      { name: "tier", kind: "enum", required: false, values: [...ROADMAP_QUEUE_TIERS] },
+      { name: "track", kind: "text", required: false },
+      { name: "so_what", kind: "text", required: false },
+      { name: "effort", kind: "enum", required: false, values: [...ROADMAP_QUEUE_EFFORTS] },
+      { name: "approval", kind: "enum", required: false, values: [...ROADMAP_QUEUE_APPROVALS] },
+      { name: "build_state", kind: "enum", required: false, values: [...ROADMAP_QUEUE_BUILD_STATES] },
+      { name: "waiting_on", kind: "text", required: false },
+      { name: "page_id", kind: "text", required: false },
+    ],
+  },
 ]);
+
+export const roadmapReorderProposalRequestSchema = z.strictObject({
+  itemId: z.string().regex(ROADMAP_ITEM_ID_RE),
+  version: z.number().int().positive(),
+  toColumnId: z.string().regex(ROADMAP_COLUMN_ID_RE).optional(),
+  position: z.number().finite().optional(),
+  tier: z.enum(ROADMAP_QUEUE_TIERS).optional(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});
+
+export const roadmapBatchRequestSchema = z.strictObject({
+  boardId: z.string().min(1).max(80).optional(),
+  itemIds: z.array(z.string().regex(ROADMAP_ITEM_ID_RE)).min(1).max(20),
+  releaseBranch: z.string().min(1).max(120).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});

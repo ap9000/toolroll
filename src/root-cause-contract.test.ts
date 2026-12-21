@@ -343,12 +343,16 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
     }
   });
 
-  test("repositoryAgentsInstructions injects fenced AGENTS.md for all providers when CLAUDE.md is absent, and brief() includes advisory how", () => {
+  test("repositoryAgentsInstructions fences AGENTS.md for Claude unless its CLAUDE.md imports it, and brief() includes advisory how", () => {
     const wt = makeDir("so-agents-md-");
     writeFileSync(join(wt, "AGENTS.md"), "# Rules\nCheck siblings.\n", "utf8");
     // The same fenced instructions reach every provider: the result does not depend on which agent runs.
     expect(repositoryAgentsInstructions(wt)).toContain("| Check siblings.");
+    // A CLAUDE.md that doesn't import AGENTS.md leaves Claude without the shared rules, so they are still fenced in;
+    // one that imports them gives Claude them natively, and nothing is added twice (project-rules.ts).
     writeFileSync(join(wt, "CLAUDE.md"), "# Claude\n", "utf8");
+    expect(repositoryAgentsInstructions(wt)).toContain("| Check siblings.");
+    writeFileSync(join(wt, "CLAUDE.md"), "@AGENTS.md\n# Claude\n", "utf8");
     expect(repositoryAgentsInstructions(wt)).toBe("");
 
     const linked = makeDir("so-agents-link-");

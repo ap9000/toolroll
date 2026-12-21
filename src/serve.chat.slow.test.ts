@@ -1008,7 +1008,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     } finally { current.close(); }
   });
 
-  test('the lead queue: a message sent while the lead answers waits, runs next by itself, and a removed one is never sent', async () => {
+  test('the lead queue: a message sent while the lead answers waits, joins that answer where it was read, and a removed one is never sent', async () => {
     const cookie = await login(); const csrf = await mint(cookie);
     let finish!: (value: Response) => void;
     let entered!: () => void;
@@ -1042,6 +1042,14 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const third = await (await sendJson(cookie, { csrf, message: 'Never mind that.', request: 'c'.repeat(32), 'request-session': '1' })).json() as { message: number };
     const removed = await w.postTo(`/chat/queued/${third.message}/remove`, { cookie, origin: base, accept: 'application/json' }, { csrf });
     expect(removed.status).toBe(200);
+    // The Mac app removes through the engine route: the same rule, one message at a time.
+    const fourth = await (await sendJson(cookie, { csrf, message: 'Nor that.', request: 'd'.repeat(32), 'request-session': '1' })).json() as { message: number };
+    const engineRemove = async (message: number | string) => (await w.postTo('/engine/chat/queued-remove', { cookie, origin: base, accept: 'application/json' }, { csrf, message: String(message) })).status;
+    expect(await engineRemove('not-a-number')).toBe(404);
+    expect(await engineRemove(fourth.message + 1000)).toBe(404);
+    expect(await engineRemove(fourth.message)).toBe(200);
+    expect(await engineRemove(fourth.message)).toBe(409);
+    expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(fourth.message)).toEqual({ status: 'cancelled' });
     // The thread shows it waiting, with Remove; the removed one says it was not sent.
     const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { blocks: unknown[] }[] } };
     expect(JSON.stringify(shown.conversation.messages)).toContain(`"messageId":${queued.message}`);
@@ -1049,7 +1057,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain(`data-queued="${queued.message}" data-queue-state="queued"`);
     expect(html).toContain(`/chat/queued/${queued.message}/remove`);
     expect(html).toContain(`data-queued="${third.message}" data-queue-state="cancelled"`);
-    // The first reply ends; the queue runs the second by itself, as its own turn, in order.
+    // The step ends; the same answer reads the second message and goes on (requirement 1.2), in order.
     finish(answer([{ type: 'text', text: 'First answered.' }]));
     await room.until(() => room.turns.some(one => one.done));
     expect(room.turns.find(one => one.done)).toMatchObject({ done: true, ok: true });
@@ -1058,11 +1066,14 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(queued.message)).toEqual({ status: 'answered' });
     expect(store.handle.prepare("SELECT pending, turn IS NOT NULL AS bound FROM lead_message WHERE id = ?").get(queued.message)).toEqual({ pending: 0, bound: 1 });
     const texts = store.listLeadMessages(store.getLeadThread(store.handle.prepare("SELECT thread FROM lead_queue WHERE message = ?").get(queued.message)!['thread'] as number)!.id, 20).map(one => one.text);
-    expect(texts).toEqual(expect.arrayContaining(['First question.', 'First answered.', 'Second question.', 'Second answered.']));
-    // The removed message never ran: never admitted, its words forgotten, and only two turns were ever taken.
+    expect(texts).toEqual(['First question.', 'Second question.', '', '', 'Second answered.']);
+    // What it had already said stays above the message it then read.
+    const saved = JSON.parse(String(store.handle.prepare("SELECT work FROM lead_message WHERE text = 'Second answered.'").get()!['work'])) as { parts: { kind: string; text?: string; message?: number }[] };
+    expect(saved.parts).toEqual([expect.objectContaining({ kind: 'say', text: 'First answered.' }), expect.objectContaining({ kind: 'message', message: queued.message, text: 'Second question.' })]);
+    // The removed message never ran: never admitted, its words forgotten, and one turn answered both.
     expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(third.message)).toEqual({ status: 'cancelled' });
     expect(store.handle.prepare("SELECT pending, text, turn FROM lead_message WHERE id = ?").get(third.message)).toEqual({ pending: 1, text: '', turn: null });
-    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM mate_turn").get()).toEqual({ n: 2 });
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM mate_turn").get()).toEqual({ n: 1 });
     expect(script).toHaveLength(0);
     await settle();
   });

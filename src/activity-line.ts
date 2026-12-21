@@ -142,8 +142,9 @@ export function previewLine(kind: string, createdAt: string, now: number, phase:
   return nowLineOf({ state, reason: { code: kind, text, since: at }, lastSignalAt: at, now }).text;
 }
 
-export function stepLine(one: { kind?: string; target?: string }): string {
+export function stepLine(one: { kind?: string; target?: string; webSearch?: boolean }): string {
   const kind = one.kind ?? "tool";
+  if (one.webSearch === true) return one.target ? `Searching the web for ${one.target}` : "Searching the web";
   if (!one.target) return ACTIVITY_WORDS[kind] ?? ACTIVITY_WORDS["tool"]!;
   const verb = kind === "read" ? "Reading" : kind === "edit" ? "Editing" : kind === "command" ? "Running"
     : kind === "search" ? "Searching for" : kind === "lookup" ? "Looking up" : kind === "delegate" ? "Asked a helper to" : ACTIVITY_WORDS[kind];

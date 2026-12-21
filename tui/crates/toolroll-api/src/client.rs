@@ -444,6 +444,7 @@ pub fn check_hello(hello: &Hello) -> Result<(), String> {
 
 /// A `/live` signal: a room changed, a Lead turn streamed a snapshot, the stream asked to be reopened, or a room is gone.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // short-lived, one per stream event; boxing the turn would only add an allocation
 pub enum LiveSignal {
     Change(String),
     Turn {
@@ -2718,5 +2719,45 @@ mod tests {
             panic!("expected idle LiveSignal::Turn");
         };
         assert!(idle_turn.is_idle());
+    }
+
+    #[test]
+    fn parses_live_turn_work_parts_including_joined_message_and_ignores_unknown_part() {
+        let ev = SseEvent {
+            event: "turn".into(),
+            data: serde_json::json!({
+                "room": "chat",
+                "turn": 9,
+                "startedAt": 1700000000000u64,
+                "done": false,
+                "ok": false,
+                "status": "Checking commits",
+                "text": "",
+                "steps": [],
+                "work": {
+                    "v": 1,
+                    "now": "Checking GitHub commits",
+                    "parts": [
+                        { "kind": "work", "id": "w1", "summary": "Read 2 tasks", "calls": [{ "id": "c1", "label": "Read tasks", "state": "succeeded" }] },
+                        { "kind": "message", "id": "m5", "message": 5, "text": "Check GitHub commits too" },
+                        { "kind": "future_part", "id": "f1", "extra": 123 }
+                    ]
+                }
+            })
+            .to_string(),
+        };
+        let Some(LiveSignal::Turn { room, turn }) = signal_of(&ev) else {
+            panic!("expected LiveSignal::Turn");
+        };
+        assert_eq!(room, "chat");
+        assert!(!turn.is_idle());
+        assert_eq!(turn.started_at, Some(1700000000000));
+        let work = turn.work.expect("expected live work");
+        assert_eq!(work.now.as_deref(), Some("Checking GitHub commits"));
+        assert_eq!(work.parts.len(), 2);
+        assert!(matches!(
+            &work.parts[1],
+            crate::models::LeadWorkPart::Message { message: 5, text, .. } if text == "Check GitHub commits too"
+        ));
     }
 }

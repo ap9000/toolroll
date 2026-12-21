@@ -111,6 +111,21 @@ describe("chat.send: the order of checks (F6)", () => {
     expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [b, a] });
     expect(chat.chatReorder(phone, move)).toBe(false);
   });
+  test("a waiting message can be removed from the phone, only its own, only in its conversation, only while it waits", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const a = send(chat, phone, "First", KEY(1)).message;
+    const b = send(chat, phone, "Second", KEY(2)).message;
+    expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: 99_999 })).toBe(false);
+    expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: String(b) })).toBe(false);
+    expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: b })).toBe(true);
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [a] });
+    expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(b)).toEqual({ status: "cancelled" });
+    expect((chat.chatRead(phone, { thread: LEAD }) as { messages: { id: number }[] }).messages.map(one => one.id)).toEqual([a]);
+    expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: b })).toBe(false);
+    store.handle.prepare("UPDATE lead_queue SET status = 'running' WHERE message = ?").run(a);
+    expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: a })).toBe(false);
+  });
   test("each refusal writes no row and starts no session", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");

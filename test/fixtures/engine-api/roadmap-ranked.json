@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "board": {
+    "id": "global",
+    "repo": null,
+    "name": "Roadmap",
+    "agentInboxColumnId": "inbox",
+    "statusSync": true
+  },
+  "items": [
+    {
+      "id": "rm-1",
+      "version": 1,
+      "boardId": "global",
+      "columnId": "next_up",
+      "parentItemId": null,
+      "parentTitle": null,
+      "repo": "/repos/toolroll",
+      "projectName": "toolroll",
+      "schemaId": "roadmap@1",
+      "title": "2x CI speed & local parity",
+      "priority": 3,
+      "assignee": null,
+      "dueAt": null,
+      "labels": [],
+      "extraLabelsCount": 0,
+      "linkedTasks": [
+        {
+          "taskId": "t-ci-1",
+          "title": "CI speed",
+          "relation": "promoted",
+          "state": "running",
+          "statusWord": "Running",
+          "statusTone": "live",
+          "needsYou": false,
+          "href": "/t/t-ci-1",
+          "pr": {
+            "prNumber": 669,
+            "prUrl": "https://github.com/ap9000/toolroll/pull/669",
+            "state": "ready",
+            "label": "PR #669 · CI passed",
+            "tone": "done",
+            "ciState": "passed",
+            "passedCount": 12,
+            "failedCount": 0,
+            "pendingCount": 0,
+            "failedNames": []
+          }
+        }
+      ],
+      "extraTasksCount": 0,
+      "needsYou": false,
+      "subItemsTotal": 0,
+      "subItemsDone": 0,
+      "blockedByCount": 0,
+      "commentsCount": 0,
+      "createdVia": "console",
+      "contentProvenance": "person",
+      "actor": {
+        "person": "alex",
+        "agent": null
+      },
+      "position": 1000,
+      "queue": {
+        "tier": "p0",
+        "track": "quality",
+        "soWhat": "Cuts CI wait in half",
+        "effort": "medium",
+        "approval": "approved",
+        "buildState": "in_pr",
+        "waitingOn": null,
+        "pageId": null
+      },
+      "createdAt": "2026-12-20T18:00:00.000Z",
+      "updatedAt": "2026-12-20T18:00:00.000Z",
+      "completedAt": null,
+      "archivedAt": null,
+      "rank": 1,
+      "columnName": "Next up",
+      "columnRole": "next_up"
+    }
+  ],
+  "totalCount": 1,
+  "canEdit": true
+}
