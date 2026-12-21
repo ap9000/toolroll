@@ -1989,6 +1989,8 @@ export type BrowserSearchView = {
   tasks: { id: string; title: string; href: string; project: string | null; age: string; chip: { word: string; tone: '' | 'needs' | 'ask' | 'live' | 'done' | 'failed' }; archived: boolean }[];
   /** More tasks exist than were read: the Tasks list has them all. */
   truncated: boolean;
+  /** This person's Direct Chat turns and titles that match the words (direct-chat-search.ts); absent when none do. */
+  directChats?: { threadId: string; title: string; snippet: string; matched: 'title' | 'prompt' | 'reply'; href: string; project: string }[];
 };
 
 /** `sandbox`: the demo command, offered beside the sign-in command while no agent is signed in. `intro`: how it works,

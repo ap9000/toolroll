@@ -2868,7 +2868,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get defaultProject() { return defaultProject(); },
   };
   const tasksHandlers = createTasksHandlers(handlerRuntime);
-  const pagesHandlers = createPagesHandlers(handlerRuntime, { showOrder: tasksHandlers.showOrder });
+  const pagesHandlers = createPagesHandlers(handlerRuntime, { showOrder: tasksHandlers.showOrder,
+    directChatSearchScope: ctx => directChatHandlersRef?.searchScope(ctx) ?? null });
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
   // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
