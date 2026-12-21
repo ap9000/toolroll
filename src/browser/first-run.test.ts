@@ -192,6 +192,9 @@ test("a same-tab link or a form is leaving even where beforeunload never fires (
 test("a sign-in check counts only a lead that is on or an agent that is signed in", () => {
   expect(rechecked({ lead: "on", agent: null })).toBe(true);
   expect(rechecked({ lead: "off", agent: true })).toBe(true);
+  // The step's own remote-aware answer wins when the server sends it: a local Claude doesn't end the wait for an unready remote worker.
+  expect(rechecked({ lead: "off", agent: true, stepDone: false })).toBe(false);
+  expect(rechecked({ lead: "off", agent: false, stepDone: true })).toBe(true);
   for (const answer of [{ lead: "off", agent: false }, { lead: "off", agent: null }, null, "on", {}]) expect(rechecked(answer)).toBe(false);
 });
 

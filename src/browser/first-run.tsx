@@ -34,7 +34,8 @@ export function withSuggestion(typed: string, suggestion: string): string {
 export function rechecked(answer: unknown): boolean {
   if (typeof answer !== "object" || answer === null) return false;
   const body = answer as { lead?: unknown; agent?: unknown; stepDone?: unknown };
-  return body.lead === "on" || body.agent === true || body.stepDone === true;
+  // stepDone, when the server sends it, is the step's own remote-aware answer and wins over the local agent flag.
+  return body.lead === "on" || (typeof body.stepDone === "boolean" ? body.stepDone : body.agent === true);
 }
 
 /** How long a started navigation keeps this page from reloading itself: a navigation that is still pending after this

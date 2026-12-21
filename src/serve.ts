@@ -1578,9 +1578,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const base = localAgentSignedIn();
     return base === true || firstRunAgentDecision(localReadiness).signedIn ? true : base;
   }
-  /** A cheap validator input: which agents are ready and how many fixes each has (never the text). */
+  /** A validator input: a digest of the displayed readiness (ids, ready, fixes), so changed fix steps are never served stale. */
   function readinessDigest(): string | null {
-    return localReadiness === null ? null : localReadiness.map(one => `${one.id}:${one.ready ? 1 : 0}:${one.fixes.length}`).join(",");
+    return localReadiness === null ? null : createHash('sha256').update(JSON.stringify(localReadiness.map(one => [one.id, one.ready, one.fixes]))).digest('hex').slice(0, 16);
   }
   let localSignIn: { at: number; signedIn: boolean; states: Record<"claude" | "codex", ProviderConnection["state"] | "unverified"> } | null = null;
   let localSignInChecking: Promise<void> | null = null;
@@ -1740,7 +1740,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   /** The one command that gets an agent signed in here, for this operating system: sign in when its CLI is installed, else install Claude Code and sign in. */
   function agentSignInCommand(): string {
-    return signInCommandFor(localSignIn?.states ?? null, options.platform ?? process.platform, localAgents?.agents ?? null);
+    return signInCommandFor(localSignIn?.states ?? null, options.platform ?? process.platform, localAgents?.agents ?? null, localReadiness);
   }
   /** First tasks per project: the last ones found (safe generic ones until then), re-read in the background at most
    * every ten minutes. A render never waits on `gh` or `git grep`. */
