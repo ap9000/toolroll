@@ -31,7 +31,7 @@ export function docsPath(path) {
 }
 
 /** A path web-only may touch: browser UI files under src/browser/ (any depth), or any docsPath. */
-export function webPath(path) {
+function webPath(path) {
   if (docsPath(path)) return true;
   if (typeof path !== "string" || path === "") return false;
   const parts = path.split("/");

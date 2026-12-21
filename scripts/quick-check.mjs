@@ -5,6 +5,10 @@
  *   - Rust changes (tui/**, Cargo.toml/lock, *.rs): cargo clippy --locked --workspace --all-targets -- -D warnings
  *   - Web/bundle changes (src/browser/**, scripts/browser-build.mjs, ceilings): build:browser + speed-budget --assets-only + workspace.js gzip ceiling check
  *   - Linux fence/containment changes: Linux native fence check (TOOLROLL_REQUIRE_NATIVE=linux when on Linux with bwrap)
+ *   - Always: `npm run check:clean` (the cleanliness ratchet CI's node 26 · SQLite job runs), and, when a file that
+ *     judges other changes (scripts/gate-files.json, read from the base) changed against the base, including
+ *     uncommitted and untracked files, the gate-changes disclosure: each such file needs a `Gate-change:` trailer in a
+ *     commit of this branch.
  *
  * node scripts/quick-check.mjs [--base <ref>] [--plan]
  *
@@ -18,6 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { judge, parseGateList } from "./gate-changes.mjs";
 
 /** The guards a build's attacks go after: a change to one runs the whole attack suite. teardown-git.ts is the one
  * helper every teardown's Git goes through (landed-cleanup, worktree, checkout-cleanup). */
@@ -95,6 +100,45 @@ function step(label, file, args, env = process.env, cwd = process.cwd()) {
     process.exit(result.status ?? 1);
   }
   console.log(`✓ ${label} passed in ${seconds}s`);
+}
+
+/**
+ * The gate-changes disclosure, checked locally before a push: every file changed against the merge base with `base`
+ * (committed, uncommitted or untracked) that the base's scripts/gate-files.json names as a judge must be disclosed by a
+ * `Gate-change:` trailer in one of this branch's commits, exactly as .github/workflows/gate-changes.yml judges it.
+ * Uncommitted work can't carry a trailer yet, so a gate file changed but not yet committed is named as needing one in
+ * the commit that lands it. Returns null when it passes or doesn't apply, else the failure text.
+ */
+function gateDisclosure(base) {
+  let baseSha, mergeBase;
+  try {
+    baseSha = git("rev-parse", "--verify", `${base}^{commit}`).trim();
+    mergeBase = git("merge-base", baseSha, "HEAD").trim();
+  } catch {
+    return null;
+  }
+  let gatesText;
+  try { gatesText = git("show", `${baseSha}:scripts/gate-files.json`); } catch { return null; }
+  const gates = parseGateList(gatesText);
+  if (gates === null) return `the base's scripts/gate-files.json doesn't read`;
+  const names = (...args) => git(...args).split("\0").filter(Boolean);
+  const changed = [...new Set([
+    ...names("diff", "--name-only", "-z", "--no-renames", mergeBase, "--"),
+    ...names("ls-files", "-z", "--others", "--exclude-standard"),
+  ])];
+  const log = git("log", "-z", "--no-merges", "--no-notes", "--format=%B", `${mergeBase}..HEAD`);
+  const messages = log === "" ? [] : log.replace(/\0$/, "").split("\0");
+  const verdict = judge({ gates, changes: changed.map(path => ({ status: "M", path })), messages });
+  const missing = verdict.required.filter(one => !one.covered);
+  if (missing.length === 0) return null;
+  const uncommitted = new Set([
+    ...names("diff", "--name-only", "-z", "--no-renames", "HEAD", "--"),
+    ...names("ls-files", "-z", "--others", "--exclude-standard"),
+  ]);
+  return [
+    ...missing.map(one => `${one.path} (${one.why}) judges other changes; no Gate-change trailer discloses it${uncommitted.has(one.path) ? " (changed but not committed yet)" : ""}`),
+    "Add `Gate-change: <file or glob> — <reason>` to the trailer block (the last paragraph) of a commit on this branch for each file above.",
+  ].join("\n");
 }
 
 function checkWorkspaceBundleCeiling(root) {
@@ -179,6 +223,16 @@ function main() {
     step("Speed budget (assets only)", process.execPath, ["scripts/speed-budget.mjs", "--assets-only"]);
     checkWorkspaceBundleCeiling(root);
   }
+
+  // Local parity with CI's cheap-to-miss judges: the cleanliness ratchet (knip/oxlint/test types) and the
+  // gate-changes disclosure, which the focused tests and typecheck above never look at.
+  step("Cleanliness ratchet", npm, ["run", "check:clean"]);
+  const undisclosed = gateDisclosure(base);
+  if (undisclosed !== null) {
+    console.error(`✗ Gate-change disclosure failed\n${undisclosed}`);
+    process.exit(1);
+  }
+  console.log("✓ Gate-change disclosure: every changed gate file is disclosed (or none changed)");
 
   if (plan.rust !== null) {
     if (!hasTool("cargo")) {
