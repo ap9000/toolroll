@@ -7,7 +7,7 @@
  * - secret redaction on user, assistant, and tool input fields
  * - symlink, hardlink, symlinked-directory, and path-traversal refusals
  */
-import { appendFileSync, linkSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "./agent-thread/_test-kit.js";
@@ -174,6 +174,33 @@ describe("ClaudeTranscriptFollower", () => {
       expect(detail.turns[1]!.status).toBe("completed");
       expect(detail.turns[1]!.assistantText).toContain("Everything is clean.");
       expect(detail.turns[1]!.usage?.outputTokens).toBe(50);
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
+  test("a transcript rewritten in place (the same inode, no shorter) is read again from its start, without duplicates", async () => {
+    const { stateRoot, configDir, store, host, thread, realClone } = await makeFixture();
+    try {
+      const txPath = join(projectDirFor(configDir, realClone), "sess-1.jsonl");
+      const line = (uuid: string, role: "user" | "assistant", text: string) => JSON.stringify(role === "user"
+        ? { type: "user", uuid, sessionId: "sess-1", message: { role, content: text } }
+        : { type: "assistant", uuid, sessionId: "sess-1", message: { id: `m-${uuid}`, role, stop_reason: "end_turn", content: [{ type: "text", text }] } });
+      // The fixture's chat turn, already in the transcript, then a terminal turn.
+      writeFileSync(txPath, `${line("u-1", "user", "First chat turn")}\n${line("a-1", "assistant", "Initial reply")}\n`);
+      const follower = new ClaudeTranscriptFollower({ store, stateRoot, threadId: thread.id, configDir, realClone, sessionId: "sess-1" });
+      expect(follower.syncBeforeTerminalAttach(true)).toEqual({ ok: true, unsafeDetail: null });
+      appendFileSync(txPath, `${line("u-2", "user", "Second turn in terminal")}\n${line("a-2", "assistant", "Reply two")}\n`);
+      follower.poll();
+      expect(host.getThread("alex", thread.id)!.turns.map(one => one.userPrompt)).toEqual(["First chat turn", "Second turn in terminal"]);
+      const inode = statSync(txPath).ino;
+      // Compaction rewrites the file at the same path: a new first line, the next turn, at least as many bytes.
+      writeFileSync(txPath, `${JSON.stringify({ type: "system", subtype: "compact_boundary", uuid: "cmp-1", sessionId: "sess-1" })}\n${line("u-2", "user", "Second turn in terminal")}\n${line("a-2", "assistant", "Reply two")}\n${line("u-3", "user", "After compaction")}\n${line("a-3", "assistant", "Reply three")}\n`);
+      expect(statSync(txPath).ino).toBe(inode);
+      follower.poll();
+      const turns = host.getThread("alex", thread.id)!.turns;
+      expect(turns.map(one => one.userPrompt)).toEqual(["First chat turn", "Second turn in terminal", "After compaction"]);
     } finally {
       host.close();
       store.close();

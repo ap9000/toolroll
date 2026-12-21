@@ -217,6 +217,26 @@ export function safeOpenTranscript(configDir: string, realClone: string, session
   }
 }
 
+const HEAD_BYTES = 256;
+/** The transcript's first bytes (up to HEAD_BYTES), as "<length>:<sha256>"; null for an empty file. */
+function headOf(opened: { fd: number; size: number }): string | null {
+  const length = Math.min(opened.size, HEAD_BYTES);
+  if (length === 0) return null;
+  const bytes = Buffer.alloc(length);
+  const read = readSync(opened.fd, bytes, 0, length, 0);
+  return `${read}:${createHash("sha256").update(bytes.subarray(0, read)).digest("hex")}`;
+}
+/** Whether the file's start no longer matches the bytes recorded at `head` (only its recorded length is compared, so a
+ * file still growing past a short first read isn't mistaken for a new one). */
+function replacedInPlace(opened: { fd: number; size: number }, head: string | null | undefined): boolean {
+  if (head == null) return false;
+  const length = Number(head.slice(0, head.indexOf(":")));
+  if (!Number.isInteger(length) || length <= 0 || opened.size < length) return false;
+  const bytes = Buffer.alloc(length);
+  const read = readSync(opened.fd, bytes, 0, length, 0);
+  return `${read}:${createHash("sha256").update(bytes.subarray(0, read)).digest("hex")}` !== head;
+}
+
 export type PersistedTranscriptState = {
   version: 1;
   threadId: string;
@@ -225,6 +245,9 @@ export type PersistedTranscriptState = {
   realClone: string;
   dev: number | null;
   ino: number | null;
+  /** The file's first bytes when last read ("<length>:<sha256>"): a file replaced under the same inode number (Linux
+   * reuses one at once) whose start changed is read again from the start; `seenUuids` keeps it from duplicating. */
+  head?: string | null;
   byteOffset: number;
   seenUuids: string[];
   activeTurnId: string | null;
@@ -252,6 +275,7 @@ function readPersistedState(filePath: string): PersistedTranscriptState | null {
       realClone: raw.realClone,
       dev: typeof raw.dev === "number" ? raw.dev : null,
       ino: typeof raw.ino === "number" ? raw.ino : null,
+      head: typeof raw.head === "string" ? raw.head : null,
       byteOffset: typeof raw.byteOffset === "number" && raw.byteOffset >= 0 ? raw.byteOffset : 0,
       seenUuids: Array.isArray(raw.seenUuids) ? raw.seenUuids.filter((u): u is string => typeof u === "string") : [],
       activeTurnId: typeof raw.activeTurnId === "string" ? raw.activeTurnId : null,
@@ -375,6 +399,7 @@ export class ClaudeTranscriptFollower {
       if (loaded.sessionId !== options.sessionId) {
         this.state.dev = null;
         this.state.ino = null;
+        this.state.head = null;
         this.state.byteOffset = 0;
       }
       for (const uuid of this.state.seenUuids) this.seenSet.add(uuid);
@@ -456,7 +481,7 @@ export class ClaudeTranscriptFollower {
     }
     this.lastUnsafeDetail = null;
     try {
-      const rotated = this.state.ino !== null && (opened.ino !== this.state.ino || opened.dev !== this.state.dev);
+      const rotated = this.state.ino !== null && (opened.ino !== this.state.ino || opened.dev !== this.state.dev || replacedInPlace(opened, this.state.head));
       const truncated = opened.size < this.state.byteOffset;
       let offset = rotated || truncated || this.state.ino === null ? 0 : this.state.byteOffset;
       const chunk = Buffer.allocUnsafe(Math.min(Math.max(opened.size - offset, 1), MAX_READ_BYTES));
@@ -481,6 +506,7 @@ export class ClaudeTranscriptFollower {
       }
       this.state.dev = opened.dev;
       this.state.ino = opened.ino;
+      this.state.head = headOf(opened);
       this.state.byteOffset = offset;
       this.persist();
       return { ok: true, unsafeDetail: null };
@@ -525,8 +551,8 @@ export class ClaudeTranscriptFollower {
     let lastTurnId: string | null = null;
 
     try {
-      // Detect rotation (inode/device changed) or truncation (size shrank).
-      const rotated = this.state.ino !== null && (opened.ino !== this.state.ino || opened.dev !== this.state.dev);
+      // Detect rotation (inode/device changed, or the same inode number with a different start) or truncation (size shrank).
+      const rotated = this.state.ino !== null && (opened.ino !== this.state.ino || opened.dev !== this.state.dev || replacedInPlace(opened, this.state.head));
       const truncated = opened.size < this.state.byteOffset;
       if (rotated || truncated || this.state.ino === null) {
         this.state.dev = opened.dev;
@@ -536,6 +562,7 @@ export class ClaudeTranscriptFollower {
           advanced = true;
         }
       }
+      if (this.state.head == null || rotated || truncated) this.state.head = headOf(opened);
 
       if (opened.size <= this.state.byteOffset) {
         if (advanced) this.persist();
