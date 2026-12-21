@@ -10,6 +10,7 @@ import { currentActor } from "./actor.js";
 import { activeRemote } from "./remote-run.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { passOn, TEXT_LIMITS } from "./text-limits.js";
+import { flowClockSpeedup } from "./flow-clock.js";
 import { deciderOf, durationWords, fillFlowText, flowGoal, flowValueLabel, flowWorkTemplate, validateFlowDefinition, withinHours, type FlowDefinition, type FlowStage } from "./flows.js";
 import { readSnapshot, referenceWords, snapshotOf } from "./task-source.js";
 import { reportFillIns, reportSummaryFor } from "./report-summary.js";
@@ -117,7 +118,7 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
   // and a Holding or "Person decides" zone can move it on.
   if (stage.limit !== undefined && stage.kind !== "wait" && stage.kind !== "done") {
     const entered = Date.parse(store.flowCardEnteredAt(card.id) ?? card.updatedAt);
-    if (now.getTime() >= entered + stage.limit.minutes * 60_000) {
+    if (now.getTime() >= entered + stage.limit.minutes * 60_000 / flowClockSpeedup()) {
       const decider = stage.kind === "approval" ? deciderOf(stage, flow) : stage.kind === "choose" ? flowPersonOf(card, flow) : null;
       const to = stage.limit.to;
       notifyPeople(store, card, [decider ?? card.owner ?? flow.owner], null, { key: `limit:${card.entry}`, attention: true,
@@ -144,7 +145,7 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
       }
       const entered = Date.parse(store.flowCardEnteredAt(card.id) ?? card.updatedAt);
       const words = durationWords(wait.minutes);
-      if (now.getTime() < entered + wait.minutes * 60_000) {
+      if (now.getTime() < entered + wait.minutes * 60_000 / flowClockSpeedup()) {
         // Replies are taken as they're read (flow-replies.ts), which moves the card on; until then it says what it waits for.
         const watch = wait.for === "reply" ? store.flowMailWatch() : null;
         const trouble = watch !== null && watch.failures > 0 && watch.lastOutcome !== null ? ` ${watch.lastOutcome}` : "";

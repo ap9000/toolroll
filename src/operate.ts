@@ -89,7 +89,7 @@ import { packageVersion, startMonitoring, targetOf } from "./monitoring.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
 import { logEvent } from "./log.js";
 import type { FlowAdvance } from "./flow-engine.js";
-import { FLOW_EVERY_MS, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
+import { flowBeatMs, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
 import { NO_YOUIYOUX_PASS, youiyouxOnboardLine } from "./youiyoux-intake.js";
 import { readHooksBase, scheduleFromWords, type TriggerIo } from "./flow-triggers.js";
 import { sendSubagentSummaries } from "./subagent-admin.js";
@@ -8396,7 +8396,7 @@ async function runWatchLoop(args: {
   // project, a card whose step finished still moves within one beat. Moves run apart from triggers, replies
   // and steps, so a long check script doesn't hold them either. Neither starts a build: a card entering a
   // build zone files its task, which waits for a free slot like any other.
-  const flowEveryMs = context.flowEveryMs ?? FLOW_EVERY_MS;
+  const flowEveryMs = context.flowEveryMs ?? flowBeatMs();
   const flowPool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
   const flowGit = context.gitRunner ?? run;
   const flowsDid = (moved: number, filed: number, did: string): void => {

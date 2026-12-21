@@ -166,9 +166,12 @@ const idpServer = createHttpServer(async (request, response) => {
 });
 await new Promise(done => idpServer.listen(idp.port, "127.0.0.1", done));
 
+// A flow's minutes pass this many times faster in this throwaway world (src/flow-clock.ts honors it only here): the
+// follow-ups journey's waits, limits and reply reads end in seconds. Every wait is still waited on, never skipped.
+const FLOW_SPEEDUP = 12;
 const w = await world(group === null ? "app" : `app-${group}`, {
   groups: GROUPS,
-  env: { TOOLROLL_TEST_CONNECT: `stripe|Stripe|${standBase}/mcp`, ...(mailCert === null ? {} : { NODE_EXTRA_CA_CERTS: mailCert }) },
+  env: { TOOLROLL_TEST_CONNECT: `stripe|Stripe|${standBase}/mcp`, TOOLROLL_FLOW_CLOCK_SPEEDUP: String(FLOW_SPEEDUP), ...(mailCert === null ? {} : { NODE_EXTRA_CA_CERTS: mailCert }) },
   seed: repo => {
     mkdirSync(join(repo, "scripts"), { recursive: true });
     writeFileSync(join(repo, "scripts", "size.py"), "import json, sys\ncard = json.load(sys.stdin)['card']\nprint(f\"{card['title']} looks {'big' if 'Acme' in card['title'] else 'small'}\")\nprint('goto: Big' if 'Acme' in card['title'] else 'goto: Small')\n");
@@ -2885,9 +2888,10 @@ await journey("mail", SCRIPTED, "Email inbox: a real email becomes a card, Claud
 await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; their reply moves it on (a stranger's doesn't), one nobody answers gets a nudge in the same thread, and a stalled decision reminds its owner and moves on", ["Email inbox: a real email becomes a card, Claude drafts a reply, the owner approves it, and it arrives in the sender's thread"], async () => {
   const mail = await mailServer();
   try {
-    // The mailbox is read for replies only about once a minute (flow-replies.ts): three minutes keep a reply that lands
-    // just after a read safely inside the wait.
-    const WAIT = 3;
+    // The mailbox is read for replies about once a minute (flow-replies.ts) and flows move every 15 s; this world runs
+    // them FLOW_SPEEDUP times faster, so these four minutes are 20 s and a read comes every 5 s, keeping a reply that
+    // lands just after a read safely inside the wait.
+    const WAIT = 4;
     const at = (id, title, kind, x, y, rest) => ({ id, title, kind, zone: zone(x, y), ...none, next: null, onFail: null, ...rest });
     // A decision that stalls: after a minute its owner is reminded and it's anyone's to decide.
     const decisions = await newFlow("Decisions", [
@@ -2919,7 +2923,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await mail.smtp.sendMail({ from: "Mallory <mallory@example.com>", to: "support@shop.example", subject: "Re: Question about order 43", inReplyTo: asked43.messageId, references: [asked43.messageId], text: "Yes, go ahead." });
     await mail.smtp.sendMail({ from: "Priya Shah <priya@example.com>", to: "support@shop.example", subject: "Re: Question about order 42", inReplyTo: asked.messageId, references: [asked.messageId],
       text: "Yes, please go ahead with order 42.\n\nOn Tue, Support <support@shop.example> wrote:\n> Hi, can we go ahead with order 42?" });
-    const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: 150_000, everyMs: 3000 });
+    const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: 60_000, everyMs: 1000 });
     const kept = answered.outputs.find(one => one.stage === "wait")?.text ?? "";
     if (!/Yes, please go ahead with order 42/.test(kept) || /can we go ahead/.test(kept)) throw new Error(`the reply kept on the card: ${kept}`);
     if (!answered.comments.some(one => one.author === "priya@example.com")) throw new Error("the reply isn't in the card's discussion");
@@ -2932,9 +2936,8 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
     await page.click('button:has-text("Discard")');
-    // The wait zone decides how long this takes (WAIT minutes, then the nudge), so the release's 90-second cap on
-    // scripted waits can't apply; its own limit still bounds it.
-    const gave = await until("Sam's card to finish without a reply", async () => { const one = await cardOf("order 43"); return one?.state === "done" ? one : null; }, { timeoutMs: (WAIT + 3) * 60_000, everyMs: 5000, capped: false });
+    // The wait zone decides how long this takes (WAIT minutes at FLOW_SPEEDUP, then the nudge).
+    const gave = await until("Sam's card to finish without a reply", async () => { const one = await cardOf("order 43"); return one?.state === "done" ? one : null; }, { timeoutMs: 80_000, everyMs: 1000 });
     if (gave.comments.length > 0) throw new Error("the stranger's message was taken as Sam's reply");
     if (!gave.history.some(one => one.text.includes(`No reply after ${WAIT} minutes`))) throw new Error(`its history: ${gave.history.map(one => one.text).join(" | ")}`);
     const nudge = (await mail.inbox("sam@example.com")).find(one => one.subject === "Re: Question about order 43");
@@ -4015,11 +4018,15 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
 });
 
 await journey("pages", SCRIPTED, "A running release check: a release stopped at Approval reads Stopped; once its check runs, its panel and status say the check is running, on desktop and phone", [], async () => {
-  // A prepared candidate whose project check takes a while, so the page can be read while it runs.
+  // A prepared candidate whose project check runs until this journey says it has read the page (a gate file it makes
+  // after the desktop and phone reads), so the page is read while the check really runs and the check ends the moment
+  // the journey is done with it. Bounded at a minute, then it fails: it never waits on a clock for the journey.
+  const gate = join(w.out, `release-check-gate-${process.pid}`);
+  rmSync(gate, { force: true });
   const gitShop = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
   gitShop("checkout", "-q", "-b", "release/shop-1.0.2");
   const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
-  writeFileSync(join(repo, "package.json"), `${JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, test: "sleep 45" } }, null, 2)}\n`);
+  writeFileSync(join(repo, "package.json"), `${JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, test: `n=0; while [ ! -e ${JSON.stringify(gate)} ] && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done; [ -e ${JSON.stringify(gate)} ]` } }, null, 2)}\n`);
   gitShop("add", "package.json"); gitShop("commit", "-qm", "Synthetic journey commit: a check that takes a while");
   const candidate = gitShop("rev-parse", "HEAD");
   gitShop("checkout", "-q", "main");
@@ -4061,9 +4068,12 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
     await reads(phone);
     await phone.screenshot({ path: join(w.out, "release-check-running-phone.png"), fullPage: true });
     await putPhoneDown();
+    // Both reads are done: let the check end.
+    writeFileSync(gate, "read\n");
     await until("the check to finish", async () => latestBuild(id)?.finished_at != null ? true : null, { timeoutMs: 120_000, everyMs: 500 });
     return { run: running.id };
   } finally {
+    writeFileSync(gate, "done\n");
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
     // oxlint-disable-next-line no-unsafe-finally -- what the journey found is its verdict, after the task is archived
     if (problems.length > 0) throw new Error(problems.join("; "));

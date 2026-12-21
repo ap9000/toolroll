@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import type { StandingOrder } from "./contracts/flow.js";
+import { flowClockSpeedup } from "./flow-clock.js";
 import { fileTaskProposal } from "./proposal.js";
 import { reportsCost } from "./provider.js";
 import { legOf, routeDigestOf, routeFromJson, routeProblems, type PhaseRoute } from "./phase-routing.js";
@@ -84,7 +85,7 @@ export function describeSchedule(schedule: Schedule): string {
  */
 export function firstFireAt(schedule: Schedule, now: Date): string {
   if (schedule.kind === "every") {
-    return new Date(now.getTime() + schedule.minutes * 60_000).toISOString();
+    return new Date(now.getTime() + schedule.minutes * 60_000 / flowClockSpeedup()).toISOString();
   }
   return nextCalendar(schedule, now);
 }
@@ -97,7 +98,7 @@ export function firstFireAt(schedule: Schedule, now: Date): string {
  */
 export function nextFireAt(schedule: Schedule, anchorIso: string, now: Date): string {
   if (schedule.kind !== "every") return nextCalendar(schedule, now);
-  const interval = schedule.minutes * 60_000;
+  const interval = schedule.minutes * 60_000 / flowClockSpeedup();
   const anchor = new Date(anchorIso).getTime();
   const elapsed = now.getTime() - anchor;
   // Strictly after now: an occurrence landing exactly on now already fired.
