@@ -8,7 +8,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runnerPathOf } from "./acp-inspect.js";
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
 import { AGENT_SETUP, agentUsesOf, detectAgents, type AgentUseFacts, type DetectedAgent } from "./agent-detect.js";
 import { OWN_KEY_ENV, readAuthModeStrict, readProviderKey, type AuthMode } from "./keys.js";
 import type { Store } from "./store.js";
@@ -120,8 +120,10 @@ export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: Rea
   const mode = context.authMode ?? "subscription";
   const unreadableMode = mode === "unreadable" && agent.state !== "not-installed";
   const geminiKeyless = agent.id === "gemini" && agent.state === "signed-in" && agent.how === "API key" && context.keyUsable === false;
+  // A run on a key reads the saved key (or its environment variable): a key file that doesn't read as a key is no key.
+  const keyless = !geminiKeyless && agent.state === "signed-in" && context.keyUsable === false && (agent.id === "openrouter" || (mode === "api-key" && agent.id !== "gemini"));
   const acpUnknownOk = acp && agent.state === "unknown" && build.ready;
-  const signedIn = !unreadableMode && ((agent.state === "signed-in" && build.mark !== "sign in" && !geminiKeyless) || acpUnknownOk);
+  const signedIn = !unreadableMode && ((agent.state === "signed-in" && build.mark !== "sign in" && !geminiKeyless && !keyless) || acpUnknownOk);
   if (agent.state === "not-installed") {
     checks.push({ id: "signed-in", ok: false, detail: "Needs it installed on the PATH first." });
     if (agent.id === "openrouter" && context.keyUsable === false) addFix(keyFix("openrouter"));
@@ -130,12 +132,16 @@ export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: Rea
       : unreadableMode ? "Its sign-in setting can't be read, so Toolroll won't run it."
       : nativeUnknown && agent.next !== null ? "Toolroll couldn't run its sign-in check."
       : geminiKeyless ? "Only GOOGLE_API_KEY is set, and Toolroll's Gemini runs use GEMINI_API_KEY."
+      : keyless ? "No usable API key is saved."
       : agent.state === "unknown" ? (acp ? "Its sign-in can't be read here; the one-time check proves it." : "Couldn't tell whether it's signed in.")
       : agent.id === "openrouter" ? "No OpenRouter key is set." : mode === "api-key" && agent.id !== "pi" ? "No API key is saved." : "Not signed in.";
     checks.push({ id: "signed-in", ok: signedIn, detail });
     if (!signedIn) {
       if (unreadableMode) addFix(`Choose how it signs in again: run ${code(`toolroll keys auth ${agent.id} subscription`)} (or ${code("api-key")}).`);
-      else if (nativeUnknown) addFix(agent.next !== null ? SEE_AGENTS : `Check again in a moment: run ${code("toolroll agents")}.`);
+      // With no diagnosis, nothing (not even `toolroll agents`, whose report may suggest the agent's own login) is
+      // pointed at: Toolroll may have refused the install for a reason it couldn't name.
+      else if (nativeUnknown) addFix(agent.next !== null ? SEE_AGENTS : "Toolroll couldn't read its sign-in just now. Check again in a moment.");
+      else if (keyless) addFix(keyFix(agent.id));
       else if (geminiKeyless) addFix(`Set GEMINI_API_KEY, or save a key: run ${code("toolroll keys set gemini < key.txt")}.`);
       else if (agent.id === "openrouter") addFix(keyFix("openrouter"));
       else if (agent.state === "signed-out" || build.mark === "sign in") {
@@ -171,7 +177,7 @@ export type PreflightOptions = {
   isExecutable?: (file: string) => boolean;
   authMode?: (provider: DetectedAgent["id"]) => AuthMode | "unreadable";
   /** Whether the key a run would use is there (default: keys.ts and the environment). */
-  keyUsable?: (provider: "gemini" | "openrouter") => boolean;
+  keyUsable?: (provider: KeyedProviderId) => boolean;
 };
 
 function executableFile(file: string): boolean {
@@ -207,20 +213,23 @@ export async function providersReadiness(options: PreflightOptions = {}): Promis
   const modelsHere = store === undefined || welcome === null ? null : welcome.acpModelsHere(store);
   const defaults: AgentUseFacts = checkedHere === null || modelsHere === null ? {} : { acpModels: provider => checkedHere(provider) ? modelsHere(provider) : null };
   // A caller's own facts replace only the properties they name.
-  const facts: AgentUseFacts = { ...defaults, ...(options.facts ?? {}) };
+  const merged: AgentUseFacts = { ...defaults, ...(options.facts ?? {}) };
+  // The local-check gate applies to any models list, the caller's own included.
+  const offered = merged.acpModels;
+  const facts: AgentUseFacts = checkedHere === null || offered === undefined ? merged : { ...merged, acpModels: provider => checkedHere(provider) ? offered(provider) : null };
   const detect = options.detect ?? (async (runEnv: NodeJS.ProcessEnv) => detectAgents({ env: runEnv, home,
     ...(store === undefined || welcome === null ? {} : { acpChecked: welcome.acpCheckedHere(store, { env: runEnv, home }), acpCheckEvidence: welcome.acpCheckEvidenceHere(store), store }),
     ...(options.databaseFile === undefined ? {} : { databaseFile: options.databaseFile }) }));
   const detection = await detect(env);
   // A saved key counts only when it reads as a key (an empty or damaged file doesn't); its contents are never shown.
-  const savedKey = (provider: "gemini" | "openrouter"): boolean => { try { return readProviderKey(provider, home) !== null; } catch { return false; } };
-  const keyUsable = options.keyUsable ?? ((provider: "gemini" | "openrouter") => savedKey(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== "")));
+  const savedKey = (provider: KeyedProviderId): boolean => { try { return readProviderKey(provider, home) !== null; } catch { return false; } };
+  const keyUsable = options.keyUsable ?? ((provider: KeyedProviderId) => savedKey(provider) || (provider === "gemini" ? (env["GEMINI_API_KEY"] ?? "") !== "" : OWN_KEY_ENV[provider].some(name => (env[name] ?? "") !== "")));
   // As runs read it (invoke.ts): a damaged auth-mode file is a refusal, never the subscription default.
   const authMode = options.authMode ?? ((provider: DetectedAgent["id"]) => { const strict = readAuthModeStrict(provider, home); return strict.ok ? strict.mode : "unreadable" as const; });
   return detection.agents.map(agent => readinessOf(agent, locateBinary(binaryOf(agent.id), env, home, options.isExecutable), {
     home, all: detection.agents, authMode: authMode(agent.id),
     facts,
-    ...(agent.id === "gemini" || agent.id === "openrouter" ? { keyUsable: keyUsable(agent.id) } : {}),
+    ...(isKeyedProvider(agent.id) ? { keyUsable: keyUsable(agent.id) } : {}),
   }));
 }
 

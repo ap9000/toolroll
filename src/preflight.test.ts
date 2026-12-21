@@ -32,7 +32,9 @@ const rows: Row[] = [
   { name: "OpenRouter with neither Codex nor a key", agent: agent({ id: "openrouter", name: "OpenRouter", state: "not-installed", how: null, ready: false }), path: missing, context: { keyUsable: false }, ready: false, failed: ["installed", "path", "signed-in", "set-up"], fixes: [/npm install -g @openai\/codex/, /keys set openrouter/] },
   { name: "Codex in API-key mode with no key", agent: agent({ id: "codex", name: "Codex", state: "signed-out", how: null, signIn: "codex login", ready: false }), context: { authMode: "api-key" }, ready: false, failed: ["signed-in"], fixes: [/keys set codex/], absent: /codex login/ },
   { name: "Codex signed out in subscription mode", agent: agent({ id: "codex", name: "Codex", state: "signed-out", how: null, signIn: "codex login", ready: false }), ready: false, failed: ["signed-in"], fixes: [/codex login/] },
-  { name: "native unknown sign-in", agent: agent({ state: "unknown", how: null, signIn: "claude auth login", ready: false }), ready: false, failed: ["signed-in"], fixes: [/toolroll agents/], absent: /auth login/ },
+  { name: "native unknown sign-in with no diagnosis: neutral retry, no command", agent: agent({ state: "unknown", how: null, signIn: "claude auth login", ready: false }), ready: false, failed: ["signed-in"], fixes: [/again/], absent: /auth login|toolroll agents/ },
+  { name: "API-key mode with an unreadable saved key", agent: agent({ id: "codex", name: "Codex", how: "API key" }), context: { authMode: "api-key", keyUsable: false }, ready: false, failed: ["signed-in"], fixes: [/keys set codex/] },
+  { name: "OpenRouter with Codex but no usable key", agent: agent({ id: "openrouter", name: "OpenRouter", how: "API key" }), context: { keyUsable: false }, ready: false, failed: ["signed-in"], fixes: [/keys set openrouter/] },
   { name: "not installed anywhere", agent: agent({ state: "not-installed", how: null, ready: false }), path: missing, ready: false, failed: ["installed", "path", "signed-in", "set-up"], fixes: [/npm install -g @anthropic-ai\/claude-code/] },
 ];
 
@@ -102,6 +104,9 @@ describe("an ACP agent's check counts only on this computer's runner", () => {
       // Unrelated facts a caller supplies keep the store's check rule.
       const [withFacts] = await providersReadiness({ ...options, facts: { geminiLocalServices: true } });
       expect(withFacts?.ready).toBe(false);
+      // Nor does a models list the caller supplies itself: the local-check gate still applies.
+      const [ownModels] = await providersReadiness({ ...options, facts: { acpModels: () => ["gemini-4-neon-high"] } });
+      expect(ownModels?.ready).toBe(false);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
