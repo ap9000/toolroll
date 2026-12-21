@@ -22,13 +22,18 @@ export const PUSH_WORDS: Record<PushClass, { title: string; body: string }> = {
 
 // `/approve/<n>`: a release's opaque locator (a task ref number: no version, commit or branch), resolved by the console.
 const RELEASE_LINK = /^\/approve\/[0-9]{1,15}$/;
+/** A Direct Chat thread's page, by its machine-minted 32-hex id (the web app's and the iPhone app's route); it opens
+ * behind the console's normal password gate like every other push link. */
+const DIRECT_CHAT_LINK = /^\/direct-chats\/[a-f0-9]{32}$/;
 /** The relative links a push may carry (docs/plans/plain-toolroll.md P1.4): every shape an older worker took, kept for
  * good (/next and /review now redirect to Work; the rest keep their pages), then Work, its Ready and Board views, and a
  * task by its stored number (/n/<n>, resolved under the viewer's own access), and a budget alert's month on Spend. Pushes
  * keep saying `/tasks?view=…` (it redirects to Work with the same view): a phone's installed worker only knows those
  * shapes, and server/pages-assets.ts PWA_WORKER carries the same list. */
 export const LINK_SHAPES: readonly RegExp[] = [/^\/next$/, /^\/review$/, /^\/system$/, /^\/routines$/, /^\/routines\/[0-9]{1,15}$/, /^\/d\/[0-9]{1,15}$/, /^\/r\/[0-9]{1,15}$/, RELEASE_LINK,
-  /^\/$/, /^\/tasks\?view=ready$/, /^\/tasks\?view=board$/, /^\/n\/[1-9][0-9]{0,14}$/, /^\/spend\?month=[0-9]{4}-(0[1-9]|1[0-2])$/];
+  /^\/$/, /^\/tasks\?view=ready$/, /^\/tasks\?view=board$/, /^\/n\/[1-9][0-9]{0,14}$/, /^\/spend\?month=[0-9]{4}-(0[1-9]|1[0-2])$/, DIRECT_CHAT_LINK];
+/** The fixed words a Direct Chat's own ping says, by notification kind: never the chat's title, prompt or reply. */
+const DIRECT_CHAT_WORDS: Readonly<Record<string, string>> = { "direct-chat-finished": "a Direct Chat finished", "direct-chat-failed": "a Direct Chat failed" };
 const CLASS_FALLBACK: Record<PushClass, string> = {
   decision: "/",
   pick: "/",
@@ -60,6 +65,11 @@ const PUSH_LINES: readonly { when: (notification: Pick<Notification, "kind" | "p
 export function pushLineOf(notification: Pick<Notification, "kind" | "pushClass" | "body" | "link" | "taskRef">): { body: string; url: string } {
   const pushClass = notification.pushClass as NonNullable<Notification["pushClass"]>;
   if (pushClass === "progress" && isCheckProgressLine(notification.body)) return { body: notification.body, url: safePushLink(pushClass, notification.link) };
+  const direct = DIRECT_CHAT_WORDS[notification.kind];
+  if (direct !== undefined && notification.taskRef === null) {
+    const link = notification.link;
+    return { body: direct, url: link !== null && DIRECT_CHAT_LINK.test(link) ? link : CLASS_FALLBACK[pushClass] };
+  }
   const number = notification.taskRef;
   if (typeof number === "number" && Number.isSafeInteger(number) && number > 0) {
     const row = PUSH_LINES.find(one => one.when(notification))!;
