@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public enum DemoFixtures {
     public static let workRows = WorkRowsResponse(
@@ -381,11 +382,79 @@ public enum DemoFixtures {
                 text: "1 task needs your approval (`t-auth-refresh` plan r3). `t-handoff-rebase` Run #14 passed all checks and is ready to Open PR.",
                 at: "18:05"
             ),
+            LeadMessage(id: 3, role: "operator", text: "Compare how T3 Code and Orca handle follow-up messages while a reply runs.", at: "18:08"),
+            LeadMessage(
+                id: 4,
+                role: "assistant",
+                text: ChatReplyWords.stoppedNotice,
+                at: "18:08",
+                work: LeadWork(v: 1, ms: 18_400, parts: [
+                    .say(id: "stop-s1", text: "Checking Toolroll's notes and recent work on follow-up messages."),
+                    .work(id: "stop-w1", summary: "Searched past decisions, read “standing-orders”, checked recent tasks", calls: [
+                        LeadWorkCall(id: "stop-c1", label: "Searched past decisions for follow-up steering and queue ordering", found: "2 notes", state: "succeeded"),
+                        LeadWorkCall(id: "stop-c2", label: "Read “standing-orders” project notes and chat design docs", found: "checked", state: "succeeded"),
+                        LeadWorkCall(id: "stop-c3", label: "Checked recent tasks for lead queue handling and stop behavior", found: "3 tasks", state: "succeeded"),
+                    ]),
+                ])
+            ),
+            LeadMessage(id: 5, role: "operator", text: "What are the next key improvements for Toolroll?", at: "18:10"),
+            LeadMessage(id: 6, role: "operator", text: "Also check the recent GitHub commits for those projects.", at: "18:10"),
+            LeadMessage(
+                id: 7,
+                role: "assistant",
+                text: "Three improvements stand out:\n\n1. Let follow-up messages join a running answer at the next step.\n2. Keep work done before Stop.\n3. Add web and GitHub search for the Lead.",
+                at: "18:11",
+                work: LeadWork(v: 1, ms: 26_300, parts: [
+                    .say(id: "join-s1", text: "Checking Toolroll's notes and open work first."),
+                    .work(id: "join-w1", summary: "Read project notes, checked 2 tasks", calls: [
+                        LeadWorkCall(id: "join-c1", label: "Read “standing-orders” notes", found: "found Orca note", state: "succeeded"),
+                        LeadWorkCall(id: "join-c2", label: "Checked open tasks for chat improvements", found: "2 tasks", state: "succeeded"),
+                    ]),
+                    .message(id: "m6", message: 6, text: "Also check the recent GitHub commits for those projects."),
+                    .say(id: "join-s2", text: "Got it — checking recent GitHub commits now too."),
+                    .work(id: "join-w2", summary: "Searched GitHub commits for T3 Code and Orca, read latest releases and steering notes", calls: [
+                        LeadWorkCall(id: "join-c3", label: "Searched GitHub commits for T3 Code steering and mid-turn input", found: "14 recent commits", state: "succeeded"),
+                        LeadWorkCall(id: "join-c4", label: "Searched GitHub releases for Orca follow-up routing and batching", found: "latest release notes", state: "succeeded"),
+                    ]),
+                ])
+            ),
         ],
         earlier: [
             LeadEarlierConversation(id: 901, title: "Fix the homepage corner on narrow screens", at: "2026-12-12T17:40:00.000Z"),
             LeadEarlierConversation(id: 900, title: "Draft the 0.9.178 release notes", place: "toolroll", at: "2026-12-11T09:15:00.000Z"),
         ]
+    )
+
+    public static let leadChatLiveWaiting: (chat: LeadChatResponse, live: LiveLeadTurn) = (
+        chat: LeadChatResponse(
+            leadName: "Lead",
+            canSend: true,
+            busy: true,
+            queued: [
+                LeadQueuedMessage(id: 21, text: "Include recent release notes too.", status: "queued", detail: "Will be read next"),
+            ],
+            messages: [
+                LeadMessage(id: 20, role: "operator", text: "Summarize the top three follow-up chat improvements.", at: "18:15"),
+                LeadMessage(id: 21, role: "operator", text: "Include recent release notes too.", at: "18:15"),
+            ],
+            session: 9
+        ),
+        live: LiveLeadTurn(
+            room: "chat",
+            turnId: 12,
+            startedAt: Date().timeIntervalSince1970 * 1000 - 11_000,
+            text: "",
+            work: LeadWorkNow(
+                parts: [
+                    .say(id: "live-s1", text: "Checking Toolroll's notes and recent commits first."),
+                    .work(id: "live-w1", summary: "Read project notes, checked 2 tasks", calls: [
+                        LeadWorkCall(id: "live-c1", label: "Read “standing-orders” notes", found: "2 notes", state: "succeeded"),
+                        LeadWorkCall(id: "live-c2", label: "Checked open chat tasks", found: "2 tasks", state: "succeeded"),
+                    ]),
+                ],
+                now: "Searching GitHub commits"
+            )
+        )
     )
 
     public static let pastLeadChat = LeadChatResponse(

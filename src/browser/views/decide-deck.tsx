@@ -620,6 +620,9 @@ export async function executeDecideChoice(input: {
     }
 
     case "plan-again":
+    case "roadmap-reorder":
+    case "roadmap-batch":
+    case "gate-approve":
     case "open":
       return { ok: false, words: "Open the card to finish this action.", openHref: card.href };
   }

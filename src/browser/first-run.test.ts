@@ -192,6 +192,9 @@ test("a same-tab link or a form is leaving even where beforeunload never fires (
 test("a sign-in check counts only a lead that is on or an agent that is signed in", () => {
   expect(rechecked({ lead: "on", agent: null })).toBe(true);
   expect(rechecked({ lead: "off", agent: true })).toBe(true);
+  // The step's own remote-aware answer wins when the server sends it: a local Claude doesn't end the wait for an unready remote worker.
+  expect(rechecked({ lead: "off", agent: true, stepDone: false })).toBe(false);
+  expect(rechecked({ lead: "off", agent: false, stepDone: true })).toBe(true);
   for (const answer of [{ lead: "off", agent: false }, { lead: "off", agent: null }, null, "on", {}]) expect(rechecked(answer)).toBe(false);
 });
 
@@ -282,10 +285,10 @@ test("shows live detected-agents readiness pills, highlights default agent, lead
       recommendedDefault: "claude",
       summary: "2 agents ready (Claude Code, Gemini CLI) — pick a repo to start.",
       agents: [
-        { id: "claude", name: "Claude Code", status: "ready", recommended: true, how: "Claude account", command: null },
-        { id: "codex", name: "Codex", status: "needs-sign-in", recommended: false, how: null, command: "codex login" },
-        { id: "gemini", name: "Gemini CLI", status: "ready", recommended: false, how: "Google account", command: null },
-        { id: "grok", name: "Grok Build", status: "not-installed", recommended: false, how: null, command: "npm install -g @xai-official/grok" },
+        { id: "claude", name: "Claude Code", status: "ready", ready: true, recommended: true, how: "Claude account", command: null },
+        { id: "codex", name: "Codex", status: "needs-sign-in", ready: false, recommended: false, how: null, command: "codex login" },
+        { id: "gemini", name: "Gemini CLI", status: "ready", ready: true, recommended: false, how: "Google account", command: null },
+        { id: "grok", name: "Grok Build", status: "not-installed", ready: false, recommended: false, how: null, command: "npm install -g @xai-official/grok" },
       ],
     },
   });

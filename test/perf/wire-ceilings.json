@@ -172,7 +172,7 @@
     "Live change · mixed workload · all pages | re-read bytes": 195248,
     "Live change · mixed workload · all pages | re-read SQL statements": 448,
     "Live change · Roadmap · fingerprint | SQL statements": 6,
-    "Browser bundle · workspace.js | gzip bytes": 91055,
+    "Browser bundle · workspace.js | gzip bytes": 91555,
     "Browser bundle · chunk-roadmap-view.js | gzip bytes": 13077,
     "operator · Engine · decision cards | bytes": 124763,
     "operator · Engine · decision cards | SQL statements": 327,

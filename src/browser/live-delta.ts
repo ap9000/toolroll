@@ -316,6 +316,7 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     }
     if (delta.kind === "chat-message") {
       if (delta.pendingTurnId === null) lastChatDoneAt = Date.now();
+      else lastChatDoneAt = 0;
       if (waitingFor === "any" || (waitingFor === "done" && delta.pendingTurnId === null)) {
         clearReplyTimer();
       }
@@ -377,6 +378,7 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
         if (applied.changed) replayed = true;
         if (entry.delta.kind === "chat-message") {
           if (entry.delta.pendingTurnId === null) { lastChatDoneAt = Date.now(); chatSettled = true; }
+          else lastChatDoneAt = 0;
           if (host.hasPendingDraft()) needsRefresh = true;
         }
       }
@@ -463,7 +465,7 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     onReplyDone() {
       if (host.hasPendingDraft()) { triggerRefresh(true); return; }
       const now = Date.now();
-      if (now - lastChatDoneAt < 1_500) return;
+      if (host.current().conversation?.pendingTurnId == null && now - lastChatDoneAt < 1_500) return;
       clearReplyTimer();
       waitingFor = host.current().conversation?.pendingTurnId != null ? "done" : "any";
       replyTimer = setTimeout(() => {

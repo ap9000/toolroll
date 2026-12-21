@@ -18,6 +18,8 @@ import { ENGINE_API_VERSION, type LeadChat, type LeadChatCard, type LeadChatLink
 import { closedQuestionReason } from "./decision.js";
 import { FLOW_HREF } from "./flow-engine.js";
 import { shownWork, WAITING_FOR_ANSWER } from "./lead-work.js";
+import { LEAD_STOPPED_NOTICE } from "./lead-failure-copy.js";
+import { WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PROPOSAL_WAIT_REASON } from "./lead-doors.js";
 import type { LeadQueueRow } from "./lead-queue.js";
 import { parseFeedbackImage } from "./result-review.js";
@@ -497,17 +499,23 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
   const inert = input.pending !== null;
   const openAskTurn = inert ? null : input.ask?.turn ?? null;
 
-  // Map each assistant reply to the operator message it answered so reply-shaping matches `/chat`.
+  // Map each assistant reply to the operator message(s) it answered so reply-shaping matches `/chat`.
   const askedBy = new Map<number, string>();
   const questions = new Map<number, string>();
   for (const m of input.messages) {
     if (m.turn === null) continue;
-    if (m.role === "operator") questions.set(m.turn, m.text);
-    else if (questions.has(m.turn)) askedBy.set(m.id, questions.get(m.turn)!);
+    if (m.role === "operator") {
+      const prev = questions.get(m.turn);
+      questions.set(m.turn, prev === undefined ? m.text : `${prev}\n${m.text}`);
+    } else if (questions.has(m.turn)) {
+      askedBy.set(m.id, questions.get(m.turn)!);
+    }
   }
 
   let pendingProposals = 0;
-  const messages: LeadChat["messages"] = displayLeadMessages(input.messages).map(m => {
+  // A message removed while it waited has no words left: it leaves the conversation.
+  const removed = new Set([...input.queue?.values() ?? []].filter(row => row.status === "cancelled").map(row => row.message));
+  const messages: LeadChat["messages"] = displayLeadMessages(input.messages.filter(m => m.text !== "" || !removed.has(m.id))).map(m => {
     const cards: LeadChatCard[] = m.role === "operator" || (m.turn === null && !m.carried)
       ? []
       : cardsFirst(proposalsFor(m, input.proposals)).map(p => {
@@ -539,7 +547,13 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       ...(m.updateTitle ? { updateTitle: m.updateTitle } : {}),
       ...(m.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: m.activity,
-      ...shownWork(m.work, cards.length > 0 || ask?.open === true || m.role === "operator"),
+      ...shownWork(
+        m.work,
+        cards.length > 0 || ask?.open === true || m.role === "operator",
+        m.role === "assistant"
+          ? (askedBy.has(m.id) ? { asked: askedBy.get(m.id)! } : {})
+          : undefined,
+      ),
       createdAt: m.createdAt,
       cards,
       ask,
@@ -554,15 +568,24 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
         row.status === "queued" ? "queued"
         : row.status === "running" && row.turnId === null ? "starting"
         : row.status === "cancelled" ? "cancelled"
-        : row.status === "failed" ? "failed"
+        : row.status === "failed"
+          ? (row.turnId === null ? "failed" : row.error === LEAD_STOPPED_NOTICE ? "stopped" : "no_answer")
         : row.status === "uncertain" ? "uncertain"
         : null;
-      if (status === null) continue;
+      if (status === null || (status === "cancelled" && textById.get(row.message) === "")) continue;
       const detail = status === "queued"
-        ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : WAITING_FOR_ANSWER)
+        ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : input.pending !== null ? WILL_BE_READ_NEXT : WAITING_FOR_ANSWER)
         : status === "starting"
           ? null
-          : row.error ?? (status === "uncertain" ? "Delivery could not be confirmed. Nothing was sent again." : "It was not sent.");
+          : row.error ?? (
+              status === "uncertain"
+                ? "Delivery could not be confirmed. Nothing was sent again."
+                : status === "stopped"
+                  ? LEAD_STOPPED_NOTICE
+                  : status === "no_answer"
+                    ? "Delivered with no answer. Send your message again."
+                    : "It was not sent."
+            );
       queued.push({ id: row.message, text: textById.get(row.message) ?? "", status, detail });
     }
   }

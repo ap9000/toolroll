@@ -17,7 +17,7 @@ export function leadGoesFirstUntil(store: Store, row: { kind: string; run: numbe
   const until = new Date(Date.parse(row.createdAt) + LEAD_FIRST_MS);
   if (!(until > now)) return null;
   const stuck = store.handle.prepare("SELECT r.reason, t.repo, t.external_id FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE r.id = ?").get(row.run);
-  if (stuck === undefined || stuck["reason"] === "agent-error") return null;
+  if (stuck === undefined || stuck["reason"] === "agent-error" || stuck["reason"] === "tool-denied") return null;
   if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND outcome = ? LIMIT 1").get(String(stuck["external_id"]), LEAD_TRY_AGAIN_ACTION, tryRoundOf(store, row.run, String(stuck["external_id"]))) !== undefined) return null;
   const follow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor = ? AND action = 'lead follow configured' AND source = 'work' ORDER BY id DESC LIMIT 1").get(account);
   try {

@@ -129,6 +129,7 @@ pub fn subagent_summary(t: &Transcript) -> Option<(usize, String)> {
             LiveRecord::Step {
                 kind,
                 target,
+                web_search,
                 s: Some(st),
                 ..
             } => {
@@ -137,7 +138,7 @@ pub fn subagent_summary(t: &Transcript) -> Option<(usize, String)> {
                 }
                 let line = format!(
                     "{} {}",
-                    crate::transcript::verb(kind),
+                    crate::transcript::step_verb(kind, *web_search),
                     clean(target.as_deref().unwrap_or(""))
                 )
                 .trim()

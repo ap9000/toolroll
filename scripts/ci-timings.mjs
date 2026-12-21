@@ -30,6 +30,8 @@ const TIMINGS_FILE = join(ROOT, "test", "timings.json");
 const PLAN_WORKERS = { linux: 3, darwin: 2 };
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;
+/** Untimed .slow.test.ts files weigh more than a typical unit file so new slow tests don't pile onto one shard. */
+const UNKNOWN_SLOW_SECONDS = 20;
 /**
  * What every file costs its shard beyond its own time: Vitest's transform, setup and import of it, which the reports'
  * per-file times leave out. Measured on ci.yml run 43154559868's Duration lines: 1.4–2.1 s of worker time per file on
@@ -50,7 +52,7 @@ export function readTimings(file = TIMINGS_FILE) {
 /** What `file` is expected to take on `platform`: its own time there, else on the other platform, else a typical file. */
 export function weightOf(file, timings, platform) {
   const own = timings[platform === "darwin" ? "darwin" : "linux"] ?? {}, other = timings[platform === "darwin" ? "linux" : "darwin"] ?? {};
-  return own[file] ?? other[file] ?? UNKNOWN_SECONDS;
+  return own[file] ?? other[file] ?? (file.endsWith(".slow.test.ts") ? UNKNOWN_SLOW_SECONDS : UNKNOWN_SECONDS);
 }
 
 /**

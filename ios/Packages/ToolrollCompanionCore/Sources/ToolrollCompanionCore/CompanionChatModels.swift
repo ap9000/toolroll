@@ -111,6 +111,7 @@ public enum ChatDeliveryState: String, Codable, Equatable, Sendable {
     case waiting
     case replying
     case answered
+    case stopped
     case notSent = "not_sent"
     case uncertain
     case other
@@ -463,7 +464,7 @@ extension LeadWorkPart {
     /// The part's id, the same while it runs and once saved; nil for a kind this build doesn't know, which is skipped.
     public var rowID: String? {
         switch self {
-        case .say(let id, _), .work(let id, _, _): return id
+        case .say(let id, _, _), .work(let id, _, _), .message(let id, _, _): return id
         case .other: return nil
         }
     }
@@ -810,8 +811,8 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
     /// The rows as drawn. Words being written travel once, as the record's own `text`: the last sentence then comes empty.
     public var workParts: [LeadWorkPart] {
         guard let work else { return [] }
-        guard work.now == nil, case .say(let id, "")? = work.parts.last else { return work.parts }
-        return work.parts.dropLast() + (text.isEmpty ? [] : [.say(id: id, text: text)])
+        guard work.now == nil, case .say(let id, "", let answer)? = work.parts.last else { return work.parts }
+        return work.parts.dropLast() + (text.isEmpty ? [] : [.say(id: id, text: text, answer: answer)])
     }
 
     /// Tool rows across steps, newest last.
@@ -1044,30 +1045,114 @@ public enum ChatTimelineItem: Equatable, Sendable, Identifiable {
 }
 
 public enum ChatTimeline {
+    public struct Layout: Equatable, Sendable {
+        public let beforeLive: [ChatTimelineItem]
+        public let afterLive: [ChatTimelineItem]
+
+        public init(beforeLive: [ChatTimelineItem], afterLive: [ChatTimelineItem]) {
+            self.beforeLive = beforeLive
+            self.afterLive = afterLive
+        }
+    }
+
+    /// Message numbers already drawn in place as `.message` work parts in saved answers or the running reply.
+    public static func joinedMessageIDs(chat: PhoneChat?, live: ChatTurnSnapshot? = nil) -> Set<Int> {
+        var ids = Set<Int>()
+        for message in chat?.messages ?? [] {
+            if let parts = message.work?.parts {
+                ids.formUnion(ChatReplyWords.joinedMessageIDs(in: parts))
+            }
+        }
+        if let parts = live?.workParts {
+            ids.formUnion(ChatReplyWords.joinedMessageIDs(in: parts))
+        }
+        return ids
+    }
+
     /// The Mac's messages, then this phone's sends the Mac doesn't show yet (oldest first). A send is matched by its key
-    /// or by the message id the Mac returned; the Mac's copy always wins.
-    public static func merge(chat: PhoneChat?, outbox: [ChatOutboxEntry], threadKeys: Set<String>) -> [ChatTimelineItem] {
+    /// or by the message id the Mac returned; the Mac's copy always wins. Any operator message (or local outbox copy)
+    /// already shown inline via a `.message` work part is left out so it never shows twice or flickers while moving.
+    public static func merge(chat: PhoneChat?, outbox: [ChatOutboxEntry], threadKeys: Set<String>, live: ChatTurnSnapshot? = nil) -> [ChatTimelineItem] {
         let messages = chat?.messages ?? []
         let keys = Set(messages.compactMap(\.key))
         let ids = Set(messages.map(\.id))
+        let joinedIDs = joinedMessageIDs(chat: chat, live: live)
+        let savedOutboxIDs = Set(outbox.compactMap { entry -> Int? in
+            guard threadKeys.contains(entry.threadKey), case .saved(let id, _) = entry.state else { return nil }
+            return id
+        })
+        var unmatchedLiveJoined: [String] = (live?.workParts ?? []).compactMap { part in
+            guard case .message(_, let messageId, let text) = part,
+                  !ids.contains(messageId), !savedOutboxIDs.contains(messageId) else { return nil }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let visibleMessages = messages.filter { message in
+            !(message.role == .operatorRole && joinedIDs.contains(message.id))
+        }
         let pending = outbox
             .filter { threadKeys.contains($0.threadKey) }
+            .sorted { $0.createdAt < $1.createdAt }
             .filter { entry in
                 if keys.contains(entry.key) { return false }
-                if case .saved(let id, _) = entry.state, ids.contains(id) { return false }
+                if case .saved(let id, _) = entry.state, ids.contains(id) || joinedIDs.contains(id) { return false }
+                if entry.state == .sending, entry.attachments.isEmpty {
+                    let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let match = unmatchedLiveJoined.firstIndex(of: trimmed) {
+                        unmatchedLiveJoined.remove(at: match)
+                        return false
+                    }
+                }
                 return true
             }
-            .sorted { $0.createdAt < $1.createdAt }
-        return messages.map(ChatTimelineItem.message) + pending.map(ChatTimelineItem.pending)
+        return visibleMessages.map(ChatTimelineItem.message) + pending.map(ChatTimelineItem.pending)
+    }
+
+    /// Splits a timeline around the live row so messages sent while the Lead works sit at the very end after the live
+    /// row until they join.
+    public static func partition(items: [ChatTimelineItem], hasLive: Bool, askedKey: String?, waitingIDs: Set<Int>) -> Layout {
+        guard hasLive else { return Layout(beforeLive: items, afterLive: []) }
+        var before: [ChatTimelineItem] = []
+        var after: [ChatTimelineItem] = []
+        for item in items {
+            let sitsAfterLive: Bool
+            switch item {
+            case .message(let message):
+                if message.role == .operatorRole {
+                    let explicitWaiting = message.delivery?.state == .waiting
+                    let queuedWaiting = waitingIDs.contains(message.id)
+                        && message.delivery?.state != .replying
+                        && (askedKey == nil || message.key != askedKey)
+                    sitsAfterLive = explicitWaiting || queuedWaiting
+                } else {
+                    sitsAfterLive = false
+                }
+            case .pending(let entry):
+                if let askedKey, entry.key == askedKey {
+                    sitsAfterLive = false
+                } else {
+                    switch entry.state {
+                    case .sending:
+                        sitsAfterLive = true
+                    case .saved(_, let delivery):
+                        sitsAfterLive = delivery == nil || delivery?.state == .waiting || delivery?.state == .saved
+                    case .notSent, .unconfirmed:
+                        sitsAfterLive = false
+                    }
+                }
+            }
+            if sitsAfterLive { after.append(item) } else { before.append(item) }
+        }
+        return Layout(beforeLive: before, afterLive: after)
     }
 
     /// Outbox entries the conversation already shows (safe to forget).
     public static func settled(chat: PhoneChat, outbox: [ChatOutboxEntry]) -> Set<String> {
         let keys = Set(chat.messages.compactMap(\.key))
         let ids = Set(chat.messages.map(\.id))
+        let joinedIDs = joinedMessageIDs(chat: chat)
         return Set(outbox.compactMap { entry in
             if keys.contains(entry.key) { return entry.key }
-            if case .saved(let id, _) = entry.state, ids.contains(id) { return entry.key }
+            if case .saved(let id, _) = entry.state, ids.contains(id) || joinedIDs.contains(id) { return entry.key }
             return nil
         })
     }

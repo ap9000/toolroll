@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4"
+    public static let engineContractDigest = "bf0e029e3004889ad0106afd94b1c7b5e64d6eb2e5714cfc415b6c7875e62b35"
     public static let engineAPIVersion = 1
 }
 
@@ -2222,18 +2222,21 @@ public struct LeadWorkCall: Codable, Equatable, Sendable {
 }
 
 public enum LeadWorkPart: Codable, Equatable, Sendable {
-    case say(id: String, text: String)
+    case say(id: String, text: String, answer: Bool? = nil)
+    case message(id: String, message: Int, text: String)
     case work(id: String, summary: String, calls: [LeadWorkCall])
     case other(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, id, text, summary, calls }
+    private enum CodingKeys: String, CodingKey { case kind, id, text, answer, message, summary, calls }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
         case "say":
-            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text), answer: try c.decodeIfPresent(Bool.self, forKey: .answer))
+        case "message":
+            self = .message(id: try c.decode(String.self, forKey: .id), message: try c.decode(Int.self, forKey: .message), text: try c.decode(String.self, forKey: .text))
         case "work":
             self = .work(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary), calls: try c.decode([LeadWorkCall].self, forKey: .calls))
         default: self = .other(kind)
@@ -2243,9 +2246,15 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .say(let id, let text):
+        case .say(let id, let text, let answer):
             try c.encode("say", forKey: .kind)
             try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(answer, forKey: .answer)
+        case .message(let id, let message, let text):
+            try c.encode("message", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(message, forKey: .message)
             try c.encode(text, forKey: .text)
         case .work(let id, let summary, let calls):
             try c.encode("work", forKey: .kind)
@@ -2719,8 +2728,9 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
     public let cleanup: String?
     public let task: String?
     public let run: Int?
+    public let threadId: String?
 
-    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil) {
+    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil, threadId: String? = nil) {
         self.id = id
         self.repo = repo
         self.project = project
@@ -2732,6 +2742,43 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
         self.cleanup = cleanup
         self.task = task
         self.run = run
+        self.threadId = threadId
+    }
+}
+
+public struct SessionViewPendingPrompt: Codable, Equatable, Sendable {
+    public let kind: String
+    public let answerIn: String
+    public let message: String
+    public let toolUseId: String?
+
+    public init(kind: String, answerIn: String, message: String, toolUseId: String? = nil) {
+        self.kind = kind
+        self.answerIn = answerIn
+        self.message = message
+        self.toolUseId = toolUseId
+    }
+}
+
+public struct SessionView: Codable, Equatable, Sendable {
+    public let views: [String]
+    public let driver: String
+    public let `open`: Bool
+    public let terminalId: String?
+    public let terminalUnavailableReason: String?
+    public let switchingToTerminal: Bool?
+    public let switchingReason: String?
+    public let pendingPrompt: SessionViewPendingPrompt?
+
+    public init(views: [String] = [], driver: String, `open`: Bool, terminalId: String? = nil, terminalUnavailableReason: String? = nil, switchingToTerminal: Bool? = nil, switchingReason: String? = nil, pendingPrompt: SessionViewPendingPrompt? = nil) {
+        self.views = views
+        self.driver = driver
+        self.`open` = `open`
+        self.terminalId = terminalId
+        self.terminalUnavailableReason = terminalUnavailableReason
+        self.switchingToTerminal = switchingToTerminal
+        self.switchingReason = switchingReason
+        self.pendingPrompt = pendingPrompt
     }
 }
 
@@ -2741,25 +2788,33 @@ public struct TermStateResponse: Codable, Equatable, Sendable {
     public let programs: [String]
     public let projects: [TermProjectSummary]
     public let sessions: [TerminalSummary]
+    public let sessionView: SessionView?
 
-    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = []) {
+    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = [], sessionView: SessionView? = nil) {
         self.available = available
         self.problem = problem
         self.programs = programs
         self.projects = projects
         self.sessions = sessions
+        self.sessionView = sessionView
     }
 }
 
 public struct TermStartedResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let id: String?
+    public let threadId: String?
+    public let sessionView: SessionView?
     public let error: String?
+    public let waiting: Bool?
 
-    public init(ok: Bool, id: String? = nil, error: String? = nil) {
+    public init(ok: Bool, id: String? = nil, threadId: String? = nil, sessionView: SessionView? = nil, error: String? = nil, waiting: Bool? = nil) {
         self.ok = ok
         self.id = id
+        self.threadId = threadId
+        self.sessionView = sessionView
         self.error = error
+        self.waiting = waiting
     }
 }
 
@@ -2840,8 +2895,9 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let createdAt: String
     public let updatedAt: String
+    public let sessionView: SessionView?
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
         self.id = id
         self.title = title
         self.project = project
@@ -2859,6 +2915,7 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sessionView = sessionView
     }
 }
 
@@ -2920,6 +2977,40 @@ public struct DirectChatArtifact: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum DirectChatTimelineItem: Codable, Equatable, Sendable {
+    case text(text: String)
+    case tool(id: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, text, id }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "text":
+            self = .text(text: try c.decode(String.self, forKey: .text))
+        case "tool":
+            self = .tool(id: try c.decode(String.self, forKey: .id))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try c.encode("text", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .tool(let id):
+            try c.encode("tool", forKey: .kind)
+            try c.encode(id, forKey: .id)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
 public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let seq: Int
@@ -2933,8 +3024,9 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let tools: [DirectChatTool]
     public let artifacts: [DirectChatArtifact]
+    public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = []) {
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
@@ -2947,6 +3039,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.tools = tools
         self.artifacts = artifacts
+        self.timeline = timeline
     }
 }
 
@@ -2992,6 +3085,20 @@ public struct DirectChatDiff: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatQueuedFollowUp: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let prompt: String
+    public let queuedAt: String
+    public let held: String?
+
+    public init(requestId: String, prompt: String, queuedAt: String, held: String? = nil) {
+        self.requestId = requestId
+        self.prompt = prompt
+        self.queuedAt = queuedAt
+        self.held = held
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3000,8 +3107,10 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let attachments: [DirectChatArtifact]
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
+    public let sessionView: SessionView?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3009,6 +3118,8 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.ships = ships
         self.diff = diff
+        self.sessionView = sessionView
+        self.queuedFollowUp = queuedFollowUp
     }
 }
 
@@ -3017,14 +3128,18 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let threadId: String?
     public let turnId: String?
     public let room: String?
+    public let queued: Bool?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let error: String?
     public let code: String?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, error: String? = nil, code: String? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
         self.room = room
+        self.queued = queued
+        self.queuedFollowUp = queuedFollowUp
         self.error = error
         self.code = code
     }
@@ -3136,6 +3251,32 @@ public struct RoadmapLabel: Codable, Equatable, Sendable {
     }
 }
 
+public struct RoadmapTaskPrStatus: Codable, Equatable, Sendable {
+    public let prNumber: Int?
+    public let prUrl: String?
+    public let state: String
+    public let label: String
+    public let tone: String
+    public let ciState: String?
+    public let passedCount: Int
+    public let failedCount: Int
+    public let pendingCount: Int
+    public let failedNames: [String]
+
+    public init(prNumber: Int? = nil, prUrl: String? = nil, state: String, label: String, tone: String, ciState: String? = nil, passedCount: Int, failedCount: Int, pendingCount: Int, failedNames: [String] = []) {
+        self.prNumber = prNumber
+        self.prUrl = prUrl
+        self.state = state
+        self.label = label
+        self.tone = tone
+        self.ciState = ciState
+        self.passedCount = passedCount
+        self.failedCount = failedCount
+        self.pendingCount = pendingCount
+        self.failedNames = failedNames
+    }
+}
+
 public struct RoadmapLinkedTask: Codable, Equatable, Sendable {
     public let taskId: String
     public let title: String
@@ -3145,8 +3286,9 @@ public struct RoadmapLinkedTask: Codable, Equatable, Sendable {
     public let statusTone: String
     public let needsYou: Bool
     public let href: String
+    public let pr: RoadmapTaskPrStatus?
 
-    public init(taskId: String, title: String, relation: String, state: String, statusWord: String, statusTone: String, needsYou: Bool, href: String) {
+    public init(taskId: String, title: String, relation: String, state: String, statusWord: String, statusTone: String, needsYou: Bool, href: String, pr: RoadmapTaskPrStatus? = nil) {
         self.taskId = taskId
         self.title = title
         self.relation = relation
@@ -3155,6 +3297,7 @@ public struct RoadmapLinkedTask: Codable, Equatable, Sendable {
         self.statusTone = statusTone
         self.needsYou = needsYou
         self.href = href
+        self.pr = pr
     }
 }
 
@@ -3165,6 +3308,28 @@ public struct RoadmapActor: Codable, Equatable, Sendable {
     public init(person: String, agent: String? = nil) {
         self.person = person
         self.agent = agent
+    }
+}
+
+public struct RoadmapQueueMeta: Codable, Equatable, Sendable {
+    public let tier: String?
+    public let track: String?
+    public let soWhat: String?
+    public let effort: String?
+    public let approval: String?
+    public let buildState: String?
+    public let waitingOn: String?
+    public let pageId: String?
+
+    public init(tier: String? = nil, track: String? = nil, soWhat: String? = nil, effort: String? = nil, approval: String? = nil, buildState: String? = nil, waitingOn: String? = nil, pageId: String? = nil) {
+        self.tier = tier
+        self.track = track
+        self.soWhat = soWhat
+        self.effort = effort
+        self.approval = approval
+        self.buildState = buildState
+        self.waitingOn = waitingOn
+        self.pageId = pageId
     }
 }
 
@@ -3195,12 +3360,13 @@ public struct RoadmapCard: Codable, Equatable, Sendable, Identifiable {
     public let contentProvenance: String
     public let actor: RoadmapActor
     public let position: Double
+    public let queue: RoadmapQueueMeta?
     public let createdAt: String
     public let updatedAt: String
     public let completedAt: String?
     public let archivedAt: String?
 
-    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil) {
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, queue: RoadmapQueueMeta? = nil, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil) {
         self.id = id
         self.version = version
         self.boardId = boardId
@@ -3227,6 +3393,7 @@ public struct RoadmapCard: Codable, Equatable, Sendable, Identifiable {
         self.contentProvenance = contentProvenance
         self.actor = actor
         self.position = position
+        self.queue = queue
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.completedAt = completedAt
@@ -3317,6 +3484,306 @@ public struct RoadmapBoardResponse: Codable, Equatable, Sendable {
         self.canEdit = canEdit
         self.totalCount = totalCount
         self.shownCount = shownCount
+    }
+}
+
+public struct RoadmapRankedItem: Codable, Equatable, Sendable {
+    public let id: String
+    public let version: Int
+    public let boardId: String
+    public let columnId: String
+    public let parentItemId: String?
+    public let parentTitle: String?
+    public let repo: String?
+    public let projectName: String?
+    public let schemaId: String
+    public let title: String
+    public let priority: Int
+    public let assignee: String?
+    public let dueAt: String?
+    public let labels: [RoadmapLabel]
+    public let extraLabelsCount: Int
+    public let linkedTasks: [RoadmapLinkedTask]
+    public let extraTasksCount: Int
+    public let needsYou: Bool
+    public let subItemsTotal: Int
+    public let subItemsDone: Int
+    public let blockedByCount: Int
+    public let commentsCount: Int
+    public let createdVia: String
+    public let contentProvenance: String
+    public let actor: RoadmapActor
+    public let position: Double
+    public let queue: RoadmapQueueMeta?
+    public let createdAt: String
+    public let updatedAt: String
+    public let completedAt: String?
+    public let archivedAt: String?
+    public let rank: Int
+    public let columnName: String
+    public let columnRole: String
+
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, queue: RoadmapQueueMeta? = nil, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, rank: Int, columnName: String, columnRole: String) {
+        self.id = id
+        self.version = version
+        self.boardId = boardId
+        self.columnId = columnId
+        self.parentItemId = parentItemId
+        self.parentTitle = parentTitle
+        self.repo = repo
+        self.projectName = projectName
+        self.schemaId = schemaId
+        self.title = title
+        self.priority = priority
+        self.assignee = assignee
+        self.dueAt = dueAt
+        self.labels = labels
+        self.extraLabelsCount = extraLabelsCount
+        self.linkedTasks = linkedTasks
+        self.extraTasksCount = extraTasksCount
+        self.needsYou = needsYou
+        self.subItemsTotal = subItemsTotal
+        self.subItemsDone = subItemsDone
+        self.blockedByCount = blockedByCount
+        self.commentsCount = commentsCount
+        self.createdVia = createdVia
+        self.contentProvenance = contentProvenance
+        self.actor = actor
+        self.position = position
+        self.queue = queue
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.completedAt = completedAt
+        self.archivedAt = archivedAt
+        self.rank = rank
+        self.columnName = columnName
+        self.columnRole = columnRole
+    }
+}
+
+public struct RoadmapRankedResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let board: RoadmapBoardSummary
+    public let items: [RoadmapRankedItem]
+    public let totalCount: Int
+    public let canEdit: Bool
+
+    public init(version: Int = 1, board: RoadmapBoardSummary, items: [RoadmapRankedItem] = [], totalCount: Int, canEdit: Bool) {
+        self.version = version
+        self.board = board
+        self.items = items
+        self.totalCount = totalCount
+        self.canEdit = canEdit
+    }
+}
+
+public struct RoadmapQueueSnapshot: Codable, Equatable, Sendable {
+    public let rank: Int?
+    public let columnId: String
+    public let position: Double
+    public let tier: String?
+    public let approval: String?
+
+    public init(rank: Int? = nil, columnId: String, position: Double, tier: String? = nil, approval: String? = nil) {
+        self.rank = rank
+        self.columnId = columnId
+        self.position = position
+        self.tier = tier
+        self.approval = approval
+    }
+}
+
+public struct RoadmapQueueDiff: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let title: String
+    public let before: RoadmapQueueSnapshot
+    public let after: RoadmapQueueSnapshot
+
+    public init(itemId: String, title: String, before: RoadmapQueueSnapshot, after: RoadmapQueueSnapshot) {
+        self.itemId = itemId
+        self.title = title
+        self.before = before
+        self.after = after
+    }
+}
+
+public struct DecideChoice: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let consequence: String?
+    public let tone: String
+    public let destructive: Bool
+    public let swipeAllowed: Bool
+    public let blockCode: String?
+    public let reason: String?
+    public let requiresAuth: String
+    public let opensPrompt: String
+    public let actKind: String
+    public let endpoint: String?
+    public let taskId: String?
+    public let runId: Int?
+    public let decisionId: Int?
+    public let optionId: String?
+    public let holdId: Int?
+    public let incidentId: Int?
+    public let roadmapItemId: String?
+    public let roadmapVersion: Int?
+    public let targetColumnId: String?
+    public let digest: String?
+    public let batch: String?
+    public let source: String?
+    public let withAcceptance: Bool
+
+    public init(id: String, label: String, consequence: String? = nil, tone: String, destructive: Bool, swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, opensPrompt: String, actKind: String, endpoint: String? = nil, taskId: String? = nil, runId: Int? = nil, decisionId: Int? = nil, optionId: String? = nil, holdId: Int? = nil, incidentId: Int? = nil, roadmapItemId: String? = nil, roadmapVersion: Int? = nil, targetColumnId: String? = nil, digest: String? = nil, batch: String? = nil, source: String? = nil, withAcceptance: Bool) {
+        self.id = id
+        self.label = label
+        self.consequence = consequence
+        self.tone = tone
+        self.destructive = destructive
+        self.swipeAllowed = swipeAllowed
+        self.blockCode = blockCode
+        self.reason = reason
+        self.requiresAuth = requiresAuth
+        self.opensPrompt = opensPrompt
+        self.actKind = actKind
+        self.endpoint = endpoint
+        self.taskId = taskId
+        self.runId = runId
+        self.decisionId = decisionId
+        self.optionId = optionId
+        self.holdId = holdId
+        self.incidentId = incidentId
+        self.roadmapItemId = roadmapItemId
+        self.roadmapVersion = roadmapVersion
+        self.targetColumnId = targetColumnId
+        self.digest = digest
+        self.batch = batch
+        self.source = source
+        self.withAcceptance = withAcceptance
+    }
+}
+
+public struct DecideAgentQuote: Codable, Equatable, Sendable {
+    public let attribution: String
+    public let text: String
+    public let count: Int?
+
+    public init(attribution: String, text: String, count: Int? = nil) {
+        self.attribution = attribution
+        self.text = text
+        self.count = count
+    }
+}
+
+public struct DecideCard: Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: String
+    public let source: String
+    public let title: String
+    public let summary: String?
+    public let project: String?
+    public let repo: String?
+    public let age: String
+    public let at: String?
+    public let href: String
+    public let chip: String
+    public let chipTone: String
+    public let facts: [String]
+    public let caveats: [String]
+    public let swipeAllowed: Bool
+    public let blockCode: String?
+    public let reason: String?
+    public let requiresAuth: String
+    public let mainChoice: DecideChoice?
+    public let otherChoices: [DecideChoice]
+    public let upChoice: DecideChoice?
+    public let taskId: String?
+    public let roadmapItemId: String?
+    public let roadmapBoardId: String?
+    public let roadmapVersion: Int?
+    public let isPaid: Bool
+    public let hasSecurityFinding: Bool
+    public let alreadyAnswered: Bool
+    public let hasUnansweredRequiredQuestion: Bool
+    public let agentQuote: DecideAgentQuote?
+
+    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: DecideAgentQuote? = nil) {
+        self.id = id
+        self.kind = kind
+        self.source = source
+        self.title = title
+        self.summary = summary
+        self.project = project
+        self.repo = repo
+        self.age = age
+        self.at = at
+        self.href = href
+        self.chip = chip
+        self.chipTone = chipTone
+        self.facts = facts
+        self.caveats = caveats
+        self.swipeAllowed = swipeAllowed
+        self.blockCode = blockCode
+        self.reason = reason
+        self.requiresAuth = requiresAuth
+        self.mainChoice = mainChoice
+        self.otherChoices = otherChoices
+        self.upChoice = upChoice
+        self.taskId = taskId
+        self.roadmapItemId = roadmapItemId
+        self.roadmapBoardId = roadmapBoardId
+        self.roadmapVersion = roadmapVersion
+        self.isPaid = isPaid
+        self.hasSecurityFinding = hasSecurityFinding
+        self.alreadyAnswered = alreadyAnswered
+        self.hasUnansweredRequiredQuestion = hasUnansweredRequiredQuestion
+        self.agentQuote = agentQuote
+    }
+}
+
+public struct RoadmapReorderProposalResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let ok: Bool
+    public let applied: Bool
+    public let itemId: String
+    public let itemVersion: Int
+    public let diff: RoadmapQueueDiff
+    public let rationale: String
+    public let card: DecideCard
+
+    public init(version: Int = 1, ok: Bool, applied: Bool, itemId: String, itemVersion: Int, diff: RoadmapQueueDiff, rationale: String, card: DecideCard) {
+        self.version = version
+        self.ok = ok
+        self.applied = applied
+        self.itemId = itemId
+        self.itemVersion = itemVersion
+        self.diff = diff
+        self.rationale = rationale
+        self.card = card
+    }
+}
+
+public struct RoadmapBatchResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let ok: Bool
+    public let applied: Bool
+    public let boardId: String
+    public let releaseBranch: String?
+    public let itemIds: [String]
+    public let unapprovedIds: [String]
+    public let rationale: String
+    public let card: DecideCard
+
+    public init(version: Int = 1, ok: Bool, applied: Bool, boardId: String, releaseBranch: String? = nil, itemIds: [String] = [], unapprovedIds: [String] = [], rationale: String, card: DecideCard) {
+        self.version = version
+        self.ok = ok
+        self.applied = applied
+        self.boardId = boardId
+        self.releaseBranch = releaseBranch
+        self.itemIds = itemIds
+        self.unapprovedIds = unapprovedIds
+        self.rationale = rationale
+        self.card = card
     }
 }
 
@@ -3478,6 +3945,7 @@ public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
     public let contentProvenance: String
     public let actor: RoadmapActor
     public let position: Double
+    public let queue: RoadmapQueueMeta?
     public let createdAt: String
     public let updatedAt: String
     public let completedAt: String?
@@ -3493,7 +3961,7 @@ public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
     public let archiveReason: String?
     public let archivedBy: String?
 
-    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, body: String, bodyBlocks: [RoadmapMarkdownBlock] = [], links: [RoadmapLink] = [], allLabels: [RoadmapLabel] = [], allLinkedTasks: [RoadmapLinkedTask] = [], fields: [String: String] = [:], retiredFieldValues: [String: String]? = nil, sourceRef: String? = nil, archiveReason: String? = nil, archivedBy: String? = nil) {
+    public init(id: String, version: Int = 1, boardId: String, columnId: String, parentItemId: String? = nil, parentTitle: String? = nil, repo: String? = nil, projectName: String? = nil, schemaId: String, title: String, priority: Int, assignee: String? = nil, dueAt: String? = nil, labels: [RoadmapLabel] = [], extraLabelsCount: Int, linkedTasks: [RoadmapLinkedTask] = [], extraTasksCount: Int, needsYou: Bool, subItemsTotal: Int, subItemsDone: Int, blockedByCount: Int, commentsCount: Int, createdVia: String, contentProvenance: String, actor: RoadmapActor, position: Double, queue: RoadmapQueueMeta? = nil, createdAt: String, updatedAt: String, completedAt: String? = nil, archivedAt: String? = nil, body: String, bodyBlocks: [RoadmapMarkdownBlock] = [], links: [RoadmapLink] = [], allLabels: [RoadmapLabel] = [], allLinkedTasks: [RoadmapLinkedTask] = [], fields: [String: String] = [:], retiredFieldValues: [String: String]? = nil, sourceRef: String? = nil, archiveReason: String? = nil, archivedBy: String? = nil) {
         self.id = id
         self.version = version
         self.boardId = boardId
@@ -3520,6 +3988,7 @@ public struct RoadmapItem: Codable, Equatable, Sendable, Identifiable {
         self.contentProvenance = contentProvenance
         self.actor = actor
         self.position = position
+        self.queue = queue
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.completedAt = completedAt
@@ -4053,128 +4522,6 @@ public struct RoadmapSplitBoardResponse: Codable, Equatable, Sendable {
     }
 }
 
-public struct DecideChoice: Codable, Equatable, Sendable {
-    public let id: String
-    public let label: String
-    public let consequence: String?
-    public let tone: String
-    public let destructive: Bool
-    public let swipeAllowed: Bool
-    public let blockCode: String?
-    public let reason: String?
-    public let requiresAuth: String
-    public let opensPrompt: String
-    public let actKind: String
-    public let endpoint: String?
-    public let taskId: String?
-    public let runId: Int?
-    public let decisionId: Int?
-    public let optionId: String?
-    public let holdId: Int?
-    public let incidentId: Int?
-    public let roadmapItemId: String?
-    public let roadmapVersion: Int?
-    public let targetColumnId: String?
-    public let digest: String?
-    public let batch: String?
-    public let source: String?
-    public let withAcceptance: Bool
-
-    public init(id: String, label: String, consequence: String? = nil, tone: String, destructive: Bool, swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, opensPrompt: String, actKind: String, endpoint: String? = nil, taskId: String? = nil, runId: Int? = nil, decisionId: Int? = nil, optionId: String? = nil, holdId: Int? = nil, incidentId: Int? = nil, roadmapItemId: String? = nil, roadmapVersion: Int? = nil, targetColumnId: String? = nil, digest: String? = nil, batch: String? = nil, source: String? = nil, withAcceptance: Bool) {
-        self.id = id
-        self.label = label
-        self.consequence = consequence
-        self.tone = tone
-        self.destructive = destructive
-        self.swipeAllowed = swipeAllowed
-        self.blockCode = blockCode
-        self.reason = reason
-        self.requiresAuth = requiresAuth
-        self.opensPrompt = opensPrompt
-        self.actKind = actKind
-        self.endpoint = endpoint
-        self.taskId = taskId
-        self.runId = runId
-        self.decisionId = decisionId
-        self.optionId = optionId
-        self.holdId = holdId
-        self.incidentId = incidentId
-        self.roadmapItemId = roadmapItemId
-        self.roadmapVersion = roadmapVersion
-        self.targetColumnId = targetColumnId
-        self.digest = digest
-        self.batch = batch
-        self.source = source
-        self.withAcceptance = withAcceptance
-    }
-}
-
-public struct DecideCard: Codable, Equatable, Sendable {
-    public let id: String
-    public let kind: String
-    public let source: String
-    public let title: String
-    public let summary: String?
-    public let project: String?
-    public let repo: String?
-    public let age: String
-    public let at: String?
-    public let href: String
-    public let chip: String
-    public let chipTone: String
-    public let facts: [String]
-    public let caveats: [String]
-    public let swipeAllowed: Bool
-    public let blockCode: String?
-    public let reason: String?
-    public let requiresAuth: String
-    public let mainChoice: DecideChoice?
-    public let otherChoices: [DecideChoice]
-    public let upChoice: DecideChoice?
-    public let taskId: String?
-    public let roadmapItemId: String?
-    public let roadmapBoardId: String?
-    public let roadmapVersion: Int?
-    public let isPaid: Bool
-    public let hasSecurityFinding: Bool
-    public let alreadyAnswered: Bool
-    public let hasUnansweredRequiredQuestion: Bool
-    public let agentQuote: AgentReportQuote?
-
-    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: AgentReportQuote? = nil) {
-        self.id = id
-        self.kind = kind
-        self.source = source
-        self.title = title
-        self.summary = summary
-        self.project = project
-        self.repo = repo
-        self.age = age
-        self.at = at
-        self.href = href
-        self.chip = chip
-        self.chipTone = chipTone
-        self.facts = facts
-        self.caveats = caveats
-        self.swipeAllowed = swipeAllowed
-        self.blockCode = blockCode
-        self.reason = reason
-        self.requiresAuth = requiresAuth
-        self.mainChoice = mainChoice
-        self.otherChoices = otherChoices
-        self.upChoice = upChoice
-        self.taskId = taskId
-        self.roadmapItemId = roadmapItemId
-        self.roadmapBoardId = roadmapBoardId
-        self.roadmapVersion = roadmapVersion
-        self.isPaid = isPaid
-        self.hasSecurityFinding = hasSecurityFinding
-        self.alreadyAnswered = alreadyAnswered
-        self.hasUnansweredRequiredQuestion = hasUnansweredRequiredQuestion
-        self.agentQuote = agentQuote
-    }
-}
-
 public struct DecideDeckResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let generatedAt: String
@@ -4409,7 +4756,7 @@ public struct ThreadAttachment: Codable, Equatable, Sendable {
 }
 
 public enum ThreadItem: Codable, Equatable, Sendable {
-    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool?, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
+    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool? = nil, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
     case aside(key: String, sender: ThreadSender, text: String, at: String, replyTo: String?)
     case pin(key: String, pinKind: String, sender: ThreadSender, text: String, at: String, editedAt: String, revision: Int)
     case decision(key: String, anchorId: Int, decisionKind: String, refId: String, underMessageKey: String?, question: String, options: [String], state: String, answeredBy: String?, at: String, href: String?)
@@ -4823,6 +5170,44 @@ public struct RoadmapSplitRequest: Codable, Equatable, Sendable {
     public init(repo: String, name: String? = nil) {
         self.repo = repo
         self.name = name
+    }
+}
+
+public struct RoadmapReorderProposalRequest: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let version: Int
+    public let toColumnId: String?
+    public let position: Double?
+    public let tier: String?
+    public let approval: String?
+    public let rationale: String
+    public let apply: Bool?
+
+    public init(itemId: String, version: Int = 1, toColumnId: String? = nil, position: Double? = nil, tier: String? = nil, approval: String? = nil, rationale: String, apply: Bool? = nil) {
+        self.itemId = itemId
+        self.version = version
+        self.toColumnId = toColumnId
+        self.position = position
+        self.tier = tier
+        self.approval = approval
+        self.rationale = rationale
+        self.apply = apply
+    }
+}
+
+public struct RoadmapBatchRequest: Codable, Equatable, Sendable {
+    public let boardId: String?
+    public let itemIds: [String]
+    public let releaseBranch: String?
+    public let rationale: String
+    public let apply: Bool?
+
+    public init(boardId: String? = nil, itemIds: [String] = [], releaseBranch: String? = nil, rationale: String, apply: Bool? = nil) {
+        self.boardId = boardId
+        self.itemIds = itemIds
+        self.releaseBranch = releaseBranch
+        self.rationale = rationale
+        self.apply = apply
     }
 }
 
