@@ -46,6 +46,8 @@
     "api.pages.read": {"kind":"data","path":"/api/pages/notes","what":"one Page with its links and backlinks (JSON)"},
     "api.pages.backlinks": {"kind":"data","path":"/api/pages/notes/backlinks","what":"the Pages that link one Page (JSON)"},
     "api.pages.embeds": {"kind":"data","path":"/api/pages/notes/embeds","what":"one Page's wiki-links and live Roadmap embeds, resolved (JSON)"},
+    "pages.list": {"kind":"page","path":"/pages"},
+    "pages.page": {"kind":"page","path":"/pages/notes"},
     "api.directions.list": {"kind":"data","path":"/api/directions","what":"the Standing Directions, global and per project (JSON)"},
     "engine.directions.list": {"kind":"data","path":"/engine/directions","what":"the Standing Directions, global and per project (JSON, the engine API)"},
     "engine.update": {"kind":"data","path":"/engine/update","what":"Toolroll's own update status (JSON, the engine API; an instance operator's only)"},

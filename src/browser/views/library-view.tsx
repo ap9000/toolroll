@@ -4,7 +4,10 @@ import { threadWhen, whenTitle } from "./when.js";
 import { libraryHref } from "./library-shared.js";
 export { ensureStyles } from "./library-shared.js";
 
+import { PagesScreenView } from "./page-view.js";
+
 export function LibraryView({ view }: { view: Directory }) {
+  if (view.pages) return <PagesScreenView screen={view.pages} />;
   const { query, items, count } = view;
   const offset = query.offset ?? 0;
   const filtered = Boolean(query.project || query.kind || query.maker || query.state || query.updated);
@@ -34,7 +37,7 @@ export function LibraryView({ view }: { view: Directory }) {
     {items.length === 0 ? !view.indexState && <KEmpty title={filtered || query.q || offset ? "No matching items" : "Nothing saved yet"} /> :
       <div className="library-list">{items.map(item => {
         const date = threadWhen(item.updatedAt);
-        return <KRow key={item.id} href={libraryHref(query,item.id)} title={item.title}
+        return <KRow key={item.id} href={item.pageSlug && (item.kind === "page" || item.kind === "deck") ? "/pages/" + encodeURIComponent(item.pageSlug) + (item.pageRepo ? "?repo=" + encodeURIComponent(item.pageRepo) : "") : libraryHref(query,item.id)} title={item.title}
           chip={LIBRARY_KINDS[item.kind]} desc={[item.title === item.project ? "" : item.project, item.maker,
             item.state === "unavailable" ? "Unavailable" : item.state === "archived" ? "Archived" : "", item.snippet].filter(Boolean).join(" · ")}
           meta={date && <time dateTime={item.updatedAt} title={whenTitle(item.updatedAt)}>{date}</time>} />;

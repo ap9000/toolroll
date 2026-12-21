@@ -43,3 +43,71 @@
   .library-reader .k-backlink { display: none; }
   .library-reader .k-link { display: inline-flex; align-items: center; min-height: var(--tr-target-touch); }
 }
+
+/* Canvas Phase 1, slice 2: the Pages surface (/pages, /pages/:slug), drawn by the Library chunk. */
+.page-surface { max-width: 1100px; }
+.page-meta { color: var(--tr-text-secondary); font: var(--tr-type-callout); margin: 4px 0; overflow-wrap: anywhere; }
+.page-toolbar, .page-projects, .page-conflict-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
+.page-modes { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--tr-radius-card); background: var(--tr-surface-field); }
+.page-tool { min-height: 44px; min-width: 44px; padding: 0 14px; border: 0; border-radius: var(--tr-radius-md); background: transparent;
+  color: inherit; font: inherit; cursor: pointer; display: inline-flex; align-items: center; text-decoration: none; }
+.page-tool[aria-pressed="true"], .page-tool-on { background: var(--tr-surface-raised); font-weight: 600; }
+.page-tool:focus-visible, .page-editor:focus-visible { outline: 2px solid var(--tr-accent, currentColor); outline-offset: 2px; }
+.page-status { color: var(--tr-text-secondary); font: var(--tr-type-callout); }
+.page-panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 12px; }
+.page-panes-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.page-editor { width: 100%; min-height: 60vh; resize: vertical; border: 0; border-radius: var(--tr-radius-card); padding: 16px;
+  background: var(--tr-surface-field); color: inherit; font: 16px/1.6 var(--tr-font-mono); box-sizing: border-box; }
+.page-preview { max-width: 68ch; margin-inline: auto; width: 100%; font-size: 17px; line-height: 1.7; overflow-wrap: anywhere; min-width: 0; }
+.page-preview h2 { font-size: 1.7em; margin: 1.2em 0 .4em; letter-spacing: -.02em; }
+.page-preview h3 { font-size: 1.35em; margin: 1.1em 0 .4em; }
+.page-preview h4, .page-preview h5, .page-preview h6 { font-size: 1.1em; margin: 1em 0 .3em; }
+.page-preview p, .page-preview ul, .page-preview ol { margin: .6em 0; }
+.page-preview pre { overflow-x: auto; padding: 12px; border-radius: var(--tr-radius-md); background: var(--tr-surface-field); font-size: 14px; }
+.page-preview code { font-family: var(--tr-font-mono); }
+.page-preview blockquote { margin: .8em 0; padding-left: 14px; border-left: 3px solid var(--tr-surface-raised); color: var(--tr-text-secondary); }
+.page-preview hr { border: 0; border-top: 1px solid var(--tr-surface-raised); margin: 1.6em 0; }
+.page-callout { margin: 1em 0; padding: 10px 14px; border-radius: var(--tr-radius-card); border-left: 4px solid var(--tr-text-secondary); background: var(--tr-surface-cell); }
+.page-callout-label { font-size: 12px; font-weight: 700; letter-spacing: .06em; color: var(--tr-text-secondary); }
+.page-callout-decision { border-left-color: #2e8b57; }
+.page-callout-risk { border-left-color: #c2410c; }
+.page-wiki { text-decoration-style: dotted; }
+.page-wiki-missing { text-decoration-style: dashed; opacity: .75; }
+.page-pill { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--tr-surface-raised); font-size: .85em;
+  text-decoration: none; color: inherit; line-height: 1.8; }
+.page-pill-missing { opacity: .6; text-decoration: line-through; }
+.page-embed { margin: 1em 0; border-radius: var(--tr-radius-card); background: var(--tr-surface-cell); padding: 8px 12px; }
+.page-embed-title { font-weight: 600; font-size: .9em; margin-bottom: 4px; }
+.page-live { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #2e8b57; margin-left: 6px; }
+.page-embed-scroll { overflow-x: auto; max-width: 100%; }
+.page-embed table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.page-embed th, .page-embed td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--tr-surface-raised); vertical-align: top; }
+.page-conflict { margin-block: 12px; padding: 12px 16px; border-radius: var(--tr-radius-card); border: 1px solid #c2410c; background: var(--tr-surface-cell); }
+.page-conflict pre { white-space: pre-wrap; max-height: 30vh; overflow: auto; }
+.page-conflict summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.page-backlinks { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--tr-surface-raised); }
+.page-backlinks h2 { font-size: 1em; }
+.page-backlinks ul, .page-list { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
+.page-backlinks li { min-height: 44px; display: flex; align-items: center; }
+.page-list-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; min-height: 44px; align-items: center;
+  padding: 8px 16px; border-radius: var(--tr-radius-card); background: var(--tr-surface-cell); color: inherit; text-decoration: none; }
+.page-list-title { font-weight: 600; overflow-wrap: anywhere; }
+.page-new { display: grid; gap: 10px; margin-block: 12px 20px; padding: 16px; border-radius: var(--tr-radius-card); background: var(--tr-surface-cell); }
+.page-new h2 { margin: 0; font-size: 1.1em; }
+.page-new label { display: grid; gap: 4px; }
+.page-new .k-input { min-height: 44px; }
+.page-genres { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.page-genres legend { font-weight: 500; margin-bottom: 4px; }
+.page-genre { display: inline-flex !important; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border-radius: 999px; background: var(--tr-surface-field); cursor: pointer; }
+.page-problem { color: #c2410c; }
+.page-surface .k-btn { min-height: 44px; }
+/* Focus mode: calm, centered measure, dimmed chrome. */
+.page-focus .page-chrome .page-meta, .page-focus .page-backlinks { opacity: .35; }
+.page-focus .page-preview, .page-focus .page-editor { max-width: 64ch; }
+.page-focus .page-panes { margin-top: 32px; }
+body:has(.page-focus) .so-sidebar, body:has(.page-focus) header, body:has(.page-focus) .k-ph { opacity: .25; transition: opacity .2s; }
+body:has(.page-focus) .so-sidebar:hover, body:has(.page-focus) header:hover, body:has(.page-focus) .k-ph:hover { opacity: 1; }
+@media (max-width: 760px) {
+  .page-panes-split { grid-template-columns: minmax(0, 1fr); }
+  .page-editor { min-height: 40vh; }
+}

@@ -23,6 +23,10 @@ export interface LibraryRow {
   updatedAt: string;
   state: string;
   maker: string;
+  /** For an indexed Page or Deck: its slug, so the row opens /pages/<slug>. */
+  pageSlug?: string;
+  /** The project path that holds that Page. */
+  pageRepo?: string;
 }
 export interface LibraryView {
   kind: "library";
@@ -31,6 +35,8 @@ export interface LibraryView {
   projects: [string,string][];
   items: LibraryRow[];
   count: number;
+  /** Canvas Phase 1: the Pages surface (/pages, /pages/:slug) drawn by this view's chunk. */
+  pages?: import("./pages-view.js").PagesScreen;
 }
 export type LibraryDetail =
   | { type: "canvas"; listing: import("../canvas-reads.js").CanvasListing; notes: import("../canvas-reads.js").CanvasPins }

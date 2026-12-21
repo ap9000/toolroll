@@ -94,6 +94,11 @@ export function libraryHandlers(runtime: ServerRuntime, indexState: () => Librar
     const view = item === null ? listing() : libraryDetail(actor, item, runtime.evidenceRoot, now);
     if (!view) return runtime.sendScreen(response, 404, viewScreen(LIBRARY_LABEL, { kind: "not-found", path: "/library", title: "Item unavailable." },
       { chrome: runtime.chromeFor(null, "none") }));
+    if (view.kind === "library-item" && view.item.pageSlug && view.item.pageRepo) {
+      // An indexed Page or Deck opens on its own Pages surface.
+      redirect("/pages/" + encodeURIComponent(view.item.pageSlug) + "?repo=" + encodeURIComponent(view.item.pageRepo));
+      return;
+    }
     if (view.kind === "library-item") {
       const back = new URLSearchParams(Object.entries(query).map(([k,v]) => [k, String(v)])).toString();
       if (back) view.back += "?" + back;

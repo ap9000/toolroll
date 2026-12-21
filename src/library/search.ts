@@ -6,6 +6,8 @@ export function libraryRow(item: Item, project: string): LibraryRow {
     id: item.id, kind: item.kind, title: item.title, snippet: item.summary.slice(0,200),
     project, updatedAt: item.updated_at, state: item.archived_at ? "archived" : item.state,
     maker: item.created_by_kind === "agent" ? "Agent" : item.actor_ref ?? "",
+    ...((item.kind === "page" || item.kind === "deck") && item.native_id && item.repo
+      ? { pageSlug: item.native_id, pageRepo: item.repo } : {}),
   };
 }
 

@@ -11,9 +11,16 @@ import {
 import type { RoadmapViewerAccess } from "../roadmap-reads.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
+import { viewScreen } from "./screen.js";
+import { PAGE_GENRES, type PagesScreen } from "../contracts/pages-view.js";
+import type { LibraryView } from "../contracts/library-types.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
+
+function slugOf(pathname: string): string {
+  try { return decodeURIComponent(pathname.slice("/pages/".length)); } catch { return "\u0000"; }
+}
 
 type Reader = { person: string; repos: string[] | null; includeUnscoped: boolean; canEdit: boolean };
 
@@ -52,15 +59,16 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       body = raw.data;
     }
     const parts = ctx.url.pathname.split("/").slice(3).filter(part => part !== "").map(part => { try { return decodeURIComponent(part); } catch { return "\u0000"; } });
+    const screenRoute = ctx.route.id === "pages.list" || ctx.route.id === "pages.page";
     const repoRaw = write ? body["repo"] : ctx.url.searchParams.get("repo") ?? undefined;
     const visible = who.repos ?? [];
     let project: string;
     if (repoRaw === undefined || repoRaw === null || repoRaw === "") {
-      if (visible.length !== 1) return json(400, { ok: false, error: "repo-required", message: "Name the project as repo (a project path)." });
-      project = visible[0]!;
-    } else if (typeof repoRaw !== "string" || !visible.includes(repoRaw)) {
+      if (visible.length !== 1 && !screenRoute) return json(400, { ok: false, error: "repo-required", message: "Name the project as repo (a project path)." });
+      project = visible[0] ?? "";
+    } else if ((typeof repoRaw !== "string" || !visible.includes(repoRaw)) && !screenRoute) {
       return json(404, { ok: false, error: "not-found", message: "No such project." });
-    } else project = repoRaw;
+    } else project = typeof repoRaw === "string" ? repoRaw : "";
 
     const access: RoadmapViewerAccess = { person: who.person, repos: who.repos, includeUnscoped: who.includeUnscoped, canEdit: false };
     const view = (slug: string) => {
@@ -80,6 +88,45 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     });
 
     const id = ctx.route.id;
+    if (id === "pages.list" || id === "pages.page") {
+      // The browser Pages surface: the Library view's chunk draws it (the Library view carries the screen).
+      const names = new Map(store.listProjects().map(one => [one.path, one.name]));
+      const projects = visible.map(path => ({ path, name: names.get(path) ?? path }));
+      const repoParam = ctx.url.searchParams.get("repo");
+      let chosen: string | null = null;
+      let problem: string | null = null;
+      if (repoParam !== null && repoParam !== "") {
+        if (!visible.includes(repoParam)) problem = "No such project.";
+        else chosen = repoParam;
+      } else if (visible.length === 1) chosen = visible[0]!;
+      else if (visible.length === 0) problem = "No project is open to you.";
+      else {
+        // Several projects and no repo named: the one project that has this page, else ask which project.
+        const holders = visible.filter(path => readPage(path, slugOf(ctx.url.pathname)).ok);
+        if (holders.length === 1) chosen = holders[0]!;
+        else problem = "Choose a project.";
+      }
+      const show = (title: string, screen: PagesScreen, status = 200) => {
+        const view: LibraryView = { kind: "library", query: {}, projects: [], items: [], count: 0, pages: screen };
+        runtime.sendScreen(ctx.response, status, viewScreen(title, view, { chrome: runtime.chromeFor(null, "none") }));
+      };
+      if (id === "pages.list") {
+        const listed = chosen === null ? { pages: [], invalid: [] } : listPages(chosen);
+        return show("Pages", { screen: "list", repo: chosen, projects, canEdit: who.canEdit, genres: [...PAGE_GENRES], problem,
+          pages: listed.pages.map(one => ({ slug: one.slug, title: one.title, genre: one.genre, status: one.status, updatedAt: one.updatedAt })),
+          invalid: listed.invalid }, problem === "No such project." ? 404 : 200);
+      }
+      const slug = slugOf(ctx.url.pathname);
+      if (chosen === null) return show("Pages", { screen: "missing", repo: null, message: problem ?? "Choose a project." }, problem === "No such project." ? 404 : 200);
+      const read = readPage(chosen, slug);
+      // A missing page is still the Pages surface, saying so (the destination answers as a page).
+      if (!read.ok) return show("Page unavailable", { screen: "missing", repo: chosen, message: read.message }, 200);
+      const page = read.page;
+      return show(page.frontmatter.title, { screen: "page", repo: chosen, canEdit: who.canEdit,
+        page: { slug: page.slug, path: page.path, body: page.body, digest: page.digest,
+          frontmatter: { title: page.frontmatter.title, genre: page.frontmatter.genre, status: page.frontmatter.status } },
+        links: resolvePageLinks(store, chosen, page, access, ctx.now), backlinks: pageBacklinks(chosen, page.slug) });
+    }
     if (id === "api.pages.list" || id === "api.pages.create") {
       if (!write) return json(200, { ok: true, repo: project, ...listPages(project) });
       const made = createPage(project, body["slug"], writeInput());
@@ -118,6 +165,6 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
 
   return handlersOf("pages", Object.fromEntries([
     "api.pages.list", "api.pages.create", "api.pages.data", "api.pages.roadmap-backlinks", "api.pages.read", "api.pages.update",
-    "api.pages.backlinks", "api.pages.embeds", "api.pages.link",
+    "api.pages.backlinks", "api.pages.embeds", "api.pages.link", "pages.list", "pages.page",
   ].map(id => [id, (ctx: HandlerContext) => handle(ctx)])));
 }

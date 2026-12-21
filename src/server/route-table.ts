@@ -604,6 +604,9 @@ post("pages", "api.pages.update", `^\/api\/pages\/${PAGE_SLUG}$`, { ...PAGES_ACT
 get("pages", "api.pages.backlinks", `^\/api\/pages\/${PAGE_SLUG}\/backlinks$`, { ...PAGES_READ, sample: "/api/pages/notes/backlinks" });
 get("pages", "api.pages.embeds", `^\/api\/pages\/${PAGE_SLUG}\/embeds$`, { ...PAGES_READ, sample: "/api/pages/notes/embeds" });
 post("pages", "api.pages.link", `^\/api\/pages\/${PAGE_SLUG}\/link$`, { ...PAGES_ACT, sample: "/api/pages/notes/link" });
+// The browser Pages surface (Canvas Phase 1, slice 2): signed-in browsers only, like the Library page.
+get("pages", "pages.list", "/pages", { callers: ["cookie"], project: "none", limited: "unscoped", ...free });
+get("pages", "pages.page", "^\\/pages\\/" + PAGE_SLUG + "$", { callers: ["cookie"], project: "none", limited: "unscoped", ...free, sample: "/pages/notes" });
 // Roadmap: pages and one Engine API across Web, Mac, iOS/iPadOS, TUI, and CLI (dual-caller cookie + bearer).
 const RM_ID = "rm-[1-9][0-9]{0,9}";
 const RM_COL = "[A-Za-z0-9_-]{1,64}";
