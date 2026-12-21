@@ -6,7 +6,7 @@ import { launchOf } from "./acp-attest.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
 import type { DetectedAgent } from "./agent-detect.js";
-import { dispatchReadiness, locateBinary, providersReadiness, readinessOf, type PathFacts, type ReadinessContext } from "./preflight.js";
+import { dispatchBlock, dispatchReadiness, locateBinary, providersReadiness, readinessOf, type PathFacts, type ReadinessContext } from "./preflight.js";
 
 const agent = (over: Partial<DetectedAgent> = {}): DetectedAgent => ({ id: "claude", name: "Claude Code", state: "signed-in", how: "Claude account", signIn: null, ready: true, next: null, ...over });
 const found: PathFacts = { resolved: "/usr/local/bin/x", foundElsewhere: null };
@@ -79,6 +79,23 @@ describe("providersReadiness and dispatchReadiness", () => {
     expect(result.ready === false && result.fixes[0]).toMatch(/claude auth login/);
     expect((await providersReadiness(options))[0]?.provider).toBe("claude");
     expect(await dispatchReadiness("nope", options)).toMatchObject({ ready: false });
+  });
+});
+
+describe("dispatchBlock blocks only on a definite answer", () => {
+  const base = { env: { PATH: "/a", HOME: "/h" }, home: "/h", isExecutable: (f: string) => f === "/a/claude", authMode: () => "subscription" as const };
+  const using = (a: Partial<DetectedAgent>, extra: object = {}) => ({ ...base, ...extra, detect: async () => ({ agents: [agent(a)] }) });
+  it("blocks signed out with the exact fix, and not installed", async () => {
+    const out = await dispatchBlock("claude", using({ state: "signed-out", ready: false, signIn: "claude auth login" }, { home: "/h1" }));
+    expect(out?.definite).toBe("sign-in");
+    expect(out?.fixes.join()).toMatch(/claude auth login/);
+    expect((await dispatchBlock("claude", using({ state: "not-installed", ready: false }, { home: "/h2", isExecutable: () => false })))?.definite).toBe("not-installed");
+  });
+  it("proceeds on unknown, an error, a timeout, and a ready agent", async () => {
+    expect(await dispatchBlock("claude", using({ state: "unknown", how: null, ready: false, next: "x" }, { home: "/h3" }))).toBeNull();
+    expect(await dispatchBlock("claude", { ...base, home: "/h4", detect: async () => { throw new Error("boom"); } })).toBeNull();
+    expect(await dispatchBlock("claude", { ...base, home: "/h5", timeoutMs: 20, detect: () => new Promise(() => {}) })).toBeNull();
+    expect(await dispatchBlock("claude", using({}, { home: "/h6" }))).toBeNull();
   });
 });
 

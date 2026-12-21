@@ -38,7 +38,9 @@ export function startPrerequisites(deps: { gitFloorProblem?: () => string | null
  */
 export type ReadinessCheckId = "installed" | "path" | "signed-in" | "set-up";
 export type ReadinessCheck = { id: ReadinessCheckId; ok: boolean; detail: string };
-export type ProviderReadiness = { provider: ProviderId; name: string; ready: boolean; checks: ReadinessCheck[]; fixes: string[] };
+export type ProviderReadiness = { provider: ProviderId; name: string; ready: boolean; checks: ReadinessCheck[]; fixes: string[];
+  /** Set when not ready: what is certain. "not-installed" (found nowhere), "sign-in" (signed out, no usable key, or an unreadable auth mode). Absent when the cause is only unknown or unproven. */
+  definite?: "not-installed" | "sign-in" };
 
 /** Where the command was (or wasn't) found: on the runner's PATH, or only in one of the usual install folders (a description, see describeFolder). */
 export type PathFacts = { resolved: string | null; foundElsewhere: string | null };
@@ -160,7 +162,12 @@ export function readinessOf(agent: DetectedAgent, facts: PathFacts, context: Rea
 
   const ready = build.ready && checks.every(one => one.ok);
   if (!ready && fixes.length === 0) fixes.push(`See what it still needs: run ${code("toolroll agents")}.`);
-  return { provider: agent.id, name: agent.name, ready, checks, fixes: ready ? [] : fixes };
+  // Certain causes only: a failed status command, a timeout, an unchecked ACP agent or a PATH problem is never one.
+  const definite = ready ? undefined
+    : agent.state === "not-installed" && elsewhere === null ? "not-installed" as const
+    : !acp && (unreadableMode || keyless || geminiKeyless || agent.state === "signed-out") ? "sign-in" as const
+    : undefined;
+  return { provider: agent.id, name: agent.name, ready, checks, fixes: ready ? [] : fixes, ...(definite === undefined ? {} : { definite }) };
 }
 
 export type PreflightOptions = {
@@ -233,7 +240,7 @@ export async function providersReadiness(options: PreflightOptions = {}): Promis
   }));
 }
 
-export type DispatchReadiness = { ready: true } | { ready: false; message: string; fixes: string[] };
+export type DispatchReadiness = { ready: true } | { ready: false; message: string; fixes: string[]; definite?: "not-installed" | "sign-in" };
 
 /** What task dispatch asks before starting one on `provider`: ready, or a plain message with the numbered fixes. */
 export async function dispatchReadiness(provider: string, options: PreflightOptions = {}): Promise<DispatchReadiness> {
@@ -241,5 +248,35 @@ export async function dispatchReadiness(provider: string, options: PreflightOpti
   if (found === undefined) return { ready: false, message: "Toolroll doesn't know that agent.", fixes: [] };
   if (found.ready) return { ready: true };
   const first = found.checks.find(one => !one.ok);
-  return { ready: false, message: `${found.name} isn't ready: ${first?.detail ?? "it needs a step first."}`, fixes: found.fixes };
+  return { ready: false, message: `${found.name} isn't ready: ${first?.detail ?? "it needs a step first."}`, fixes: found.fixes, ...(found.definite === undefined ? {} : { definite: found.definite }) };
+}
+
+const DISPATCH_CHECK_MS = 4000;
+const READY_FRESH_MS = 60_000;
+const freshReady = new Map<string, number>();
+
+/** Words for a refused dispatch: the message, then the numbered fixes. */
+export function readinessWords(result: Extract<DispatchReadiness, { ready: false }>): string {
+  return [result.message, ...result.fixes.map((fix, index) => `${index + 1}. ${fix}`)].join("\n");
+}
+
+/**
+ * The dispatch gate: a block only on a definite answer (not installed, signed out, no usable key, unreadable auth mode).
+ * Unknown, an error, or no answer within `timeoutMs` all proceed, as does a recent ready answer (not-ready is never cached).
+ */
+export async function dispatchBlock(provider: string, options: PreflightOptions & { timeoutMs?: number; now?: () => number } = {}): Promise<Extract<DispatchReadiness, { ready: false }> | null> {
+  const now = options.now ?? Date.now;
+  const key = `${provider}\0${options.home ?? ""}`;
+  const seen = freshReady.get(key);
+  if (seen !== undefined && now() - seen < READY_FRESH_MS) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      dispatchReadiness(provider, options),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), options.timeoutMs ?? DISPATCH_CHECK_MS); }),
+    ]);
+    if (answer === null) return null;
+    if (answer.ready) { freshReady.set(key, now()); return null; }
+    return answer.definite === undefined ? null : answer;
+  } catch { return null; } finally { if (timer !== undefined) clearTimeout(timer); }
 }
