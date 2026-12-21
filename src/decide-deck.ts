@@ -50,7 +50,6 @@ import {
 import { approvalOf, approvalWindowCovers, liveChainFromJson, localWorkEligible, releaseCheckScope, type Scope } from "./scope.js";
 import { relativeAge } from "./server/chrome-helpers.js";
 import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "./server/home-asks.js";
-import { taskHref } from "./server/http.js";
 import type { Decision, Store } from "./store.js";
 import { taskLinkOf } from "./task-link.js";
 import { workIndexPage, type WorkIndexItem } from "./work-index.js";
@@ -556,6 +555,265 @@ export function evaluateRoadmapInboxCard(input: RoadmapInboxCardInput): DecideCa
   };
 }
 
+export type RoadmapChangeCardInput = {
+  itemId: string;
+  boardId: string;
+  version: number;
+  title: string;
+  actor: string;
+  rationale: string;
+  before: { rank: number | null; columnId: string; tier: string | null; approval: string | null };
+  after: { rank: number | null; columnId: string; tier: string | null; approval: string | null };
+  canAct: boolean;
+  repo?: string | null;
+  project?: string | null;
+  at?: string;
+};
+
+/** Evaluate a proposed roadmap reorder or tier/approval change as a decide-deck card (never a silent edit). */
+export function evaluateRoadmapChangeCard(input: RoadmapChangeCardInput): DecideCard {
+  const rankDiff = input.before.rank !== input.after.rank
+    ? `Rank #${input.before.rank ?? "—"} → #${input.after.rank ?? "—"}`
+    : null;
+  const colDiff = input.before.columnId !== input.after.columnId
+    ? `Column ${input.before.columnId} → ${input.after.columnId}`
+    : null;
+  const tierDiff = input.before.tier !== input.after.tier
+    ? `Tier ${(input.before.tier ?? "none").toUpperCase()} → ${(input.after.tier ?? "none").toUpperCase()}`
+    : null;
+  const approvalDiff = input.before.approval !== input.after.approval
+    ? `Approval ${input.before.approval ?? "none"} → ${input.after.approval ?? "none"}`
+    : null;
+  const diffs = [rankDiff, colDiff, tierDiff, approvalDiff].filter((x): x is string => x !== null);
+  const blockCode: DecideSwipeBlockCode | null = input.canAct ? null : "viewer-only";
+  const reason = blockCode === "viewer-only" ? "Sign in as an approver to apply roadmap changes." : null;
+  const mainChoice = makeChoice({
+    id: "approve-reorder",
+    label: "Approve change",
+    consequence: diffs.length > 0 ? diffs.join(" · ") : "Apply proposed roadmap change.",
+    tone: "primary",
+    swipeAllowed: blockCode === null,
+    blockCode,
+    reason,
+    actKind: "roadmap-reorder",
+    endpoint: "/engine/roadmap/proposals/reorder",
+    roadmapItemId: input.itemId,
+    roadmapVersion: input.version,
+    targetColumnId: input.after.columnId,
+  });
+  const keepChoice = makeChoice({
+    id: "keep-current",
+    label: "Keep current",
+    consequence: "Dismiss this proposal without changing the roadmap.",
+    tone: "neutral",
+    swipeAllowed: true,
+    actKind: "open",
+    endpoint: `/roadmap/${encodeURIComponent(input.itemId)}`,
+    roadmapItemId: input.itemId,
+    roadmapVersion: input.version,
+  });
+  return {
+    id: `roadmap-change:${input.itemId}:v${input.version}`,
+    kind: "roadmap-change",
+    source: "roadmap",
+    title: `Reorder ${input.itemId}: ${input.title}`,
+    summary: input.rationale,
+    project: input.project ?? null,
+    repo: input.repo ?? null,
+    age: "now",
+    at: input.at ?? null,
+    href: `/roadmap/${encodeURIComponent(input.itemId)}`,
+    chip: "Roadmap change",
+    chipTone: "ask",
+    facts: [`By ${input.actor}`, ...diffs].slice(0, 4),
+    caveats: [],
+    swipeAllowed: mainChoice.swipeAllowed,
+    blockCode: mainChoice.blockCode,
+    reason: mainChoice.reason,
+    requiresAuth: "none",
+    mainChoice,
+    otherChoices: [keepChoice],
+    upChoice: null,
+    taskId: null,
+    roadmapItemId: input.itemId,
+    roadmapBoardId: input.boardId,
+    roadmapVersion: input.version,
+    isPaid: false,
+    hasSecurityFinding: false,
+    alreadyAnswered: false,
+    hasUnansweredRequiredQuestion: false,
+  };
+}
+
+export type RoadmapBatchCardInput = {
+  boardId: string;
+  items: readonly { id: string; rank: number; title: string; tier: string | null; approval: string | null }[];
+  releaseBranch: string | null;
+  actor: string;
+  rationale: string;
+  canAct: boolean;
+  repo?: string | null;
+  project?: string | null;
+  at?: string;
+};
+
+/** Evaluate a multi-item roadmap batch start as a decide-deck card. */
+export function evaluateRoadmapBatchCard(input: RoadmapBatchCardInput): DecideCard {
+  const unapproved = input.items.filter(i => i.approval !== "approved");
+  const blockCode: DecideSwipeBlockCode | null = !input.canAct
+    ? "viewer-only"
+    : unapproved.length > 0
+      ? "needs-review"
+      : null;
+  const reason = blockCode === "viewer-only"
+    ? "Sign in as an approver to start a batch."
+    : blockCode === "needs-review"
+      ? `${unapproved.length} item(s) are not yet approved (${unapproved.map(u => u.id).join(", ")}).`
+      : null;
+  const batchLabel = input.releaseBranch ? `Start batch on ${input.releaseBranch}` : `Start batch (${input.items.length})`;
+  const mainChoice = makeChoice({
+    id: "start-batch",
+    label: batchLabel,
+    consequence: `Mark ${input.items.length} item(s) in progress${input.releaseBranch ? ` on ${input.releaseBranch}` : ""}.`,
+    tone: "primary",
+    swipeAllowed: blockCode === null,
+    blockCode,
+    reason,
+    actKind: "roadmap-batch",
+    endpoint: "/engine/roadmap/batch",
+    batch: input.releaseBranch,
+  });
+  const cancelChoice = makeChoice({
+    id: "cancel-batch",
+    label: "Cancel",
+    consequence: "Leave the queue unchanged.",
+    tone: "neutral",
+    swipeAllowed: true,
+    actKind: "open",
+    endpoint: "/roadmap",
+  });
+  const facts = input.items.slice(0, 3).map(i => `#${i.rank} ${i.id}${i.tier ? ` (${i.tier.toUpperCase()})` : ""}: ${oneLineOf(i.title, 48)}`);
+  if (input.items.length > 3) facts.push(`+${input.items.length - 3} more item(s)`);
+  return {
+    id: `batch:${input.boardId}:${input.items.map(i => i.id).join(",")}`,
+    kind: "batch",
+    source: "roadmap",
+    title: `Start batch of ${input.items.length} roadmap item${input.items.length === 1 ? "" : "s"}`,
+    summary: input.rationale,
+    project: input.project ?? null,
+    repo: input.repo ?? null,
+    age: "now",
+    at: input.at ?? null,
+    href: "/roadmap",
+    chip: input.releaseBranch ?? "Batch",
+    chipTone: unapproved.length > 0 ? "needs" : "live",
+    facts: facts.slice(0, 4),
+    caveats: unapproved.length > 0
+      ? [`Unapproved items in batch: ${unapproved.map(u => u.id).join(", ")}. Review before starting.`]
+      : [],
+    swipeAllowed: mainChoice.swipeAllowed,
+    blockCode: mainChoice.blockCode,
+    reason: mainChoice.reason,
+    requiresAuth: "none",
+    mainChoice,
+    otherChoices: [cancelChoice],
+    upChoice: null,
+    taskId: null,
+    roadmapItemId: input.items[0]?.id ?? null,
+    roadmapBoardId: input.boardId,
+    roadmapVersion: null,
+    isPaid: false,
+    hasSecurityFinding: false,
+    alreadyAnswered: false,
+    hasUnansweredRequiredQuestion: false,
+  };
+}
+
+export type GateReviewCardInput = {
+  taskId: string;
+  commitSha: string;
+  title: string;
+  trailer: string;
+  files: readonly string[];
+  summary: string;
+  canAct: boolean;
+  repo?: string | null;
+  project?: string | null;
+  at?: string;
+};
+
+/** Evaluate a Gate-change: or AGENTS.md policy diff pinned to an exact commit SHA (always fail-closed against swipe). */
+export function evaluateGateReviewCard(input: GateReviewCardInput): DecideCard {
+  const shortSha = input.commitSha.slice(0, 10);
+  const blockCode: DecideSwipeBlockCode = input.canAct ? "needs-review" : "viewer-only";
+  const reason = input.canAct
+    ? `Gate or policy changes pinned to ${shortSha} require explicit review — swipe is disabled.`
+    : "Sign in as an approver to review gate changes.";
+  const mainChoice = makeChoice({
+    id: "approve-gate",
+    label: `Approve gate (${shortSha})`,
+    consequence: `Approve ${input.trailer} pinned to commit ${shortSha}.`,
+    tone: "primary",
+    swipeAllowed: false,
+    blockCode,
+    reason,
+    opensPrompt: "card",
+    actKind: "gate-approve",
+    endpoint: `/t/${encodeURIComponent(input.taskId)}`,
+    taskId: input.taskId,
+    digest: input.commitSha,
+  });
+  const rejectChoice = makeChoice({
+    id: "reject-gate",
+    label: "Reject",
+    consequence: "Keep existing gate/policy ceilings unchanged.",
+    tone: "danger",
+    destructive: true,
+    swipeAllowed: false,
+    blockCode: "destructive",
+    reason: "Rejecting a gate review requires explicit confirmation.",
+    actKind: "open",
+    endpoint: `/t/${encodeURIComponent(input.taskId)}`,
+    taskId: input.taskId,
+    digest: input.commitSha,
+  });
+  return {
+    id: `gate-review:${input.taskId}:${shortSha}`,
+    kind: "gate-review",
+    source: "needs-you",
+    title: input.title,
+    summary: input.summary,
+    project: input.project ?? null,
+    repo: input.repo ?? null,
+    age: "now",
+    at: input.at ?? null,
+    href: `/t/${encodeURIComponent(input.taskId)}`,
+    chip: `Gate · ${shortSha}`,
+    chipTone: "needs",
+    facts: [
+      `Commit ${shortSha}`,
+      input.trailer,
+      ...input.files.slice(0, 2),
+    ].slice(0, 4),
+    caveats: [`Pinned to commit ${shortSha}: re-review required if HEAD changes.`],
+    swipeAllowed: false,
+    blockCode,
+    reason,
+    requiresAuth: "none",
+    mainChoice,
+    otherChoices: [rejectChoice],
+    upChoice: null,
+    taskId: input.taskId,
+    roadmapItemId: null,
+    roadmapBoardId: null,
+    roadmapVersion: null,
+    isPaid: false,
+    hasSecurityFinding: false,
+    alreadyAnswered: false,
+    hasUnansweredRequiredQuestion: false,
+  };
+}
+
 /** Home and the swipe deck show the same short plan preview. The review still owns consent. */
 export function planCardDetails(scope: Scope | null): Pick<DecideCard, "summary" | "facts"> {
   const facts: string[] = [];
@@ -577,7 +835,7 @@ function buildPlanCard(input: {
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
   const taskId = item.activeTaskId;
-  const href = taskHref(item.rootId);
+  const href = taskLinkOf({ task: item.rootId });
   const scope = store.getScope(taskId);
   const ref = store.lookupRef(taskId);
   const canAct = viewer.role === "approver" && !store.isDemo();
@@ -779,7 +1037,7 @@ function buildResultCard(input: {
   const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos }, evidenceRoot);
   const receipt = assignment?.receipt ?? null;
   const runId = receipt?.runId ?? item.primaryAction?.target.runId ?? null;
-  const href = runId !== null ? taskLinkOf({ task: taskId, run: runId }) : taskHref(item.rootId);
+  const href = runId !== null ? taskLinkOf({ task: taskId, run: runId }) : taskLinkOf({ task: item.rootId });
 
   const alreadyAnswered = assignment !== null && assignment.completion !== null && assignment.completion.historical !== true;
   const openQuestions = openDecisionsForTask(store, taskId);
@@ -972,7 +1230,7 @@ function buildFindingOrUnblockCard(input: {
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
   const taskId = item.activeTaskId;
-  const href = taskHref(item.rootId);
+  const href = taskLinkOf({ task: item.rootId });
   const canAct = viewer.role === "approver" && !store.isDemo();
   const actionCode = item.primaryAction?.code ?? null;
   const secFindings = openSecurityFindingsForTask(store, taskId);
