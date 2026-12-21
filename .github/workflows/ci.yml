@@ -38,8 +38,8 @@ permissions:
 # branch's (each of its runs stands on its own head, and none waits behind another), never a call from main-push.yml or
 # nightly.yml: those get a group of their own run id, so nothing ever cancels them.
 concurrency:
-  group: ci-${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-')) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Build (or restore and verify from exact-source-hash cache) the native Rust `toolroll-engine` binary once per OS in
@@ -125,6 +125,8 @@ jobs:
 
   engine-macos:
     name: engine · darwin-arm64
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: macos-latest
     timeout-minutes: 25
     env:
@@ -530,6 +532,7 @@ jobs:
   macos-shard:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5
     needs: [scope, engine-macos, build-dist]
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     env:
@@ -629,10 +632,10 @@ jobs:
   # revision's verifier (or, on a reusable docs/version PR, independently verified by `.trusted-base/scripts/ci-reuse.mjs`).
   # `toolroll release` waits for it (REQUIRED_PR_CHECKS) and refuses to merge while main's protection doesn't require it.
   macos:
-    name: node ${{ matrix.node }} · macos-latest
+    name: node 24 · macos-latest
     # The Linux shards too: what they skipped must be among the files the macOS lane ran (ci-shards.mjs linuxSkipsProblem).
     needs: [macos-shard, test-shard, scope]
-    if: ${{ always() }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -641,10 +644,6 @@ jobs:
       pull-requests: read
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ["24"]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -669,7 +668,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 24
       - name: Reuse proven check from base
         if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
         shell: bash
@@ -678,17 +677,17 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_TOKEN: ${{ github.token }}
-          CHECK: node ${{ matrix.node }} · macos-latest
+          CHECK: node 24 · macos-latest
         run: node .trusted-base/scripts/ci-reuse.mjs verify --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --check "$CHECK" --workflow .github/workflows/ci.yml
       - uses: actions/download-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
-          pattern: macos-shard-${{ matrix.node }}-*
+          pattern: macos-shard-24-*
           path: ${{ runner.temp }}/macos-downloads
       - uses: actions/download-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
-          pattern: shard-${{ matrix.node }}-*
+          pattern: shard-24-*
           path: ${{ runner.temp }}/linux-downloads
       # The verifier reads shard-<node>-<i> folders; macOS artifacts carry a prefix so their names differ from Linux's, and
       # both carry their attempt, so a rerun never overwrites one: each shard's newest attempt stands.
@@ -715,7 +714,7 @@ jobs:
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           if ! grep -q "export function linuxSkipsProblem" "$verifier"; then echo "::warning::the base revision's shard verifier has no macOS lane yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
-          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
+          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
 
   # The newest Node (docs/plans/test-matrix.md): what a person installs today, whose bundled SQLite can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).
@@ -873,7 +872,7 @@ jobs:
     name: linux native containment · delegated cgroup v2
     needs: scope
     # Skipped only on an unproven documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     # Past its lane's own limit, so a verdict arrives first.
     timeout-minutes: 50
@@ -928,7 +927,7 @@ jobs:
     name: linux fence · sandbox-runtime
     needs: scope
     # Skipped only on an unproven documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     # Past its lane's own limit, so a verdict arrives first.
     timeout-minutes: 50
@@ -983,7 +982,7 @@ jobs:
     name: Windows Job Object containment
     needs: scope
     # Skipped only on an unproven documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     # Past its lane's own limit, so a verdict arrives first.
     timeout-minutes: 50
@@ -1049,7 +1048,7 @@ jobs:
     name: git 2.41 · debian trixie
     needs: [scope, engine-linux]
     # Skipped only on an unproven documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -1132,7 +1131,7 @@ jobs:
     name: git 2.47 · debian trixie
     needs: [scope, engine-linux]
     # Skipped only on an unproven documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:

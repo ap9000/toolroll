@@ -415,6 +415,7 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let usage: DirectChatUsage?
     public let createdAt: String
     public let updatedAt: String
+    public let sessionView: SessionView?
 
     public init(
         id: String,
@@ -433,7 +434,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         mainDirtyFiles: [String] = [],
         usage: DirectChatUsage? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        sessionView: SessionView? = nil
     ) {
         self.id = id
         self.title = title
@@ -452,6 +454,7 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         self.usage = usage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sessionView = sessionView
     }
 }
 
@@ -498,7 +501,17 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
 
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public struct QueueStatus: Codable, Equatable, Sendable {
+        public let requestId: String?
+        public let prompt: String?
+        public let queuedAt: String?
         public let held: String?
+
+        public init(requestId: String? = nil, prompt: String? = nil, queuedAt: String? = nil, held: String? = nil) {
+            self.requestId = requestId
+            self.prompt = prompt
+            self.queuedAt = queuedAt
+            self.held = held
+        }
     }
     public let queuedSwitch: QueueStatus?
     public let queuedFollowUp: QueueStatus?
@@ -509,6 +522,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let attachments: [DirectChatArtifact]
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiffDTO
+    public let sessionView: SessionView?
 
     public init(
         version: Int = 1,
@@ -519,7 +533,8 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         ships: [DirectChatShipSummary] = [],
         diff: DirectChatDiffDTO = DirectChatDiffDTO(),
         queuedSwitch: QueueStatus? = nil,
-        queuedFollowUp: QueueStatus? = nil
+        queuedFollowUp: QueueStatus? = nil,
+        sessionView: SessionView? = nil
     ) {
         self.queuedSwitch = queuedSwitch
         self.queuedFollowUp = queuedFollowUp
@@ -530,6 +545,50 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.ships = ships
         self.diff = diff
+        self.sessionView = sessionView
+    }
+}
+
+public struct DirectChatMessageReply: Codable, Equatable, Sendable {
+    public struct QueuedFollowUp: Codable, Equatable, Sendable {
+        public let requestId: String
+        public let prompt: String
+        public let queuedAt: String?
+
+        public init(requestId: String, prompt: String, queuedAt: String? = nil) {
+            self.requestId = requestId
+            self.prompt = prompt
+            self.queuedAt = queuedAt
+        }
+    }
+
+    public let ok: Bool
+    public let threadId: String?
+    public let turnId: String?
+    public let queued: Bool?
+    public let queuedFollowUp: QueuedFollowUp?
+    public let room: String?
+    public let error: String?
+    public let code: String?
+
+    public init(
+        ok: Bool,
+        threadId: String? = nil,
+        turnId: String? = nil,
+        queued: Bool? = nil,
+        queuedFollowUp: QueuedFollowUp? = nil,
+        room: String? = nil,
+        error: String? = nil,
+        code: String? = nil
+    ) {
+        self.ok = ok
+        self.threadId = threadId
+        self.turnId = turnId
+        self.queued = queued
+        self.queuedFollowUp = queuedFollowUp
+        self.room = room
+        self.error = error
+        self.code = code
     }
 }
 
@@ -678,6 +737,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var messages: [AgentChatMessage]
     public var attachments: [DirectChatArtifact]
     public var ships: [DirectChatShipSummary]
+    public var sessionView: SessionView?
     public let createdAt: Date
     public var updatedAt: Date
 
@@ -698,6 +758,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         messages: [AgentChatMessage] = [],
         attachments: [DirectChatArtifact] = [],
         ships: [DirectChatShipSummary] = [],
+        sessionView: SessionView? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -717,6 +778,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.messages = messages
         self.attachments = attachments
         self.ships = ships
+        self.sessionView = sessionView
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -740,6 +802,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.messages = existing?.messages ?? []
         self.attachments = existing?.attachments ?? []
         self.ships = existing?.ships ?? []
+        self.sessionView = summary.sessionView ?? existing?.sessionView
         self.createdAt = DirectChatDateParser.parse(summary.createdAt) ?? existing?.createdAt ?? Date()
         self.updatedAt = DirectChatDateParser.parse(summary.updatedAt) ?? existing?.updatedAt ?? Date()
     }
@@ -763,6 +826,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.messages = Self.messagesFromTurns(detail.turns)
         self.attachments = detail.attachments
         self.ships = detail.ships
+        self.sessionView = detail.sessionView
         self.createdAt = DirectChatDateParser.parse(detail.thread.createdAt) ?? Date()
         self.updatedAt = DirectChatDateParser.parse(detail.thread.updatedAt) ?? Date()
     }

@@ -123,6 +123,11 @@ struct LiveTerminalPaneView: View {
         guard let key = threadKey, key.hasPrefix("task:") else { return nil }
         return String(key.dropFirst(5))
     }
+    private var directChatThreadId: String? {
+        guard let key = threadKey, key.hasPrefix("chat:") else { return nil }
+        let tid = String(key.dropFirst(5))
+        return ToolrollClient.isHex32ThreadId(tid) ? tid : nil
+    }
     private var focused: Bool {
         if !inMainPane { return store.drawerFocused }
         guard !store.drawerFocused, isFocused else { return false }
@@ -212,9 +217,15 @@ struct LiveTerminalPaneView: View {
             if ended && session?.isRendering == true {
                 exitedFooter
             } else if ended || id == nil {
-                launchControls
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                if let chatThreadId = directChatThreadId {
+                    directChatLaunchControls(threadId: chatThreadId)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                } else {
+                    launchControls
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+                }
             } else if let id, disconnected || session?.isAttached != true {
                 VStack(spacing: 8) {
                     if case .disconnected(let reason) = session?.connectionState, !reason.isEmpty {
@@ -261,16 +272,21 @@ struct LiveTerminalPaneView: View {
                 .foregroundStyle(.secondary)
             }
             if canRestart {
-                Button("Start new") {
+                Button(directChatThreadId != nil ? "Reopen terminal" : "Start new") {
                     activate()
                     starting = true
                     let key = threadKey
                     let secondary = isSplitSecondary
                     let choice = session?.program ?? summary?.program ?? program
+                    let chatId = directChatThreadId
                     Task {
                         defer { starting = false }
-                        await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
-                                                                   threadKey: key, inSplitPane: secondary)
+                        if let chatId {
+                            await store.openDirectChatTerminal(threadId: chatId, targetMode: store.chatMode(for: chatId))
+                        } else {
+                            await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
+                                                                       threadKey: key, inSplitPane: secondary)
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -417,6 +433,46 @@ struct LiveTerminalPaneView: View {
         store.splitPane(id: paneId, axis: axis, content: .terminal(program: "shell", project: project))
         if let created = store.paneWorkspace.focusedPane {
             store.autoStartPaneShellIfReady(paneId: created.id)
+        }
+    }
+
+    @ViewBuilder private func directChatLaunchControls(threadId: String) -> some View {
+        let sv = store.sessionView(for: threadId)
+        VStack(spacing: 10) {
+            if store.isWaitingToOpenDirectChatTerminal(threadId) {
+                ProgressView().controlSize(.small)
+                Text(sv?.switchingHeadline ?? SessionViewWords.waitingToSwitchLabel)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                Button("Cancel") {
+                    store.cancelWaitingToOpenDirectChatTerminal(threadId)
+                    store.setChatThreadViewMode(.chat, for: threadId)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if let sv, !sv.offersTerminal {
+                Text(sv.unavailableHelpText ?? SessionViewWords.defaultUnavailableReason)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            } else {
+                Text("Claude Code runs in this chat’s isolated copy.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(ended ? "Reopen terminal" : "Open terminal") {
+                    activate()
+                    starting = true
+                    Task {
+                        defer { starting = false }
+                        await store.openDirectChatTerminal(threadId: threadId, targetMode: store.chatMode(for: threadId))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(starting)
+            }
         }
     }
 
@@ -1038,7 +1094,6 @@ private struct LeadThreadView: View {
                 if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
-                ForEach(store.leadChat.queued.filter { $0.status == "queued" }) { LeadWaitingMessage(message: $0) }
                 if !draft.attachments.isEmpty {
                     ComposerAttachmentStrip(attachments: draft.attachments) { removedId in
                         draft.attachments.removeAll { $0.id == removedId }

@@ -75,6 +75,11 @@ func leadTranscriptScroll() async throws {
     try await settles("the answer keeps growing") { end > longer + 200 }
     try await passes()
     #expect(abs(top - reading) < 2, "the reader stays where they scrolled to")
+    store.pendingWaitingLeadMessages = [LeadPendingMessage(id: "wait-1", text: "Check releases too")]
+    try await passes()
+    #expect(abs(top - reading) < 2, "sending while scrolled up never pulls the reader away")
+    store.pendingWaitingLeadMessages = []
+    try await passes()
     try shoot("scroll-reading")
     scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
     scroll.reflectScrolledClipView(scroll.contentView)

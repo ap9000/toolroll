@@ -187,6 +187,7 @@ describe("lead chat routes (ADR 0006)", () => {
   const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
     chatRead: () => ({ v: 1, key: "lead", messages: [] }),
     chatReorder: () => false,
+    chatQueuedRemove: () => false,
     chatStop: () => false,
     chatNew: () => ({ ok: true, past: null }),
     chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },
@@ -207,7 +208,7 @@ describe("lead chat routes (ADR 0006)", () => {
   });
 
   test("Direct Chat advertises one capability, dispatches only six paired calls and never ships", async () => {
-    const { engine, pair } = engineOf({}, { directChat: { card: () => null, replyStatus: () => ({}), call: async (p, method) => ({ kind: p.kind, method }) } });
+    const { engine, pair } = engineOf({}, { directChat: { card: () => null, replyStatus: () => ({}), call: async (p, method) => ({ kind: p.kind, method }), lock: () => {} } });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
     expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.direct.v1", "threads.live.v1"] } });

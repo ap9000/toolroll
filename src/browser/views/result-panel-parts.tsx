@@ -1,4 +1,5 @@
 /** Native React result panel views (`Summary`, `Changes`, `Checks`, `FamilyHistory`, `RequestChanges`, `Learning`, `WorkspaceResult`). */
+import { isToolDenied } from "../tool-denied.js";
 import { Fragment, useEffect, useState } from "react";
 import type {
   BrowserCompletionForm,
@@ -946,7 +947,7 @@ export function WorkspaceResult({ result }: { result: { runId: number; panel: Br
         ? <header className="result-head" data-result-failed="">
             <div data-headline-tone="danger">
               <h2 className="status-headline" data-work-status="failed"><i aria-hidden="true" />Failed</h2>
-              <p className="status-sentence" data-failure-reason="">{failed.line}</p>
+              <p className="status-sentence" data-failure-reason="">{isToolDenied(failed) ? <span data-tool-denied=""><strong>Blocked tool.</strong> {failed.line}</span> : failed.line}</p>
               {(failed.evidence !== null || failed.link !== null) && <p className="meta" data-failure-evidence="">
                 {failed.evidence ?? ""}{failed.evidence !== null && failed.link !== null ? " " : ""}
                 {failed.link !== null && <a href={failed.link.href} data-failure-log="">{failed.link.label}</a>}

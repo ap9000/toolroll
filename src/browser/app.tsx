@@ -43,7 +43,7 @@ import "./search.css";
 import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
-import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
+import { ActionCards, DeferredPart, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
 import { installLazyDiffs } from "./lazy-diff.js";
 import { installShortcuts } from "./shortcuts.js";
 import { PresenceSeed } from "./presence.js";
@@ -327,7 +327,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
         return "refused";
       } else if (result.queued === true) {
         updateDraft(queuedDraft(state.current.draft, next.pending.request));
-        setNotice("Queued: it goes to the lead when it finishes.");
+        setNotice(""); // The waiting message itself says when it is read, or why it waits.
         void check();
         return "queued";
       } else {
@@ -708,7 +708,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
           <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}>
             <ReplyBlocks blocks={message.blocks} wrapCopy={message.role === "assistant"} />
             {message.activity && <Disclosure summary="Activity"><p className="so-activity-copy">{message.activity}</p></Disclosure>}
-            {message.cards.length > 0 && <ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} />}
+            {message.cards.length > 0 && <DeferredPart><ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} /></DeferredPart>}
           </MessageContent>
         </div>
       </li> })),
@@ -1025,7 +1025,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
         <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
-        {workspace.team ? <TeamChat canConfigure={!!workspace.canConfigureLead} initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
+        {workspace.team ? <TeamChat canConfigure={!!workspace.canConfigureLead} initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <DeferredPart><FirstRun firstRun={workspace.firstRun} /></DeferredPart>}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </ViewBoundary></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
@@ -1036,7 +1036,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           <button type="button" role="tab" aria-selected={panelTab === "crew"} onClick={() => setPanelTab("crew")}>Crew</button>
         </div>
       </div>
-      <div className="so-ask-body" hidden={panelTab !== "chat"}><LeadChat controller={controller} docked={workspace.view?.kind ?? "task"} /></div>
+      <div className="so-ask-body" hidden={panelTab !== "chat"}><DeferredPart><LeadChat controller={controller} docked={workspace.view?.kind ?? "task"} /></DeferredPart></div>
       {panelTab === "crew" && <Crew workspace={workspace} />}
     </aside>}
     {taskView !== null && !kitPage && <aside key={`details-${epoch}`} className="so-supporting-panel so-details-panel" data-workspace-detail aria-label="Task details">
@@ -1052,11 +1052,11 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div>
       {hasWork ? <div className="so-work-detail-content">
         {workspace.focus && (workspace.result
-          ? <Disclosure summary="Task details" className="so-result-task-details"><FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" /></Disclosure>
-          : <FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" />)}
+          ? <Disclosure summary="Task details" className="so-result-task-details"><DeferredPart><FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" /></DeferredPart></Disclosure>
+          : <DeferredPart><FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" /></DeferredPart>)}
         {workspace.result && <div ref={resultHost} className="so-result-host"><Artifact data-workspace-result={workspace.result.runId}><ArtifactContent><WorkspaceResult key={workspace.result.runId} result={workspace.result} /></ArtifactContent></Artifact>
           {/* A comment on a line of this result's change goes to the lead as the conversation's next message. */}
-          {workspace.conversation && <LineSteer key={workspace.result.runId} host={resultHost} run={workspace.result.runId} maxChars={workspace.conversation.maxChars} steer={controller.steer} />}</div>}
+          {workspace.conversation && <DeferredPart><LineSteer key={workspace.result.runId} host={resultHost} run={workspace.result.runId} maxChars={workspace.conversation.maxChars} steer={controller.steer} /></DeferredPart>}</div>}
       </div> : null}
     </aside>}
     {/* A conversation's composer already says when the browser is offline. */}
@@ -1144,7 +1144,8 @@ function start(): void {
     // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
     const workspace = initial;
     const app = <ViewBoundary><WorkspaceApp initial={workspace} /></ViewBoundary>;
-    void lazyPartsReady(workspace).then(() => {
+    // A page the server drew is taken over without its deferred parts (deferredPartsOf), whose markup stays as drawn.
+    void lazyPartsReady(workspace, env !== null).then(() => {
       if (env === null) { createRoot(mount, rootErrors).render(app); return; }
       // The first render reads the time, zone, locale and width the server drew with, so it matches the markup exactly;
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.

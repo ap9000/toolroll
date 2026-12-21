@@ -16,6 +16,7 @@
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { INTENT_MS, progressWords, shorten } from "./activity-line.js";
+import { egressFetchRefusalNote, isEgressRefusalText } from "./egress.js";
 import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
 import { topLevelEvent } from "./stream-scope.js";
@@ -40,7 +41,7 @@ export type LiveRecord =
   | { k: "open"; at: string; detail: LiveDetail }
   | { k: "start"; at: string }
   | { k: "say"; at: string; t: string[] }
-  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; once?: true; checklist?: LiveChecklistItem[]; why?: string; item?: number }
+  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; webSearch?: true; once?: true; checklist?: LiveChecklistItem[]; why?: string; item?: number }
   | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
   | { k: "cut"; at: string }
   | { k: "cap"; at: string };
@@ -445,11 +446,66 @@ function checklistTarget(items: readonly LiveChecklistItem[]): string | null {
   return liveTarget(`${done}/${items.length} steps done`, SHORT_CAP);
 }
 
-/** Claude tools: our kind, and whether it is a command. */
+/** Built-in web search tool names across Claude, Codex, Gemini CLI, and Antigravity. */
+const WEB_SEARCH_TOOL_NAMES = new Set(["websearch", "web_search", "google_web_search", "search_web"]);
+const WEB_FETCH_TOOL_NAMES = new Set(["webfetch", "web_fetch", "read_url_content"]);
+
+export function isWebSearchToolName(name: unknown): boolean {
+  return typeof name === "string" && WEB_SEARCH_TOOL_NAMES.has(name.trim().toLowerCase());
+}
+
+export function isWebFetchToolName(name: unknown): boolean {
+  return typeof name === "string" && WEB_FETCH_TOOL_NAMES.has(name.trim().toLowerCase());
+}
+
+/** One plain-English phrase for a web search step, with its query when known. */
+function formatWebSearchLabel(query?: string | null): string {
+  const clean = typeof query === "string" ? query.replace(/\s+/g, " ").trim() : "";
+  return clean === "" ? "Searched the web" : `Searched the web for ${clean}`;
+}
+
+/** Whether an ACP tool_call / tool_call_update represents a web search (Antigravity `search_web`, etc.). */
+export function acpIsWebSearch(update: Record<string, unknown>): boolean {
+  if (isWebSearchToolName(update["name"])) return true;
+  const title = typeof update["title"] === "string" ? update["title"].trim() : "";
+  if (title !== "" && /\b(?:search_web|web_search|google_web_search|web\s+search|search(?:ed|ing)?\s+the\s+web)\b/i.test(title)) return true;
+  const rawInput = object(update["rawInput"]);
+  if (update["kind"] === "fetch" && rawInput !== null) {
+    const hasQuery = ["query", "Query", "search_query", "q"].some(k => typeof rawInput[k] === "string" && String(rawInput[k]).trim() !== "");
+    const hasUrl = ["url", "Url"].some(k => typeof rawInput[k] === "string" && String(rawInput[k]).trim() !== "");
+    if (hasQuery && !hasUrl) return true;
+  }
+  return false;
+}
+
+/** Extract the raw query string from an ACP web search update (caller must still redact/bound it). */
+export function acpWebSearchQuery(update: Record<string, unknown>): string | null {
+  const rawInput = object(update["rawInput"]);
+  if (rawInput !== null) {
+    for (const key of ["query", "Query", "search_query", "q"] as const) {
+      const value = rawInput[key];
+      if (typeof value === "string" && value.trim() !== "") return value;
+    }
+  }
+  const title = typeof update["title"] === "string" ? update["title"].trim() : "";
+  const match = /^(?:search(?:ed|ing)?\s+the\s+web\s+for|web\s*search\s*[:-]|(?:search_web|web_search|google_web_search)\s*[:-])\s*(.+)$/i.exec(title);
+  return match !== null && match[1]!.trim() !== "" ? match[1]!.trim() : null;
+}
+
+function firstUrlIn(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /https?:\/\/[^\s"'<>]+/i.exec(value);
+  return match === null ? null : match[0]!;
+}
+
+/** Claude, Gemini and shared harness tools: our fixed kind. */
 export const CLAUDE_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([
   ["Edit", "edit"], ["Write", "edit"], ["MultiEdit", "edit"], ["NotebookEdit", "edit"],
   ["Bash", "command"], ["Read", "read"], ["LS", "read"], ["Glob", "search"], ["Grep", "search"],
   ["WebFetch", "lookup"], ["WebSearch", "lookup"], ["TodoWrite", "plan"], ["TaskCreate", "plan"], ["TaskUpdate", "plan"], ["Task", "delegate"], ["Agent", "delegate"],
+  ["web_search", "lookup"], ["web_fetch", "lookup"], ["google_web_search", "lookup"], ["search_web", "lookup"], ["read_url_content", "lookup"],
+  ["read_file", "read"], ["list_directory", "read"], ["write_file", "edit"], ["replace", "edit"], ["edit_file", "edit"],
+  ["run_shell_command", "command"], ["grep_search", "search"], ["glob", "search"],
 ]);
 
 function claudeTarget(name: string, input: Record<string, unknown>, base: string | null, commands: boolean): string | null {
@@ -460,14 +516,18 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
       return livePath(base, input["notebook_path"]);
     case "Grep": case "Glob":
       return short(input["pattern"]);
-    case "WebFetch":
-      return liveHost(input["url"]);
-    case "WebSearch":
-      return short(input["query"]);
+    case "WebFetch": case "web_fetch": case "read_url_content":
+      return liveHost(input["url"] ?? input["Url"] ?? firstUrlIn(input["prompt"]));
+    case "WebSearch": case "web_search": case "google_web_search": case "search_web":
+      return short(input["query"] ?? input["Query"] ?? input["search_query"] ?? input["q"]);
     case "Task": case "Agent":
       return short(input["description"]);
-    case "Bash":
+    case "Bash": case "run_shell_command":
       return commands ? liveCommand(input["command"]) : null;
+    case "read_file": case "write_file": case "replace": case "edit_file":
+      return livePath(base, input["file_path"] ?? input["path"]);
+    case "grep_search": case "glob":
+      return short(input["pattern"] ?? input["query"]);
     default:
       return null;
   }
@@ -535,7 +595,9 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   /** A key block the agent began in one message stays hidden through the next, until it ends or a new session starts. */
   const keyState: KeyState = given.keyState ?? { inKey: false };
   /** Provider call id → our step, while it is open. */
-  const open = new Map<string, { id: string; kind: LiveActivityKind; created?: LiveChecklistItem }>();
+  const open = new Map<string, { id: string; kind: LiveActivityKind; webSearch?: true; fetchHost?: string | null; created?: LiveChecklistItem }>();
+  /** Codex web_search items that started before their query arrived: flushed on update/completion/end. */
+  const pendingCodexSearch = new Set<string>();
   const plan = given.tasks?.items ?? [];
   const ids = given.tasks?.ids ?? new Map<string, LiveChecklistItem>();
   const updatePlan = (name: string, input: Record<string, unknown>, call: string | null) => {
@@ -569,9 +631,15 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
 
   const stamp = (): string => clock().toISOString();
   const closeAll = (at: string): LiveRecord[] => {
+    const flushed: LiveRecord[] = [];
+    for (const call of pendingCodexSearch) {
+      flushed.push(...openStep(at, null, "lookup", null, undefined, { webSearch: true }));
+      void call;
+    }
+    pendingCodexSearch.clear();
     const closed: LiveRecord[] = [...open.values()].map(step => ({ k: "done" as const, at, id: step.id, ok: null }));
     open.clear();
-    return closed;
+    return [...flushed, ...closed];
   };
   const openStep = (
     at: string,
@@ -579,10 +647,12 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     kind: LiveActivityKind,
     target: string | null,
     checklist?: LiveChecklistItem[],
+    meta?: { webSearch?: true; fetchHost?: string | null },
   ): LiveRecord[] => {
     if (call !== null && open.has(call)) return []; // a duplicate open is ignored
     const id = `s${++sequence}`;
-    const keyed = keyedTarget(!options.commands && target && !safeProgress(target) ? HIDDEN_TARGET : target, keyState);
+    const webSearch = kind === "lookup" && meta?.webSearch === true;
+    const keyed = keyedTarget(!options.commands && !webSearch && target && !safeProgress(target) ? HIDDEN_TARGET : target, keyState);
     if (checklist) { ids.clear(); plan.splice(0, plan.length, ...checklist); }
     const index = plan.findIndex(item => item.status === "active");
     const intent = given.tasks?.intent;
@@ -594,6 +664,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       id,
       kind,
       ...(keyed === null ? {} : { target: keyed }),
+      ...(webSearch ? { webSearch: true as const } : {}),
       ...(checklist ? { checklist } : {}),
       ...(why ? { why } : {}),
       ...(kind === "plan" ? {} : index >= 0 ? { item: index + 1 } : current?.item ? { item: current.item } : {}),
@@ -602,7 +673,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     try { if (notifyStep !== undefined) notifyStep(call, id, keyed); } catch { /* observation only */ }
     if (call === null) return [{ ...step, once: true } as LiveRecord];
     if (open.size >= OPEN_STEPS_CAP) return [{ ...step, once: true } as LiveRecord];
-    open.set(call, { id, kind });
+    open.set(call, { id, kind, ...(webSearch ? { webSearch: true as const } : {}), ...(meta?.fetchHost !== undefined ? { fetchHost: meta.fetchHost } : {}) });
     return [step];
   };
   const say = (at: string, text: string): LiveRecord[] => {
@@ -637,22 +708,32 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       if (block === null) continue;
       if (type === "assistant" && block["type"] === "text" && typeof block["text"] === "string") {
         records.push(...say(at, block["text"]));
-      } else if (type === "assistant" && block["type"] === "tool_use") {
+      } else if (type === "assistant" && (block["type"] === "tool_use" || block["type"] === "server_tool_use")) {
         const name = typeof block["name"] === "string" ? block["name"] : "";
         const kind = CLAUDE_KINDS.get(name) ?? "tool";
         const input = object(block["input"]) ?? {};
         const call = providerId(block["id"]);
-        const steps = openStep(at, call, kind, claudeTarget(name, input, options.base, options.commands));
+        const webSearch = isWebSearchToolName(name) ? (true as const) : undefined;
+        const target = claudeTarget(name, input, options.base, options.commands);
+        const fetchHost = isWebFetchToolName(name) ? target : undefined;
+        const steps = openStep(at, call, kind, target, undefined, { ...(webSearch ? { webSearch } : {}), ...(fetchHost !== undefined ? { fetchHost } : {}) });
         const first = steps[0];
         if (kind === "plan" && first?.k === "step") {
           const items = updatePlan(name, input, call);
           if (items) {
             first.checklist = items;
-            const target = keyedTarget(checklistTarget(items), keyState);
-            if (target) first.target = target;
+            const planTarget = keyedTarget(checklistTarget(items), keyState);
+            if (planTarget) first.target = planTarget;
           }
         }
         records.push(...steps);
+      } else if ((type === "assistant" || type === "user") && block["type"] === "web_search_tool_result") {
+        const call = providerId(block["tool_use_id"]);
+        const step = call === null ? undefined : open.get(call);
+        if (step === undefined) continue;
+        open.delete(call!);
+        const ok = object(block["content"])?.["type"] !== "web_search_tool_result_error";
+        records.push({ k: "done", at, id: step.id, ok });
       } else if (type === "user" && block["type"] === "tool_result") {
         const call = providerId(block["tool_use_id"]);
         const step = call === null ? undefined : open.get(call);
@@ -662,7 +743,12 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
           const id = createdId(event["tool_use_result"]) ?? createdId(block["content"]);
           if (id && !ids.has(id)) ids.set(id, step.created);
         }
-        const out = options.commands && step.kind === "command" ? liveOutput(resultText(block["content"]), keyState) : [];
+        const rawText = resultText(block["content"]);
+        const out = options.commands && step.kind === "command"
+          ? liveOutput(rawText, keyState)
+          : block["is_error"] === true && step.fetchHost !== undefined && isEgressRefusalText(rawText)
+            ? [egressFetchRefusalNote(step.fetchHost)]
+            : [];
         records.push({ k: "done", at, id: step.id, ok: block["is_error"] !== true, ...(out.length > 0 ? { out } : {}) });
       }
     }
@@ -676,7 +762,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       case "command_execution":
         return options.commands ? liveCommand(item["command"]) : null;
       case "web_search":
-        return short(item["query"]);
+        return short(item["query"] ?? object(item["action"])?.["query"]);
       case "todo_list":
       case "plan_update":
         return checklistTarget(extractChecklistItems(item, options.commands));
@@ -712,8 +798,23 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     }
     const kind = codexKind(item["type"]);
     if (kind === null) return [];
+    const webSearch = item["type"] === "web_search" ? (true as const) : undefined;
+    const meta = webSearch ? { webSearch } : undefined;
     const call = providerId(item["id"]);
-    if (type === "item.started") return openStep(at, call, kind, codexTarget(item), codexChecklist(item));
+    if (type === "item.started") {
+      const target = codexTarget(item);
+      if (webSearch && target === null && call !== null && pendingCodexSearch.size < OPEN_STEPS_CAP) {
+        pendingCodexSearch.add(call);
+        return [];
+      }
+      return openStep(at, call, kind, target, codexChecklist(item), meta);
+    }
+    if (webSearch && type === "item.updated" && call !== null && pendingCodexSearch.has(call)) {
+      const target = codexTarget(item);
+      if (target === null) return [];
+      pendingCodexSearch.delete(call);
+      return openStep(at, call, kind, target, undefined, meta);
+    }
     if (kind === "plan" && (type === "item.updated" || (type === "item.completed" && call && open.has(call)))) {
       const changed = openStep(at, null, kind, codexTarget(item), codexChecklist(item));
       if (type === "item.completed" && call) {
@@ -724,12 +825,13 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       return changed;
     }
     if (type !== "item.completed") return [];
+    if (call !== null) pendingCodexSearch.delete(call);
     const records: LiveRecord[] = [];
     let step = call === null ? undefined : open.get(call);
-    // An item that completes without having started (a file change) opens and closes at once.
+    // An item that completes without having started (a file change, or a web_search whose query arrived at completion) opens and closes at once.
     if (step === undefined) {
-      if (call === null || open.size >= OPEN_STEPS_CAP) return openStep(at, null, kind, codexTarget(item), codexChecklist(item));
-      records.push(...openStep(at, call, kind, codexTarget(item), codexChecklist(item)));
+      if (call === null || open.size >= OPEN_STEPS_CAP) return openStep(at, null, kind, codexTarget(item), codexChecklist(item), meta);
+      records.push(...openStep(at, call, kind, codexTarget(item), codexChecklist(item), meta));
       step = open.get(call);
       if (step === undefined) return records;
     }
@@ -739,16 +841,35 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     return records;
   };
 
-  /** Gemini: whole messages and tool headlines, no targets, nothing to pair. */
+  /** Gemini CLI stream-json: messages, tool calls (including google_web_search and web_fetch), and tool results. */
   const gemini = (event: Record<string, unknown>, at: string): LiveRecord[] | null => {
     const type = event["type"];
-    if (type === "init") return [{ k: "start", at }];
+    if (type === "init") return [...closeAll(at), { k: "start", at }];
+    if (type === "result") return closeAll(at);
     if (type === "message") {
       return event["role"] === "assistant" && event["delta"] !== true && typeof event["content"] === "string" ? say(at, event["content"]) : [];
     }
     if (type === "tool_call" || type === "tool_use") {
-      const name = event["name"] ?? object(event["tool"])?.["name"];
-      return openStep(at, null, CLAUDE_KINDS.get(typeof name === "string" ? name : "") ?? "tool", null);
+      const rawName = event["tool_name"] ?? event["name"] ?? object(event["tool"])?.["name"];
+      const name = typeof rawName === "string" ? rawName : "";
+      const kind = CLAUDE_KINDS.get(name) ?? (isWebSearchToolName(name) || isWebFetchToolName(name) ? "lookup" : "tool");
+      const input = object(event["parameters"]) ?? object(event["args"]) ?? object(event["input"]) ?? object(object(event["tool"])?.["parameters"]) ?? {};
+      const call = providerId(event["tool_id"] ?? event["id"]);
+      const webSearch = isWebSearchToolName(name) ? (true as const) : undefined;
+      const target = claudeTarget(name, input, options.base, options.commands);
+      const fetchHost = isWebFetchToolName(name) ? target : undefined;
+      return openStep(at, call, kind, target, undefined, { ...(webSearch ? { webSearch } : {}), ...(fetchHost !== undefined ? { fetchHost } : {}) });
+    }
+    if (type === "tool_result") {
+      const call = providerId(event["tool_id"] ?? event["id"]);
+      const step = call === null ? undefined : open.get(call);
+      if (step === undefined) return [];
+      open.delete(call!);
+      const status = typeof event["status"] === "string" ? event["status"].toLowerCase() : "";
+      const ok = status === "success" ? true : status === "error" || event["is_error"] === true ? false : null;
+      const rawText = resultText(event["output"] ?? event["error"] ?? event["content"]);
+      const out = ok === false && step.fetchHost !== undefined && isEgressRefusalText(rawText) ? [egressFetchRefusalNote(step.fetchHost)] : [];
+      return [{ k: "done", at, id: step.id, ok, ...(out.length > 0 ? { out } : {}) }];
     }
     return null;
   };
@@ -766,7 +887,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   const ACP_WORDS_CAP = 16 * 1024;
   /** A line with no end in sight is flushed whole past this (it is cut to a line's length on the way out anyway). */
   const ACP_LINE_HARD_CAP = 256 * 1024;
-  const held = new Map<string, { kind: LiveActivityKind; target: string | null }>();
+  const held = new Map<string, { kind: LiveActivityKind; target: string | null; webSearch?: true; fetchHost?: string | null }>();
   /** The latest output an open command showed, already redacted when it arrived (a later update may carry none). */
   const outputs = new Map<string, string[]>();
   let acpWords = "";
@@ -809,13 +930,28 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     redactLiveLines(acpWords === "" ? [] : acpWords.split(/\r?\n/), probe);
     return probe.inKey || (probe.tail ?? "").split("|").slice(0, 3).some(prefix => prefix !== "");
   };
-  const acpTarget = (kind: LiveActivityKind, update: Record<string, unknown>, before: string | null): string | null => {
+  const acpTarget = (kind: LiveActivityKind, update: Record<string, unknown>, before: string | null, webSearch = false): string | null => {
+    if (webSearch) {
+      const query = acpWebSearchQuery(update);
+      return query !== null ? short(query) : before;
+    }
+    if (kind === "lookup") {
+      const raw = object(update["rawInput"]);
+      const host = liveHost(raw?.["url"] ?? raw?.["Url"]);
+      return host ?? before;
+    }
     if (kind === "command") {
       const command = object(update["rawInput"])?.["command"];
       return typeof command === "string" ? (options.commands ? liveCommand(command) : null) : before;
     }
     const first = Array.isArray(update["locations"]) ? object(update["locations"][0]) : null;
     return first !== null && typeof first["path"] === "string" ? livePath(options.base, first["path"]) : before;
+  };
+  const acpContentText = (update: Record<string, unknown>): string => {
+    if (!Array.isArray(update["content"])) return "";
+    return update["content"].map(object).filter(one => one !== null && one["type"] === "content")
+      .map(one => object(one!["content"])).filter(block => block !== null && block["type"] === "text" && typeof block["text"] === "string")
+      .map(block => block!["text"] as string).join("\n");
   };
   /** An update's command output, redacted now — in stream order, through the shared key state — or null when it has none. */
   const acpOutput = (update: Record<string, unknown>): string[] | null => {
@@ -902,15 +1038,19 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     const ended = status === "completed" || status === "failed";
     const shown = open.get(call);
     const before = held.get(call);
-    const stepKind = typeof update["kind"] === "string" ? ACP_KINDS[update["kind"]] ?? "tool" : shown?.kind ?? before?.kind ?? "tool";
+    const webSearch = (shown?.webSearch === true || before?.webSearch === true || acpIsWebSearch(update)) ? (true as const) : undefined;
+    const stepKind = webSearch ? "lookup" : (typeof update["kind"] === "string" ? ACP_KINDS[update["kind"]] ?? "tool" : shown?.kind ?? before?.kind ?? "tool");
     // Output is read (and so redacted, in order) whatever the call, but kept only for a call shown or held — bounded
     // by them — so an untracked or overflowing call leaves nothing behind.
     const output = stepKind === "command" ? acpOutput(update) : null;
     if (output !== null && (shown !== undefined || before !== undefined || kind === "tool_call")) outputs.set(call, output);
-    const done = (step: { id: string }): LiveRecord => {
+    const done = (step: { id: string; fetchHost?: string | null }): LiveRecord => {
       const out = outputs.get(call) ?? [];
       outputs.delete(call);
-      return { k: "done", at, id: step.id, ok: status === "completed", ...(out.length > 0 ? { out } : {}) };
+      const refusal = out.length === 0 && status === "failed" && step.fetchHost !== undefined && isEgressRefusalText(acpContentText(update))
+        ? [egressFetchRefusalNote(step.fetchHost)]
+        : out;
+      return { k: "done", at, id: step.id, ok: status === "completed", ...(refusal.length > 0 ? { out: refusal } : {}) };
     };
     if (shown !== undefined) {
       if (!ended) return records;
@@ -918,15 +1058,17 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       return [...records, done(shown)];
     }
     if (before === undefined && kind === "tool_call_update") { outputs.delete(call); return records; }
-    const named = acpTarget(stepKind, update, before?.target ?? null);
+    const named = acpTarget(stepKind, update, before?.target ?? null, webSearch === true);
     const target = named !== null && heldKeyOpen() ? HIDDEN_TARGET : named;
+    const fetchHost = !webSearch && stepKind === "lookup" ? (target ?? before?.fetchHost ?? null) : undefined;
+    const meta = { ...(webSearch ? { webSearch } : {}), ...(fetchHost !== undefined ? { fetchHost } : {}) };
     if (target === null && status !== "in_progress" && !ended) {
-      if (before !== undefined || held.size < ACP_HELD_CAP) held.set(call, { kind: stepKind, target });
-      else { outputs.delete(call); records.push(...openStep(at, null, stepKind, null)); }
+      if (before !== undefined || held.size < ACP_HELD_CAP) held.set(call, { kind: stepKind, target, ...meta });
+      else { outputs.delete(call); records.push(...openStep(at, null, stepKind, null, undefined, meta)); }
       return records;
     }
     held.delete(call);
-    const opened = openStep(at, call, stepKind, target);
+    const opened = openStep(at, call, stepKind, target, undefined, meta);
     // A step shown "once" (past the open-step cap) is never closed by id: nothing of it is kept.
     if (!open.has(call)) outputs.delete(call);
     if (!ended) return [...records, ...opened];
@@ -938,7 +1080,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   };
   const acpEnd = (at: string): LiveRecord[] => {
     const records = flushWords(at);
-    for (const [, one] of held) records.push(...openStep(at, null, one.kind, one.target));
+    for (const [, one] of held) records.push(...openStep(at, null, one.kind, one.target, undefined, { ...(one.webSearch ? { webSearch: true as const } : {}), ...(one.fetchHost !== undefined ? { fetchHost: one.fetchHost } : {}) }));
     held.clear();
     outputs.clear();
     acpSkipping = false;
@@ -1014,9 +1156,10 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
       const id = record["id"], kind = record["kind"], target = record["target"];
       if (typeof id !== "string" || !STEP_ID.test(id) || typeof kind !== "string" || !KINDS.has(kind)) return null;
       if (target !== undefined && typeof target !== "string") return null;
+      const webSearch = kind === "lookup" && record["webSearch"] === true;
       // A captured shell command belongs only to the opted-in local transcript. The board keeps the kind alone.
       const shown = target === undefined ? null : keyedTarget(kind === "command" ? liveLine(target, COMMAND_CAP + 4)
-        : safeProgress(target, commands, COMMAND_CAP + 4) || (kind === "plan" ? null : HIDDEN_TARGET), keys);
+        : safeProgress(target, commands || webSearch, COMMAND_CAP + 4) || (kind === "plan" ? null : HIDDEN_TARGET), keys);
       const why = record["why"], item = record["item"];
       if (why !== undefined && (typeof why !== "string" || why.length > SHORT_CAP)) return null;
       if (item !== undefined && (typeof item !== "number" || !Number.isInteger(item) || item < 1 || item > CHECKLIST_CAP)) return null;
@@ -1040,6 +1183,7 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
         id,
         kind: kind as LiveActivityKind,
         ...(shown === null ? {} : { target: shown }),
+        ...(webSearch ? { webSearch: true as const } : {}),
         ...(intent ? { why: intent } : {}),
         ...(typeof item === "number" ? { item } : {}),
         ...(record["once"] === true ? { once: true as const } : {}),
@@ -1100,7 +1244,8 @@ const LIVE_KIND_HEADLINES: Readonly<Record<LiveActivityKind, string>> = {
 };
 
 /** A step's one line of words, with its target when it has one. */
-function stepWords(step: { kind: LiveActivityKind; target?: string }): string {
+function stepWords(step: { kind: LiveActivityKind; target?: string; webSearch?: true }): string {
+  if (step.kind === "lookup" && step.webSearch === true) return `→ ${formatWebSearchLabel(step.target)}`;
   if (step.target === undefined || step.kind === "plan" || step.kind === "tool") return LIVE_KIND_HEADLINES[step.kind];
   return `${TARGET_WORDS[step.kind]} ${step.kind === "delegate" ? step.target : `\`${step.target}\``}`;
 }
@@ -1114,7 +1259,13 @@ export function projectLiveText(records: readonly LiveRecord[]): string[] {
       case "start": lines.push("the agent session started"); break;
       case "say": lines.push(...record.t); break;
       case "step": lines.push(stepWords(record)); break;
-      case "done": if (record.ok === false) lines.push("  ✗ failed"); break;
+      case "done":
+        if (record.ok === false) {
+          lines.push("  ✗ failed");
+          const refusal = record.out?.find(line => line.startsWith("Blocked by this project's network settings"));
+          if (refusal !== undefined) lines.push(`  ${refusal}`);
+        }
+        break;
       case "cut": lines.push(LIVE_CUT_WORDS); break;
       case "cap": lines.push(LIVE_CAP_WORDS); break;
     }

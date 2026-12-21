@@ -6,7 +6,6 @@ export * from "./status-glyph.js";
 export * from "./form-controls.js";
 export * from "./primitives.js";
 export * from "./conversation.js";
-export { Conversation } from "./conversation.js";
 export * from "./workflow.js";
 export * from "./post-form.js";
 export * from "./step-up.js";

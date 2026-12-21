@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "a602589651dfc9000377c72fbf8c02991c934e00b3533e478ec78e60198be8a4"
+    public static let engineContractDigest = "8495ca78bab1bcc5dcd3011386217fef680b9069df62b24a72af03e9a7d56aa6"
     public static let engineAPIVersion = 1
 }
 
@@ -2222,18 +2222,21 @@ public struct LeadWorkCall: Codable, Equatable, Sendable {
 }
 
 public enum LeadWorkPart: Codable, Equatable, Sendable {
-    case say(id: String, text: String)
+    case say(id: String, text: String, answer: Bool? = nil)
+    case message(id: String, message: Int, text: String)
     case work(id: String, summary: String, calls: [LeadWorkCall])
     case other(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, id, text, summary, calls }
+    private enum CodingKeys: String, CodingKey { case kind, id, text, answer, message, summary, calls }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
         case "say":
-            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text), answer: try c.decodeIfPresent(Bool.self, forKey: .answer))
+        case "message":
+            self = .message(id: try c.decode(String.self, forKey: .id), message: try c.decode(Int.self, forKey: .message), text: try c.decode(String.self, forKey: .text))
         case "work":
             self = .work(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary), calls: try c.decode([LeadWorkCall].self, forKey: .calls))
         default: self = .other(kind)
@@ -2243,9 +2246,15 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .say(let id, let text):
+        case .say(let id, let text, let answer):
             try c.encode("say", forKey: .kind)
             try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(answer, forKey: .answer)
+        case .message(let id, let message, let text):
+            try c.encode("message", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(message, forKey: .message)
             try c.encode(text, forKey: .text)
         case .work(let id, let summary, let calls):
             try c.encode("work", forKey: .kind)
@@ -2719,8 +2728,9 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
     public let cleanup: String?
     public let task: String?
     public let run: Int?
+    public let threadId: String?
 
-    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil) {
+    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil, threadId: String? = nil) {
         self.id = id
         self.repo = repo
         self.project = project
@@ -2732,6 +2742,43 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
         self.cleanup = cleanup
         self.task = task
         self.run = run
+        self.threadId = threadId
+    }
+}
+
+public struct SessionViewPendingPrompt: Codable, Equatable, Sendable {
+    public let kind: String
+    public let answerIn: String
+    public let message: String
+    public let toolUseId: String?
+
+    public init(kind: String, answerIn: String, message: String, toolUseId: String? = nil) {
+        self.kind = kind
+        self.answerIn = answerIn
+        self.message = message
+        self.toolUseId = toolUseId
+    }
+}
+
+public struct SessionView: Codable, Equatable, Sendable {
+    public let views: [String]
+    public let driver: String
+    public let `open`: Bool
+    public let terminalId: String?
+    public let terminalUnavailableReason: String?
+    public let switchingToTerminal: Bool?
+    public let switchingReason: String?
+    public let pendingPrompt: SessionViewPendingPrompt?
+
+    public init(views: [String] = [], driver: String, `open`: Bool, terminalId: String? = nil, terminalUnavailableReason: String? = nil, switchingToTerminal: Bool? = nil, switchingReason: String? = nil, pendingPrompt: SessionViewPendingPrompt? = nil) {
+        self.views = views
+        self.driver = driver
+        self.`open` = `open`
+        self.terminalId = terminalId
+        self.terminalUnavailableReason = terminalUnavailableReason
+        self.switchingToTerminal = switchingToTerminal
+        self.switchingReason = switchingReason
+        self.pendingPrompt = pendingPrompt
     }
 }
 
@@ -2741,25 +2788,33 @@ public struct TermStateResponse: Codable, Equatable, Sendable {
     public let programs: [String]
     public let projects: [TermProjectSummary]
     public let sessions: [TerminalSummary]
+    public let sessionView: SessionView?
 
-    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = []) {
+    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = [], sessionView: SessionView? = nil) {
         self.available = available
         self.problem = problem
         self.programs = programs
         self.projects = projects
         self.sessions = sessions
+        self.sessionView = sessionView
     }
 }
 
 public struct TermStartedResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let id: String?
+    public let threadId: String?
+    public let sessionView: SessionView?
     public let error: String?
+    public let waiting: Bool?
 
-    public init(ok: Bool, id: String? = nil, error: String? = nil) {
+    public init(ok: Bool, id: String? = nil, threadId: String? = nil, sessionView: SessionView? = nil, error: String? = nil, waiting: Bool? = nil) {
         self.ok = ok
         self.id = id
+        self.threadId = threadId
+        self.sessionView = sessionView
         self.error = error
+        self.waiting = waiting
     }
 }
 
@@ -2840,8 +2895,9 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let createdAt: String
     public let updatedAt: String
+    public let sessionView: SessionView?
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
         self.id = id
         self.title = title
         self.project = project
@@ -2859,6 +2915,7 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sessionView = sessionView
     }
 }
 
@@ -2920,6 +2977,40 @@ public struct DirectChatArtifact: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum DirectChatTimelineItem: Codable, Equatable, Sendable {
+    case text(text: String)
+    case tool(id: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, text, id }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "text":
+            self = .text(text: try c.decode(String.self, forKey: .text))
+        case "tool":
+            self = .tool(id: try c.decode(String.self, forKey: .id))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try c.encode("text", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .tool(let id):
+            try c.encode("tool", forKey: .kind)
+            try c.encode(id, forKey: .id)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
 public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let seq: Int
@@ -2933,8 +3024,9 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let tools: [DirectChatTool]
     public let artifacts: [DirectChatArtifact]
+    public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = []) {
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
@@ -2947,6 +3039,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.tools = tools
         self.artifacts = artifacts
+        self.timeline = timeline
     }
 }
 
@@ -2992,6 +3085,20 @@ public struct DirectChatDiff: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatQueuedFollowUp: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let prompt: String
+    public let queuedAt: String
+    public let held: String?
+
+    public init(requestId: String, prompt: String, queuedAt: String, held: String? = nil) {
+        self.requestId = requestId
+        self.prompt = prompt
+        self.queuedAt = queuedAt
+        self.held = held
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3000,8 +3107,10 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let attachments: [DirectChatArtifact]
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
+    public let sessionView: SessionView?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3009,6 +3118,8 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.ships = ships
         self.diff = diff
+        self.sessionView = sessionView
+        self.queuedFollowUp = queuedFollowUp
     }
 }
 
@@ -3017,14 +3128,18 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let threadId: String?
     public let turnId: String?
     public let room: String?
+    public let queued: Bool?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let error: String?
     public let code: String?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, error: String? = nil, code: String? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
         self.room = room
+        self.queued = queued
+        self.queuedFollowUp = queuedFollowUp
         self.error = error
         self.code = code
     }
@@ -4641,7 +4756,7 @@ public struct ThreadAttachment: Codable, Equatable, Sendable {
 }
 
 public enum ThreadItem: Codable, Equatable, Sendable {
-    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool?, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
+    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool? = nil, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
     case aside(key: String, sender: ThreadSender, text: String, at: String, replyTo: String?)
     case pin(key: String, pinKind: String, sender: ThreadSender, text: String, at: String, editedAt: String, revision: Int)
     case decision(key: String, anchorId: Int, decisionKind: String, refId: String, underMessageKey: String?, question: String, options: [String], state: String, answeredBy: String?, at: String, href: String?)

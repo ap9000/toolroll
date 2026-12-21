@@ -122,6 +122,10 @@ export type ChatSnapshot = { turn?: number; stepStartedAt?: number; automatic?: 
   work?: LeadWorkNow; startedAt?: number };
 export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   const view: LiveView = turn.reply?.view() ?? { phase: "working", status: LIVE_STATUS.thinking };
+  const liveWorkNow = turn.work?.live();
+  const writingNow = view.phase === "writing" && (liveWorkNow === undefined || liveWorkNow.now === null);
+  const phase: LiveView["phase"] = view.phase === "writing" && !writingNow ? "working" : view.phase;
+  const text = writingNow ? view.text : "";
   const steps = groupedCalls(turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
   const stepStartedAt = turn.stepAt?.at(-1) ?? turn.startedAt;
   let status = turn.reply?.status() ?? LIVE_STATUS.thinking;
@@ -134,8 +138,8 @@ export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   }
   if (turn.automatic) status = `Automatic update · ${status}`;
   return { ...(turn.turn === undefined ? {} : { turn: turn.turn }), ...(stepStartedAt === undefined ? {} : { stepStartedAt }),
-    ...(turn.automatic ? { automatic: true as const } : {}), steps, phase: view.phase, status: turn.done ? "" : status, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok,
-    ...(turn.work === undefined ? {} : { work: liveWork(turn.work, view.phase === "writing" ? view.text : "", turn.done) }),
+    ...(turn.automatic ? { automatic: true as const } : {}), steps, phase, status: turn.done ? "" : status, text, done: turn.done, ok: turn.ok,
+    ...(turn.work === undefined ? {} : { work: liveWork(turn.work, text, turn.done) }),
     ...(turn.startedAt === undefined ? {} : { startedAt: turn.startedAt }) };
 }
 

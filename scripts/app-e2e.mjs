@@ -45,13 +45,13 @@ const GROUPS = {
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 6, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras" },
+  lead: { journeys: 7, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
+  "direct-chat": { journeys: 3, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -166,9 +166,12 @@ const idpServer = createHttpServer(async (request, response) => {
 });
 await new Promise(done => idpServer.listen(idp.port, "127.0.0.1", done));
 
+// A flow's minutes pass this many times faster in this throwaway world (src/flow-clock.ts honors it only here): the
+// follow-ups journey's waits, limits and reply reads end in seconds. Every wait is still waited on, never skipped.
+const FLOW_SPEEDUP = 12;
 const w = await world(group === null ? "app" : `app-${group}`, {
-  groups: GROUPS,
-  env: { TOOLROLL_TEST_CONNECT: `stripe|Stripe|${standBase}/mcp`, ...(mailCert === null ? {} : { NODE_EXTRA_CA_CERTS: mailCert }) },
+  groups: GROUPS, flowSpeedup: FLOW_SPEEDUP,
+  env: { TOOLROLL_TEST_CONNECT: `stripe|Stripe|${standBase}/mcp`,  ...(mailCert === null ? {} : { NODE_EXTRA_CA_CERTS: mailCert }) },
   seed: repo => {
     mkdirSync(join(repo, "scripts"), { recursive: true });
     writeFileSync(join(repo, "scripts", "size.py"), "import json, sys\ncard = json.load(sys.stdin)['card']\nprint(f\"{card['title']} looks {'big' if 'Acme' in card['title'] else 'small'}\")\nprint('goto: Big' if 'Acme' in card['title'] else 'goto: Small')\n");
@@ -1844,6 +1847,240 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
   }
 });
 
+await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered across reload, and Stop keeps the work (desktop and phone, light and dark)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  const shotDir = process.env.TOOLROLL_WEBUI_SHOT_DIR || null;
+  if (shotDir) mkdirSync(shotDir, { recursive: true });
+  const saveShot = async (on, name) => {
+    await settle(on);
+    await on.screenshot({ path: join(w.out, `${name}.png`) }).catch(() => undefined);
+    if (shotDir) await on.screenshot({ path: join(shotDir, `${name}.png`) });
+  };
+  const firstPrompt = "What are the next key improvements we should focus on?";
+  const secondPrompt = "Can you also search the latest GitHub commits for the web UI?";
+  const thirdPrompt = "Audit the retry handler for timeout edge cases.";
+  const earlyPrompt = "Draft the changelog for this week.";
+  script(
+    { role: "lead", when: [/What are the next key improvements/], answer: { steps: [
+      { hold: "join-first", text: "I'll check the open tasks and recent release notes first.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "join-second", text: "", calls: [{ name: "list_repos", arguments: {} }] },
+      { text: "I combined both requests: prioritized the checkout fix and reviewed the latest web UI commits.", calls: [] },
+    ] } },
+    { role: "lead", when: [/Audit the retry handler/], answer: { steps: [
+      { text: "Checking the retry handler and timeout bounds.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "stop-turn", text: "Completed full retry audit.", calls: [] },
+    ] } },
+    { role: "lead", when: [/Draft the changelog for this week/], answer: { steps: [{ hold: "early-stop", text: "Changelog drafted.", calls: [] }] } },
+  );
+  const release = name => writeFileSync(join(w.provider.dir, "release-" + name), "");
+  const desk = await signIn("alex", { width: 1440, height: 900 }, "light");
+  try {
+    await watchHydration(desk);
+    await desk.goto(`${base}/chat`);
+    await untilHydrated(desk);
+    const box = desk.locator("#lead-message");
+    await waitFor(box, "the lead chat composer");
+
+    // 1. Send first message (pressing Return).
+    await box.fill(firstPrompt);
+    await box.press("Enter");
+    await until("first turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
+    await waitFor(desk.locator("[data-live-reply] [data-live-row]"), "live row for first answer", { timeoutMs: 15_000 });
+    const firstTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+    // The composer shows Stop beside Send from the moment the live row is there (no wait for a later refresh).
+    const readComposer = () => desk.evaluate(() => {
+      const shown = el => el !== null && getComputedStyle(el).visibility === "visible" && el.getBoundingClientRect().width > 0;
+      const stop = document.querySelector(".k-stop");
+      const send = document.querySelector('.k-send:not(.k-stop)');
+      const status = document.querySelector("[data-live-status]")?.textContent ?? "";
+      return { both: shown(stop) && shown(send), status };
+    });
+    const composerCheck = await readComposer();
+    if (!composerCheck.both) throw new Error("Stop and Send are not both visible while working");
+    if (/working on it/i.test(composerCheck.status)) throw new Error(`live row showed forbidden placeholder: ${composerCheck.status}`);
+
+    // 2. Send second message mid-answer with Return: must queue/wait AFTER the live row and never stop the running turn.
+    await box.fill(secondPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for mid-answer follow-up", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await waitFor(desk.locator("[data-waiting-message]"), "waiting message after live row", { timeoutMs: 15_000 });
+    if (rows(`SELECT state FROM mate_turn WHERE id = ${firstTurnId}`)[0]?.state !== "running") {
+      throw new Error("Pressing Return mid-answer stopped the running turn");
+    }
+    const msg2Id = Number(await desk.locator("[data-waiting-message]").first().getAttribute("data-message-id"));
+    const waitingFacts = await desk.evaluate(id => {
+      const live = document.querySelector("[data-live-reply]");
+      const waiting = document.querySelector(`[data-message-id="${id}"]`);
+      const afterLive = live !== null && waiting !== null && Boolean(live.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const delivery = waiting?.querySelector(".lc-delivery")?.textContent ?? "";
+      const hasRemove = waiting?.querySelector(".so-queued-remove") !== null;
+      const nestedBox = waiting?.querySelector(".lc-bubble .so-queued") !== null;
+      return { afterLive, delivery, hasRemove, nestedBox, count: document.querySelectorAll(`[data-message-id="${id}"]`).length };
+    }, msg2Id);
+    if (!waitingFacts.afterLive || !waitingFacts.delivery.includes("Will be read next") || !waitingFacts.hasRemove || waitingFacts.nestedBox || waitingFacts.count !== 1) {
+      throw new Error(`waiting message check failed: ${JSON.stringify(waitingFacts)}`);
+    }
+    await saveShot(desk, "waiting-desktop-light");
+
+    // 3. The first step ends: the same answer reads message #2 and goes on, the message between the work before and after it.
+    release("join-first");
+    await waitFor(desk.locator(`[data-live-reply] [data-joined-message="${msg2Id}"]`), "joined message inside live reply", { timeoutMs: 10_000 });
+    const liveJoinFacts = await desk.evaluate(id => {
+      const live = document.querySelector("[data-live-reply]");
+      const order = [...live.children].map(el => el.getAttribute("data-work-row") ?? el.getAttribute("data-joined-message") ?? (el.hasAttribute("data-live-row") ? "live" : el.className.split(" ")[0]));
+      return {
+        order,
+        count: document.querySelectorAll(`[data-message-id="${id}"]`).length,
+        waitingCount: document.querySelectorAll("[data-waiting-message]").length,
+      };
+    }, msg2Id);
+    if (liveJoinFacts.count !== 1 || liveJoinFacts.waitingCount !== 0 || JSON.stringify(liveJoinFacts.order) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "live"])) {
+      throw new Error(`live join order failed: ${JSON.stringify(liveJoinFacts)}`);
+    }
+
+    // 4. The answer finishes: one turn answered both messages, and a reload shows the same order.
+    release("join-second");
+    await until("first turn to finish and save its answer", async () => {
+      const row = rows(`SELECT state FROM mate_turn WHERE id = ${firstTurnId}`)[0];
+      return row?.state === "answered" && rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant'`).length === 1;
+    }, { timeoutMs: 30_000, everyMs: 250 });
+    const savedReplyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
+    if (rows("SELECT COUNT(*) AS n FROM mate_turn WHERE id > " + firstTurnId)[0].n !== 0) throw new Error("the joined message was answered by a second turn");
+    await watchHydration(desk);
+    await desk.reload();
+    await untilHydrated(desk);
+    await waitFor(desk.locator(`[data-message-id="${savedReplyId}"] [data-joined-message="${msg2Id}"]`), "joined message after reload", { timeoutMs: 15_000 });
+    const reloadFacts = await desk.evaluate(([replyId, joinedId]) => {
+      const reply = document.querySelector(`[data-message-id="${replyId}"]`);
+      const order = [...reply.children].map(el => el.getAttribute("data-work-row") ?? el.getAttribute("data-joined-message") ?? el.className.split(" ")[0]);
+      return { order, count: document.querySelectorAll(`[data-message-id="${joinedId}"]`).length };
+    }, [savedReplyId, msg2Id]);
+    if (reloadFacts.count !== 1 || JSON.stringify(reloadFacts.order.slice(0, 5)) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "w2", "lc-body"])) {
+      throw new Error(`reload order failed: ${JSON.stringify(reloadFacts)}`);
+    }
+
+    // 5. Another answer: its first step ends, then Stop. What it had done stays, with quiet words for the stop.
+    await box.fill(thirdPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for third prompt", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await until("third turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
+    const stopTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+    await waitFor(desk.locator('[data-live-reply] .lc-say'), "the first step's words", { timeoutMs: 15_000 });
+    await until("the first step's work to be saved", async () => /"kind":"work"/.test(String(rows(`SELECT work FROM mate_turn WHERE id = ${stopTurnId}`)[0]?.work ?? "")), { timeoutMs: 15_000, everyMs: 200 });
+    await desk.locator(".k-stop").click();
+    await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer in thread", { timeoutMs: 20_000 });
+    release("stop-turn");
+    await watchHydration(desk);
+    await desk.reload();
+    await untilHydrated(desk);
+    await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer after reload", { timeoutMs: 15_000 });
+    const stopFacts = await desk.evaluate(() => {
+      const stopped = document.querySelector("[data-stopped-answer]");
+      const card = stopped?.closest("article");
+      const allText = document.querySelector("#chat-thread")?.textContent ?? "";
+      return {
+        notice: stopped?.textContent ?? "",
+        quietClass: stopped?.className ?? "",
+        work: card?.querySelector('[data-work-row="w1"]')?.textContent ?? "",
+        say: card?.querySelector(".lc-say")?.textContent ?? "",
+        failedBanner: document.querySelector("[data-lead-failed]") !== null,
+        falseNotSent: /Not sent/i.test(allText),
+      };
+    });
+    if (stopFacts.notice !== "You stopped this answer." || stopFacts.quietClass !== "lc-stopped" || stopFacts.work === "" || !stopFacts.say.includes("retry handler") || stopFacts.failedBanner || stopFacts.falseNotSent) {
+      throw new Error(`stopped answer check failed: ${JSON.stringify(stopFacts)}`);
+    }
+
+    // 5b. A Stop tapped the moment the button shows still stops the turn: the first live snapshot already names its turn,
+    // and the answer is still held at its first step (never released) while the tap lands.
+    await box.fill(earlyPrompt);
+    await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for the early-stop prompt", { timeoutMs: 15_000 });
+    await box.press("Enter");
+    await waitFor(desk.locator(".k-composer.working .k-stop"), "Stop beside Send", { timeoutMs: 15_000 });
+    // Tap the moment Stop shows; the turn it names is whatever the page posts, and that exact turn must end stopped.
+    const [stopPost] = await Promise.all([
+      desk.waitForRequest(r => new URL(r.url()).pathname === "/chat/mate/stop" && r.method() === "POST"),
+      desk.locator(".k-stop").click(),
+    ]);
+    const earlyTurnId = Number(new URLSearchParams(stopPost.postData() ?? "").get("turn"));
+    if (!Number.isInteger(earlyTurnId) || earlyTurnId <= 0) throw new Error(`Stop named no turn: ${stopPost.postData()}`);
+    // The turn the Stop names must be the one answering this prompt, found apart from the page (an earlier, already
+    // stopped turn would otherwise pass the check below while this one ran on).
+    const promptTurnId = rows(`SELECT turn FROM lead_message WHERE role = 'operator' AND text = '${earlyPrompt.replaceAll("'", "''")}' ORDER BY id DESC LIMIT 1`)[0]?.turn;
+    if (promptTurnId !== earlyTurnId) throw new Error(`Stop named turn ${earlyTurnId}, but the early prompt is answered by turn ${promptTurnId}`);
+    await until("the early Stop to end that turn", async () => rows(`SELECT state FROM mate_turn WHERE id = ${earlyTurnId}`)[0]?.state !== "running", { timeoutMs: 20_000, everyMs: 200 });
+    const earlyEnd = rows(`SELECT state, failure_reason FROM mate_turn WHERE id = ${earlyTurnId}`)[0];
+    if (earlyEnd?.failure_reason !== "stopped") throw new Error(`an early Stop did not stop the turn it named: ${JSON.stringify(earlyEnd)}`);
+    release("early-stop");
+
+    // 6. Desktop light & dark screenshots (1440x900).
+    await saveShot(desk, "desktop-light");
+    await desk.emulateMedia({ colorScheme: "dark" });
+    await saveShot(desk, "desktop-dark");
+    await desk.emulateMedia({ colorScheme: "light" });
+
+    // 7. Verify "New reply" bar never covers words being read (shrink viewport briefly or scroll up if already scrollable).
+    await desk.setViewportSize({ width: 1440, height: 520 });
+    await desk.evaluate(() => {
+      const scroller = document.querySelector(".lc-scroll-body");
+      scroller.scrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight - 200);
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(desk.locator("[data-jump-latest]"), "New reply button when scrolled up", { timeoutMs: 5_000 });
+    const jumpOverlap = await desk.evaluate(() => {
+      const scroller = document.querySelector(".lc-scroll-body").getBoundingClientRect();
+      const bar = document.querySelector("[data-jump-bar]").getBoundingClientRect();
+      const btn = document.querySelector("[data-jump-latest]").getBoundingClientRect();
+      return {
+        scrollerHeight: Math.round(scroller.height),
+        scrollerBottom: Math.round(scroller.bottom),
+        barTop: Math.round(bar.top),
+        btnTop: Math.round(btn.top),
+        label: document.querySelector("[data-jump-latest]").textContent,
+      };
+    });
+    if (jumpOverlap.scrollerHeight < 150 || jumpOverlap.barTop < jumpOverlap.scrollerBottom - 1 || jumpOverlap.btnTop < jumpOverlap.scrollerBottom - 1 || jumpOverlap.label !== "New reply") {
+      throw new Error(`New reply covered scroll viewport or collapsed height: ${JSON.stringify(jumpOverlap)}`);
+    }
+    await saveShot(desk, "new-reply-desktop-light");
+    await desk.locator("[data-jump-latest]").click();
+    await until("New reply button to hide at bottom", async () => (await desk.locator("[data-jump-latest]").count()) === 0, { timeoutMs: 5_000, everyMs: 100 });
+
+    // 8. Phone light & dark screenshots (390x844) + horizontal overflow and scroll viewport checks.
+    const phone = await alexPhone("light");
+    try {
+      await watchHydration(phone);
+      await phone.goto(`${base}/chat`);
+      await untilHydrated(phone);
+      await waitFor(phone.locator("[data-stopped-answer]").first(), "stopped answer on phone", { timeoutMs: 15_000 });
+      const phoneFacts = await phone.evaluate(() => ({
+        overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
+        scrollerHeight: Math.round(document.querySelector(".lc-scroll-body").getBoundingClientRect().height),
+      }));
+      if (phoneFacts.overflow || phoneFacts.scrollerHeight < 200) {
+        throw new Error(`phone layout check failed: ${JSON.stringify(phoneFacts)}`);
+      }
+      await saveShot(phone, "phone-light");
+      await phone.emulateMedia({ colorScheme: "dark" });
+      await saveShot(phone, "phone-dark");
+      // Also click "New reply" on phone to show the bottom of the thread (joined message + stopped answer).
+      await phone.emulateMedia({ colorScheme: "light" });
+      if (await phone.locator("[data-jump-latest]").count() > 0) {
+        await phone.locator("[data-jump-latest]").click();
+        await until("phone New reply to hide at end", async () => (await phone.locator("[data-jump-latest]").count()) === 0, { timeoutMs: 5_000, everyMs: 100 });
+      }
+      await saveShot(phone, "phone-bottom-light");
+      await phone.emulateMedia({ colorScheme: "dark" });
+      await saveShot(phone, "phone-bottom-dark");
+    } finally {
+      await putPhoneDown();
+    }
+
+    return { msg2Id, savedReplyId, stopTurnId, waitingFacts, liveJoinFacts, reloadFacts, stopFacts, jumpOverlap };
+  } finally {
+    await desk.close();
+  }
+});
+
 await journey("lead", REAL_MODEL, "The lead answers a question about the project from its files (real coding agent turn)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
   // The project's code index, refreshed the way Settings → Knowledge does, so the lead's project search reads a current one.
   await page.goto(`${base}/settings/knowledge?repo=${encodeURIComponent(repo)}`);
@@ -1851,8 +2088,9 @@ await journey("lead", REAL_MODEL, "The lead answers a question about the project
   if (refreshed.status !== 200) throw new Error(`refreshing the project's code index answered ${refreshed.status}: ${refreshed.body.slice(0, 200)}`);
   // Asked in the project's own chat: the lead is told which project its tools read.
   const { text, calls } = await askLead("What does src/math.js export? One line.", page, { project: repo });
-  // What the lead's project search returned is the proof it read the file; its words must then name the export.
-  const searched = calls.filter(one => one.tool === "get_project_context");
+  // What the lead's project search, or the file it opened, returned is the proof it read the file; its words must then
+  // name the export.
+  const searched = calls.filter(one => ["get_project_context", "read_code", "search_code"].includes(one.tool));
   if (searched.length === 0) throw new Error(`the lead didn't search the project (it called ${JSON.stringify(calls.map(one => one.tool))}); it said: ${text.slice(0, 300)}`);
   const found = searched.find(one => one.ok && /src\/math\.js/.test(one.result ?? "") && /export const add/.test(one.result ?? ""));
   if (found === undefined) throw new Error(`the project search didn't return src/math.js's export: ${JSON.stringify(searched.map(one => ({ args: one.args, ok: one.ok, message: one.message, result: one.result?.slice(0, 200) })))}`);
@@ -1877,7 +2115,16 @@ await journey("lead", REAL_MODEL, "The lead draws a follow-up flow from plain wo
   const before = rows("SELECT COALESCE(MAX(id), 0) AS id FROM flow")[0].id;
   const { reply } = await askLead("Make a flow called Quote follow-up in this project: email the customer our quote, wait 3 days for them to reply, and if they don't, send them a short reminder. Replies go to a holding step called Replied. Just draft it, no need to ask.");
   const card = await pendingCard(reply, "the flow card to confirm in the lead's reply");
-  await card.locator("[data-card-confirm]").click();
+  // A flow whose steps don't all fit on the card opens its review page: read there, then confirmed there.
+  const review = card.locator('a[href^="/chat/action/"]');
+  if (await review.count() > 0) {
+    await Promise.all([page.waitForNavigation(), review.first().click()]);
+    const form = page.locator("section.shared-action form");
+    await form.locator('input[name="confirm"]').check();
+    const password = form.locator('input[type="password"]');
+    if (await password.count() > 0) await password.fill(w.passwords.alex);
+    await Promise.all([page.waitForNavigation(), form.locator('button[type="submit"]').click()]);
+  } else await card.locator("[data-card-confirm]").click();
   const flow = await until("the flow", async () => rows(`SELECT id, definition_json FROM flow WHERE id > ${before} ORDER BY id DESC LIMIT 1`)[0], { timeoutMs: 30_000 });
   const stages = JSON.parse(flow.definition_json).stages;
   const wait = stages.find(one => one.kind === "wait");
@@ -2667,9 +2914,12 @@ await journey("mail", SCRIPTED, "Email inbox: a real email becomes a card, Claud
 await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; their reply moves it on (a stranger's doesn't), one nobody answers gets a nudge in the same thread, and a stalled decision reminds its owner and moves on", ["Email inbox: a real email becomes a card, Claude drafts a reply, the owner approves it, and it arrives in the sender's thread"], async () => {
   const mail = await mailServer();
   try {
-    // The mailbox is read for replies only about once a minute (flow-replies.ts): three minutes keep a reply that lands
-    // just after a read safely inside the wait.
-    const WAIT = 3;
+    // The mailbox is read for replies about once a minute (flow-replies.ts) and flows move every 15 s; this world runs
+    // them FLOW_SPEEDUP times faster, so these four minutes are 20 s and a read comes every 5 s, keeping a reply that
+    // lands just after a read safely inside the wait.
+    const fast = w.flowSpeedup > 1;
+    // On the real clock (--journeys all/real) the original three minutes and its bounds stand.
+    const WAIT = fast ? 4 : 3;
     const at = (id, title, kind, x, y, rest) => ({ id, title, kind, zone: zone(x, y), ...none, next: null, onFail: null, ...rest });
     // A decision that stalls: after a minute its owner is reminded and it's anyone's to decide.
     const decisions = await newFlow("Decisions", [
@@ -2694,14 +2944,27 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.reload(); await page.waitForSelector("[data-zone]");
     const until42 = await page.locator("[data-card-deadline]").first().innerText();
     if (!until42.startsWith('No reply by ')) throw new Error(`the card says: ${until42}`);
+    // The shown deadline is the one the engine acts on (scaled with the clock), not four real minutes away.
+    const shownBy = Date.parse((await cardOf("order 43"))?.deadline?.at ?? "");
+    if (!(shownBy - Date.now() <= Math.round(WAIT * 60_000 / w.flowSpeedup) + 5_000)) throw new Error(`the card's deadline is ${new Date(shownBy).toISOString()}, not within ${WAIT} flow-minutes`);
     await shot("follow-ups-waiting");
     const asked = await until("Priya's email", async () => (await mail.inbox("priya@example.com")).find(one => one.subject === "Question about order 42"), { timeoutMs: 60_000, everyMs: 2000 });
     const asked43 = await until("Sam's email", async () => (await mail.inbox("sam@example.com")).find(one => one.subject === "Question about order 43"), { timeoutMs: 60_000, everyMs: 2000 });
+    // A reply must arrive just after a read: wait for a SUCCESSFUL read (a cursor, no failures) first, then send, and expect a LATER
+    // successful read to take it. Only flow-replies.ts may take it: the Email inbox journey's trigger reads this mailbox too, so
+    // its triggers are paused here and the journey says which path took the reply.
+    sql("UPDATE flow_trigger SET state = 'paused' WHERE kind = 'email'");
+    if (rows("SELECT id FROM flow_trigger WHERE kind = 'email' AND state = 'active'").length > 0) throw new Error("an email trigger is still active");
+    const watched = () => rows("SELECT cursor, failures, last_outcome AS outcome, updated_at AS at FROM flow_mail_watch WHERE id = 1")[0] ?? null;
+    const firstRead = await until("a successful mailbox read", async () => { const one = watched(); return one !== null && one.cursor !== null && one.failures === 0 && one.outcome !== null ? one : null; }, { timeoutMs: fast ? 60_000 : 150_000, everyMs: 1000 });
     // A stranger names Sam's email as if replying: it isn't Sam, so it isn't a reply.
     await mail.smtp.sendMail({ from: "Mallory <mallory@example.com>", to: "support@shop.example", subject: "Re: Question about order 43", inReplyTo: asked43.messageId, references: [asked43.messageId], text: "Yes, go ahead." });
     await mail.smtp.sendMail({ from: "Priya Shah <priya@example.com>", to: "support@shop.example", subject: "Re: Question about order 42", inReplyTo: asked.messageId, references: [asked.messageId],
       text: "Yes, please go ahead with order 42.\n\nOn Tue, Support <support@shop.example> wrote:\n> Hi, can we go ahead with order 42?" });
-    const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: 150_000, everyMs: 3000 });
+    const answered = await until("Priya's reply to move her card on", async () => { const one = await cardOf("order 42"); return one?.stage === "answered" ? one : null; }, { timeoutMs: fast ? 60_000 : 150_000, everyMs: fast ? 1000 : 3000 });
+    // The mailbox watch (flow-replies.ts) read it: a later successful read that says it took one reply, not the inbox trigger.
+    const laterRead = watched();
+    if (laterRead === null || laterRead.failures !== 0 || !(laterRead.at > firstRead.at) || laterRead.cursor === firstRead.cursor || !(laterRead.outcome ?? "").startsWith("1 reply taken")) throw new Error(`the reply wasn't taken by a later successful mailbox read: first ${JSON.stringify(firstRead)}, later ${JSON.stringify(laterRead)}`);
     const kept = answered.outputs.find(one => one.stage === "wait")?.text ?? "";
     if (!/Yes, please go ahead with order 42/.test(kept) || /can we go ahead/.test(kept)) throw new Error(`the reply kept on the card: ${kept}`);
     if (!answered.comments.some(one => one.author === "priya@example.com")) throw new Error("the reply isn't in the card's discussion");
@@ -2714,9 +2977,9 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
     await page.click('button:has-text("Discard")');
-    // The wait zone decides how long this takes (WAIT minutes, then the nudge), so the release's 90-second cap on
-    // scripted waits can't apply; its own limit still bounds it.
-    const gave = await until("Sam's card to finish without a reply", async () => { const one = await cardOf("order 43"); return one?.state === "done" ? one : null; }, { timeoutMs: (WAIT + 3) * 60_000, everyMs: 5000, capped: false });
+    // The wait zone decides how long this takes (WAIT minutes, at FLOW_SPEEDUP times faster in a scripted world, then the nudge);
+    // on the real clock the release's 90-second cap on scripted waits can't apply, and its own limit still bounds it.
+    const gave = await until("Sam's card to finish without a reply", async () => { const one = await cardOf("order 43"); return one?.state === "done" ? one : null; }, { timeoutMs: fast ? 80_000 : (WAIT + 3) * 60_000, everyMs: fast ? 1000 : 5000, capped: fast });
     if (gave.comments.length > 0) throw new Error("the stranger's message was taken as Sam's reply");
     if (!gave.history.some(one => one.text.includes(`No reply after ${WAIT} minutes`))) throw new Error(`its history: ${gave.history.map(one => one.text).join(" | ")}`);
     const nudge = (await mail.inbox("sam@example.com")).find(one => one.subject === "Re: Question about order 43");
@@ -2942,16 +3205,17 @@ await journey("maya", SCRIPTED, "The lead and its subagents in one place: Settin
   return { section: section.slice(0, 160), answer };
 });
 
-await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead answers wait with Remove, can be moved Earlier, and join the same answer in the order shown", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  // The held step is the answer's only step until the journey releases it, so the lead cannot read a waiting message
+  // before the person has had the chance to remove or reorder it; at release, the step ends and both join, in the order shown.
   const [hold] = script(
-    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }] } },
+    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }, { text: "Overdue refunds and open questions covered, in the order you gave them.", calls: [] }] } },
     { role: "lead", when: [/Check which refunds are overdue/], answer: { steps: [{ text: "Overdue refunds checked.", calls: [] }] } },
     { role: "lead", when: [/Then list the open questions/], answer: { steps: [{ text: "Open questions listed.", calls: [] }] } },
   );
   await page.goto(`${base}/chat`);
   await page.waitForSelector("[data-workspace-composer] textarea");
   const messages = page.locator("[data-workspace-chat] [data-message-id]");
-  const before = await messages.count();
   // Send takes the message once the box is ready for it: while the previous message's delivery is still being
   // confirmed, Send is marked disabled and a press does nothing (as a person sees it). Then the box empties.
   const say = async text => {
@@ -2963,12 +3227,20 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   };
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-  // The composer stays usable while the lead answers; the second message is saved and waits its turn.
+  const firstTurn = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+  // The composer stays usable while the lead answers; each message is saved and waits, with Remove.
   await say("Then list the open questions.");
-  await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown Queued", { timeoutMs: 15_000 });
-  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 1) throw new Error("the queued message has no Remove");
+  await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
   await say("Check which refunds are overdue.");
+  // A third message is taken back with Remove: it leaves the waiting list and never reaches the model.
+  await say("Also email every customer a coupon.");
+  const unwanted = messages.filter({ hasText: "Also email every customer a coupon." });
+  await waitFor(unwanted.locator('[data-queue-state="queued"] .so-queued-remove'), "Remove on the third waiting message", { timeoutMs: 15_000 });
+  await unwanted.locator('[data-queue-state="queued"] .so-queued-remove').click();
+  await until("the removed message to leave the page", async () => (await unwanted.count()) === 0 || (await unwanted.locator('[data-queue-state="queued"]').count()) === 0, { timeoutMs: 15_000, everyMs: 200 });
   const waiting = messages.filter({ has: page.locator('[data-queue-state="queued"]') });
+  await until("both messages shown waiting", async () => (await waiting.count()) === 2, { timeoutMs: 15_000, everyMs: 200 });
+  if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 2) throw new Error("a waiting message has no Remove, or the removed one still waits");
   const overdue = waiting.filter({ hasText: "Check which refunds are overdue." });
   const [edit] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === "/engine/chat/reorder" && r.request().method() === "POST"),
@@ -2977,40 +3249,37 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   if (!edit.ok() || !(await edit.json()).ok) throw new Error(`Queue move failed (HTTP ${edit.status()})`);
   await until("the moved message to come first", async () =>
     (await waiting.first().innerText()).includes("Check which refunds are overdue."));
+  // Nothing joined before the step ended: both still wait, and the running turn is the first one alone.
+  if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
+  const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
+  const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");
-  await until("the three replies in the chosen order", async () => (await messages.count()) >= before + 6 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 2, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
-  const order = (await messages.allInnerTexts()).slice(before).map(one => one.replace(/\s+/g, " "));
-  // The order the product guarantees, whatever a real lead says: the queued message waited for the first turn to end
-  // and got the next turn of its own; each turn's reply is recorded under its turn, and the thread shows them in order.
-  const asked = rows("SELECT id, turn FROM lead_message WHERE role = 'operator' AND text = 'Summarise the refunds, slowly.' ORDER BY id DESC LIMIT 1")[0];
-  const queued = rows("SELECT m.id AS id, m.turn AS turn, q.turn_id AS admitted, q.status AS status FROM lead_queue q JOIN lead_message m ON m.id = q.message WHERE m.text = 'Then list the open questions.'");
-  if (asked?.turn == null || queued.length !== 1 || queued[0].status !== "answered" || queued[0].turn !== queued[0].admitted || !(queued[0].turn > asked.turn))
-    throw new Error(`the queued message didn't get a turn of its own after the first: asked ${JSON.stringify(asked)}, queued ${JSON.stringify(queued)}`);
-  const [first, second] = [asked.turn, queued[0].turn];
-  const turns = rows(`SELECT id, state, created_at, finished_at FROM mate_turn WHERE id IN (${first}, ${second}) ORDER BY id`);
-  if (turns.length !== 2 || turns.some(turn => turn.state !== "answered") || !(turns[0].finished_at <= turns[1].created_at))
-    throw new Error(`the second turn didn't wait for the first to end: ${JSON.stringify(turns)}`);
-  const replyOf = turn => rows(`SELECT id FROM lead_message WHERE role = 'assistant' AND turn = ${turn} AND text <> '' ORDER BY id`).map(row => row.id);
-  const [replyOne, replyTwo] = [replyOf(first), replyOf(second)];
-  if (replyOne.length === 0 || replyTwo.length === 0 || !(replyOne.at(-1) < replyTwo[0])) throw new Error(`the replies, by turn: ${JSON.stringify({ [first]: replyOne, [second]: replyTwo })}`);
-  const shown = await messages.evaluateAll(nodes => nodes.map(node => Number(node.getAttribute("data-message-id"))));
-  const where = id => shown.indexOf(id);
-  if ([asked.id, queued[0].id, replyOne[0], replyTwo[0]].some(id => where(id) < 0) || !(where(asked.id) < where(replyOne[0]) && where(replyOne.at(-1)) < where(replyTwo[0]) && where(queued[0].id) < where(replyTwo[0])))
-    throw new Error(`out of order on the page: ${JSON.stringify({ shown, asked: asked.id, queued: queued[0].id, replyOne, replyTwo, order })}`);
-  // A scripted lead's words are known, so a scripted run checks them word for word too.
-  const at = words => order.findIndex(one => one.includes(words));
-  if (w.scripted && !(at("Summarise the refunds") < at("Refunds summarised") && at("Refunds summarised") < at("Open questions listed") && at("Then list the open questions") < at("Open questions listed")))
-    throw new Error(`out of order: ${JSON.stringify(order)}`);
-  const statuses = rows("SELECT status FROM lead_queue").map(one => one.status);
-  const moved = rows("SELECT turn FROM lead_message WHERE role = 'operator' AND text = 'Check which refunds are overdue.'")[0];
-  if (!(moved?.turn > first && moved.turn < second && (!w.scripted || (at("Refunds summarised") < at("Overdue refunds checked") && at("Overdue refunds checked") < at("Open questions listed")))))
-    throw new Error("Delivery did not follow the edited queue.");
-  if (statuses.length !== 2 || statuses.some(status => status !== "answered")) throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
+  await until("the answer to finish and save its reply", async () => {
+    const row = rows(`SELECT state FROM mate_turn WHERE id = ${firstTurn}`)[0];
+    return row?.state === "answered" && rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant'`).length === 1;
+  }, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS, everyMs: 250 });
+  // One turn answered all three messages: no second turn, both queue rows answered inside it.
+  if (rows(`SELECT COUNT(*) AS n FROM mate_turn WHERE id > ${firstTurn}`)[0].n !== 0) throw new Error("a joined message was answered by a second turn");
+  const joined = rows("SELECT message, status, turn_id FROM lead_queue WHERE status <> 'cancelled' ORDER BY message");
+  if (joined.length !== 2 || joined.some(row => row.status !== "answered" || row.turn_id !== firstTurn)) throw new Error(`lead queue rows: ${JSON.stringify(joined)}`);
+  if (rows("SELECT 1 FROM lead_queue WHERE status = 'cancelled' AND turn_id IS NULL").length !== 1) throw new Error("the removed message is not cancelled");
+  const replyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurn} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
+  await waitFor(page.locator(`[data-message-id="${replyId}"] [data-joined-message]`).nth(1), "both joined messages inside the reply", { timeoutMs: 15_000 });
+  const shownOrder = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-joined-message]`)].map(one => Number(one.getAttribute("data-joined-message"))), replyId);
+  if (JSON.stringify(shownOrder) !== JSON.stringify([overdueId, questionsId])) throw new Error(`joined in the wrong order: ${JSON.stringify({ shownOrder, overdueId, questionsId })}`);
+  if (await page.locator('[data-queue-state="queued"]').count() !== 0) throw new Error("a joined message still shows as waiting");
+  // What the model was sent: the joined follow-up carries both messages in the chosen order, and never the removed one.
+  const sent = readdirSync(join(w.provider.dir, "prompts")).filter(name => name.endsWith("-lead.txt")).map(name => readFileSync(join(w.provider.dir, "prompts", name), "utf8"));
+  if (sent.some(text => text.includes("Also email every customer a coupon."))) throw new Error("the removed message reached the model");
+  const followUps = sent.filter(text => text.includes("Check which refunds are overdue.") || text.includes("Then list the open questions."));
+  if (followUps.length === 0 || followUps.some(text => !(text.includes("Check which refunds are overdue.") && text.includes("Then list the open questions.") && text.indexOf("Check which refunds are overdue.") < text.indexOf("Then list the open questions."))))
+    throw new Error(`the model was not sent the joined messages in the chosen order (${followUps.length} prompts carried them)`);
+  if (!(await page.locator(`[data-message-id="${replyId}"]`).innerText()).includes("in the order you gave them")) throw new Error("the joined step did not answer the follow-ups");
   await shot("lead-queue-answered");
-  return { order };
+  return { shownOrder };
 });
 
-await journey("maya", SCRIPTED, "On a phone the chat box rides above the keyboard: the box and Send stay in view while typing, the newest message sits just above them, and the full screen comes back when the keyboard goes", ["The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order"], async () => {
+await journey("maya", SCRIPTED, "On a phone the chat box rides above the keyboard: the box and Send stay in view while typing, the newest message sits just above them, and the full screen comes back when the keyboard goes", ["The lead queue: messages sent while the lead answers wait with Remove, can be moved Earlier, and join the same answer in the order shown"], async () => {
   const phone = await alexPhone("light");
   await phone.goto(`${base}/chat`);
   const box = phone.locator("[data-workspace-composer] textarea");
@@ -3797,11 +4066,15 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
 });
 
 await journey("pages", SCRIPTED, "A running release check: a release stopped at Approval reads Stopped; once its check runs, its panel and status say the check is running, on desktop and phone", [], async () => {
-  // A prepared candidate whose project check takes a while, so the page can be read while it runs.
+  // A prepared candidate whose project check runs until this journey says it has read the page (a gate file it makes
+  // after the desktop and phone reads), so the page is read while the check really runs and the check ends the moment
+  // the journey is done with it. Bounded at a minute, then it fails: it never waits on a clock for the journey.
+  const gate = join(w.out, `release-check-gate-${process.pid}`);
+  rmSync(gate, { force: true });
   const gitShop = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
   gitShop("checkout", "-q", "-b", "release/shop-1.0.2");
   const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
-  writeFileSync(join(repo, "package.json"), `${JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, test: "sleep 45" } }, null, 2)}\n`);
+  writeFileSync(join(repo, "package.json"), `${JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, test: `n=0; while [ ! -e ${JSON.stringify(gate)} ] && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done; [ -e ${JSON.stringify(gate)} ]` } }, null, 2)}\n`);
   gitShop("add", "package.json"); gitShop("commit", "-qm", "Synthetic journey commit: a check that takes a while");
   const candidate = gitShop("rev-parse", "HEAD");
   gitShop("checkout", "-q", "main");
@@ -3843,9 +4116,15 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
     await reads(phone);
     await phone.screenshot({ path: join(w.out, "release-check-running-phone.png"), fullPage: true });
     await putPhoneDown();
+    // Both reads are done: let the check end.
+    writeFileSync(gate, "read\n");
     await until("the check to finish", async () => latestBuild(id)?.finished_at != null ? true : null, { timeoutMs: 120_000, everyMs: 500 });
+    // The exact build whose check was read running passed it: the gate (not the 60 s bound) ended it.
+    const result = rows(`SELECT status, exit_code FROM run_check WHERE run = ${running.id}`)[0];
+    if (result?.status !== "passed" || result.exit_code !== 0) problems.push(`the running build ${running.id}'s check ended ${JSON.stringify(result)}, not passed`);
     return { run: running.id };
   } finally {
+    writeFileSync(gate, "done\n");
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
     // oxlint-disable-next-line no-unsafe-finally -- what the journey found is its verdict, after the task is archived
     if (problems.length > 0) throw new Error(problems.join("; "));
@@ -4348,6 +4627,13 @@ const laptopTask = id => laptopRows(`SELECT t.state, s.approved_by, s.goal FROM 
 const laptopBuild = id => laptopRows(`SELECT r.id, r.outcome, r.reason, r.finished_at FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id DESC LIMIT 1`)[0] ?? null;
 /** What the page says, for a failure message. */
 const saysNow = async on => (await on.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
+// What the console's own inventory says of Claude Code and Codex (state, how, its words): a sign-in wait that times out
+// says why the row isn't signed in, not only what the page shows.
+const agentsSaid = async (on, base) => {
+  const read = await (await on.request.get(`${base}/engine/agents`, { headers: { accept: "application/json" } }).catch(() => null))?.json().catch(() => null);
+  const rows = (read?.agents ?? []).filter(one => one.id === "claude" || one.id === "codex");
+  return rows.length === 0 ? "no inventory" : JSON.stringify(rows).slice(0, 1200);
+};
 /** `toolroll <argv>` typed at this install's own terminal (script's pseudo-terminal; nothing of this run above it, as
  * startUp does); resolves with what it printed once it has ended. */
 async function atLaptopTerminal(install, argv, name, whileRunning = async () => {}) {
@@ -4502,7 +4788,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
     if (state === "signed-in") return true;
     await on.reload();
     return false;
-  }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+  }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
   await bothSizes(on, "1-welcome", "easy-start");
   const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
   if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
@@ -4899,6 +5185,212 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
   }
 });
 
+/** Stand-in Claude CLI for the live Direct Chat journey: streams tool steps, markdown, edits a file, holds on a long turn until SIGTERM, and continues cleanly after Stop. */
+function liveDirectChatAgents({ bin }) {
+  const scriptSource = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version" || args[0] === "-v") { console.log("2.1.99 (Claude Code)"); process.exit(0); }
+if (args[0] === "--help") { console.log("Usage: claude [options] (direct-chat live stand-in)\\n  --max-budget-usd <amount>"); process.exit(0); }
+if (args[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" })); process.exit(0); }
+if (args[0] === "mcp") { console.log("[]"); process.exit(0); }
+
+const say = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
+const usage = { input_tokens: 1800, output_tokens: 420, cache_creation_input_tokens: 0, cache_read_input_tokens: 1200 };
+const session = "sess-direct-chat-live-1";
+
+function readPrompt() {
+  const dash = args.indexOf("--");
+  if (dash >= 0 && args[dash + 1] !== undefined) return args.slice(dash + 1).join(" ");
+  const pIdx = args.indexOf("-p");
+  if (pIdx >= 0 && args[pIdx + 1] && !args[pIdx + 1].startsWith("-")) return args[pIdx + 1];
+  // Live input (what Direct Chat sends): the message is the first user frame on stdin, which stays open until the answer.
+  if (args.includes("--input-format")) {
+    let seen = "";
+    const chunk = Buffer.alloc(65536);
+    for (;;) {
+      let read = 0;
+      try { read = fs.readSync(0, chunk, 0, chunk.length, null); } catch (error) { if (error.code === "EAGAIN") continue; return ""; }
+      if (read === 0) return "";
+      seen += chunk.toString("utf8", 0, read);
+      for (const line of seen.split("\\n").slice(0, -1)) {
+        try {
+          const frame = JSON.parse(line);
+          if (frame.type !== "user") continue;
+          const content = frame.message?.content;
+          return typeof content === "string" ? content : (content ?? []).map(block => block.text ?? "").join("");
+        } catch { /* not a frame */ }
+      }
+    }
+  }
+  try { return fs.readFileSync(0, "utf8"); } catch { return ""; }
+}
+
+const prompt = readPrompt();
+say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
+
+if (prompt.includes("Run the long audit")) {
+  const readId = "toolu_long_read";
+  const bashId = "toolu_long_bash";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_l2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "# Shop\\n", is_error: false }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }] } });
+  say({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checked README.md and started the full audit..." } } });
+  const stopNow = () => process.exit(143);
+  process.on("SIGTERM", stopNow);
+  process.on("SIGINT", stopNow);
+  setTimeout(() => process.exit(0), 60_000); // guard: bound safety ceiling if SIGTERM never arrives
+} else if (prompt.includes("Continue with a short summary")) {
+  const readId = "toolu_cont_read";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_c1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_c2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "ok", is_error: false }] } });
+  const text = "Continued after stopping: **README.md** is ready to ship.";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_c3", role: "assistant", content: [{ type: "text", text }], usage } });
+  say({ type: "result", subtype: "success", is_error: false, duration_ms: 900, duration_api_ms: 800, num_turns: 1, result: text, session_id: session, total_cost_usd: 0.002, usage });
+} else {
+  const readId = "toolu_t1_read";
+  const bashId = "toolu_t1_bash";
+  const editId = "toolu_t1_edit";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "src/price.js" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "export function priceWithDiscount() {}", is_error: false }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm test" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_4", role: "user", content: [{ type: "tool_result", tool_use_id: bashId, content: "4 passed", is_error: false }] } });
+  try { fs.appendFileSync(path.join(process.cwd(), "README.md"), "\\nDiscount rounding verified.\\n"); } catch {}
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_5", role: "assistant", content: [{ type: "tool_use", id: editId, name: "Edit", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_6", role: "user", content: [{ type: "tool_result", tool_use_id: editId, content: "edited", is_error: false }] } });
+  const text = [
+    "## Discount check",
+    "",
+    "Reviewed README.md and verified the discount helper.",
+    "",
+    "| Case | Price | Discount | Total |",
+    "| --- | ---: | ---: | ---: |",
+    "| Standard | $100 | 15% | $85 |",
+    "| Cap | $50 | 0% | $50 |",
+    "",
+    "\`\`\`js",
+    "export function applyDiscount(price, pct) {",
+    "  return price * (1 - pct / 100);",
+    "}",
+    "\`\`\`",
+  ].join("\\n");
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_7", role: "assistant", content: [{ type: "text", text }], usage } });
+  say({ type: "result", subtype: "success", is_error: false, duration_ms: 1400, duration_api_ms: 1200, num_turns: 1, result: text, session_id: session, total_cost_usd: 0.004, usage });
+}
+`;
+  // The command is a /bin/sh wrapper, as the scripted provider's are: a `#!` naming this Node directly makes Toolroll
+  // check that Node's folders, and a CI runner's tool cache is group-writable, so its sign-in check rightly refuses it.
+  writeFileSync(join(bin, "claude-stand-in.cjs"), scriptSource.replace(/^#![^\n]*\n/, ""));
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+}
+
+await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing steps, stopping and continuing", [], async () => {
+  const install = await freshInstall("dc-live", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`direct-chat live on ${on.url()}: ${String(error)}`); });
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Claude Code signed in", async () => {
+      if (await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1) return true;
+      const check = await on.request.post(`${install.base}/engine/agents/check`, {
+        form: { csrf: await csrfOf(on) },
+        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+        maxRedirects: 0,
+      });
+      if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
+      await on.reload();
+      return await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1;
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    // 1. Send the first message from New chat and wait for live completion (no reload).
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-new-prompt"), "the new chat composer", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Start with Claude ready", async () => on.locator("[data-direct-chat-new-composer] button[type=submit]").isEnabled(), { timeoutMs: 30_000, everyMs: 300 });
+    await on.fill("#dc-new-prompt", "Audit the discount math");
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }), on.locator("[data-direct-chat-new-composer] button[type=submit]").click()]);
+
+    // Rendered markdown arrives live without a page reload: heading, table, code block with Copy, inline code-style file link, folded steps.
+    const firstTurn = on.locator("[data-turn]").first();
+    await waitFor(firstTurn.locator("h2", { hasText: "Discount check" }), "the rendered markdown heading", { timeoutMs: 60_000, seen: () => saysNow(on) });
+    await waitFor(firstTurn.locator("table.dc-table"), "the rendered markdown table", { timeoutMs: 10_000 });
+    const tableText = await firstTurn.locator("table.dc-table").innerText();
+    if (!tableText.includes("Standard") || !tableText.includes("$85")) throw new Error(`table missing expected cells: ${tableText}`);
+    await waitFor(firstTurn.locator(".lc-code .lc-codecopy", { hasText: "Copy" }), "the code block copy button", { timeoutMs: 10_000 });
+
+    // Steps folded into one line once done; opening shows plain step rows in order.
+    const workSummary = firstTurn.locator("[data-direct-chat-work] summary").first();
+    await waitFor(workSummary, "the folded work summary", { timeoutMs: 10_000 });
+    const summaryText = (await workSummary.innerText()).replace(/\s+/g, " ").trim();
+    if (!/3 steps/.test(summaryText)) throw new Error(`unexpected work summary: ${summaryText}`);
+    await workSummary.click();
+    const stepRows = await firstTurn.locator("[data-direct-chat-work] [data-direct-chat-step]").allInnerTexts();
+    const joinedSteps = stepRows.join(" | ");
+    if (!joinedSteps.includes("Read src/price.js") || !joinedSteps.includes("Ran npm test") || !joinedSteps.includes("Edited README.md")) {
+      throw new Error(`expected step rows missing: ${joinedSteps}`);
+    }
+
+    // Changed file mentioned in the answer is an inline code-style link at text size, never a tall button, and opens the Changes panel.
+    const fileLink = firstTurn.locator("button.dc-file-link", { hasText: "README.md" }).first();
+    await waitFor(fileLink, "the inline changed-file link", { timeoutMs: 15_000 });
+    const linkBox = await fileLink.boundingBox();
+    if (linkBox === null || linkBox.height > 32) throw new Error(`inline file link looks like a tall button: ${JSON.stringify(linkBox)}`);
+    await fileLink.click();
+    await waitFor(on.locator('[data-direct-chat-changes-panel][data-open="1"]'), "the Changes side panel", { timeoutMs: 10_000 });
+    await waitFor(on.locator("[data-direct-chat-diff]"), "the diff inside Changes", { timeoutMs: 10_000 });
+    await on.locator('[data-direct-chat-changes-panel] button[aria-label="Close changes"]').click();
+
+    // 2. Send a long-running turn with Return, see open steps and live status without reloading, then Stop it.
+    await on.fill("#direct-chat-reply", "Run the long audit");
+    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    const secondTurn = on.locator("[data-turn]").nth(1);
+    await waitFor(secondTurn.locator("[data-live-row]"), "the live working status row", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    const liveStatus = (await secondTurn.locator("[data-live-status]").innerText()).trim();
+    if (!liveStatus || /working on it/i.test(liveStatus)) throw new Error(`live status should name real work, got: ${liveStatus}`);
+    await until("live open steps visible", async () => {
+      const workText = (await secondTurn.locator('[data-direct-chat-work="open"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+      return workText.includes("Read README.md") && workText.includes("npm run audit:full");
+    }, { timeoutMs: 30_000, everyMs: 300 });
+    const stopBtn = on.locator("[data-direct-chat-stop]");
+    await waitFor(stopBtn, "the Stop button while working", { timeoutMs: 10_000 });
+    await stopBtn.click();
+
+    // Wait for stopped state without reload: keeps work and shows plain stopped notice.
+    await waitFor(secondTurn.locator("[data-stopped-answer]"), "the stopped turn notice", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    const stoppedNotice = (await secondTurn.locator("[data-stopped-answer]").innerText()).trim();
+    if (!stoppedNotice.includes("You stopped this answer.")) throw new Error(`stopped notice reads: ${stoppedNotice}`);
+    await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
+
+    // 3. Continue with a follow-up turn after stopping, live without reload.
+    await on.fill("#direct-chat-reply", "Continue with a short summary");
+    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    const thirdTurn = on.locator("[data-turn]").nth(2);
+    await waitFor(thirdTurn.locator("strong", { hasText: "README.md" }), "the continued turn markdown answer", { timeoutMs: 60_000, seen: () => saysNow(on) });
+    const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
+    if (!thirdWords.includes("Continued after stopping:")) throw new Error(`continued answer missing words: ${thirdWords}`);
+
+    // Verify no horizontal overflow on desktop and phone.
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
+    }
+    return { turns: 3, stopped: true, continued: true };
+  } finally {
+    await install.stop();
+  }
+});
+
 /** One picker state at desktop and phone, light and dark: no sideways scroll at either size, then `check` at each; `at`
  * is scrolled into view for the picture (the sheet scrolls, not the page). */
 async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harness-picker]").first(), check = async () => {} } = {}) {
@@ -4917,6 +5409,285 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
   await on.emulateMedia({ colorScheme: "light" });
   await on.setViewportSize({ width: 1440, height: 900 });
 }
+
+await journey("direct-chat", SCRIPTED, "Direct Chat ⇄ Terminal on the same session: switches to fake interactive Claude, types in terminal, switches back with draft preserved and both messages once and in order, handles permission prompt, and disables terminal on non-Claude chats", [], async () => {
+  const distDir = dirname(w.bin);
+  const { writeFakeClaudeBinary } = await import(pathToFileURL(join(distDir, "session-view.test-kit.js")).href);
+  const dualShotDir = process.env.TOOLROLL_DUALUI_SHOTS || null;
+  if (dualShotDir !== null) mkdirSync(dualShotDir, { recursive: true });
+  let fakeConfigPath = null;
+  const dualAgents = ({ bin, home }) => {
+    const fake = writeFakeClaudeBinary(bin, { mode: "normal", replyDelayMs: 40 });
+    fakeConfigPath = join(bin, "fake-claude-config.json");
+    const dispatcher = join(bin, "fake-claude-dispatch.mjs");
+    writeFileSync(dispatcher, `#!/usr/bin/env node
+import { readSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+const argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v")) {
+  process.stdout.write("2.1.0 (Claude Code)\\n");
+  process.exit(0);
+}
+if (argv[0] === "auth" && argv[1] === "status") {
+  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", email: "alex@example.com" }) + "\\n");
+  process.exit(0);
+}
+if (argv.includes("-p")) {
+  const argAfter = flag => { const i = argv.indexOf(flag); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null; };
+  const readPrompt = () => {
+    const sep = argv.indexOf("--");
+    if (sep >= 0 && sep + 1 < argv.length) return argv.slice(sep + 1).join(" ");
+    const pIdx = argv.indexOf("-p");
+    if (pIdx >= 0 && argv[pIdx + 1] && !argv[pIdx + 1].startsWith("-")) return argv[pIdx + 1];
+    if (argv.includes("--input-format")) {
+      let seen = "";
+      const chunk = Buffer.alloc(65536);
+      for (;;) {
+        let n = 0;
+        try { n = readSync(0, chunk, 0, chunk.length, null); } catch (e) { if (e.code === "EAGAIN") continue; return ""; }
+        if (n === 0) return "";
+        seen += chunk.toString("utf8", 0, n);
+        for (const line of seen.split("\\n").slice(0, -1)) {
+          try {
+            const frame = JSON.parse(line);
+            if (frame.type !== "user") continue;
+            const content = frame.message?.content;
+            return typeof content === "string" ? content : (content ?? []).map(b => b.text ?? "").join("");
+          } catch { /* not a frame */ }
+        }
+      }
+    }
+    try { return readFileSync(0, "utf8"); } catch { return ""; }
+  };
+  const rawPrompt = readPrompt();
+  const prompt = rawPrompt.split("\\n").map(line => line.trim()).filter(Boolean).pop() ?? rawPrompt;
+  const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? randomUUID();
+  const reply = "Chat answer: " + prompt;
+  const emit = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
+  emit({ type: "system", subtype: "init", session_id: sessionId, model: argAfter("--model") ?? "claude-sonnet-4-6" });
+  emit({ type: "assistant", session_id: sessionId, message: { id: "msg-" + randomUUID(), role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: reply }], usage: { input_tokens: 40, output_tokens: 16 } } });
+  emit({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: reply, total_cost_usd: 0.001, usage: { input_tokens: 40, output_tokens: 16 } });
+  process.exit(0);
+}
+const child = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(fake.scriptPath)}, ...argv], { stdio: "inherit" });
+process.exit(child.status ?? 0);
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(dispatcher)} "$@"\n`, { mode: 0o755 });
+    chmodSync(join(bin, "claude"), 0o755);
+
+    const codexScript = join(bin, "fake-codex.mjs");
+    writeFileSync(codexScript, `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v")) { process.stdout.write("codex-cli 0.120.0\\n"); process.exit(0); }
+if (argv[0] === "login" && argv[1] === "status") { process.stdout.write("Logged in using ChatGPT\\n"); process.exit(0); }
+const sep = argv.indexOf("--");
+const prompt = sep >= 0 && sep + 1 < argv.length ? argv[sep + 1] : "";
+process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "codex-dual-1" }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "Codex reply: " + prompt } }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, output_tokens: 10 } }) + "\\n");
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(codexScript)} "$@"\n`, { mode: 0o755 });
+    chmodSync(join(bin, "codex"), 0o755);
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "models_cache.json"), JSON.stringify({ models: [
+      { slug: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", supported_reasoning_levels: ["low", "medium", "high"], default_reasoning_level: "high", context_window: 500_000 },
+    ] }, null, 2));
+  };
+  const install = fresh.dualView = await freshInstall("dual-view", { claude: false, laptop: true, agents: dualAgents });
+  const saveDualShot = async (on, stem, viewport = { width: 1440, height: 900 }) => {
+    await on.setViewportSize(viewport);
+    for (const colorScheme of ["light", "dark"]) {
+      await on.emulateMedia({ colorScheme });
+      await settle(on);
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`${stem} (${colorScheme} ${viewport.width}) scrolls sideways by ${overflow}px`);
+      const name = `${stem}-${colorScheme}.png`;
+      await on.screenshot({ path: join(w.out, name) });
+      if (dualShotDir !== null) await on.screenshot({ path: join(dualShotDir, name) });
+    }
+    await on.emulateMedia({ colorScheme: "light" });
+    await on.setViewportSize({ width: 1440, height: 900 });
+  };
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`dual-view on ${on.url()}: ${String(error)}`); });
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Claude Code and Codex signed in", async () => {
+      const ready = on.locator('[data-agent="claude"][data-state="signed-in"], [data-agent="codex"][data-state="signed-in"]');
+      if (await ready.count() === 2) return true;
+      const checkRes = await on.request.post(`${install.base}/engine/agents/check`, {
+        form: { csrf: await csrfOf(on) },
+        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+        maxRedirects: 0,
+      });
+      if (!checkRes.ok()) throw new Error(`Check again returned HTTP ${checkRes.status()}`);
+      await on.reload();
+      return await ready.count() === 2;
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    // 1. Start a Claude Direct Chat with message 1.
+    const msg1 = "Check the discount helper";
+    const msg2 = "Add a note from terminal";
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-agent-select"), "new chat picker", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await on.selectOption("#dc-agent-select", "claude");
+    await on.fill("#dc-new-prompt", msg1);
+    await Promise.all([
+      on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }),
+      on.locator("[data-direct-chat-new-composer] button[type=submit]").click(),
+    ]);
+    const threadId = /\/direct-chats\/([0-9a-f]{32})$/.exec(on.url())[1];
+    await until("Turn 1 answer in Chat", async () => (await on.locator("[data-turn]", { hasText: `Chat answer: ${msg1}` }).count()) > 0, { timeoutMs: 60_000, everyMs: 300, seen: () => saysNow(on) });
+
+    // Wait for sessionView segmented control to hydrate with Terminal enabled.
+    const switchWrap = on.locator("[data-direct-chat-view-switch]");
+    const chatSeg = switchWrap.locator("button", { hasText: "Chat" });
+    const termSeg = switchWrap.locator("button", { hasText: "Terminal" });
+    await until("Chat / Terminal switch enabled", async () => (await termSeg.count()) > 0 && await termSeg.isEnabled(), { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
+
+    // Type a half-written draft that must survive switching to Terminal and back.
+    const draftText = "Half-written note kept across switch";
+    await on.fill("#direct-chat-reply", draftText);
+
+    // 2. Switch to Terminal on the SAME session.
+    await termSeg.click();
+    const termPane = on.locator("[data-direct-chat-terminal]");
+    await waitFor(termPane, "embedded Direct Chat terminal", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("fake interactive Claude running in terminal", async () => {
+      const stateRes = await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } });
+      const body = await stateRes.json().catch(() => null);
+      if (body?.sessionView?.open !== true) return false;
+      const connected = await termPane.locator("[data-direct-chat-terminal-status]").innerText().catch(() => "");
+      return /Live|Running/.test(connected);
+    }, { timeoutMs: 30_000, everyMs: 250, seen: () => saysNow(on) });
+    // Let xterm render the initial fake Claude prompt before typing.
+    await until("xterm helper textarea mounted", async () => (await termPane.locator(".xterm-helper-textarea").count()) > 0, { timeoutMs: 15_000, everyMs: 150 });
+    await saveDualShot(on, "web-terminal");
+    await saveDualShot(on, "web-terminal-phone", { width: 390, height: 844 });
+
+    // 3. Type message 2 directly in the terminal.
+    await termPane.locator("[data-direct-chat-terminal-screen]").click();
+    await on.keyboard.type(msg2);
+    await on.keyboard.press("Enter");
+
+    // Wait for fake interactive Claude to record turn 2 into the Direct Chat transcript.
+    await until("Turn 2 ingested from terminal", async () => {
+      const detailRes = await on.request.get(`${install.base}/engine/direct-chats/${threadId}`, { headers: { accept: "application/json" } });
+      const detail = await detailRes.json().catch(() => null);
+      const turns = detail?.turns ?? [];
+      return turns.some(t => t.userPrompt === msg2 && typeof t.assistantText === "string" && t.assistantText.includes(`Echo(1): ${msg2}`));
+    }, { timeoutMs: 30_000, everyMs: 250 });
+
+    // 4. Switch back to Chat: draft preserved, terminal still open, BOTH messages once and in order.
+    await chatSeg.click();
+    await waitFor(on.locator("[data-direct-chat-chat-pane]"), "Chat pane back", { timeoutMs: 10_000 });
+    if (await on.inputValue("#direct-chat-reply") !== draftText) {
+      throw new Error(`Half-written draft lost on switch back: got ${JSON.stringify(await on.inputValue("#direct-chat-reply"))}`);
+    }
+    const afterBackState = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json();
+    if (afterBackState?.sessionView?.open !== true) {
+      throw new Error(`Switching back to Chat ended the terminal: ${JSON.stringify(afterBackState?.sessionView)}`);
+    }
+    await until("Both turns rendered in Chat", async () => (await on.locator("[data-turn]").count()) === 2, { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
+    const renderedPrompts = await on.locator("[data-turn]").evaluateAll(nodes => nodes.map(n => n.textContent ?? ""));
+    const msg1Matches = renderedPrompts.filter(t => t.includes(msg1)).length;
+    const msg2Matches = renderedPrompts.filter(t => t.includes(msg2)).length;
+    if (msg1Matches !== 1 || msg2Matches !== 1) {
+      throw new Error(`Expected each message once (got msg1=${msg1Matches}, msg2=${msg2Matches}): ${JSON.stringify(renderedPrompts)}`);
+    }
+    if (!renderedPrompts[0].includes(msg1) || !renderedPrompts[1].includes(msg2) || !renderedPrompts[1].includes(`Echo(1): ${msg2}`)) {
+      throw new Error(`Messages out of order: ${JSON.stringify(renderedPrompts)}`);
+    }
+    await saveDualShot(on, "web-chat");
+    await saveDualShot(on, "web-chat-phone", { width: 390, height: 844 });
+
+    // 5. Instant return to Terminal and explicit End terminal act.
+    await termSeg.click();
+    await waitFor(termPane, "instant return to Terminal", { timeoutMs: 5_000 });
+    await termPane.locator("[data-direct-chat-end-terminal]").click();
+    await on.locator('[role="dialog"] button, .k-pop button', { hasText: "End terminal" }).first().click();
+    await until("terminal ended cleanly", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.open === false;
+    }, { timeoutMs: 15_000, everyMs: 200 });
+
+    // 6. pendingPrompt: permission prompt in terminal -> row in Chat ("Answer in terminal") + "Needs you" in chat list.
+    writeFileSync(fakeConfigPath, JSON.stringify({ mode: "permission", editFile: null, toolCall: null, secretReply: null, probePaths: null, replyDelayMs: 40 }), { mode: 0o644 });
+    await termSeg.click();
+    await until("pendingPrompt detected by engine", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.pendingPrompt?.kind === "permission";
+    }, { timeoutMs: 30_000, everyMs: 250 });
+    await chatSeg.click();
+    const promptRow = on.locator('[data-direct-chat-pending-prompt="permission"]');
+    await waitFor(promptRow, "pendingPrompt row in Chat", { timeoutMs: 10_000, seen: () => saysNow(on) });
+    const promptText = await promptRow.innerText();
+    if (!promptText.includes("asking for permission") || !promptText.includes("Answer in terminal")) {
+      throw new Error(`Unexpected pendingPrompt row text: ${promptText}`);
+    }
+    if ((await promptRow.locator("button").count()) !== 1) {
+      throw new Error(`pendingPrompt row must have only "Answer in terminal", found ${await promptRow.locator("button").count()} buttons`);
+    }
+    await saveDualShot(on, "web-pending-prompt");
+    await saveDualShot(on, "web-pending-prompt-phone", { width: 390, height: 844 });
+
+    // Verify the chat list also shows Needs you for this chat.
+    const listPage = await context.newPage();
+    w.openPages.push(listPage);
+    await listPage.goto(`${install.base}/direct-chats`);
+    await until("chat list shows Needs you", async () => {
+      const row = listPage.locator(`[data-direct-chat="${threadId}"]`);
+      if (await row.count() === 0) return false;
+      return (await row.innerText()).includes("Needs you");
+    }, { timeoutMs: 15_000, everyMs: 250 });
+    await saveDualShot(listPage, "web-list-needs-you");
+    await saveDualShot(listPage, "web-list-needs-you-phone", { width: 390, height: 844 });
+    await listPage.close();
+
+    // Click "Answer in terminal", press "1" inside terminal, switch back, and confirm pendingPrompt clears.
+    await promptRow.locator("button", { hasText: "Answer in terminal" }).click();
+    await waitFor(termPane, "switched to terminal to answer", { timeoutMs: 5_000 });
+    await termPane.locator("[data-direct-chat-terminal-screen]").click();
+    await on.keyboard.type("1");
+    await until("pendingPrompt cleared after answering in terminal", async () => {
+      const st = await (await on.request.get(`${install.base}/term/state?thread=${threadId}`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      return st?.sessionView?.pendingPrompt === null || st?.sessionView?.pendingPrompt === undefined;
+    }, { timeoutMs: 15_000, everyMs: 250 });
+    await chatSeg.click();
+    await until("pendingPrompt banner removed from Chat", async () => (await promptRow.count()) === 0, { timeoutMs: 10_000, everyMs: 200 });
+
+    // 7. Non-Claude (Codex) chat: Terminal segment is disabled with the engine's own reason as help text.
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-agent-select"), "new chat picker for codex", { timeoutMs: 20_000 });
+    await on.selectOption("#dc-agent-select", "codex");
+    await on.fill("#dc-new-prompt", "Summarize the readme");
+    await Promise.all([
+      on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }),
+      on.locator("[data-direct-chat-new-composer] button[type=submit]").click(),
+    ]);
+    await until("Codex terminal segment disabled with engine reason", async () => {
+      const btn = on.locator("[data-direct-chat-view-switch] button", { hasText: "Terminal" });
+      if (await btn.count() === 0) return false;
+      const disabled = await btn.isDisabled();
+      const title = await btn.getAttribute("title");
+      return disabled && typeof title === "string" && title.includes("Codex");
+    }, { timeoutMs: 20_000, everyMs: 250, seen: () => saysNow(on) });
+
+    return { threadId, turns: 2 };
+  } finally {
+    await install.stop();
+  }
+});
 
 // ------------------------------------------------------------------ live-adoption update (c6-update-journey)
 
@@ -4996,8 +5767,8 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
       }
     } catch { /* no database yet */ }
   };
-  writeFileSync(join(bin, "claude"), `#!${process.execPath}
-const fs = require("node:fs");
+  // A /bin/sh wrapper around the stand-in (see liveDirectChatAgents): a `#!` naming this Node is refused on a CI runner.
+  writeFileSync(join(bin, "claude-stand-in.cjs"), `const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 // Which process this is, across pid namespaces (on Linux the fence gives the agent its own, where it is pid 2).
@@ -5067,7 +5838,8 @@ async function readBrief() {
     process.exit(0);
   }, 50);
 })();
-`, { mode: 0o755 });
+`, { mode: 0o644 });
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`, { mode: 0o755 });
 
   // Seed scratch git repo.
   writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");

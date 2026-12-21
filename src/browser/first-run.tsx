@@ -33,8 +33,9 @@ export function withSuggestion(typed: string, suggestion: string): string {
 /** Whether a sign-in check's answer means the page should show the new state: the lead turned on, or an agent signed in. */
 export function rechecked(answer: unknown): boolean {
   if (typeof answer !== "object" || answer === null) return false;
-  const body = answer as { lead?: unknown; agent?: unknown };
-  return body.lead === "on" || body.agent === true;
+  const body = answer as { lead?: unknown; agent?: unknown; stepDone?: unknown };
+  // stepDone, when the server sends it, is the step's own remote-aware answer and wins over the local agent flag.
+  return body.lead === "on" || (typeof body.stepDone === "boolean" ? body.stepDone : body.agent === true);
 }
 
 /** How long a started navigation keeps this page from reloading itself: a navigation that is still pending after this
@@ -103,24 +104,48 @@ function useRecheck(href: string | null | undefined) {
   }, [href, csrf]);
 }
 
+/** One detected agent. Not ready: "Not ready" and its first fix in the row itself (there from the first render, so nothing
+ * shifts), then a disclosure of the remaining numbered fixes. `fixes` is ProviderReadiness.fixes (src/preflight.ts), filled
+ * server-side from cached answers; without it the one command the detection carries is the first fix. A fix the agent step
+ * below already shows (`shownBelow`) is not said twice. Driven by `ready`, never by state: a checked ACP agent is ready. */
+export type AgentRowData = NonNullable<BrowserFirstRun["detectedAgents"]>["agents"][number];
+const plain = (fix: string) => fix.replace(/`/g, "");
+export function AgentRow({ agent, shownBelow = null }: { agent: AgentRowData; shownBelow?: string | null }) {
+  const fixes = agent.fixes ?? (agent.command !== null ? [agent.command] : []);
+  const first = fixes[0] ?? null, rest = fixes.slice(1);
+  // A numbered fix is a sentence (preflight.ts); the bare detection command is code. A fix equal to the step's command is not said twice.
+  const sentence = agent.fixes != null && first !== null;
+  const showFirst = first !== null && first !== shownBelow;
+  return <li className="so-first-run-agent" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
+    <KIcon small mark={agent.ready ? VOCABULARY.status.ready : VOCABULARY.status.notInstalled} />
+    <span className="so-first-run-agent-name">{agent.name}</span>
+    {agent.recommended
+      ? <span className="so-first-run-agent-state" data-default-badge>Default</span>
+      : <span className="so-first-run-agent-state">{agent.ready ? VOCABULARY.status.ready.word : "Not ready"}</span>}
+    {!agent.ready && (showFirst || rest.length > 0) && <div className="so-first-run-fix" data-agent-not-ready={agent.id}>
+      {showFirst && <span>{sentence ? <span data-agent-first-fix>{plain(first)}</span> : <code data-agent-first-fix>{first}</code>}{!sentence && agent.words != null && <span data-agent-fix-words> {agent.words}</span>}</span>}
+      {rest.length > 0 && <details className="k-disclose" data-agent-fixes>
+        <summary>{rest.length} more {rest.length === 1 ? "step" : "steps"}</summary>
+        <ol start={2}>{rest.map((fix, i) => <li key={i}>{sentence ? plain(fix) : fix}</li>)}</ol>
+      </details>}
+    </div>}
+  </li>;
+}
+
 export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
   useRecheck(firstRun.recheck);
   const waiting = firstRun.recheck != null;
   const detected = firstRun.detectedAgents ?? null;
   const projectStep = firstRun.steps.find(one => one.key === "project");
   const projectDone = projectStep?.done ?? false;
+  const agentAction = firstRun.steps.find(one => one.key === "agent")?.action;
+  const agentStepCommand = agentAction?.kind === "command" ? agentAction.command : null;
   return <section className="so-first-run" aria-labelledby="first-run-title" data-first-run>
     <h2 id="first-run-title">Get to your first result</h2>
     {detected !== null && <div className="so-first-run-agents" data-first-run-agents>
-      <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>
+      {detected.recommendedDefault !== null && <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>}
       <ul className="so-first-run-list" aria-label="Detected coding agents" data-detected-agents>
-        {detected.agents.map(agent => <li key={agent.id} className="so-first-run-agent" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
-          <KIcon small mark={agent.status === "not-installed" ? VOCABULARY.status.notInstalled : agent.status === "needs-sign-in" ? VOCABULARY.status.needsYou : VOCABULARY.status.ready} />
-          <span className="so-first-run-agent-name">{agent.name}</span>
-          {agent.recommended
-            ? <span className="so-first-run-agent-state" data-default-badge>Default</span>
-            : <span className="so-first-run-agent-state">{agent.status === "needs-sign-in" ? "Sign in" : agent.status === "not-installed" ? VOCABULARY.status.notInstalled.word : VOCABULARY.status.ready.word}</span>}
-        </li>)}
+        {detected.agents.map(agent => <AgentRow key={agent.id} agent={agent} shownBelow={agentStepCommand} />)}
       </ul>
       {detected.recommendedDefault !== null && !projectDone && <div className="so-first-run-cta">
         <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild size="sm">
@@ -142,6 +167,7 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
       </li>)}
     </ol>
     {waiting && <p className="so-first-run-recheck" role="status" data-first-run-recheck><span className="so-live-dot" aria-hidden="true" />Checking for a signed-in agent</p>}
+    {!waiting && firstRun.lead?.href === "" && <p className="so-first-run-recheck" data-lead-note>{firstRun.lead.words}</p>}
   </section>;
 }
 
@@ -153,7 +179,7 @@ export function FirstRequest({ firstRun, onDraft }: { firstRun: BrowserFirstRun;
     {firstRun.suggestions.length > 0 && <div className="lc-sugs so-first-request-suggestions" aria-label="First tasks to try" data-first-tasks>
       {firstRun.suggestions.map(one => <KButton key={one.draft} sm className="lc-sug" data-source={one.source} onClick={() => onDraft(one.draft)} label={one.label} />)}
     </div>}
-    {firstRun.lead && <p className="so-first-request-lead" data-lead-line>{firstRun.lead.words} · <a href={firstRun.lead.href}>Change</a></p>}
+    {firstRun.lead && <p className="so-first-request-lead" data-lead-line>{firstRun.lead.words}{firstRun.lead.href !== "" && <> · <a href={firstRun.lead.href}>Change</a></>}</p>}
   </div>;
 }
 

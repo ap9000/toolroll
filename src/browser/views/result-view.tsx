@@ -7,6 +7,7 @@
  * sits one tap away in the header. Tab contents, the diff and the feedback
  * form stay the server's own HTML; the page script binds to the same data
  * attributes and ids it always has. */
+import { isToolDenied } from "../tool-denied.js";
 import { Alert, Badge, BeforeAfterProof, Button, cn, PostForm } from "../ui/index.js";
 import { pairBeforeAfterShots } from "../../card-presentation.js";
 import { useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
@@ -148,7 +149,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
             <span aria-hidden="true" className={cn("size-2.5 shrink-0 rounded-full", DOT[tone])} />{selected.status.label}
           </h2>}
       {sentence !== "" && <p className={cn("mt-1.5 max-w-[75ch] text-sm", selected.failure != null ? "text-foreground" : "text-muted-foreground")} data-result-sentence
-        {...(selected.failure != null ? { "data-failure-reason": "" } : {})}>{sentence}</p>}
+        {...(selected.failure != null ? { "data-failure-reason": "" } : {})}>{isToolDenied(selected.failure) ? <span data-tool-denied=""><strong>Blocked tool.</strong> {sentence}</span> : sentence}</p>}
       {/* A failed build: the evidence behind what it missed, and that exact log line when a check failed. */}
       {selected.failure != null && (selected.failure.evidence !== null || selected.failure.link !== null) && <p className="mt-1 max-w-[75ch] text-body text-muted-foreground" data-failure-evidence>
         {selected.failure.evidence !== null && <span className="[overflow-wrap:anywhere]">{selected.failure.evidence}</span>}

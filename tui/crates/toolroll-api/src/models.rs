@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "a602589651dfc9000377c72fbf8c02991c934e00b3533e478ec78e60198be8a4";
+    "8495ca78bab1bcc5dcd3011386217fef680b9069df62b24a72af03e9a7d56aa6";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -145,12 +145,15 @@ pub enum LiveRecord {
         at: String,
         t: Vec<String>,
     },
+    #[serde(rename_all = "camelCase")]
     Step {
         at: String,
         id: String,
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web_search: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         once: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1256,6 +1259,13 @@ pub enum LeadWorkPart {
     Say {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<bool>,
+    },
+    Message {
+        id: String,
+        message: i64,
+        text: String,
     },
     Work {
         id: String,
@@ -1549,23 +1559,66 @@ pub struct TermSession {
     pub cleanup: Option<String>,
     pub task: Option<String>,
     pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionViewPendingPrompt {
+    pub kind: String,
+    pub answer_in: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionView {
+    pub views: Vec<String>,
+    pub driver: String,
+    pub open: bool,
+    pub terminal_id: Option<String>,
+    pub terminal_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_to_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_prompt: Option<SessionViewPendingPrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TermState {
     pub available: bool,
     pub problem: Option<String>,
     pub programs: Vec<String>,
     pub projects: Vec<TermProject>,
     pub sessions: Vec<TermSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TermStarted {
-    Started { ok: TrueOnly, id: String },
-    Refused { ok: FalseOnly, error: String },
+    #[serde(rename_all = "camelCase")]
+    Started {
+        ok: TrueOnly,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_view: Option<SessionView>,
+    },
+    Refused {
+        ok: FalseOnly,
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1622,6 +1675,8 @@ pub struct DirectChatSummary {
     pub usage: Option<DirectChatUsage>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1660,6 +1715,13 @@ pub struct DirectChatArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DirectChatTimelineItem {
+    Text { text: String },
+    Tool { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTurn {
     pub id: String,
@@ -1674,6 +1736,8 @@ pub struct DirectChatTurn {
     pub usage: Option<DirectChatUsage>,
     pub tools: Vec<DirectChatTool>,
     pub artifacts: Vec<DirectChatArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<DirectChatTimelineItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1703,7 +1767,17 @@ pub struct DirectChatDiff {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueuedFollowUp {
+    pub request_id: String,
+    pub prompt: String,
+    pub queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1712,6 +1786,10 @@ pub struct DirectChatDetail {
     pub attachments: Vec<DirectChatArtifact>,
     pub ships: Vec<DirectChatShipSummary>,
     pub diff: DirectChatDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1721,8 +1799,12 @@ pub enum DirectChatStarted {
     Started {
         ok: TrueOnly,
         thread_id: String,
-        turn_id: String,
+        turn_id: Option<String>,
         room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_follow_up: Option<DirectChatQueuedFollowUp>,
     },
     Refused {
         ok: FalseOnly,
