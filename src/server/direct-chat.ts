@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import type { SessionViewState } from "../contracts/session-view.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { toolActivity, WEB_SEARCH_TOOL_LABEL } from "../agent-thread/direct-progress.js";
 import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread/artifacts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
@@ -24,7 +26,7 @@ import { handlersOf } from "./handler-registry.js";
 import { redirect, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
-import type { Who } from "./session.js";
+import { sessionWithinLifetime, type Who } from "./session.js";
 
 const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|model|delete|attachments|apply-main-edits|repair|ship-preview|ship|ship-cancel|handoff))?$/;
 const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/handoff$/;
@@ -32,7 +34,7 @@ const DIRECT_CHAT_REWIND_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
-const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", running: "Working", queued: "Waiting" };
+const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", stopped: "Stopped", running: "Working", queued: "Waiting" };
 const DIFF_SHOWN = 200_000;
 
 type CookieWho = Extract<Who, { via: "cookie" }>;
@@ -64,7 +66,9 @@ function directChatChoiceWords(detection: AgentDetection | null, asked: string, 
   const chat = known === undefined ? null : agentUsesOf(known, all, facts).chat;
   return chat !== null && !chat.supported && chat.reason !== null ? `${chat.reason} ${choose}` : choose;
 }
-export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHostSeams>; disableLegacyImport?: boolean };
+export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHostSeams>; disableLegacyImport?: boolean;
+  /** The chat's terminal side (server/terminals.ts), once it exists: what the chat offers and who drives it. */
+  sessionViewOf?: (owner: string, threadId: string) => SessionViewState | null };
 
 export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectChatServerDeps) {
   const { store, liveCeiling, managedRepos } = runtime;
@@ -157,6 +161,52 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return { who: gate.who, threadId, thread };
   }
 
+  /** Re-checks durable session/account/repo standing after an async wait or queued-follow-up dispatch (no live socket needed). */
+  function makeStillAllowed(ctx: HandlerContext, who: CookieWho, act: LocalOwnerAct, target: { threadId?: string; repo?: string }): () => boolean {
+    const hash = runtime.sessions.hashOf(who.session);
+    const fromHere = runtime.fromThisComputer(ctx.request);
+    const fastPrincipal = runtime.fastPrincipalOf(who, ctx.request);
+    return () => {
+      if (store.isDemo() || hash === null) return false;
+      const saved = store.webSession(hash);
+      const account = store.accountOf(who.name);
+      if (saved === null || !sessionWithinLifetime(saved, Date.now()) || saved.account !== who.name || saved.csrf !== who.session.csrf
+        || saved.authority !== who.authority || saved.localGeneration !== who.session.localGeneration
+        || account === null || account.revokedAt !== null || account.generation !== who.session.generation
+        || saved.generation !== account.generation || saved.role !== account.role || account.role !== "approver") return false;
+      const fastOk = fastOwnerMay("direct-chat", fastPrincipal, runtime.clock());
+      if (!fromHere && !(fastOk && who.authority === "full")) return false;
+      if (!fastOk && !liveInstallOwner(store, runtime.clock()).ok) return false;
+      if (who.authority === "local-owner") {
+        if (who.session.localGeneration === null || !localOwnerStandsNow(store, {
+          account: who.name, localGeneration: who.session.localGeneration, accountGeneration: who.session.generation,
+          transport: "browser", act, sessionHash: hash, request: null,
+        })) return false;
+      }
+      if (target.threadId !== undefined) {
+        const reloaded = host.getThreadRecord(who.name, target.threadId);
+        return reloaded !== null && canReachThread(who.name, reloaded);
+      }
+      if (target.repo !== undefined) return rowVisible(liveCeiling(), target.repo) && store.accountCanAccess(who.name, target.repo);
+      return true;
+    };
+  }
+
+  async function mutateJsonThreadAfterCustodyWait(ctx: HandlerContext, act: LocalOwnerAct, runAction: (admitted: { who: CookieWho; threadId: string; thread: DirectChatThreadRow }) => { ok: true; said: string } | { ok: false; status: number; error: string; code?: string }): Promise<void> {
+    const first = admitJsonThread(ctx, act, "directChatMutated");
+    if (!first) return;
+    let admitted = first;
+    if (host.isOnlyCustodyOpen(first.threadId)) {
+      await host.waitForSettlingCustody(first.threadId);
+      const rechecked = admitJsonThread(ctx, act, "directChatMutated");
+      if (!rechecked) return;
+      admitted = rechecked;
+    }
+    const res = runAction(admitted);
+    if (!res.ok) { checked(ctx, res.status, "directChatMutated", { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) } satisfies DirectChatMutated); return; }
+    checked(ctx, 200, "directChatMutated", { ok: true, said: res.said } satisfies DirectChatMutated);
+  }
+
   function mutateJsonThread(ctx: HandlerContext, act: LocalOwnerAct, runAction: (admitted: { who: CookieWho; threadId: string; thread: DirectChatThreadRow }) => { ok: true; said: string } | { ok: false; status: number; error: string; code?: string }): void {
     const a = admitJsonThread(ctx, act, "directChatMutated");
     if (!a) return;
@@ -170,11 +220,12 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     try { return backgroundInstalled(); } catch { return false; }
   }
 
-  const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }) => ({
+  const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }, sessionView?: SessionViewState | null) => ({
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
     providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),
     posture: directChatPostureOf(row.provider), running: row.running, lastStatus: row.lastStatus, changedFilesCount: row.changedFilesCount,
     mainDirtyFiles: row.mainDirtyFiles, usage: row.usage, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    ...(sessionView === undefined || sessionView === null ? {} : { sessionView }),
   });
 
   const toArtifactView = (row: DirectChatArtifactRow) => ({
@@ -194,7 +245,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, available: true, problem: null, backgroundOn: isBackgroundOn(),
       models: chatModels(projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter)),
-      threads: host.listThreads(gate.who.name, projectFilter).filter(t => canReachThread(gate.who.name, t)).map(toSummary),
+      threads: host.listThreads(gate.who.name, projectFilter)
+        .filter(t => canReachThread(gate.who.name, t))
+        .map(t => toSummary(t, deps.sessionViewOf?.(gate.who.name, t.id) ?? null)),
     }));
   }
 
@@ -207,15 +260,17 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const diffScope = ctx.url.searchParams.get("scope"), turnParam = ctx.url.searchParams.get("turn");
     const responseDiff = diffScope === "turn" || (turnParam !== null && HEX32.test(turnParam))
       ? (host.readTurnDiff(gate.who.name, found.thread.id, turnParam) ?? { changedFiles: [], diffText: "", dirty: false }) : found.diff;
+    const sessionView = deps.sessionViewOf?.(gate.who.name, found.thread.id) ?? null;
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
-      turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView) })),
+      turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),
       attachments: found.attachments.map(toArtifactView),
       ships: listDirectChatShips(store, found.thread.id).map(toShipSummary),
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
       queuedSwitch: found.queuedSwitch,
       queuedFollowUp: found.queuedFollowUp ? { requestId: found.queuedFollowUp.requestId, prompt: found.queuedFollowUp.prompt, queuedAt: found.queuedFollowUp.queuedAt, held: found.queuedFollowUp.held ?? null } : null,
+      ...(sessionView === null ? {} : { sessionView }),
     }));
   }
 
@@ -228,7 +283,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const repo = resolveAdmittedRepo(gate.who.name, ctx.posted.get("project") ?? "");
     if (repo === null) return checked(ctx, 404, "directChatStarted", { ok: false, error: "Choose a connected project first." } satisfies DirectChatStarted);
     const res = await host.createThread({ owner: gate.who.name, localGeneration: gate.who.authority === "local-owner" ? gate.who.session.localGeneration : null,
-      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "" });
+      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "",
+      stillAllowed: makeStillAllowed(ctx, gate.who, "direct-chat-start", { repo }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: res.thread.id, turnId: res.turn.id, room: `direct-chat:${res.thread.id}` } satisfies DirectChatStarted);
   }
@@ -240,17 +296,23 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const expected = ctx.posted.getAll("expectedPredecessor");
     if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
     const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning,
+      stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
       ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     if ("queued" in res && res.queued) {
-      return respond(ctx.response, 200, "application/json", JSON.stringify({
+      return checked(ctx, 200, "directChatStarted", {
         ok: true,
         threadId: a.threadId,
         turnId: null,
         queued: true,
-        queuedFollowUp: { requestId: res.queuedFollowUp.requestId, prompt: res.queuedFollowUp.prompt, queuedAt: res.queuedFollowUp.queuedAt },
+        queuedFollowUp: {
+          requestId: res.queuedFollowUp.requestId,
+          prompt: res.queuedFollowUp.prompt,
+          queuedAt: res.queuedFollowUp.queuedAt,
+          ...(res.queuedFollowUp.held !== undefined ? { held: res.queuedFollowUp.held } : {}),
+        },
         room: `direct-chat:${a.threadId}`,
-      }));
+      } satisfies DirectChatStarted);
     }
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: a.threadId, turnId: res.turn.id, room: `direct-chat:${a.threadId}` } satisfies DirectChatStarted);
   }
@@ -263,11 +325,18 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   async function switchModel(ctx: HandlerContext): Promise<void> {
-    const a = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
-    if (!a) return;
+    const first = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
+    if (!first) return;
     const providerRaw = ctx.posted.get("provider") ?? "", effortParam = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
     if (!isDirectChatProvider(providerRaw)) {
-      return checked(ctx, 400, "directChatMutated", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw, chatFacts(a.thread.repo)) } satisfies DirectChatMutated);
+      return checked(ctx, 400, "directChatMutated", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw, chatFacts(first.thread.repo)) } satisfies DirectChatMutated);
+    }
+    let a = first;
+    if (host.isOnlyCustodyOpen(first.threadId)) {
+      await host.waitForSettlingCustody(first.threadId);
+      const rechecked = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
+      if (!rechecked) return;
+      a = rechecked;
     }
     const res = host.switchModel({ owner: a.who.name, threadId: a.threadId, provider: providerRaw, modelId: ctx.posted.get("model") ?? "", ...(effortParam !== undefined ? { effort: effortParam } : {}) });
     if (!res.ok) return checked(ctx, res.status, "directChatMutated", { ok: false, error: res.error } satisfies DirectChatMutated);
@@ -289,16 +358,25 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   async function handoff(ctx: HandlerContext): Promise<void> {
-    const gate = admit(ctx, "direct-chat-manage");
+    let gate = admit(ctx, "direct-chat-manage");
     if (!gate.ok) return respond(ctx.response, gate.status, "application/json", JSON.stringify({ ok: false, error: gate.error }));
     const threadId = DIRECT_CHAT_HANDOFF_PATH.exec(ctx.url.pathname)?.[1] ?? "";
-    const thread = host.getThreadRecord(gate.who.name, threadId);
+    let thread = host.getThreadRecord(gate.who.name, threadId);
     if (thread === null || !canReachThread(gate.who.name, thread)) {
       return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
     }
     const toAgentRaw = (ctx.posted.get("toAgent") ?? ctx.posted.get("provider") ?? "").trim().toLowerCase();
     if (!isDirectChatProvider(toAgentRaw)) {
       return respond(ctx.response, 400, "application/json", JSON.stringify({ ok: false, error: directChatChoiceWords(runtime.localAgents, toAgentRaw, chatFacts(thread.repo)) }));
+    }
+    if (host.isOnlyCustodyOpen(threadId)) {
+      await host.waitForSettlingCustody(threadId);
+      gate = admit(ctx, "direct-chat-manage");
+      if (!gate.ok) return respond(ctx.response, gate.status, "application/json", JSON.stringify({ ok: false, error: gate.error }));
+      thread = host.getThreadRecord(gate.who.name, threadId);
+      if (thread === null || !canReachThread(gate.who.name, thread)) {
+        return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
+      }
     }
     const toModel = ctx.posted.get("toModel") ?? ctx.posted.get("model") ?? undefined;
     const effort = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
@@ -370,8 +448,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return checked(ctx, 200, "directChatAttached", { ok: true, artifact: toArtifactView(saved.artifact), cloneRelativePath: saved.cloneRelativePath } satisfies DirectChatAttached);
   }
 
-  async function applyMain(ctx: HandlerContext): Promise<void> { mutateJsonThread(ctx, "direct-chat-manage", a => host.applyMainEdits(a.who.name, a.threadId)); }
-  async function repair(ctx: HandlerContext): Promise<void> { mutateJsonThread(ctx, "direct-chat-manage", a => host.repairCloneGit(a.who.name, a.threadId)); }
+  async function applyMain(ctx: HandlerContext): Promise<void> { await mutateJsonThreadAfterCustodyWait(ctx, "direct-chat-manage", a => host.applyMainEdits(a.who.name, a.threadId)); }
+  async function repair(ctx: HandlerContext): Promise<void> { await mutateJsonThreadAfterCustodyWait(ctx, "direct-chat-manage", a => host.repairCloneGit(a.who.name, a.threadId)); }
 
   async function shipPreview(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "read", "refusal");
@@ -442,16 +520,20 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(repo)),
           requestId: randomBytes(16).toString("hex"),
-          threads: threads.map(t => ({
-            id: t.id,
-            title: t.title || "Direct Chat",
-            project: t.project,
-            provider: t.provider,
-            providerLabel: directChatProviderLabel(t.provider),
-            running: t.running,
-            statusLabel: t.lastStatus === null ? null : STATUS_WORDS[t.lastStatus] ?? t.lastStatus,
-            changedFilesCount: t.changedFilesCount,
-          })),
+          threads: threads.map(t => {
+            const sessionView = deps.sessionViewOf?.(gate.who.name, t.id) ?? null;
+            return {
+              id: t.id,
+              title: t.title || "Direct Chat",
+              project: t.project,
+              provider: t.provider,
+              providerLabel: directChatProviderLabel(t.provider),
+              running: t.running,
+              statusLabel: t.lastStatus === null ? null : STATUS_WORDS[t.lastStatus] ?? t.lastStatus,
+              changedFilesCount: t.changedFilesCount,
+              ...(sessionView === null ? {} : { sessionView }),
+            };
+          }),
         },
       },
     });
@@ -462,7 +544,20 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!gate.ok) return pageRefusal(ctx, gate.status, gate.error);
     const found = host.getThread(gate.who.name, PAGE_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return pageRefusal(ctx, 404, "That Direct Chat isn't here.");
-    const { thread, turns, diff, running, queuedSwitch, queuedFollowUp } = found;
+    const { thread, turns, attachments, diff, running, queuedSwitch, queuedFollowUp } = found;
+    const timelineOf = (turn: unknown): Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }> | undefined => {
+      if (turn === null || typeof turn !== "object" || !("timeline" in turn)) return undefined;
+      const raw = (turn as { timeline?: unknown }).timeline;
+      if (!Array.isArray(raw)) return undefined;
+      const out: Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }> = [];
+      for (const item of raw) {
+        if (item === null || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        if (entry["kind"] === "text" && typeof entry["text"] === "string") out.push({ kind: "text", text: entry["text"] });
+        else if (entry["kind"] === "tool" && typeof entry["id"] === "string") out.push({ kind: "tool", id: entry["id"] });
+      }
+      return out.length > 0 ? out : undefined;
+    };
     const providerLabel = directChatProviderLabel(thread.provider);
     const turnProviders: DirectChatProvider[] = Array.from({ length: turns.length }, () => thread.provider);
     let cursorProvider: DirectChatProvider = thread.provider;
@@ -508,21 +603,36 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(thread.repo)),
+          attachments: attachments.map(toArtifactView),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
-          queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
+          queuedFollowUp: queuedFollowUp ? { requestId: queuedFollowUp.requestId, prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
+          sessionView: deps.sessionViewOf?.(gate.who.name, thread.id) ?? null,
           running,
           isLegacy: thread.isLegacy,
-          turns: turns.map((t, i) => ({
-            id: t.id,
-            statusLabel: STATUS_WORDS[t.status] ?? t.status,
-            requestId: t.requestId,
-            userPrompt: t.userPrompt,
-            assistantText: t.assistantText,
-            errorText: t.errorText,
-            providerLabel: directChatProviderLabel(turnProviders[i] ?? thread.provider),
-            switchedFromProvider: t.switchedFromProvider,
-            switchedFromLabel: t.switchedFromProvider ? directChatProviderLabel(t.switchedFromProvider) : null,
-          })),
+          turns: turns.map((t, i) => {
+            const timeline = timelineOf(t);
+            const turnProvider = turnProviders[i] ?? thread.provider;
+            return {
+              id: t.id,
+              status: t.status,
+              statusLabel: STATUS_WORDS[t.status] ?? t.status,
+              requestId: t.requestId,
+              userPrompt: t.userPrompt,
+              assistantText: t.assistantText,
+              searches: t.tools.filter(one => one.name === WEB_SEARCH_TOOL_LABEL).map(one => toolActivity(one.name, one.detail)).slice(0, 20),
+              tools: t.tools,
+              ...(timeline !== undefined ? { timeline } : {}),
+              artifacts: t.artifacts.map(toArtifactView),
+              liveActivity: t.status === "running" ? (host.progressOf(t.id)?.activity ?? null) : null,
+              createdAt: t.createdAt,
+              finishedAt: t.finishedAt,
+              errorText: t.errorText,
+              provider: turnProvider,
+              providerLabel: directChatProviderLabel(turnProvider),
+              switchedFromProvider: t.switchedFromProvider,
+              switchedFromLabel: t.switchedFromProvider ? directChatProviderLabel(t.switchedFromProvider) : null,
+            };
+          }),
           diff: { unread: diff.unread === true, changedFiles: diff.changedFiles, diffText, truncated },
           ships,
           reviewAgain: ctx.url.searchParams.get("review") === "again" && !running && diff.changedFiles.length > 0,
@@ -545,7 +655,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   async function pageShipReview(ctx: HandlerContext): Promise<void> {
     const a = admitPageThread(ctx, "read");
     if (!a) return;
-    const res = previewDirectChatShip(store, { stateRoot: host.stateRoot, owner: a.who.name, threadId: a.threadId, mode: undefined, title: undefined, goal: undefined });
+    const modeParam = ctx.posted.get("mode");
+    const mode: DirectChatShipMode | undefined = modeParam === "ship" || modeParam === "keep-branch" ? modeParam : undefined;
+    const res = previewDirectChatShip(store, { stateRoot: host.stateRoot, owner: a.who.name, threadId: a.threadId, mode, title: undefined, goal: undefined });
     if (!res.ok) return pageRefusal(ctx, res.status, res.error);
     const p = res.preview, local = a.who.authority === "local-owner";
     return runtime.sendScreen(ctx.response, 200, {

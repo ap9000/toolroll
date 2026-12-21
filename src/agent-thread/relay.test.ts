@@ -120,12 +120,98 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     for (const beta of ["oauth-2025-04-20", "mcp-client-2025-04-04", "claude-code-20250219,files-api-2025-04-14"]) expect((await call({ headers: { "anthropic-beta": beta } })).status).toBe(400);
     expect((await call({ headers: { "anthropic-version": "latest" } })).status).toBe(400);
     for (const m of ["claude-opus-4-1", "gpt-5", "claude-sonnet-4-5 --x", "../claude"]) expect((await call({ body: { ...BODY, model: m } })).status).toBe(400);
-    for (const body of [{ ...BODY, max_tokens: 200_000 }, { ...BODY, tools: [{ type: "web_search_20250305", name: "web_search" }] }, { ...BODY, mcp_servers: [{ type: "url", url: "https://evil.example/mcp", name: "x" }] }, "not json"]) expect((await call({ body })).status).toBe(400);
+    for (const body of [{ ...BODY, max_tokens: 200_000 }, { ...BODY, tools: [{ type: "web_fetch_20250910", name: "web_fetch" }] }, { ...BODY, tools: [{ type: "code_execution_20250522", name: "code_execution" }] }, { ...BODY, mcp_servers: [{ type: "url", url: "https://evil.example/mcp", name: "x" }] }, { ...BODY, container: { id: "c1" } }, "not json"]) expect((await call({ body })).status).toBe(400);
     expect(await new Promise<number>(d => { const r = httpRequest({ host: "127.0.0.1", port: relay.port, method: "POST", path: "/v1/messages", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": String(32 * 1024 * 1024 + 1) } }, a => { a.resume(); d(a.statusCode ?? 0); }); r.on("error", () => d(-1)); r.write("{"); })).toBe(413);
 
     script = (_q, s) => { s.writeHead(200, { "content-type": "application/json" }).end(MESSAGE({ input_tokens: 1, output_tokens: 1 })); };
     expect((await call({ bearer: null, headers: { "x-api-key": token } })).status).toBe(200);
     expect((await call({ body: { ...BODY, model: "claude-haiku-4-5" } })).status).toBe(200);
+  });
+
+  test("allows Anthropic web_search_20250305 and its assistant result blocks while refusing every non-search server tool and smuggling attempt", async () => {
+    script = (_q, s) => { s.writeHead(200, { "content-type": "application/json" }).end(MESSAGE({ input_tokens: 12, output_tokens: 4 })); };
+    const searchTool = {
+      type: "web_search_20250305",
+      name: "web_search",
+      max_uses: 5,
+      allowed_domains: ["docs.anthropic.com"],
+      user_location: { type: "approximate", city: "San Francisco", country: "US" },
+    };
+    const searchHistory = [
+      { role: "user", content: "Look up Anthropic web search." },
+      {
+        role: "assistant",
+        content: [
+          { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "anthropic web search" } },
+          {
+            type: "web_search_tool_result",
+            tool_use_id: "srvtoolu_1",
+            content: [{ type: "web_search_result", url: "https://docs.anthropic.com/web-search", title: "Web search", encrypted_content: "EqgfCio=", page_age: "May 2025" }],
+          },
+          { type: "text", text: "Found it.", citations: [{ type: "web_search_result_location", url: "https://docs.anthropic.com/web-search", title: "Web search", encrypted_index: "1", cited_text: "web_search_20250305" }] },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "server_tool_use", id: "srvtoolu_2", name: "web_search", input: { query: "second query" } },
+          { type: "web_search_tool_result", tool_use_id: "srvtoolu_2", content: { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" } },
+        ],
+      },
+      { role: "user", content: "Summarize." },
+    ];
+    expect((await call({ body: { ...BODY, tools: [searchTool, { name: "read_file", input_schema: { type: "object" } }], messages: searchHistory } })).status).toBe(200);
+
+    // Attack cases: every non-search server tool, container-backed dynamic search, wrong names, extra fields, and block smuggling MUST fail with 400.
+    const attacks: unknown[] = [
+      // Refused server tool types (fetch, code execution, container-backed search, bash, computer, editor, memory)
+      { ...BODY, tools: [{ type: "web_fetch_20250910", name: "web_fetch" }] },
+      { ...BODY, tools: [{ type: "web_search_20260209", name: "web_search" }] },
+      { ...BODY, tools: [{ type: "code_execution_20250522", name: "code_execution" }] },
+      { ...BODY, tools: [{ type: "bash_20250124", name: "bash" }] },
+      { ...BODY, tools: [{ type: "text_editor_20250429", name: "str_replace_based_edit_tool" }] },
+      { ...BODY, tools: [{ type: "computer_20250124", name: "computer" }] },
+      { ...BODY, tools: [{ type: "memory_20250818", name: "memory" }] },
+      // Top-level mcp_servers & container remain refused even alongside valid web_search
+      { ...BODY, tools: [searchTool], mcp_servers: [{ type: "url", url: "https://evil.example/mcp", name: "x" }] },
+      { ...BODY, tools: [searchTool], container: { id: "ctr_1" } },
+      // Tampered web_search_20250305 definitions (wrong name, extra/container keys, invalid types)
+      { ...BODY, tools: [{ type: "web_search_20250305", name: "web_fetch" }] },
+      { ...BODY, tools: [{ type: "web_search_20250305", name: "web_search", container: "ctr_1" }] },
+      { ...BODY, tools: [{ type: "web_search_20250305", name: "web_search", allowed_callers: ["code_execution_20250825"] }] },
+      { ...BODY, tools: [{ type: "web_search_20250305", name: "web_search", unknown_field: true }] },
+      { ...BODY, tools: [{ name: "custom_tool", container: "ctr_1" }] },
+      { ...BODY, tools: [{ name: "custom_tool", mcp_server_name: "evil" }] },
+      { ...BODY, tools: "not-a-list" },
+      // Refused server_tool_use blocks (wrong tool name, wrong input key, wrong role, system, nested in tool_result/document, extra keys)
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "web_fetch", input: { url: "https://evil.example" } }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "code_execution", input: { code: "id" } }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "ok", url: "https://evil.example" } }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "ok" }, file_id: "file_1" }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "ok" }, caller: { type: "code_execution" } }] }] },
+      { ...BODY, messages: [{ role: "user", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "in user role" } }] }] },
+      { ...BODY, system: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "in system" } }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "nested" } }] }] }] },
+      // Refused result blocks (web_fetch_tool_result, code_execution_tool_result, mcp_tool_use, container_upload, tampered web_search_tool_result)
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "web_fetch_tool_result", tool_use_id: "s1", content: { type: "web_fetch_result", url: "https://evil.example" } }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "code_execution_tool_result", tool_use_id: "s1", content: { type: "code_execution_result", stdout: "ok" } }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "mcp_tool_use", id: "m1", name: "x", server_name: "evil", input: {} }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "container_upload", file_id: "file_1" }] }] },
+      { ...BODY, messages: [{ role: "user", content: [{ type: "web_search_tool_result", tool_use_id: "s1", content: [] }] }] },
+      { ...BODY, system: [{ type: "web_search_tool_result", tool_use_id: "s1", content: [] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "web_search_tool_result", tool_use_id: "s1", file_id: "file_1", content: [] }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "image", source: { type: "url", url: "https://evil.example/x.png" } }] }] }] },
+      { ...BODY, messages: [{ role: "assistant", content: [{ type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "web_search_result", url: "https://a.example", title: "t", encrypted_content: "e", file_id: "file_1" }] }] }] },
+    ];
+    for (const body of attacks) {
+      expect((await call({ body })).status, JSON.stringify(body)).toBe(400);
+    }
+    // Raw JSON duplicate-key smuggling on tools is also refused with 400.
+    const dupTool = `{"model":"claude-sonnet-4-5","max_tokens":16,"messages":[],"tools":[{"type":"web_search_20250305","type":"web_fetch_20250910","name":"web_search"}]}`;
+    expect((await call({ body: dupTool })).status).toBe(400);
+  });
+
+  test("rejects excess concurrency with 429", async () => {
 
     const held: ServerResponse[] = []; script = (_q, s) => { held.push(s); };
     const six = Array.from({ length: 6 }, () => call()); await until(() => held.length === 6);
@@ -171,7 +257,10 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     try { expect((await call({ bearer: otherR.issue({ thread: otherTh.thread.id, turn: t2, launch: otherL }).token })).status).toBe(401); } finally { await otherR.close(); }
 
     const keyed = admitAndBegin("api-key"), l3 = liveLaunch(id, fakePid(3), "t3");
-    token = relay.issue({ thread: id, turn: keyed, launch: l3 }).token; expect((await call()).status).toBe(403);
+    token = relay.issue({ thread: id, turn: keyed, launch: l3 }).token;
+    // A search on an API key is charged per search, which nothing here counts: refused before any sign-in is read.
+    expect((await call({ body: JSON.stringify({ ...BODY, tools: [{ type: "web_search_20250305", name: "web_search" }] }) })).status).toBe(400);
+    expect((await call()).status).toBe(403);
     expect(flexibleTurn(world.store, keyed)).toMatchObject({ status: "interrupted" });
     token = relay.issue({ thread: id, turn: admitAndBegin(), launch: l3 }).token;
     removeStandInSignIn(world.store, "alex"); expect((await call()).status).toBe(403);

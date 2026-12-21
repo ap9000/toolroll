@@ -32,21 +32,21 @@ describe("the Quick check", () => {
   });
 
   test("an unrelated change keeps the normal focused tests, without the attack suite", () => {
-    expect(quickPlan(["src/check-levels.ts"], list)).toEqual({ tests: ["src/check-levels.test.ts"], attacks: null });
+    expect(quickPlan(["src/check-levels.ts"], list)).toMatchObject({ tests: ["src/check-levels.test.ts"], attacks: null });
     // serve.ts's tests are split by area: every one of them is named after it.
     const serve = quickPlan(["src/serve.ts"], list).tests;
     expect(serve).toContain("src/serve.flow-unattended.test.ts");
     expect(serve.every(one => /^src\/serve(\.[^/]+)?\.test\.ts$/.test(one))).toBe(true);
-    expect(quickPlan(["docs/PROGRESS.md", "README.md"], list)).toEqual({ tests: [], attacks: null });
-    expect(quickPlan(["scripts/release-check.mjs"], list)).toEqual({ tests: ["src/release-check.slow.test.ts"], attacks: null });
+    expect(quickPlan(["docs/PROGRESS.md", "README.md"], list)).toMatchObject({ tests: [], attacks: null });
+    expect(quickPlan(["scripts/release-check.mjs"], list)).toMatchObject({ tests: ["src/release-check.slow.test.ts"], attacks: null });
     // A changed test runs itself; a deleted one, or a source with no tests, names nothing.
-    expect(quickPlan(["src/agent-fence.slow.test.ts"], list)).toEqual({ tests: ["src/agent-fence.slow.test.ts"], attacks: null });
-    expect(quickPlan(["src/gone.test.ts", "src/no-tests-here.ts"], list)).toEqual({ tests: [], attacks: null });
+    expect(quickPlan(["src/agent-fence.slow.test.ts"], list)).toMatchObject({ tests: ["src/agent-fence.slow.test.ts"], attacks: null });
+    expect(quickPlan(["src/gone.test.ts", "src/no-tests-here.ts"], list)).toMatchObject({ tests: [], attacks: null });
   });
 
   test("a change to the attack suite runs it, through its own config only", () => {
     const plan = quickPlan(["test/attacks/harness.ts", "test/attacks/fence-rename-ancestor.test.ts"], list);
-    expect(plan).toEqual({ tests: [], attacks: "test/attacks/harness.ts is part of the attack suite" });
+    expect(plan).toEqual({ tests: [], attacks: "test/attacks/harness.ts is part of the attack suite", rust: null, webBundle: null, linuxFence: "test/attacks/harness.ts" });
   });
 
   test("changed paths come from Git between the base and the working tree, untracked included; --plan runs nothing", () => {
@@ -70,5 +70,30 @@ describe("the Quick check", () => {
       const planned = execFileSync(process.execPath, [join(root, "scripts", "quick-check.mjs"), "--plan"], { cwd: root, encoding: "utf8" });
       expect(planned).toMatch(/^Quick check against HEAD~1 \(\d+ changed\): typecheck; /);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("plans local-parity checks only when Rust, web/bundle, or Linux fence files change", () => {
+    const empty = quickPlan(["docs/README.md"], () => []);
+    expect(empty.rust).toBeNull();
+    expect(empty.webBundle).toBeNull();
+    expect(empty.linuxFence).toBeNull();
+
+    const rust = quickPlan(["tui/crates/toolroll-tui/src/app.rs"], () => []);
+    expect(rust.rust).toBe("tui/crates/toolroll-tui/src/app.rs");
+    expect(rust.webBundle).toBeNull();
+    expect(rust.linuxFence).toBeNull();
+
+    const web = quickPlan(["src/browser/ui/chat.tsx"], () => []);
+    expect(web.webBundle).toBe("src/browser/ui/chat.tsx");
+    expect(web.rust).toBeNull();
+    expect(web.linuxFence).toBeNull();
+
+    const ceiling = quickPlan(["test/perf/wire-ceilings.json"], () => []);
+    expect(ceiling.webBundle).toBe("test/perf/wire-ceilings.json");
+
+    const fence = quickPlan(["src/containment.ts"], () => []);
+    expect(fence.linuxFence).toBe("src/containment.ts");
+    expect(fence.rust).toBeNull();
+    expect(fence.webBundle).toBeNull();
   });
 });

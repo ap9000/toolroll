@@ -1,11 +1,61 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 private struct DirectChatGallerySelection: Identifiable, Equatable {
     let id = UUID()
     let artifacts: [DirectChatArtifact]
     let initialIndex: Int
+}
+
+private struct DirectChatModeSegmentedControl: NSViewRepresentable {
+    let selection: ChatThreadViewMode
+    let offersTerminal: Bool
+    let unavailableReason: String?
+    let onSelect: (ChatThreadViewMode) -> Void
+
+    final class Coordinator: NSObject {
+        var onSelect: (ChatThreadViewMode) -> Void
+        init(onSelect: @escaping (ChatThreadViewMode) -> Void) { self.onSelect = onSelect }
+        @MainActor @objc func changed(_ sender: NSSegmentedControl) {
+            let modes = ChatThreadViewMode.allCases
+            let idx = sender.selectedSegment
+            guard idx >= 0, idx < modes.count else { return }
+            onSelect(modes[idx])
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let labels = ChatThreadViewMode.allCases.map(\.rawValue)
+        let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        control.segmentStyle = .automatic
+        control.controlSize = .small
+        control.setAccessibilityLabel("Thread view")
+        control.setAccessibilityIdentifier("directChat.viewMode")
+        apply(to: control)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.onSelect = onSelect
+        apply(to: control)
+    }
+
+    private func apply(to control: NSSegmentedControl) {
+        let modes = ChatThreadViewMode.allCases
+        let idx = modes.firstIndex(of: selection) ?? 0
+        if control.selectedSegment != idx { control.selectedSegment = idx }
+        control.setEnabled(true, forSegment: 0)
+        control.setEnabled(offersTerminal, forSegment: 1)
+        control.setEnabled(offersTerminal, forSegment: 2)
+        control.setToolTip("Chat", forSegment: 0)
+        let disabledTip = unavailableReason ?? SessionViewWords.defaultUnavailableReason
+        control.setToolTip(offersTerminal ? "Terminal (⌘T)" : disabledTip, forSegment: 1)
+        control.setToolTip(offersTerminal ? "Split (⌥⌘T)" : disabledTip, forSegment: 2)
+    }
 }
 
 public struct AgentChatView: View {
@@ -168,18 +218,9 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
-            if store.chatMode(for: thread.id) == .terminal {
-                LiveTerminalPaneView(
-                    store: store,
-                    session: store.terminalSession(forChatThreadId: thread.id),
-                    summary: store.terminalSummary(forChatThreadId: thread.id),
-                    inMainPane: true,
-                    projectOverride: thread.projectName,
-                    threadKey: TerminalSessionStore.chatThreadKey(thread.id),
-                    isFocused: paneFocused != false
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.chatMode(for: thread.id) == .split {
+            let mode = store.chatMode(for: thread.id)
+            let sessionView = store.sessionView(for: thread.id)
+            if mode == .split {
                 HSplitView {
                     structuredChatPane
                         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
@@ -201,7 +242,28 @@ public struct AgentChatView: View {
                     .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                structuredChatPane
+                ZStack {
+                    structuredChatPane
+                        .opacity(mode == .chat ? 1 : 0)
+                        .allowsHitTesting(mode == .chat)
+                        .accessibilityHidden(mode != .chat)
+
+                    if mode == .terminal || sessionView?.open == true || store.terminalSession(forChatThreadId: thread.id) != nil {
+                        LiveTerminalPaneView(
+                            store: store,
+                            session: store.terminalSession(forChatThreadId: thread.id),
+                            summary: store.terminalSummary(forChatThreadId: thread.id),
+                            inMainPane: true,
+                            projectOverride: thread.projectName,
+                            threadKey: TerminalSessionStore.chatThreadKey(thread.id),
+                            isFocused: mode == .terminal && paneFocused != false
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(mode == .terminal ? 1 : 0)
+                        .allowsHitTesting(mode == .terminal)
+                        .accessibilityHidden(mode != .terminal)
+                    }
+                }
             }
         }
         .background(ToolrollPalette.ground)
@@ -262,21 +324,61 @@ public struct AgentChatView: View {
                 }
             }
 
+            if store.isWaitingToOpenDirectChatTerminal(thread.id) {
+                HairlineDivider()
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(store.sessionView(for: thread.id)?.switchingHeadline ?? SessionViewWords.waitingToSwitchLabel)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button("Cancel") {
+                        store.cancelWaitingToOpenDirectChatTerminal(thread.id)
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.raised)
+            }
+
+            if let prompt = store.sessionView(for: thread.id)?.pendingPrompt {
+                HairlineDivider()
+                HStack(spacing: 10) {
+                    StatusGlyph(tone: .needs)
+                    Text(prompt.chatHeadline(agentName: thread.agentName))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(SessionViewWords.answerInTerminalLabel) {
+                        store.setChatThreadViewMode(.terminal, for: thread.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 9)
+                .background(DesignTokens.surfaceQuestion)
+            }
+
             composerFooter
         }
     }
 
     private var chatModeGlassSwitch: some View {
-        Picker("Thread view", selection: Binding(
-            get: { store.chatMode(for: thread.id) },
-            set: { store.setChatThreadViewMode($0, for: thread.id) }
-        )) {
-            ForEach(ChatThreadViewMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
+        let sv = store.sessionView(for: thread.id)
+        let offersTerminal = sv?.offersTerminal ?? true
+        return DirectChatModeSegmentedControl(
+            selection: store.chatMode(for: thread.id),
+            offersTerminal: offersTerminal,
+            unavailableReason: sv?.unavailableHelpText,
+            onSelect: { store.setChatThreadViewMode($0, for: thread.id) }
+        )
         .fixedSize()
-        .help("Chat or Terminal (⌘T), Split (⌥⌘T)")
+        .help(offersTerminal ? "Chat or Terminal (⌘T), Split (⌥⌘T)" : (sv?.unavailableHelpText ?? SessionViewWords.defaultUnavailableReason))
     }
 
     private var workspaceStatusStrip: some View {
@@ -1267,6 +1369,18 @@ public struct AgentChatView: View {
                     Spacer()
                     Button("Cancel send") { store.chatReplyDrafts[thread.id]?.cancelQueue() }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+            } else if let queuedTerminalText = store.queuedTerminalMessagesByThread[thread.id] {
+                HStack(spacing: 8) {
+                    Text("Queued")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text(queuedTerminalText)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
                 }
             } else if let problem = draft.problem {
                 Text(verbatim: "Not sent. \(problem)")

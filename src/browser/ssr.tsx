@@ -28,6 +28,7 @@ import * as chat from "./chat-parts.js";
 import * as roadmap from "./views/roadmap-view.js";
 import * as roadmapItem from "./views/roadmap-detail.js";
 import * as decideDeck from "./views/decide-deck.js";
+import * as directChat from "./views/direct-chat-view.js";
 import * as gallery from "./views/kit-gallery.js";
 import * as library from "./views/library-view.js";
 import * as libraryItem from "./views/library-item.js";
@@ -35,7 +36,7 @@ import * as search from "./views/search-view.js";
 import * as archive from "./views/archive-view.js";
 
 // The split parts are all in this one bundle: a view renders at once, never through a fallback.
-provideParts({ search, views, "more-views": moreViews, task, settings, general, appearance, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat, roadmap, "roadmap-item": roadmapItem, "decide-deck": decideDeck, archive, "kit-gallery": gallery, library, "library-item": libraryItem });
+provideParts({ search, views, "more-views": moreViews, task, settings, general, appearance, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat, roadmap, "roadmap-item": roadmapItem, "decide-deck": decideDeck, "direct-chat": directChat, archive, "kit-gallery": gallery, library, "library-item": libraryItem });
 
 /** The workspace's markup, as the browser's first render of the same workspace and env draws it. */
 export function renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string {

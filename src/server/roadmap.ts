@@ -40,10 +40,14 @@ import {
   roadmapMoveRequestSchema,
   roadmapPromoteCommitRequestSchema,
   roadmapPromotePreviewRequestSchema,
+  roadmapBatchRequestSchema,
+  roadmapReorderProposalRequestSchema,
   roadmapSplitRequestSchema,
   roadmapUpdateRequestSchema,
   roadmapViewSaveRequestSchema,
+  validateRoadmapText,
 } from "../contracts/roadmap.js";
+import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "../decide-deck.js";
 import { html } from "../html.js";
 import type { LiveBus } from "../live-bus.js";
 import { localActNow, type LocalOwnerAct } from "../local-owner.js";
@@ -72,6 +76,7 @@ import {
   readRoadmapColumnPage,
   readRoadmapEvents,
   readRoadmapItemDetail,
+  readRoadmapRankedQueue,
   readRoadmapSchema,
   readRoadmapViews,
   type ReadRoadmapBoardOptions,
@@ -84,6 +89,9 @@ import {
   ROADMAP_GROUPING_VALUES,
   ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
+  ROADMAP_QUEUE_APPROVALS,
+  ROADMAP_QUEUE_BUILD_STATES,
+  ROADMAP_QUEUE_TIERS,
   type RoadmapCreatedVia,
   type RoadmapGrouping,
   type RoadmapLabel,
@@ -92,6 +100,9 @@ import {
   type RoadmapPriority,
   type RoadmapPromotedRead,
   type RoadmapProvenance,
+  type RoadmapQueueApproval,
+  type RoadmapQueueBuildState,
+  type RoadmapQueueTier,
   type RoadmapSplitBoardRead,
 } from "../roadmap-types.js";
 import type { HandlerContext } from "./handler-context.js";
@@ -766,6 +777,203 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     checked(ctx, status, "roadmapSplit", wire);
   }
 
+  async function rankedRead(ctx: HandlerContext): Promise<void> {
+    const viewer = resolveViewer(ctx);
+    if (!viewer.ok) return checked(ctx, viewer.status, "refusal", { error: viewer.error });
+    const boardId = ctx.url.searchParams.get("board")?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+    const columnId = ctx.url.searchParams.get("column")?.trim() || null;
+    const includeDone = parseBoolParam(ctx.url.searchParams.get("includeDone"));
+    const repo = ctx.url.searchParams.get("repo")?.trim() || null;
+    const query = ctx.url.searchParams.get("q")?.trim() || null;
+    const limit = parsePositiveInt(ctx.url.searchParams.get("limit"));
+    const rawTier = ctx.url.searchParams.get("tier")?.trim() || null;
+    const rawApproval = ctx.url.searchParams.get("approval")?.trim() || null;
+    const rawBuildState = ctx.url.searchParams.get("buildState")?.trim() || null;
+    const tier = rawTier && (ROADMAP_QUEUE_TIERS as readonly string[]).includes(rawTier) ? (rawTier as RoadmapQueueTier) : null;
+    const approval = rawApproval && (ROADMAP_QUEUE_APPROVALS as readonly string[]).includes(rawApproval) ? (rawApproval as RoadmapQueueApproval) : null;
+    const buildState = rawBuildState && (ROADMAP_QUEUE_BUILD_STATES as readonly string[]).includes(rawBuildState) ? (rawBuildState as RoadmapQueueBuildState) : null;
+    const ranked = readRoadmapRankedQueue(store, viewer.access, ctx.now, {
+      boardId,
+      columnId,
+      includeDone,
+      repo,
+      query,
+      tier,
+      approval,
+      buildState,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    if (ranked === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
+    checked(ctx, 200, "roadmapRanked", ranked);
+  }
+
+  async function proposeReorder(ctx: HandlerContext): Promise<void> {
+    const writer = resolveWriter(ctx, "roadmap-manage");
+    if (!writer.ok) return checked(ctx, writer.status, "refusal", { error: writer.error });
+    const parsed = parseJson(ctx, roadmapReorderProposalRequestSchema);
+    if (!parsed.ok) return checked(ctx, parsed.status, "refusal", { error: parsed.error });
+    const rationaleProblem = validateRoadmapText("Rationale", parsed.data.rationale, { maxChars: 500, multiline: false });
+    if (rationaleProblem !== null) return checked(ctx, 422, "refusal", { error: "invalid-rationale" });
+
+    const detail = readRoadmapItemDetail(store, writer.access, ctx.now, parsed.data.itemId);
+    if (detail === null) return checked(ctx, 404, "refusal", { error: "not-found" });
+    if (detail.item.version !== parsed.data.version) return checked(ctx, 409, "refusal", { error: "stale-version" });
+
+    const rankedBefore = readRoadmapRankedQueue(store, writer.access, ctx.now, { boardId: detail.item.boardId, includeDone: true });
+    const currentEntry = rankedBefore?.items.find(i => i.id === detail.item.id) ?? null;
+    const beforeRank = currentEntry?.rank ?? null;
+    const targetColumnId = parsed.data.toColumnId ?? detail.item.columnId;
+    const targetPosition = parsed.data.position ?? detail.item.position;
+    const beforeTier = detail.item.queue?.tier ?? null;
+    const afterTier = parsed.data.tier ?? beforeTier;
+    const beforeApproval = detail.item.queue?.approval ?? null;
+    const afterApproval = parsed.data.approval ?? beforeApproval;
+
+    let applied = false;
+    let finalVersion = detail.item.version;
+    let afterRank = beforeRank;
+
+    if (parsed.data.apply === true) {
+      if (parsed.data.toColumnId !== undefined || parsed.data.position !== undefined) {
+        const moved = moveRoadmapItem(store, writer.writeCtx, detail.item.id, {
+          version: finalVersion,
+          columnId: targetColumnId,
+          ...(parsed.data.position !== undefined ? { position: parsed.data.position } : {}),
+        });
+        if (!moved.ok) return checked(ctx, moved.status, "refusal", { error: moved.error });
+        finalVersion = moved.itemVersion ?? finalVersion + 1;
+      }
+      if ((parsed.data.tier !== undefined || parsed.data.approval !== undefined) && detail.item.schemaId === "roadmap@1") {
+        const nextFields = {
+          ...detail.item.fields,
+          ...(parsed.data.tier !== undefined ? { tier: parsed.data.tier } : {}),
+          ...(parsed.data.approval !== undefined ? { approval: parsed.data.approval } : {}),
+        };
+        const updated = updateRoadmapItem(store, writer.writeCtx, detail.item.id, {
+          version: finalVersion,
+          fields: nextFields,
+        });
+        if (!updated.ok) return checked(ctx, updated.status, "refusal", { error: updated.error });
+        finalVersion = updated.itemVersion ?? finalVersion + 1;
+      }
+      addRoadmapComment(store, writer.writeCtx, detail.item.id, {
+        body: `Queue change applied (${writer.writeCtx.actor.person}): ${parsed.data.rationale}`,
+      });
+      applied = true;
+      publish(detail.item.boardId);
+      const rankedAfter = readRoadmapRankedQueue(store, writer.access, ctx.now, { boardId: detail.item.boardId, includeDone: true });
+      afterRank = rankedAfter?.items.find(i => i.id === detail.item.id)?.rank ?? beforeRank;
+    } else if (rankedBefore !== null && parsed.data.position !== undefined) {
+      const sameCol = rankedBefore.items.filter(i => i.columnId === targetColumnId && i.id !== detail.item.id);
+      const insertIdx = sameCol.filter(i => i.position <= targetPosition).length;
+      const colStartIdx = rankedBefore.items.findIndex(i => i.columnId === targetColumnId);
+      afterRank = (colStartIdx >= 0 ? colStartIdx : 0) + insertIdx + 1;
+    }
+
+    const diff = {
+      itemId: detail.item.id,
+      title: detail.item.title,
+      before: { rank: beforeRank, columnId: detail.item.columnId, position: detail.item.position, tier: beforeTier, approval: beforeApproval },
+      after: { rank: afterRank, columnId: targetColumnId, position: targetPosition, tier: afterTier, approval: afterApproval },
+    };
+    const card = evaluateRoadmapChangeCard({
+      itemId: detail.item.id,
+      boardId: detail.item.boardId,
+      version: finalVersion,
+      title: detail.item.title,
+      actor: writer.writeCtx.actor.agent ?? writer.writeCtx.actor.person,
+      rationale: parsed.data.rationale,
+      before: { rank: beforeRank, columnId: detail.item.columnId, tier: beforeTier, approval: beforeApproval },
+      after: { rank: afterRank, columnId: targetColumnId, tier: afterTier, approval: afterApproval },
+      canAct: writer.access.canEdit,
+      repo: detail.item.repo,
+      project: detail.item.projectName,
+      at: ctx.now.toISOString(),
+    });
+    checked(ctx, 200, "roadmapReorderProposal", {
+      version: ENGINE_API_VERSION,
+      ok: true,
+      applied,
+      itemId: detail.item.id,
+      itemVersion: finalVersion,
+      diff,
+      rationale: parsed.data.rationale,
+      card,
+    });
+  }
+
+  async function startBatch(ctx: HandlerContext): Promise<void> {
+    const writer = resolveWriter(ctx, "roadmap-manage");
+    if (!writer.ok) return checked(ctx, writer.status, "refusal", { error: writer.error });
+    const parsed = parseJson(ctx, roadmapBatchRequestSchema);
+    if (!parsed.ok) return checked(ctx, parsed.status, "refusal", { error: parsed.error });
+    const rationaleProblem = validateRoadmapText("Rationale", parsed.data.rationale, { maxChars: 500, multiline: false });
+    if (rationaleProblem !== null) return checked(ctx, 422, "refusal", { error: "invalid-rationale" });
+
+    const boardId = parsed.data.boardId ?? ROADMAP_GLOBAL_BOARD_ID;
+    const ranked = readRoadmapRankedQueue(store, writer.access, ctx.now, { boardId, includeDone: true });
+    if (ranked === null) return checked(ctx, 404, "refusal", { error: "unknown-board" });
+
+    const byId = new Map(ranked.items.map(i => [i.id, i]));
+    const uniqueIds = [...new Set(parsed.data.itemIds)];
+    const selected = [];
+    for (const id of uniqueIds) {
+      const item = byId.get(id);
+      if (!item) return checked(ctx, 404, "refusal", { error: "not-found" });
+      selected.push(item);
+    }
+    const unapprovedIds = selected.filter(i => i.queue?.approval !== "approved").map(i => i.id);
+    const releaseBranch = parsed.data.releaseBranch?.trim() || null;
+
+    let applied = false;
+    if (parsed.data.apply === true) {
+      if (unapprovedIds.length > 0) return checked(ctx, 409, "refusal", { error: "unapproved-items" });
+      for (const item of selected) {
+        const detail = readRoadmapItemDetail(store, writer.access, ctx.now, item.id);
+        if (detail === null) continue;
+        if (detail.item.schemaId === "roadmap@1") {
+          const updated = updateRoadmapItem(store, writer.writeCtx, item.id, {
+            version: detail.item.version,
+            fields: { ...detail.item.fields, build_state: "in_progress" },
+          });
+          if (!updated.ok) return checked(ctx, updated.status, "refusal", { error: updated.error });
+        }
+        addRoadmapComment(store, writer.writeCtx, item.id, {
+          body: `Batch started${releaseBranch ? ` on ${releaseBranch}` : ""} (${writer.writeCtx.actor.person}): ${parsed.data.rationale}`,
+        });
+      }
+      applied = true;
+      publish(boardId);
+    }
+
+    const card = evaluateRoadmapBatchCard({
+      boardId,
+      items: selected.map(i => ({
+        id: i.id,
+        rank: i.rank,
+        title: i.title,
+        tier: i.queue?.tier ?? null,
+        approval: i.queue?.approval ?? null,
+      })),
+      releaseBranch,
+      actor: writer.writeCtx.actor.agent ?? writer.writeCtx.actor.person,
+      rationale: parsed.data.rationale,
+      canAct: writer.access.canEdit,
+      at: ctx.now.toISOString(),
+    });
+    checked(ctx, 200, "roadmapBatch", {
+      version: ENGINE_API_VERSION,
+      ok: true,
+      applied,
+      boardId,
+      releaseBranch,
+      itemIds: uniqueIds,
+      unapprovedIds,
+      rationale: parsed.data.rationale,
+      card,
+    });
+  }
+
   async function updateConfig(ctx: HandlerContext): Promise<void> {
     const writer = resolveWriter(ctx, "roadmap-manage");
     if (!writer.ok) return mutatedError(ctx, writer.status, writer.error, writer.message);
@@ -790,6 +998,9 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
       "roadmap.page": roadmapPage,
       "roadmap.item": roadmapItemPage,
       "engine.roadmap.board": boardRead,
+      "engine.roadmap.ranked": rankedRead,
+      "engine.roadmap.propose-reorder": proposeReorder,
+      "engine.roadmap.batch": startBatch,
       "engine.roadmap.column": columnRead,
       "engine.roadmap.item": itemRead,
       "engine.roadmap.events": eventsRead,

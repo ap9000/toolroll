@@ -1,5 +1,10 @@
 import CryptoKit
 import Foundation
+import ToolrollShared
+
+public typealias SessionView = ToolrollShared.SessionView
+public typealias SessionViewPendingPrompt = ToolrollShared.SessionViewPendingPrompt
+public typealias SessionViewWords = ToolrollShared.SessionViewWords
 
 public struct DirectCard: Codable, Equatable, Sendable {
     public let receipt: String?
@@ -30,8 +35,18 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
     public let changed: Int
     public let readOnly: Bool
     public let live: ThreadLive?
+    public let sessionView: SessionView?
 
-    public init(id: String, agent: String, title: String, project: String, changed: Int = 0, readOnly: Bool = false, live: ThreadLive? = nil) {
+    public init(
+        id: String,
+        agent: String,
+        title: String,
+        project: String,
+        changed: Int = 0,
+        readOnly: Bool = false,
+        live: ThreadLive? = nil,
+        sessionView: SessionView? = nil
+    ) {
         self.id = id
         self.agent = agent
         self.title = title
@@ -39,6 +54,7 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
         self.changed = changed
         self.readOnly = readOnly
         self.live = live
+        self.sessionView = sessionView
     }
 }
 
@@ -96,6 +112,7 @@ public struct DirectSnapshot: Decodable, Sendable {
     public let holdReason: String?
     public let earlier: Bool
     public let turns: [DirectTurn]
+    public let sessionView: SessionView?
 
     public init(
         chat: DirectChatSummary,
@@ -108,7 +125,8 @@ public struct DirectSnapshot: Decodable, Sendable {
         held: Bool = false,
         holdReason: String? = nil,
         earlier: Bool = false,
-        turns: [DirectTurn]
+        turns: [DirectTurn],
+        sessionView: SessionView? = nil
     ) {
         self.chat = chat
         self.version = version
@@ -121,6 +139,47 @@ public struct DirectSnapshot: Decodable, Sendable {
         self.holdReason = holdReason
         self.earlier = earlier
         self.turns = turns
+        self.sessionView = sessionView
+    }
+}
+
+public struct DirectTerminalStartResult: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let terminalId: String?
+    public let threadId: String?
+    public let alreadyOpen: Bool?
+    public let waiting: Bool?
+    public let error: String?
+    public let sessionView: SessionView?
+
+    public init(
+        ok: Bool,
+        terminalId: String? = nil,
+        threadId: String? = nil,
+        alreadyOpen: Bool? = nil,
+        waiting: Bool? = nil,
+        error: String? = nil,
+        sessionView: SessionView? = nil
+    ) {
+        self.ok = ok
+        self.terminalId = terminalId
+        self.threadId = threadId
+        self.alreadyOpen = alreadyOpen
+        self.waiting = waiting
+        self.error = error
+        self.sessionView = sessionView
+    }
+}
+
+public struct DirectTerminalCloseResult: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let closed: Bool
+    public let sessionView: SessionView?
+
+    public init(ok: Bool, closed: Bool, sessionView: SessionView? = nil) {
+        self.ok = ok
+        self.closed = closed
+        self.sessionView = sessionView
     }
 }
 
@@ -391,7 +450,10 @@ public enum DirectChat {
                 current = next
                 update(next)
             }
-            guard !pushed, current?.running == true else { return }
+            let keepPolling = current?.running == true
+                || current?.sessionView?.open == true
+                || current?.sessionView?.isWaitingToSwitch == true
+            guard !pushed, keepPolling else { return }
             try await wait()
         }
     }
@@ -407,6 +469,13 @@ private struct DirectList: Decodable { let chats: [DirectChatSummary] }
 private struct DirectResult: Decodable { let threadId: String }
 private struct DirectStart: Encodable { let card: Int; let stamp: String; let idempotencyKey: String }
 private struct DirectSend: Encodable { let threadId: String; let message: String; let idempotencyKey: String }
+private struct DirectTerminalCommitParams: Encodable {
+    let operation: String
+    let scopeDigest: String
+    let challenge: String
+    let assertion: WebAuthnAssertion
+    let wait: Bool?
+}
 
 public extension CompanionDataSource {
     func directList() async throws -> [DirectChatSummary] { throw Self.workUnsupported }
@@ -415,6 +484,9 @@ public extension CompanionDataSource {
     func directStart(card: Int, stamp: String, key: String) async throws -> String { throw Self.workUnsupported }
     func directSend(_ id: String, message: String, key: String) async throws -> String { throw Self.workUnsupported }
     func directStop(_ id: String) async throws { throw Self.workUnsupported }
+    func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview { throw Self.workUnsupported }
+    func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool) async throws -> DirectTerminalStartResult { throw Self.workUnsupported }
+    func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult { throw Self.workUnsupported }
 }
 
 extension LiveCompanionSource {
@@ -445,5 +517,41 @@ extension LiveCompanionSource {
 
     public func directStop(_ id: String) async throws {
         let _: DirectResult = try await client.call("chat.direct.stop", params: ["threadId": id])
+    }
+
+    public func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview {
+        let r: PhoneTerminalReview = try await client.call("chat.direct.terminal.challenge", params: ["threadId": id])
+        let b = r.binding
+        let s = r.scope
+        guard b.verb == "terminal",
+              b.action == "start-and-control",
+              b.terminal == "direct:\(id)",
+              s.action == "start-direct-chat",
+              s.terminal == id,
+              b.operation.isTerminalID,
+              b.scopeDigest.utf8.count == 64,
+              r.rpId == "toolroll.dev",
+              !r.allowCredentials.isEmpty,
+              r.userVerification == "required"
+        else {
+            throw TerminalFailure.controlChanged
+        }
+        return r
+    }
+
+    public func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool = false) async throws -> DirectTerminalStartResult {
+        let b = review.binding
+        let params = DirectTerminalCommitParams(
+            operation: b.operation,
+            scopeDigest: b.scopeDigest,
+            challenge: review.challenge,
+            assertion: assertion,
+            wait: wait ? true : nil
+        )
+        return try await client.call("chat.direct.terminal.commit", params: params)
+    }
+
+    public func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult {
+        try await client.call("chat.direct.terminal.close", params: ["threadId": id])
     }
 }

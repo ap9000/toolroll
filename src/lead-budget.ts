@@ -13,22 +13,23 @@ import { composeSubscriptionLeadParts, subscriptionLeadSessionOutputSchema } fro
 
 export const LEAD_BUDGET_MULTIPLIER = 1.05;
 
-/** Measured baselines (UTF-8 bytes, real composed wire prefixes + components) as of 2026-12-09. */
+/** Measured baselines (UTF-8 bytes, real composed wire prefixes + components) as of 2026-12-20, when reading code
+ * (core) and the web and public GitHub (found on demand) joined the Lead's tools. */
 export const LEAD_BUDGET_BASELINES = Object.freeze({
-  contractBytes: 16_407,
-  coreToolSchemasBytes: 27_189,
-  fixedPrefixBytes: 43_596,
-  fullRegistryBytes: 89_977,
+  contractBytes: 17_045,
+  coreToolSchemasBytes: 29_776,
+  fixedPrefixBytes: 46_821,
+  fullRegistryBytes: 97_125,
   /** Real `composeLeadRequest` (Anthropic core-only cached) `system` + `tools` prefix before `messages`. */
-  directAnthropicCorePrefixBytes: 43_795,
+  directAnthropicCorePrefixBytes: 47_026,
   /** Real `composeLeadRequest` (Anthropic deferred-tools full-registry cached) `system` + `tools` prefix before `messages`. */
-  directAnthropicDeferredPrefixBytes: 107_397,
+  directAnthropicDeferredPrefixBytes: 115_453,
   /** Real `composeLeadRequest` (OpenRouter Anthropic cached) `messages[0]` system + OpenAI `tools` wrapper before user turns. */
-  openRouterCorePrefixBytes: 45_041,
+  openRouterCorePrefixBytes: 48_359,
   /** Real `composeSubscriptionLeadParts` static `systemPrompt` + any prefix before `DATA:\n` (directions + protocol + core tools). */
-  subscriptionPrefixBytes: 44_432,
+  subscriptionPrefixBytes: 47_712,
   /** Real `subscriptionLeadSessionOutputSchema` JSON schema envelope sent on every live subscription Lead session (updated for rm-157 `report_harness_problem`). */
-  subscriptionOutputSchemaBytes: 1_891,
+  subscriptionOutputSchemaBytes: 2_032,
   /** Longest core tool description baseline (`remember` at 778 B). */
   toolDescriptionBytes: 778,
 } as const);

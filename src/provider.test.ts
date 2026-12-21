@@ -480,6 +480,34 @@ describe("argv dialects", () => {
     expect(piBuild.slice(piBuild.indexOf("--thinking"), piBuild.indexOf("--thinking") + 2)).toEqual(["--thinking", "xhigh"]);
   });
 
+  test("codex web_search is explicitly live on builds and web scouts, disabled on offline/shorten scouts and reviews, and never forced live on openrouter", () => {
+    // Normal Codex builds, plans, and repairs explicitly enable server-side web_search despite --ignore-user-config.
+    for (const phase of ["build", "plan", "repair"] as const) {
+      for (const resumeSession of [null, "thread-1"]) {
+        const argv = adapterFor("codex").argv({ ...ASK, phase, resumeSession });
+        expect(argv).toEqual(expect.arrayContaining(["-c", 'web_search="live"']));
+        expect(argv).not.toContain('web_search="disabled"');
+      }
+    }
+    // Research task (scout): allowedTools with WebSearch enables live search; empty allowedTools (no proxy or shortenReport) disables it.
+    expect(adapterFor("codex").argv({ ...ASK, phase: "plan", allowedTools: ["WebSearch", "WebFetch"] })).toEqual(expect.arrayContaining(["-c", 'web_search="live"']));
+    expect(adapterFor("codex").argv({ ...ASK, phase: "plan", allowedTools: [] })).toEqual(expect.arrayContaining(["-c", 'web_search="disabled"']));
+    expect(adapterFor("codex").argv({ ...ASK, phase: "plan", allowedTools: [] })).not.toContain('web_search="live"');
+    // Review stays disabled even if a caller passes allowedTools: ["WebSearch"].
+    const review = adapterFor("codex").argv({ ...ASK, phase: "review", allowedTools: ["WebSearch", "WebFetch"] });
+    expect(review).toEqual(expect.arrayContaining(["-c", 'web_search="disabled"']));
+    expect(review).not.toContain('web_search="live"');
+    // OpenRouter never gets OpenAI's live web_search flag, and still disables web_search on offline scouts / reviews.
+    expect(adapterFor("openrouter").argv({ ...ASK, phase: "build", model: "anthropic/claude-sonnet-4.5" })).not.toContain('web_search="live"');
+    expect(adapterFor("openrouter").argv({ ...ASK, phase: "plan", model: "anthropic/claude-sonnet-4.5", allowedTools: ["WebSearch"] })).not.toContain('web_search="live"');
+    expect(adapterFor("openrouter").argv({ ...ASK, phase: "plan", model: "anthropic/claude-sonnet-4.5", allowedTools: [] })).toEqual(expect.arrayContaining(["-c", 'web_search="disabled"']));
+    expect(adapterFor("openrouter").argv({ ...ASK, phase: "review", model: "anthropic/claude-sonnet-4.5", allowedTools: ["WebSearch"] })).toEqual(expect.arrayContaining(["-c", 'web_search="disabled"']));
+    // Non-review adapters fail closed if called directly with phase: "review".
+    for (const provider of ["gemini", "pi", "antigravity"] as const) {
+      expect(() => adapterFor(provider).argv({ ...ASK, phase: "review" })).toThrow(/cannot run the review phase/i);
+    }
+  });
+
   test("codex review phase gets a read-only sandbox, refusing approvals, and ignores the user's own config — never workspace-write", () => {
     const build = adapterFor("codex").argv({ ...ASK, phase: "build" });
     expect(build).toContain("workspace-write");

@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 /**
- * The Quick check: typecheck, the tests named after the changed files, and the attack suite (test/attacks) whenever a
- * security-critical file changed. AGENTS.md's "tests named after your changed files": src/foo.ts runs src/foo.test.ts
- * and src/foo.*.test.ts; a changed test file runs itself; scripts/foo.mjs runs src/foo.test.ts. Nothing follows imports
- * (`vitest related` pulls most of the suite for a core file). A change to a guard below, or to the suite itself, runs
- * every attack in under a minute, so an old bypass can't reopen unnoticed.
+ * The Quick check: typecheck, the tests named after the changed files, the attack suite (test/attacks) whenever a
+ * security-critical file changed, and local-parity CI checks:
+ *   - Rust changes (tui/**, Cargo.toml/lock, *.rs): cargo clippy --locked --workspace --all-targets -- -D warnings
+ *   - Web/bundle changes (src/browser/**, scripts/browser-build.mjs, ceilings): build:browser + speed-budget --assets-only + workspace.js gzip ceiling check
+ *   - Linux fence/containment changes: Linux native fence check (TOOLROLL_REQUIRE_NATIVE=linux when on Linux with bwrap)
+ *   - Always: `npm run check:clean` (the cleanliness ratchet CI's node 26 · SQLite job runs), and, when a file that
+ *     judges other changes (scripts/gate-files.json, read from the base) changed against the base, including
+ *     uncommitted and untracked files, the gate-changes disclosure: each such file needs a `Gate-change:` trailer in a
+ *     commit of this branch.
  *
  * node scripts/quick-check.mjs [--base <ref>] [--plan]
  *
  * Changed files are those between --base (default HEAD~1, the build's own commit) and the working tree, plus untracked
- * ones. --plan prints what would run and runs nothing.
+ * ones. --plan prints what would run and runs nothing. Missing local toolchains (e.g. cargo, bwrap, or non-Linux OS)
+ * warn clearly and skip while CI enforces the lane.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { judge, parseGateList } from "./gate-changes.mjs";
 
 /** The guards a build's attacks go after: a change to one runs the whole attack suite. teardown-git.ts is the one
  * helper every teardown's Git goes through (landed-cleanup, worktree, checkout-cleanup). */
@@ -25,7 +32,15 @@ export const SECURITY_CRITICAL = [
   "src/sandbox-runtime.ts", "src/login-secrets.ts",
 ];
 export const ATTACK_SUITE = ["vitest", "run", "--config", "test/attacks/vitest.config.ts"];
+export const RUST_FILES = [/^tui\//, /^Cargo\.(?:toml|lock)$/, /\.rs$/];
+export const WEB_BUNDLE_FILES = [/^src\/browser\//, /^scripts\/browser-build\.mjs$/, /^test\/perf\/(?:wire|speed)-ceilings\.json$/];
+export const LINUX_FENCE_FILES = [
+  /^src\/(?:agent-fence|brief-fence|containment|container-state|fenced-|project-sandbox|sandbox-|process-identity|spawn-env)/,
+  /^test\/attacks\//,
+  /^scripts\/container-smoke\.sh$/,
+];
 const TEST = /\.test\.tsx?$/;
+const firstMatch = (changed, patterns) => changed.find(file => patterns.some(pattern => pattern.test(file))) ?? null;
 
 /**
  * What the Quick check runs for these changed paths (repository-relative, `/`-separated). `list(folder)` names a
@@ -50,7 +65,13 @@ export function quickPlan(changed, list) {
   const guard = changed.find(file => SECURITY_CRITICAL.includes(file));
   const suite = changed.find(file => file.startsWith("test/attacks/"));
   const attacks = guard !== undefined ? `${guard} is security-critical` : suite !== undefined ? `${suite} is part of the attack suite` : null;
-  return { tests: [...tests].sort(), attacks };
+  return {
+    tests: [...tests].sort(),
+    attacks,
+    rust: firstMatch(changed, RUST_FILES),
+    webBundle: firstMatch(changed, WEB_BUNDLE_FILES),
+    linuxFence: firstMatch(changed, LINUX_FENCE_FILES),
+  };
 }
 
 const git = (...argv) => execFileSync("git", argv, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
@@ -64,16 +85,77 @@ export function changedSince(base) {
   return [...new Set([...nul(diff), ...nul(git("ls-files", "-z", "--others", "--exclude-standard"))])].sort();
 }
 
-function step(label, file, args, env = process.env) {
+function hasTool(cmd, args = ["--version"]) {
+  const res = spawnSync(cmd, args, { stdio: "ignore" });
+  return !res.error && res.status === 0;
+}
+
+function step(label, file, args, env = process.env, cwd = process.cwd()) {
   const started = Date.now();
   console.log(`\n▶ ${label}: ${[file, ...args].join(" ")}`);
-  const ran = spawnSync(file, args, { stdio: "inherit", env });
+  const result = spawnSync(file, args, { stdio: "inherit", env, cwd });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
-  if (ran.status !== 0) {
-    console.error(`✗ ${label} failed (${ran.status ?? ran.signal}) after ${seconds}s`);
-    process.exit(ran.status ?? 1);
+  if (result.status !== 0) {
+    console.error(`✗ ${label} failed in ${seconds}s`);
+    process.exit(result.status ?? 1);
   }
   console.log(`✓ ${label} passed in ${seconds}s`);
+}
+
+/**
+ * The gate-changes disclosure, checked locally before a push: every file changed against the merge base with `base`
+ * (committed, uncommitted or untracked) that the base's scripts/gate-files.json names as a judge must be disclosed by a
+ * `Gate-change:` trailer in one of this branch's commits, exactly as .github/workflows/gate-changes.yml judges it.
+ * Uncommitted work can't carry a trailer yet, so a gate file changed but not yet committed is named as needing one in
+ * the commit that lands it. Returns null when it passes or doesn't apply, else the failure text.
+ */
+function gateDisclosure(base) {
+  let baseSha, mergeBase;
+  try {
+    baseSha = git("rev-parse", "--verify", `${base}^{commit}`).trim();
+    mergeBase = git("merge-base", baseSha, "HEAD").trim();
+  } catch {
+    return null;
+  }
+  let gatesText;
+  try { gatesText = git("show", `${baseSha}:scripts/gate-files.json`); } catch { return null; }
+  const gates = parseGateList(gatesText);
+  if (gates === null) return `the base's scripts/gate-files.json doesn't read`;
+  const names = (...args) => git(...args).split("\0").filter(Boolean);
+  const changed = [...new Set([
+    ...names("diff", "--name-only", "-z", "--no-renames", mergeBase, "--"),
+    ...names("ls-files", "-z", "--others", "--exclude-standard"),
+  ])];
+  const log = git("log", "-z", "--no-merges", "--no-notes", "--format=%B", `${mergeBase}..HEAD`);
+  const messages = log === "" ? [] : log.replace(/\0$/, "").split("\0");
+  const verdict = judge({ gates, changes: changed.map(path => ({ status: "M", path })), messages });
+  const missing = verdict.required.filter(one => !one.covered);
+  if (missing.length === 0) return null;
+  const uncommitted = new Set([
+    ...names("diff", "--name-only", "-z", "--no-renames", "HEAD", "--"),
+    ...names("ls-files", "-z", "--others", "--exclude-standard"),
+  ]);
+  return [
+    ...missing.map(one => `${one.path} (${one.why}) judges other changes; no Gate-change trailer discloses it${uncommitted.has(one.path) ? " (changed but not committed yet)" : ""}`),
+    "Add `Gate-change: <file or glob> — <reason>` to the trailer block (the last paragraph) of a commit on this branch for each file above.",
+  ].join("\n");
+}
+
+function checkWorkspaceBundleCeiling(root) {
+  const ceilingsFile = join(root, "test", "perf", "wire-ceilings.json");
+  const manifestFile = join(root, "dist", "browser", "manifest.json");
+  if (!existsSync(ceilingsFile) || !existsSync(manifestFile)) return;
+  const ceiling = JSON.parse(readFileSync(ceilingsFile, "utf8")).ceilings?.["Browser bundle · workspace.js | gzip bytes"];
+  if (typeof ceiling !== "number") return;
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  const file = manifest.assets?.["workspace.js"]?.file;
+  if (!file) return;
+  const gz = gzipSync(readFileSync(join(root, "dist", "browser", file)), { level: 9 }).length;
+  if (gz > ceiling) {
+    console.error(`✗ Browser bundle · workspace.js | gzip bytes: ${gz} is over its ceiling ${ceiling} (+${gz - ceiling} bytes)`);
+    process.exit(1);
+  }
+  console.log(`✓ Browser bundle · workspace.js gzip bytes: ${gz} / ${ceiling} (${ceiling - gz} bytes headroom)`);
 }
 
 function main() {
@@ -83,19 +165,44 @@ function main() {
   process.chdir(root);
   const changed = changedSince(base);
   const plan = quickPlan(changed, folder => readdirSync(join(root, folder)));
-  console.log(`Quick check against ${base} (${changed.length} changed): typecheck; ${plan.tests.length === 0 ? "no tests named after the changes" : `${plan.tests.length} test file(s) named after the changes`}; ${plan.attacks === null ? "no attack suite (no security-critical file changed)" : `the attack suite (${plan.attacks})`}.`);
+  console.log(
+    `Quick check against ${base} (${changed.length} changed): typecheck; ` +
+    `${plan.tests.length === 0 ? "no tests named after the changes" : `${plan.tests.length} test file(s) named after the changes`}; ` +
+    `${plan.attacks === null ? "no attack suite (no security-critical file changed)" : `the attack suite (${plan.attacks})`}; ` +
+    `${plan.rust === null ? "no rust clippy" : `cargo clippy (${plan.rust})`}; ` +
+    `${plan.webBundle === null ? "no web bundle budget" : `speed-budget --assets-only (${plan.webBundle})`}; ` +
+    `${plan.linuxFence === null ? "no linux native fence" : `linux native fence (${plan.linuxFence})`}.`,
+  );
   if (args.includes("--plan")) {
     for (const file of plan.tests) console.log(`  ${file}`);
+    if (plan.rust !== null) console.log(`  rust: ${plan.rust}`);
+    if (plan.webBundle !== null) console.log(`  webBundle: ${plan.webBundle}`);
+    if (plan.linuxFence !== null) console.log(`  linuxFence: ${plan.linuxFence}`);
     return;
   }
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-  step("Typecheck", process.platform === "win32" ? "npm.cmd" : "npm", ["run", "typecheck"]);
+  step("Typecheck", npm, ["run", "typecheck"]);
   if (plan.tests.length > 0) step("Tests named after the changes", npx, ["vitest", "run", ...plan.tests]);
+
+  const linuxFenceReady = plan.linuxFence !== null && process.platform === "linux" && hasTool("bwrap");
+  if (plan.linuxFence !== null && !linuxFenceReady) {
+    const why = process.platform !== "linux"
+      ? `running on ${process.platform}, not Linux`
+      : "bwrap (bubblewrap) is not installed";
+    console.log(`! Linux fence files changed (${plan.linuxFence}) — skipping Linux native fence check (${why}; CI will run it).`);
+  }
+
   if (plan.attacks !== null) {
     const folder = mkdtempSync(join(tmpdir(), "toolroll-attack-skips-"));
     const skips = join(folder, "skipped.txt");
     try {
-      step("Attack suite", npx, ATTACK_SUITE, { ...process.env, TOOLROLL_ATTACK_SKIPS: skips });
+      const env = {
+        ...process.env,
+        TOOLROLL_ATTACK_SKIPS: skips,
+        ...(linuxFenceReady ? { TOOLROLL_REQUIRE_NATIVE: "linux" } : {}),
+      };
+      step("Attack suite", npx, ATTACK_SUITE, env);
       const skipped = existsSync(skips) ? readFileSync(skips, "utf8").split("\n").filter(Boolean) : [];
       if (skipped.length > 0) {
         console.log(`! ${skipped.length} native attack check(s) skipped, so their sandbox half is unproven here:`);
@@ -103,6 +210,35 @@ function main() {
       }
     } finally {
       rmSync(folder, { recursive: true, force: true });
+    }
+  } else if (linuxFenceReady) {
+    step("Linux native fence", npx, ["vitest", "run", "src/containment-native.test.ts"], {
+      ...process.env,
+      TOOLROLL_REQUIRE_NATIVE: "linux",
+    });
+  }
+
+  if (plan.webBundle !== null) {
+    step("Browser bundle build", npm, ["run", "build:browser"]);
+    step("Speed budget (assets only)", process.execPath, ["scripts/speed-budget.mjs", "--assets-only"]);
+    checkWorkspaceBundleCeiling(root);
+  }
+
+  // Local parity with CI's cheap-to-miss judges: the cleanliness ratchet (knip/oxlint/test types) and the
+  // gate-changes disclosure, which the focused tests and typecheck above never look at.
+  step("Cleanliness ratchet", npm, ["run", "check:clean"]);
+  const undisclosed = gateDisclosure(base);
+  if (undisclosed !== null) {
+    console.error(`✗ Gate-change disclosure failed\n${undisclosed}`);
+    process.exit(1);
+  }
+  console.log("✓ Gate-change disclosure: every changed gate file is disclosed (or none changed)");
+
+  if (plan.rust !== null) {
+    if (!hasTool("cargo")) {
+      console.log(`! Rust files changed (${plan.rust}) — cargo is not installed; skipping cargo clippy (CI will run it).`);
+    } else {
+      step("Rust clippy", "cargo", ["clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"], process.env, join(root, "tui"));
     }
   }
 }

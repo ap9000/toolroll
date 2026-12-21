@@ -73,10 +73,11 @@ export const SCOUT_BROWSER = "toolroll-browser";
 const SCOUT_BROWSER_TOOLS = ["browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_wait_for", "browser_resize", "browser_take_screenshot", "browser_close"];
 
 /**
- * What a Claude scout may use without asking (`dontAsk` denies the rest):
- * reading the checkout (always allowed), web search and fetch for research,
- * and its browser for screenshots. Nothing that edits a file or runs a
- * command, so the read-only posture holds by permission as well as by the
+ * Research tools a scout may use without asking (`dontAsk` denies the rest on
+ * Claude; Codex maps `"WebSearch"` presence to `-c web_search="live"` and
+ * absence to `"disabled"`): reading the checkout, web search and fetch for
+ * research, and its browser for screenshots. Nothing that edits a file or runs
+ * a command, so the read-only posture holds by permission as well as by the
  * clean-tree proof.
  */
 const SCOUT_ALLOWED_TOOLS: readonly string[] = ["WebSearch", "WebFetch", ...SCOUT_BROWSER_TOOLS.map(tool => `mcp__${SCOUT_BROWSER}__${tool}`)];

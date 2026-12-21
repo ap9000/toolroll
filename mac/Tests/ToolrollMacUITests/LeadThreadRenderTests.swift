@@ -40,3 +40,36 @@ func leadThreadRowsRender() throws {
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("mac-lead-thread.png"))
     }
 }
+
+@MainActor
+@Test("Joined messages, waiting messages, stopped answers with work, and opened long work rows render cleanly")
+func leadJoinedWaitingAndStoppedRender() throws {
+    let memory = LeadThreadMemory()
+    memory.isOpen("15/jw2").wrappedValue = true
+    let thread = VStack(alignment: .leading, spacing: 14) {
+        LeadMessageRow(message: LeadWorkFixtures.question, memory: memory, answer: "10", leadName: "Lead", wide: true)
+        LeadMessageRow(message: LeadWorkFixtures.joinedAnswer, memory: memory, answer: "15", leadName: "Lead", wide: true)
+        LeadMessageRow(message: LeadWorkFixtures.stoppedAnswer, memory: memory, answer: "16", leadName: "Lead", wide: true)
+        LeadLiveAnswer(
+            turn: DemoFixtures.leadChatLiveWaiting.live,
+            sentAt: Date().addingTimeInterval(-11),
+            answer: "after:20",
+            memory: memory,
+            wide: true
+        )
+        LeadOperatorBubble(
+            text: "Include recent release notes too.",
+            wide: true,
+            delivery: LeadDeliveryStatus.of(DemoFixtures.leadChatLiveWaiting.chat.queued.first)
+        )
+    }
+    .padding(20)
+    .frame(width: 640)
+    .background(ToolrollPalette.ground)
+    let renderer = ImageRenderer(content: thread)
+    renderer.scale = 2
+    let image = try #require(renderer.nsImage)
+    let tiff = try #require(image.tiffRepresentation)
+    let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+    #expect(png.count > 10_000)
+}

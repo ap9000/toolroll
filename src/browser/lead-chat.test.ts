@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserActionCard, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
 import { WorkspaceApp } from "./app.js";
 import { lazyPartsReady } from "./lazy-views.js";
-import { pillWords, questionBefore } from "./lead-chat.js";
+import { pillWords, questionBefore, queuedDeliveryWords } from "./lead-chat.js";
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
   ({ id, role, text, blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text }]] }], cards: [], activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
@@ -282,6 +282,8 @@ test("helpers: the question a reply answers, and a pill's words", () => {
   expect(pillWords("File a task: ")).toBe("File a task…");
   expect(pillWords("Make a flow for ")).toBe("Make a flow for…");
   expect(pillWords("What needs me?")).toBe("What needs me?");
+  expect(queuedDeliveryWords("The lead is still answering your last message. Wait for that reply, then send this one.")).toBe("Will be read next");
+  expect(queuedDeliveryWords("Waits for this answer: new files attached")).toBe("Waits for this answer: new files attached");
 });
 
 test("the composer's ring is for keyboard focus only: Tab marks it, a pointer clears it", async () => {
@@ -341,7 +343,7 @@ test("a live redraw and a taller composer keep a reader 40px up until they retur
   resize(thread, total += 80);
   expect(top).toBe(total - height);
   scroll(top - 40);
-  await act(async () => button("Jump to the latest message")!.click());
+  await act(async () => button("New reply")!.click());
   resize(box, height -= 20);
   expect(top).toBe(total - height);
 });
@@ -433,4 +435,264 @@ test("New divider stays pinned to the opening readMark after POST /read fires, a
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("joined message work part draws in place as the person's bubble, omits its own row, and stays in screen-reader order", async () => {
+  const work = {
+    v: 1 as const,
+    ms: 21_000,
+    parts: [
+      { kind: "say" as const, id: "s1", text: "Checking open tasks first." },
+      { kind: "work" as const, id: "w1", summary: "Read 2 tasks", calls: [{ id: "c1", label: "Read open tasks", state: "succeeded" as const }] },
+      { kind: "message" as const, id: "m2", message: 2, text: "Also check GitHub commits." },
+      { kind: "work" as const, id: "w2", summary: "Read commits in toolroll/toolroll", calls: [{ id: "c2", label: "Read commits in toolroll/toolroll", state: "succeeded" as const }] },
+    ],
+  };
+  await mount(workspace({
+    conversation: conversation({
+      messages: [
+        message(1, "operator", "What should we improve next?"),
+        message(2, "operator", "Also check GitHub commits."),
+        message(3, "assistant", "Here are the improvements and commits.", { work }),
+      ],
+    }),
+  }));
+  // Message #2 is rendered ONCE (never twice), inside #3's work parts between work before and after it.
+  const msg2Nodes = document.querySelectorAll('[data-message-id="2"]');
+  expect(msg2Nodes).toHaveLength(1);
+  const joined = msg2Nodes[0]!;
+  expect(joined.getAttribute("aria-label")).toBe("You");
+  expect(joined.hasAttribute("data-joined-message")).toBe(true);
+  expect(joined.querySelector(".lc-bubble")!.textContent).toBe("Also check GitHub commits.");
+  // Exact DOM order inside #3 (so screen readers read work before -> You -> work after -> final answer).
+  const lead = document.querySelector('[data-message-id="3"]')!;
+  expect([...lead.children].map(one => one.getAttribute("data-work-row") ?? one.getAttribute("data-joined-message") ?? one.className.split(" ")[0]))
+    .toEqual(["lc-say", "w1", "2", "w2", "lc-body", "lc-row", "lc-meta"]);
+});
+
+test("waiting message sits at the very end after the live row with Will be read next and Remove, styled quietly, and moves into place when it joins", async () => {
+  class FakeEvents extends EventTarget {
+    static latest: FakeEvents;
+    readyState = 1;
+    close = vi.fn();
+    constructor(readonly url: string) { super(); FakeEvents.latest = this; }
+  }
+  vi.stubGlobal("EventSource", FakeEvents);
+  const queuedMsg = message(2, "operator", "Search the GitHub commits too.", {
+    blocks: [
+      { kind: "paragraph", lines: [[{ kind: "text", text: "Search the GitHub commits too." }]] },
+      { kind: "queued", messageId: 2, status: "queued", detail: "Will be read next", removeAction: "/chat/queued/2/remove", returnTo: "/chat" },
+    ],
+  });
+  await mount(workspace({
+    conversation: conversation({
+      pendingTurnId: 42,
+      messages: [message(1, "operator", "What should we improve?"), queuedMsg],
+    }),
+  }));
+  const liveReply = document.querySelector("[data-live-reply]")!;
+  const waitingNode = document.querySelector('[data-message-id="2"]')!;
+  // Waiting message sits AFTER the live row at the end of the thread.
+  expect(Boolean(liveReply.compareDocumentPosition(waitingNode) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(waitingNode.classList.contains("lc-waiting")).toBe(true);
+  // Styled as a quiet bubble, not a nested .so-queued box inside the bubble.
+  expect(waitingNode.querySelector(".lc-bubble .so-queued")).toBeNull();
+  const delivery = waitingNode.querySelector(".lc-delivery")!;
+  expect(delivery.textContent).toContain("Will be read next");
+  expect(delivery.querySelector('form[action="/chat/queued/2/remove"] button.so-queued-remove')!.textContent).toBe("Remove");
+
+  // Once a live turn snapshot includes message #2 in work.parts, it moves into place inside the live reply with zero duplication.
+  await act(async () => {
+    FakeEvents.latest.dispatchEvent(new MessageEvent("turn", {
+      data: JSON.stringify({
+        room: "chat",
+        turn: 42,
+        done: false,
+        ok: false,
+        steps: [],
+        status: "Reading commits",
+        text: "",
+        work: {
+          v: 1,
+          now: "Reading commits",
+          parts: [
+            { kind: "work", id: "w1", summary: "Read 2 tasks", calls: [{ id: "c1", label: "Read tasks", state: "succeeded" }] },
+            { kind: "message", id: "m2", message: 2, text: "Search the GitHub commits too." },
+          ],
+        },
+      }),
+    }));
+  });
+  const afterJoin = document.querySelectorAll('[data-message-id="2"]');
+  expect(afterJoin).toHaveLength(1);
+  expect(afterJoin[0]!.closest("[data-live-reply]")).not.toBeNull();
+  expect(document.querySelector("[data-waiting-message]")).toBeNull();
+});
+
+test("Return while the lead works sends the message and never stops; empty Return does nothing", async () => {
+  answer = (_url, body) => new Response(JSON.stringify({ ok: true, queued: true, request: body.get("request") }), { status: 202, headers: { "content-type": "application/json" } });
+  await mount(workspace({
+    conversation: conversation({
+      pendingTurnId: 42,
+      messages: [message(1, "operator", "First question")],
+    }),
+  }));
+  const box = document.querySelector<HTMLTextAreaElement>("#lead-message")!;
+  expect(document.querySelector(".k-stop")).not.toBeNull();
+  expect(document.querySelector('[data-workspace-composer] button[type="submit"]')).not.toBeNull();
+
+  // Pressing Enter when empty never stops.
+  await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await settle();
+  expect(posts).toEqual([]);
+
+  // Typing and pressing Return sends to /chat and never calls /chat/mate/stop.
+  type("Join this in");
+  await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await settle();
+  expect(posts.map(one => [one.url, one.body.get("message")])).toEqual([["/chat", "Join this in"]]);
+  expect(posts.some(one => one.url === "/chat/mate/stop")).toBe(false);
+});
+
+test("stopped answer keeps work rows and words then quiet You stopped this answer.; Not sent only when server says so", async () => {
+  const work = {
+    v: 1 as const,
+    ms: 19_000,
+    parts: [
+      { kind: "say" as const, id: "s1", text: "Checking checkout logs." },
+      { kind: "work" as const, id: "w1", summary: "Read 2 files", calls: [{ id: "c1", label: "Read checkout.ts", state: "succeeded" as const }] },
+    ],
+  };
+  const stoppedMsg = message(2, "assistant", "I found the retry bug.\n\nYou stopped this answer.", {
+    work,
+    blocks: [
+      { kind: "paragraph", lines: [[{ kind: "text", text: "I found the retry bug." }]] },
+      { kind: "paragraph", lines: [[{ kind: "text", text: "You stopped this answer." }]] },
+    ],
+  });
+  const removedMsg = message(3, "operator", "Never mind", {
+    blocks: [
+      { kind: "paragraph", lines: [[{ kind: "text", text: "Never mind" }]] },
+      { kind: "queued", messageId: 3, status: "cancelled", detail: "Removed before it ran.", removeAction: null, returnTo: null },
+    ],
+  });
+  const notSentMsg = message(4, "operator", "Check again", {
+    blocks: [
+      { kind: "paragraph", lines: [[{ kind: "text", text: "Check again" }]] },
+      { kind: "queued", messageId: 4, status: "failed", detail: "Not sent: this conversation ended before it ran.", removeAction: null, returnTo: null },
+    ],
+  });
+  await mount(workspace({
+    conversation: conversation({
+      failure: "This reply was stopped before it finished, from another window or by a newer message.",
+      messages: [message(1, "operator", "Find the retry bug"), stoppedMsg, removedMsg, notSentMsg],
+    }),
+  }));
+  const lead = document.querySelector('[data-message-id="2"]')!;
+  expect(lead.querySelector("[data-work-row='w1']")!.textContent).toBe("Read 2 files");
+  expect(lead.querySelector(".lc-say")!.textContent).toBe("Checking checkout logs.");
+  expect(lead.querySelector(".lc-body")!.textContent).toBe("I found the retry bug.");
+  expect(lead.querySelector("[data-stopped-answer]")!.textContent).toBe("You stopped this answer.");
+  expect(lead.querySelector("[data-stopped-answer]")!.className).toBe("lc-stopped");
+  // "Removed before it ran." must NOT fabricate "Not sent".
+  const removedDelivery = document.querySelector('[data-queued="3"]')!;
+  expect(removedDelivery.textContent).toBe("Removed before it ran.");
+  expect(removedDelivery.classList.contains("lc-delivery-not-sent")).toBe(false);
+  // Server "Not sent: ..." renders once without doubling "Not sent · Not sent:".
+  const failedDelivery = document.querySelector('[data-queued="4"]')!;
+  expect(failedDelivery.textContent).toBe("Not sent: this conversation ended before it ran.");
+  expect(failedDelivery.classList.contains("lc-delivery-not-sent")).toBe(true);
+});
+
+test("New reply bar sits outside the scroll container only when off screen, and sending while scrolled up never moves the reader", async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(node: Element) { observers.set(node, this.callback); }
+    disconnect() { for (const [node, callback] of observers) if (callback === this.callback) observers.delete(node); }
+  });
+  const initial = workspace({ conversation: conversation({ messages: [message(1, "assistant", "Initial long transcript.")] }) });
+  await mount(initial);
+  const thread = document.querySelector<HTMLElement>(".lc-thread")!;
+  const box = thread.parentElement!;
+  const height = 400;
+  let total = 1600, top = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { get: () => total }, clientHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, total - height)); } },
+  });
+  const resize = (node: Element, size: number) => act(() => {
+    observers.get(node)!([{ target: node, contentRect: { height: size } } as ResizeObserverEntry], {} as ResizeObserver);
+  });
+  resize(thread, total);
+  expect(top).toBe(1200);
+  // At the end: "New reply" is hidden.
+  expect(document.querySelector("[data-jump-bar]")).toBeNull();
+
+  // Scroll up: "New reply" appears in its own sibling bar outside .lc-scroll-body (never covering words).
+  act(() => { box.scrollTop = 700; box.dispatchEvent(new Event("scroll")); });
+  const jumpBar = document.querySelector("[data-jump-bar]")!;
+  expect(jumpBar).not.toBeNull();
+  expect(box.contains(jumpBar)).toBe(false);
+  expect(jumpBar.previousElementSibling).toBe(box);
+
+  // Sending a message while scrolled up keeps scrollTop pinned at 700.
+  answer = (_url, body) => new Response(JSON.stringify({ ok: true, queued: true, request: body.get("request") }), { status: 202, headers: { "content-type": "application/json" } });
+  type("Follow up while reading");
+  await act(async () => { document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit(); });
+  await settle();
+  resize(thread, total += 120);
+  expect(top).toBe(700);
+
+  // Clicking "New reply" jumps to the end and hides the bar.
+  await act(async () => button("New reply", jumpBar)!.click());
+  expect(top).toBe(total - height);
+  expect(document.querySelector("[data-jump-bar]")).toBeNull();
+});
+
+test("search work rows render safe source links in a new tab and block unsafe schemes and credential URLs", async () => {
+  const work = {
+    v: 1 as const,
+    ms: 8_000,
+    parts: [
+      {
+        kind: "say" as const,
+        id: "s1",
+        text: "Checked docs and ignored [bad](https://tok:secret@example.com/x).",
+      },
+      {
+        kind: "work" as const,
+        id: "w1",
+        summary: "Searched the web for Node 24 release notes",
+        calls: [
+          {
+            id: "c1",
+            label: "Searched the web for Node 24 release notes",
+            found: "2 sources: [nodejs.org](https://nodejs.org/en/blog/release/v24), https://github.com/nodejs/node/releases",
+            state: "succeeded" as const,
+          },
+          {
+            id: "c2",
+            label: "Read hostile page",
+            found: "Bad links: [js](javascript:alert(1)) [data](data:text/html,<script>1</script>) [file](file:///etc/passwd) [cred](https://user:pass@evil.example/a) https://user:pw@evil.example/b",
+            state: "succeeded" as const,
+          },
+        ],
+      },
+    ],
+  };
+  await mount(workspace({
+    conversation: conversation({
+      messages: [message(1, "operator", "Search Node 24"), message(2, "assistant", "Done.", { work })],
+    }),
+  }));
+  const row = document.querySelector('[data-work-row="w1"]')!;
+  const links = [...row.querySelectorAll<HTMLAnchorElement>("a")];
+  expect(links.map(a => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")])).toEqual([
+    ["nodejs.org", "https://nodejs.org/en/blog/release/v24", "_blank", "noopener noreferrer"],
+    ["github.com/nodejs/node/releases", "https://github.com/nodejs/node/releases", "_blank", "noopener noreferrer"],
+  ]);
+  // No unsafe link anywhere in the message (neither in work nor in say).
+  const lead = document.querySelector('[data-message-id="2"]')!;
+  expect([...lead.querySelectorAll("a")].every(a => /^https?:\/\//.test(a.getAttribute("href") ?? "") && !a.getAttribute("href")!.includes("@"))).toBe(true);
 });
