@@ -138,7 +138,7 @@ describe("RM-ROADMAP-QUEUE: ranked queue, roadmap@1, live CI pills, decide-deck 
     cleanups.push(() => new Promise<void>(res => server.close(() => res())));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const tok = mintApiToken();
-    store.createApiToken({ id: tok.id, account: "alex", name: "test", secretHash: tok.hash, access: "act", expiresAt: new Date(NOW.getTime() + 86_400_000).toISOString(), by: "alex" }, NOW);
+    store.createApiToken({ id: tok.id, account: "alex", name: "test", secretHash: tok.hash, access: "act", expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, NOW);
     const bearer = tok.token;
     const headers = { authorization: `Bearer ${bearer}`, "content-type": "application/json" };
 
