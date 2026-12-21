@@ -1092,6 +1092,16 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Drafts a stale-safe confirmation card through the shared confirm door to turn a Roadmap item into a Toolroll task; never promotes directly.",
     gap: null,
   },
+  propose_roadmap_reorder: {
+    support: "direct",
+    how: "Drafts a roadmap-change decision card to reorder a Roadmap item, move it to another column, or change its tier or approval; the queue changes only when a person approves the card.",
+    gap: null,
+  },
+  propose_roadmap_batch: {
+    support: "direct",
+    how: "Drafts a batch decision card to start a set of ranked Roadmap items, optionally onto a release branch; nothing starts until a person approves the card.",
+    gap: null,
+  },
   report_harness_problem: {
     support: "direct",
     how: "Runs during a turn: records an idempotent Needs-you attention item for a harness problem (credential, missing file, tool failure, sandbox refusal) without blocking the reply.",

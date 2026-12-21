@@ -483,6 +483,8 @@ const PATH_TYPE_NAMES = {
   "requests.roadmapFilterPreview": { rust: "RoadmapFilterPreviewRequest", swift: "RoadmapFilterPreviewRequest" },
   "requests.roadmapImport": { rust: "RoadmapImportRequest", swift: "RoadmapImportRequest" },
   "requests.roadmapSplit": { rust: "RoadmapSplitRequest", swift: "RoadmapSplitRequest" },
+  "requests.roadmapReorderProposal": { rust: "RoadmapReorderProposalRequest", swift: "RoadmapReorderProposalRequest" },
+  "requests.roadmapBatch": { rust: "RoadmapBatchRequest", swift: "RoadmapBatchRequest" },
 };
 
 // Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum
@@ -567,6 +569,9 @@ const RUST_NUMBER_OVERRIDES = {
   "RoadmapColumnView.position": "serde_json::Number",
   "RoadmapMoveItemRequest.position": "serde_json::Number",
   "RoadmapConfigColumn.position": "serde_json::Number",
+  "RoadmapRankedItem.position": "serde_json::Number",
+  "RoadmapQueueSnapshot.position": "serde_json::Number",
+  "RoadmapReorderProposalRequest.position": "serde_json::Number",
 };
 
 // Fields that keep `#[serde(default)]` (no skip_serializing_if) for backward compatibility with older consoles.
@@ -922,13 +927,11 @@ function generateRust(contract, schemas, ir) {
   function renderRustField(parentName, f, isEnumVariant) {
     const snake = toSnakeCase(f.name);
     const attrs = [];
-    if (parentName === "DirectChatShipped" && f.name === "ship") {
-      // Box<DirectChatShipSummary> avoids recursive/large enum variant size lint
-    }
-    const baseType =
-      parentName === "DirectChatShipped" && f.name === "ship"
-        ? `Box<${f.rustType}>`
-        : f.rustType;
+    // Box<SessionView> keeps TermStarted's variants close in size (clippy::large_enum_variant); serde reads and writes a Box as its contents.
+    const boxed =
+      (parentName === "DirectChatShipped" && f.name === "ship") ||
+      (parentName === "TermStarted" && f.name === "sessionView");
+    const baseType = boxed ? `Box<${f.rustType}>` : f.rustType;
     const isOpt = !f.isRequired || f.nullable;
     const rustType = isOpt ? `Option<${baseType}>` : baseType;
 

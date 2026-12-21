@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "8495ca78bab1bcc5dcd3011386217fef680b9069df62b24a72af03e9a7d56aa6";
+    "bf0e029e3004889ad0106afd94b1c7b5e64d6eb2e5714cfc415b6c7875e62b35";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1611,7 +1611,7 @@ pub enum TermStarted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        session_view: Option<SessionView>,
+        session_view: Option<Box<SessionView>>,
     },
     Refused {
         ok: FalseOnly,
@@ -2064,7 +2064,7 @@ pub struct RoadmapRankedItem {
     pub created_via: String,
     pub content_provenance: String,
     pub actor: RoadmapActor,
-    pub position: f64,
+    pub position: serde_json::Number,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<RoadmapQueueMeta>,
     pub created_at: String,
@@ -2091,7 +2091,7 @@ pub struct RoadmapRanked {
 pub struct RoadmapQueueSnapshot {
     pub rank: Option<i64>,
     pub column_id: String,
-    pub position: f64,
+    pub position: serde_json::Number,
     pub tier: Option<String>,
     pub approval: Option<String>,
 }
@@ -3095,4 +3095,35 @@ pub struct RoadmapSplitRequest {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapReorderProposalRequest {
+    pub item_id: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBatchRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    pub item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_branch: Option<String>,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
 }

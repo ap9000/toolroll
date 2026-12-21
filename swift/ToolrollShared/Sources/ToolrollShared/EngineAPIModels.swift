@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8495ca78bab1bcc5dcd3011386217fef680b9069df62b24a72af03e9a7d56aa6"
+    public static let engineContractDigest = "bf0e029e3004889ad0106afd94b1c7b5e64d6eb2e5714cfc415b6c7875e62b35"
     public static let engineAPIVersion = 1
 }
 
@@ -5170,6 +5170,44 @@ public struct RoadmapSplitRequest: Codable, Equatable, Sendable {
     public init(repo: String, name: String? = nil) {
         self.repo = repo
         self.name = name
+    }
+}
+
+public struct RoadmapReorderProposalRequest: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let version: Int
+    public let toColumnId: String?
+    public let position: Double?
+    public let tier: String?
+    public let approval: String?
+    public let rationale: String
+    public let apply: Bool?
+
+    public init(itemId: String, version: Int = 1, toColumnId: String? = nil, position: Double? = nil, tier: String? = nil, approval: String? = nil, rationale: String, apply: Bool? = nil) {
+        self.itemId = itemId
+        self.version = version
+        self.toColumnId = toColumnId
+        self.position = position
+        self.tier = tier
+        self.approval = approval
+        self.rationale = rationale
+        self.apply = apply
+    }
+}
+
+public struct RoadmapBatchRequest: Codable, Equatable, Sendable {
+    public let boardId: String?
+    public let itemIds: [String]
+    public let releaseBranch: String?
+    public let rationale: String
+    public let apply: Bool?
+
+    public init(boardId: String? = nil, itemIds: [String] = [], releaseBranch: String? = nil, rationale: String, apply: Bool? = nil) {
+        self.boardId = boardId
+        self.itemIds = itemIds
+        self.releaseBranch = releaseBranch
+        self.rationale = rationale
+        self.apply = apply
     }
 }
 

@@ -1869,6 +1869,25 @@ export const roadmapSplitWireRequestSchema = z.strictObject({
   name: z.string().optional(),
 });
 
+export const roadmapReorderProposalWireRequestSchema = z.strictObject({
+  itemId: z.string().regex(/^rm-[1-9][0-9]{0,9}$/),
+  version: z.number().int().positive(),
+  toColumnId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  position: z.number().finite().optional(),
+  tier: z.enum(ROADMAP_QUEUE_TIERS).optional(),
+  approval: z.enum(ROADMAP_QUEUE_APPROVALS).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});
+
+export const roadmapBatchWireRequestSchema = z.strictObject({
+  boardId: z.string().min(1).max(80).optional(),
+  itemIds: z.array(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)).min(1).max(20),
+  releaseBranch: z.string().min(1).max(120).optional(),
+  rationale: z.string().min(1).max(500),
+  apply: z.boolean().optional(),
+});
+
 /** The engine API's request bodies (JSON, a terminal client's; never a browser form). */
 export const ENGINE_REQUESTS = {
   linkRedemption: { route: "POST /login/once", schema: linkRedemptionRequestSchema },
@@ -1887,6 +1906,8 @@ export const ENGINE_REQUESTS = {
   roadmapFilterPreview: { route: "POST /engine/roadmap/filter-preview", schema: roadmapFilterPreviewWireRequestSchema },
   roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportWireRequestSchema },
   roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitWireRequestSchema },
+  roadmapReorderProposal: { route: "POST /engine/roadmap/proposals/reorder", schema: roadmapReorderProposalWireRequestSchema },
+  roadmapBatch: { route: "POST /engine/roadmap/batch", schema: roadmapBatchWireRequestSchema },
 } as const;
 /** Every refusal on these routes: one word a client can branch on. */
 export const engineRefusalSchema = z.object({ error: z.string() });
