@@ -56,10 +56,11 @@ import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
-import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
+import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
+import { abortRunningLeadTurn, flushRunningTurnWorkForStop } from "../lead-join.js";
 import type { LeadProgress } from "../lead-progress.js";
 import { createLeadWorkLog } from "../lead-work.js";
 import { createLiveReply } from "../live-reply.js";
@@ -78,7 +79,7 @@ import { loadOrCreateVapidKeys,loadVapidKeys,validatePushEndpoint } from "../pus
 import {
 parseResultTab
 } from "../result-review.js";
-import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread } from "../store.js";
+import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread, LeadTurn } from "../store.js";
 import type { BrowserEarlierConversation } from "../browser-workspace.js";
 import { pastConversation, pastConversations, pastIdOf } from "./past-conversations.js";
 import {
@@ -507,7 +508,7 @@ export function createChatHandlers(
   }
   // What this computer's agent CLIs said last, and whether the lead is on. A read: the answer comes from the background
   // checks or a Check now (POST /lead/check), never from this request (docs/plans/get-side-effects.md).
-  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null,
+  const leadState = () => JSON.stringify({ lead: store.getChatConfig() === null ? "off" : "on", agent: runtime.localSignIn?.signedIn ?? null, stepDone: runtime.agentStepDone(),
     checkedAt: runtime.localSignIn === null ? null : new Date(runtime.localSignIn.at).toISOString(), command: agentSignInCommand() });
   async function leadStatus(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;
@@ -844,16 +845,32 @@ export function createChatHandlers(
     const back = safeChatReturn(body.get("return"));
     const rawTurn = (body.get("turn") ?? "").trim();
     const wanted = rawTurn === "" ? null : Number(rawTurn);
-    const live = store.liveLeadTurnFor(who.name);
-    if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) {
+    // A stopped direct-API turn is conservatively charged its reserved
+    // worst case: dispatch may already have happened. Membership turns
+    // reserve zero. The conversation itself stays live, and any work already
+    // shown is flushed in the same transaction before stopping.
+    let stoppedTurn: LeadTurn | null = null;
+    const stopped = store.transact(() => {
+      const live = store.liveLeadTurnFor(who.name);
+      if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) return false;
+      const liveView = liveTurns.get(live.thread);
+      const screenCheckpoint = liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined
+        ? liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()))
+        : null;
+      flushRunningTurnWorkForStop(store, live, now, screenCheckpoint);
+      const ok = store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id) === 1;
+      if (ok) stoppedTurn = live;
+      return ok;
+    });
+    if (!stopped || stoppedTurn === null) {
       noteLead(who.session.csrf, null, "that turn has already finished");
       return redirect(response, chatReturnWithLatest(back));
     }
-    // A stopped direct-API turn is conservatively charged its reserved
-    // worst case: dispatch may already have happened. Membership turns
-    // reserve zero. The conversation itself stays live.
-    store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id);
-    noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
+    const endedTurn: LeadTurn = stoppedTurn;
+    abortRunningLeadTurn(endedTurn.id);
+    endLiveTurn(endedTurn.thread, false);
+    runtime.personalQueue.kick();
+    noteLead(who.session.csrf, endedTurn.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
   async function reorderLead({ who, response, posted, now }: HandlerContext): Promise<void> {
@@ -872,6 +889,21 @@ export function createChatHandlers(
         runtime.personalQueue.queue.reorder(principal, thread.id, ids("expected"), ids("order"));
     });
     respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
+  }
+  /** Remove one's own waiting message from an app (the web's form is leadQueuedRemove): only in a conversation this
+   * person may still read, and only while it waits. */
+  async function removeQueuedLead({ who, response, posted, now }: HandlerContext): Promise<void> {
+    const body = readForm(posted, CONSOLE_FORMS.engineLeadQueuedRemove);
+    const message = Number(body.get("message"));
+    const outcome = store.transact(() => {
+      const principal = leadPrincipal(who);
+      const row = principal === null || !Number.isSafeInteger(message) ? null : runtime.personalQueue.queue.get(message);
+      const thread = row === null ? null : store.getLeadThread(row.thread);
+      if (principal === null || row === null || thread === null || thread.approver !== who.name || !principal.acceptsHistory(thread.ceilingDigest)) return "not-found";
+      return runtime.personalQueue.queue.remove(who.name, message, now);
+    });
+    respond(response, outcome === "removed" ? 200 : outcome === "started" ? 409 : 404, "application/json",
+      JSON.stringify({ ok: outcome === "removed", said: outcome === "removed" ? "Removed. It won't be sent." : outcome === "started" ? "Already sent: it started before it could be removed." : "That message isn't waiting." }));
   }
   async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
     const { who, response, now, posted } = ctx;
@@ -908,11 +940,20 @@ export function createChatHandlers(
     if (!result.ok) {
       return respond(response, result.status, "application/json", JSON.stringify({ ok: false, said: result.reason, error: result.reason }));
     }
-    endLiveTurn(result.threadId, false);
-    const live = liveTurns.get(result.threadId);
-    if (live !== undefined) {
-      if (live.expiry) clearTimeout(live.expiry);
-      liveTurns.delete(result.threadId);
+    if (result.stoppedTurnId !== null) {
+      abortRunningLeadTurn(result.stoppedTurnId);
+      endLiveTurn(result.threadId, false);
+      const live = liveTurns.get(result.threadId);
+      if (live !== undefined) {
+        if (live.expiry) clearTimeout(live.expiry);
+        liveTurns.delete(result.threadId);
+      }
+    } else {
+      const live = liveTurns.get(result.threadId);
+      if (live !== undefined && live.done) {
+        if (live.expiry) clearTimeout(live.expiry);
+        liveTurns.delete(result.threadId);
+      }
     }
     runtime.personalQueue.kick();
     return respond(response, 200, "application/json", JSON.stringify({
@@ -1230,19 +1271,19 @@ export function createChatHandlers(
       const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage,
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage, queueContext,
         revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
           ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         ...(prepared.entries.length > 0 ? { attachmentFiles: prepared.entries } : {}),
         ...(files !== null ? { attachments: files } : {}),
-        onAdmitted: (_turn, messageId) => {
+        onAdmitted: (admitted, messageId) => {
           if (messageId !== undefined) {
             if (attachmentIds.length > 0) attachConsoleReady(store, who.name, attachmentIds, messageId, opened.thread.id, clock());
             if (userImages.length > 0 && files !== null) attachConsoleImages(store, files, { account: who.name, message: messageId, thread: opened.thread.id, images: userImages }, clock());
           }
-          onProgress = beginLiveTurn(opened.thread.id, liveShape);
+          onProgress = beginLiveTurn(opened.thread.id, liveShape, false, admitted);
           finishAdmission({ queued: false });
         }, onProgress: event => onProgress?.(event), channel: "console", requestId,
         // The workbench's look and safe reversible local actions are this computer's person's own: a browser session
@@ -1515,13 +1556,15 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
-    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn);
+    // Stored answers only (the background detection's snapshot): a page never probes or reads files for them.
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn, runtime.localReadiness);
+    const leadNote = lead === null && store.getChatConfig() === null ? firstRunAgentDecision(runtime.localReadiness).leadNote : null;
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
       sandbox: null,
       intro: HOW_IT_WORKS,
-      lead: lead === null ? null : { words: `Chat uses ${lead}`, href: "/settings/lead" },
+      lead: lead !== null ? { words: `Chat uses ${lead}`, href: "/settings/lead" } : leadNote === null ? null : { words: leadNote, href: "" },
       // With no lead yet and no agent signed in, the page asks this computer again on its own.
       recheck: store.getChatConfig() === null && agent !== undefined && !agent.done ? "/lead/check" : null,
       ...(detectedAgents === null ? {} : { detectedAgents }),
@@ -1545,10 +1588,10 @@ export function createChatHandlers(
   /** Which live display each progress handle started: ending a turn ends only its own display (a turn stopped from
    * another window that settles late can never end the next turn's). */
   const progressOf = new WeakMap<(event: LeadProgress) => void, LiveTurn>();
-  function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false): (event: LeadProgress) => void {
+  function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false, turn?: number): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { automatic, steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
+    const live: LiveTurn = { automatic, ...(turn === undefined ? {} : { turn }), steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);
@@ -1556,7 +1599,8 @@ export function createChatHandlers(
     const current = () => live.steps.at(-1) ?? (newStep(), live.steps.at(-1)!);
     const progress = (event: LeadProgress): void => {
       if (live.done) return;
-      live.turn ??= event.turn;
+      if (event.kind === "started") live.turn = event.turn;
+      else live.turn ??= event.turn;
       live.reply?.push(event);
       live.work?.push(event);
       if (event.kind === "step") newStep();
@@ -1874,6 +1918,7 @@ export function createChatHandlers(
     "engine.chat.ask-answer": engineChatAskAnswer,
     "engine.chat.ask-dismiss": engineChatAskDismiss,
     "engine.chat.reorder": reorderLead,
+    "engine.chat.queued-remove": removeQueuedLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
   });

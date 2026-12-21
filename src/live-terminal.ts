@@ -142,6 +142,20 @@ const require = createRequire(import.meta.url);
  * cursor, colours, bracketed paste, mouse reporting) — never a replay of raw output cut at an arbitrary byte, which
  * could split an escape sequence or redraw a full-screen program garbled.
  */
+type HintCell = { getChars(): string; isDim(): number; isInverse(): number };
+/** From `from` on, every visible character is dim, but for the first one when the cursor is drawn over it. */
+function onlyHint(line: { getCell(x: number): unknown }, from: number, to: number): boolean {
+  let first = true, dim = 0;
+  for (let x = from; x < to; x += 1) {
+    const cell = line.getCell(x) as HintCell | undefined;
+    if (cell === undefined || cell.getChars().trim() === "" || cell.getChars() === "│") continue;
+    if (cell.isDim()) dim += 1;
+    else if (!(first && cell.isInverse())) return false;
+    first = false;
+  }
+  return dim > 0;
+}
+
 export class ScreenMirror {
   private readonly terminal: HeadlessTerminal;
   private readonly serializer: Serializer;
@@ -217,6 +231,25 @@ export class ScreenMirror {
       done(screen.length <= SNAPSHOT_MAX_CHARS ? screen : "");
     });
   }
+  /** Visible viewport rows as plain text (no scrollback), read synchronously for prompt detection. A hint the program
+   * draws in an empty prompt (`❯ Try "fix lint errors"`: dim, its first letter under the drawn cursor) isn't typed text,
+   * so a prompt holding only a hint reads as empty. */
+  visibleText(): string {
+    try {
+      const active = this.terminal.buffer.active;
+      const start = Math.max(0, active.baseY);
+      const end = Math.min(active.length, start + this.terminal.rows);
+      const out: string[] = [];
+      for (let y = start; y < end; y += 1) {
+        const line = active.getLine(y);
+        if (line === undefined) continue;
+        const text = line.translateToString(true);
+        const marker = /^[│\s]*[❯>]\s/.exec(text);
+        out.push(marker !== null && onlyHint(line, marker[0].length, text.length) ? text.slice(0, marker[0].length) : text);
+      }
+      return out.join("\n");
+    } catch { return ""; }
+  }
   dispose(): void { try { this.terminal.dispose(); } catch { /* already */ } }
 }
 
@@ -277,6 +310,8 @@ export type TerminalSummary = {
   /** A take-over: the task and build whose saved result it opened on (Toolroll's own record of both), else null. */
   task: string | null;
   run: number | null;
+  /** Direct Chat thread id when this terminal drives a Direct Chat's own session, else null. */
+  threadId: string | null;
   /** An agent's own sign-in or install (the Agents screen), with the agent's id: no project, no git, a fresh empty
    * folder of its own; null for every other terminal. */
   agent: { id: string; kind: "sign-in" | "install" } | null;
@@ -348,6 +383,14 @@ type Session = TerminalSummary & {
   attachTimer: NodeJS.Timeout | null;
   /** Read-only materialized pinned skills folder for this terminal session, cleaned up on removal. */
   skillsDir: string | null;
+  /** False when this terminal runs in a Direct Chat's own clone (removing the terminal must never delete the clone). */
+  ownsWorktree: boolean;
+  /** Optional session-view driver hooks (never count as browser viewers). */
+  onOutput?: ((data: string) => void) | undefined;
+  onHumanInput?: ((data: string) => void | boolean) | undefined;
+  onResize?: ((cols: number, rows: number) => void) | undefined;
+  onEnded?: ((exit: { code: number | null; signal: number | null }) => void) | undefined;
+  cleanupExtra?: (() => Promise<void>) | undefined;
 };
 /** What a sensitive pane holds for its one page before that page attaches (it attaches within a moment of the start). */
 const SENSITIVE_EARLY_BYTES = 256 * 1024;
@@ -550,8 +593,8 @@ export class TerminalHost {
   }
 
   private summary(session: Session): TerminalSummary {
-    const { id, owner, generation, localGeneration, task, run, agent, repo, program, branch, worktree, startedAt, endedAt, exit, endedBy, cleanup } = session;
-    return { id, owner, generation, localGeneration, task, run, agent: agent === null ? null : { ...agent }, repo, program, branch, worktree, startedAt, endedAt, exit, endedBy, cleanup };
+    const { id, owner, generation, localGeneration, task, run, threadId, agent, repo, program, branch, worktree, startedAt, endedAt, exit, endedBy, cleanup } = session;
+    return { id, owner, generation, localGeneration, task, run, threadId, agent: agent === null ? null : { ...agent }, repo, program, branch, worktree, startedAt, endedAt, exit, endedBy, cleanup };
   }
 
   /** This person's sessions, newest first. */
@@ -567,6 +610,23 @@ export class TerminalHost {
   get(id: string): TerminalSummary | null {
     const session = this.sessions.get(id);
     return session === undefined || session.withheld ? null : this.summary(session);
+  }
+
+  /** Active (non-ended) terminal bound to a Direct Chat thread, if any. */
+  activeForThread(threadId: string): TerminalSummary | null {
+    for (const session of this.sessions.values()) {
+      if (!session.withheld && session.endedAt === null && session.threadId === threadId) {
+        return this.summary(session);
+      }
+    }
+    return null;
+  }
+
+  /** Visible viewport text of a non-sensitive terminal (synchronously from ScreenMirror). */
+  screenText(id: string): string | null {
+    const session = this.sessions.get(id);
+    if (session === undefined || session.sensitive) return null;
+    return session.screen.visibleText();
   }
 
   startLimit(): "running_limit" | "kept_limit" | null {
@@ -681,9 +741,9 @@ export class TerminalHost {
         throw error instanceof TerminalError ? error : new TerminalError(`The program couldn't start: ${error instanceof Error ? error.message : String(error)}`);
       }
       let resolveExited!: () => void;
-      const session: Session = { id, owner, generation, localGeneration, task: from?.task ?? null, run: from?.run ?? null, agent: null, base: from === null ? null : base, repo, program, branch, worktree, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
+      const session: Session = { id, owner, generation, localGeneration, task: from?.task ?? null, run: from?.run ?? null, threadId: null, agent: null, base: from === null ? null : base, repo, program, branch, worktree, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
         pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(worktree), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, this.options.scrollbackLines), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 1, gridRevision: 1, writerIdentity: null, viewerActors: new Map(), viewerGates: new Map(), closing: null,
-        exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: false, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir };
+        exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: false, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir, ownsWorktree: true };
       if (ticket) session.withheld = true;
       this.sessions.set(id, session);
       this.ledger.running(id);
@@ -731,6 +791,126 @@ export class TerminalHost {
     }
   }
 
+  /**
+   * Start an interactive terminal bound to an existing Direct Chat's own clone,
+   * branch, fence, and provider session. Never creates a second worktree or
+   * copy, enforces the same running/kept caps and update ledger, and leaves
+   * the chat's clone untouched on removal.
+   */
+  async startDirectChat(input: {
+    owner: { name: string; generation: number; localGeneration?: number | null };
+    threadId: string;
+    repo: string;
+    branch: string;
+    cwd: string;
+    program: TerminalProgram;
+    command: { file: string; args: string[]; env: NodeJS.ProcessEnv };
+    size?: { cols: number; rows: number };
+    admit?: () => string | null;
+    onOutput?: (data: string) => void;
+    onHumanInput?: (data: string) => void | boolean;
+    onResize?: (cols: number, rows: number) => void;
+    onEnded?: (exit: { code: number | null; signal: number | null }) => void;
+    cleanupExtra?: () => Promise<void>;
+  }): Promise<TerminalSummary> {
+    if (this.stopped) throw new TerminalError("The console is stopping.");
+    if (!TERMINAL_PROGRAMS.includes(input.program)) throw new TerminalError("Choose Claude, Codex, Gemini or a shell.");
+    if (this.activeForThread(input.threadId) !== null) throw new TerminalError("This chat already has an open terminal.");
+    const limit = this.startLimit();
+    if (limit === "running_limit") throw new TerminalError(`At most ${this.options.maxSessions ?? MAX_LIVE_TERMINALS} terminals can run at once. Close one first.`);
+    if (limit === "kept_limit") throw new TerminalError(`${MAX_KEPT_TERMINALS} terminals are kept already. Remove an ended one first.`);
+    const id = randomBytes(16).toString("hex");
+    this.starting += 1;
+    let reserved = false;
+    try {
+      try { this.ledger.reserve(id); reserved = true; }
+      catch (error) { throw error instanceof TerminalError ? error : new TerminalError(error instanceof Error ? error.message : "No terminal can start right now."); }
+      let cwdReal: string;
+      try { cwdReal = realpathSync(input.cwd); } catch { throw new TerminalError("That chat workspace is gone."); }
+      let repoReal: string;
+      try { repoReal = realpathSync(input.repo); } catch { throw new TerminalError("That project folder is gone."); }
+      const size = input.size ?? { cols: 100, rows: 30 };
+      const cols = clamp(size.cols, COLS), rows = clamp(size.rows, ROWS);
+      let pty: Pty;
+      try {
+        if (this.stopped) throw new TerminalError("The console is stopping.");
+        const refused = input.admit?.() ?? null;
+        if (refused !== null) throw new TerminalError(refused);
+        pty = this.options.spawn(input.command.file, input.command.args, { cwd: cwdReal, env: input.command.env, cols, rows });
+      } catch (error) {
+        throw error instanceof TerminalError ? error : new TerminalError(`The program couldn't start: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      let resolveExited!: () => void;
+      const session: Session = {
+        id,
+        owner: input.owner.name,
+        generation: input.owner.generation,
+        localGeneration: input.owner.localGeneration ?? null,
+        task: null,
+        run: null,
+        threadId: input.threadId,
+        agent: null,
+        base: null,
+        repo: repoReal,
+        program: input.program,
+        branch: input.branch,
+        worktree: cwdReal,
+        startedAt: this.clock().toISOString(),
+        endedAt: null,
+        exit: null,
+        endedBy: null,
+        cleanup: null,
+        pty,
+        leader: pty.pid,
+        tty: pty.tty,
+        known: new Map(),
+        exitedAt: null,
+        worktreeReal: cwdReal,
+        startedMs: Date.now(),
+        residentsOnly: false,
+        residentsSeen: new Map(),
+        cols,
+        rows,
+        screen: new ScreenMirror(cols, rows, this.options.scrollbackLines),
+        paused: false,
+        flowTimer: null,
+        attaching: 0,
+        viewers: new Set(),
+        controller: null,
+        leaseEpoch: 1,
+        gridRevision: 1,
+        writerIdentity: null,
+        viewerActors: new Map(),
+        viewerGates: new Map(),
+        closing: null,
+        exited: new Promise(resolve => { resolveExited = resolve; }),
+        sensitive: false,
+        attachedOnce: false,
+        early: [],
+        earlyBytes: 0,
+        dropped: false,
+        attachTimer: null,
+        skillsDir: null,
+        ownsWorktree: false,
+        onOutput: input.onOutput,
+        onHumanInput: input.onHumanInput,
+        onResize: input.onResize,
+        onEnded: input.onEnded,
+        cleanupExtra: input.cleanupExtra,
+      };
+      this.wire(session, () => { resolveExited(); });
+      this.sessions.set(id, session);
+      this.ledger.running(id);
+      reserved = false;
+      this.noteCustody();
+      this.options.record?.("start", this.summary(session));
+      return this.summary(session);
+    } finally {
+      this.starting -= 1;
+      if (reserved) this.ledger.release(id, null);
+    }
+  }
+
   /** Reserve the sensitive pane and its empty folder before resolution. The worker asks the console to admit
    * the launch at the last moment. Only an injected pty needs a console-side spawn callback. */
   async startCommand({ name: owner, generation, localGeneration = null }: { name: string; generation: number; localGeneration?: number | null },
@@ -759,9 +939,9 @@ export class TerminalHost {
         throw error instanceof TerminalError ? error : new TerminalError(`The program couldn't start: ${error instanceof Error ? error.message : String(error)}`);
       }
       let resolveExited!: () => void;
-      const session: Session = { id, owner, generation, localGeneration, task: null, run: null, agent: { ...agent }, base: null, repo: "", program: "shell", branch: "", worktree: folder, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
+      const session: Session = { id, owner, generation, localGeneration, task: null, run: null, threadId: null, agent: { ...agent }, base: null, repo: "", program: "shell", branch: "", worktree: folder, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
         pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(folder), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, 0), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 1, gridRevision: 1, writerIdentity: null, viewerActors: new Map(), viewerGates: new Map(), closing: null,
-        exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: true, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir: null };
+        exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: true, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir: null, ownsWorktree: true };
       this.wire(session, () => { resolveExited(); try { exited(); } catch { /* the caller's own */ } });
       this.sessions.set(id, session);
       this.ledger.running(id);
@@ -814,6 +994,7 @@ export class TerminalHost {
         }
       } else if (!session.screen.write(data)) for (const viewer of session.viewers) { try { viewer.overflow?.(); } catch { /* gone */ } }
       for (const viewer of session.viewers) { try { viewer.output(chunk); } catch { /* the viewer's own close handles it */ } }
+      try { session.onOutput?.(data); } catch { /* observer error never breaks PTY output */ }
       this.flow(session);
     });
     pty.onExit(({ exitCode, signal }) => {
@@ -826,6 +1007,7 @@ export class TerminalHost {
       for (const viewer of session.viewers) { try { viewer.control({ t: "exit", code: session.exit.code, signal: session.exit.signal }); } catch { /* gone */ } }
       this.options.record?.("exit", this.summary(session));
       if (session.sensitive) this.forgetScreen(session);
+      try { session.onEnded?.(session.exit); } catch { /* observer error */ }
       onExited();
       if (session.closing === null) session.closing = this.sweep(session);
       // An agent pane ends whole: swept, then removed.
@@ -1155,11 +1337,16 @@ export class TerminalHost {
   viewerCount(id: string): number { return this.sessions.get(id)?.viewers.size ?? 0; }
 
   /** Type into the program. False (nothing queued) while it has MAX_PENDING_INPUT unread, or can't be measured. */
-  input(id: string, data: string): boolean {
+  input(id: string, data: string, source: "viewer" | "driver" = "viewer"): boolean {
     const session = this.sessions.get(id);
     if (!session?.pty) return true;
     const pty = session.pty;
     if (!this.drained(session) || pty.pendingInput() + Buffer.byteLength(data) > MAX_PENDING_INPUT) return false;
+    if (source === "viewer") {
+      try {
+        if (session.onHumanInput?.(data) === true) return true;
+      } catch { /* observer error */ }
+    }
     pty.write(data);
     this.noteSoon();
     return true;
@@ -1171,6 +1358,7 @@ export class TerminalHost {
     cols = clamp(cols, COLS);
     rows = clamp(rows, ROWS);
     if (s.cols === cols && s.rows === rows) return true;
+    try { s.onResize?.(cols, rows); } catch { /* observer error never breaks resize */ }
     try { s.pty.resize(cols, rows); s.screen.resize(cols, rows); } catch { return false; }
     s.cols = cols;
     s.rows = rows;
@@ -1310,6 +1498,11 @@ export class TerminalHost {
       }
       session.cleanup = readable && leaderGone() && ambiguous.size === 0 ? cleanup : "uncertain";
       if (session.endedAt === null) session.endedAt = this.clock().toISOString();
+      if (session.cleanupExtra !== undefined) {
+        const extra = session.cleanupExtra;
+        session.cleanupExtra = undefined;
+        try { await extra(); } catch { /* best-effort fence/proxy teardown */ }
+      }
       this.ledger.release(session.id, session.cleanup);
       this.noteCustody();
     }
@@ -1345,6 +1538,11 @@ export class TerminalHost {
     if (session.skillsDir !== null) {
       rmSync(session.skillsDir, { recursive: true, force: true });
       session.skillsDir = null;
+    }
+    if (!session.ownsWorktree) {
+      // A Direct Chat owns its clone; removing an ended terminal slot never deletes it.
+      this.options.record?.("remove", this.summary(session));
+      return;
     }
     if (session.base !== null || session.agent !== null) {
       rmSync(session.worktree, { recursive: true, force: true });

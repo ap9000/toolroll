@@ -836,6 +836,8 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     mkdirSync(binDir, { recursive: true, mode: 0o700 });
     saveProviderKey("gemini", "AIzaFakeKeyForTesting123", home);
+    // A dedicated reviewer runs Claude or Codex (Gemini reviewers are refused before anything starts, invoke.ts).
+    saveProviderKey("claude", "sk-ant-FakeClaudeKeyForTesting1", home);
     const ranMarker = join(stateDir, "agent-ran.txt");
     const fakeGemini = join(binDir, "gemini");
     writeFileSync(
@@ -843,6 +845,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`,
       { mode: 0o700 },
     );
+    writeFileSync(join(binDir, "claude"), `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`, { mode: 0o700 });
 
     const store = openStore(dbPath);
     const prevPath = process.env["PATH"];
@@ -880,9 +883,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         request: revReqA.id,
         leaseId: "lease-f3c",
         runner: "w-f3c",
-        provider: "gemini",
-        model: "gemini-2.5-pro",
-        ...bareLegacy("review", "gemini", "gemini-2.5-pro"),
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("review", "claude", "claude-sonnet-4-6"),
         now,
       });
       const failReconcileEngine: EngineChannel = {
@@ -897,7 +900,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       await expect(invokeAgent(
         store,
         runA,
-        { provider: "gemini", model: "gemini-2.5-pro" },
+        { provider: "claude", model: "claude-sonnet-4-6" },
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
           keyHome: home,
@@ -921,9 +924,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         request: revReqB.id,
         leaseId: "lease-f3c",
         runner: "w-f3c",
-        provider: "gemini",
-        model: "gemini-2.5-pro",
-        ...bareLegacy("review", "gemini", "gemini-2.5-pro"),
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        ...bareLegacy("review", "claude", "claude-sonnet-4-6"),
         now,
       });
       let launchCallsB = 0;
@@ -964,7 +967,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       await expect(invokeAgent(
         store,
         runB,
-        { provider: "gemini", model: "gemini-2.5-pro" },
+        { provider: "claude", model: "claude-sonnet-4-6" },
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
           keyHome: home,
@@ -1449,12 +1452,15 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     mkdirSync(binDir, { recursive: true, mode: 0o700 });
     saveProviderKey("gemini", "AIzaFakeKeyForTesting123", home);
+    // A dedicated reviewer runs Claude or Codex (Gemini reviewers are refused before anything starts, invoke.ts).
+    saveProviderKey("claude", "sk-ant-FakeClaudeKeyForTesting1", home);
     const ranMarker = join(stateDir, "agent-ran-r1-5.txt");
     writeFileSync(
       join(binDir, "gemini"),
       `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`,
       { mode: 0o700 },
     );
+    writeFileSync(join(binDir, "claude"), `#!/bin/sh\necho ran >> ${JSON.stringify(ranMarker)}\nsleep 10\n`, { mode: 0o700 });
 
     const store = openStore(dbPath);
     const prevPath = process.env["PATH"];
@@ -1486,8 +1492,8 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         if (!revReq.ok) throw Error(`review request failed: ${revReq.reason}`);
         const runId = store.startRun({
           taskRef, role: "reviewer", parentRun: sourceRun, request: revReq.id,
-          leaseId: "lease-r2-r5", runner: "w-r2-r5", provider: "gemini", model: "gemini-2.5-pro",
-          ...bareLegacy("review", "gemini", "gemini-2.5-pro"), now,
+          leaseId: "lease-r2-r5", runner: "w-r2-r5", provider: "claude", model: "claude-sonnet-4-6",
+          ...bareLegacy("review", "claude", "claude-sonnet-4-6"), now,
         });
         let registeredBody: Record<string, unknown> = {};
         const engine: EngineChannel = {
@@ -1507,7 +1513,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         await expect(invokeAgent(
           store,
           runId,
-          { provider: "gemini", model: "gemini-2.5-pro" },
+          { provider: "claude", model: "claude-sonnet-4-6" },
           { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
           {
             keyHome: home,

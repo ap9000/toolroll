@@ -190,6 +190,12 @@ public struct DirectChatAccessCoordinator: Sendable {
         directListSavedAt = nil
     }
 
+    public mutating func setDemoList(_ chats: [DirectChatSummary]) {
+        directList = chats
+        directListStale = false
+        directListSavedAt = nil
+    }
+
     public mutating func beginListRead() -> OrderedReadGate.Ticket {
         listOrder.begin()
     }

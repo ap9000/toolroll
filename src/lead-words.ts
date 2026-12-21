@@ -91,7 +91,7 @@ const WORDS: { [N in LeadToolName]: Words } = {
   queue: fixed("Checking the queue", "Checked the queue"),
   propose_task: card, propose_start: card, propose_sweep: card, propose_sweep_cancel: card, propose_next: card, propose_reserve: card,
   propose_hold: card, propose_unhold: card, propose_steer: card, propose_dependency_repair: card, propose_scope: card,
-  propose_agents: card, propose_answer: card, propose_cancel: card, propose_direct_chat: card, propose_report_followups: card, propose_roadmap_task: card,
+  propose_agents: card, propose_answer: card, propose_cancel: card, propose_direct_chat: card, propose_report_followups: card, propose_roadmap_task: card, propose_roadmap_reorder: card, propose_roadmap_batch: card,
   get_sweep: counted("Reading", "Read", "sweep", "sweeps"),
   toolroll_view_read: fixed("Checking how Toolroll looks", "Checked how Toolroll looks"),
   toolroll_view_set: fixed("Changing how Toolroll looks", "Changed how Toolroll looks"),
@@ -110,11 +110,54 @@ const WORDS: { [N in LeadToolName]: Words } = {
   roadmap_add: counted("Adding", "Added", "roadmap idea", "roadmap ideas"),
   roadmap_update: counted("Updating", "Updated", "roadmap idea", "roadmap ideas"),
   report_harness_problem: fixed("Reporting a problem", "Reported a problem"),
+  // Web
+  search_web: counted("Searching the web for", "Searched the web for", "answer", "answers", {
+    subject: body => body["question"],
+  }),
+  read_web_page: counted("Reading", "Read", "web page", "web pages", {
+    subject: body => webPageHost(body["finalUrl"] ?? body["url"]),
+  }),
+  read_github: counted("Reading", "Read", "GitHub page", "GitHub pages", {
+    subject: body => githubWorkSubject(body),
+  }),
+  // Code
+  list_files: counted("Listing", "Listed", "file", "files", { count: list("files") }),
+  search_code: counted("Searching the code for", "Searched the code for", "pattern", "patterns", {
+    subject: body => body["query"],
+    found: body => typeof body["total"] === "number" ? (body["total"] === 0 ? "nothing found" : `${body["total"]} found`) : null,
+  }),
+  read_code: counted("Reading", "Read", "file", "files", {
+    subject: body => typeof body["path"] === "string" && !/(^~|^[/\\]|^[a-z]:|(?:^|[/\\])\.\.(?:[/\\]|$))/i.test(body["path"]) ? body["path"] : undefined,
+  }),
 };
 
 /** A file's own name: a full path is long, and may say more about the machine than the person needs. */
 function fileName(path: unknown): unknown {
   return typeof path === "string" ? path.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
+}
+
+// Web
+function webPageHost(url: unknown): unknown {
+  if (typeof url !== "string") return undefined;
+  try { return new URL(url).hostname.toLowerCase(); } catch { return undefined; }
+}
+
+const GITHUB_WHAT_WORDS: Record<string, string> = {
+  commits: "commits",
+  releases: "releases",
+  pulls: "pull requests",
+  issues: "issues",
+  readme: "README",
+  file: "file",
+  search: "search",
+};
+
+function githubWorkSubject(body: Body): unknown {
+  const repo = body["repo"];
+  const what = body["what"];
+  if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return undefined;
+  const label = typeof what === "string" ? GITHUB_WHAT_WORDS[what] : undefined;
+  return label === undefined ? repo : `${label} in ${repo}`;
 }
 
 /** A name from a result as one short line, or null when it is empty, was redacted, or looks like a secret. */

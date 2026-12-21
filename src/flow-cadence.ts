@@ -8,6 +8,7 @@
  * Model-free and cheap: nothing here starts a build. Cards entering a build
  * zone file their task, which waits for a free slot like any other.
  */
+import { scaledMs } from "./flow-clock.js";
 import { advanceFlows, type FlowAdvance } from "./flow-engine.js";
 import { runFlowTriggers, type TriggerIo, type TriggerPass } from "./flow-triggers.js";
 import { watchFlowReplies, type ReplyWatch, type ReplyWatchIo } from "./flow-replies.js";
@@ -17,7 +18,9 @@ import { gitOf, type Git } from "./landed-cleanup.js";
 import { NO_YOUIYOUX_PASS, runYouiyoux, type YouiyouxPass } from "./youiyoux-intake.js";
 
 /** How often the worker moves cards, checks triggers, reads replies and runs steps, builds or not. */
-export const FLOW_EVERY_MS = 15_000;
+const FLOW_EVERY_MS = 15_000;
+/** The beat a worker really uses: FLOW_EVERY_MS, shortened only in a journey world (flowClockSpeedup). */
+export const flowBeatMs = (): number => scaledMs(FLOW_EVERY_MS);
 
 const running = new Set<string>();
 

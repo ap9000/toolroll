@@ -1,0 +1,190 @@
+import XCTest
+
+/// iPhone end-to-end UI journey for Requirement 8 (One session, two views) on Direct Chats:
+/// - Chat-only Direct Chat (Codex): Terminal button is absent in the navigation bar.
+/// - Dual-view Direct Chat (Claude): opens chat, writes a half-written draft, switches to Terminal,
+///   verifies the phone 8-key accessory row, types a message in the terminal, switches back via Chat
+///   button and verifies the draft survived, the terminal stayed running, and both messages appear
+///   once and in order; verifies pendingPrompt ("Answer in terminal" + "Needs you" under Waiting for you),
+///   waiting message sent from Chat while busy, answering in terminal, and explicit End terminal.
+/// - Saves Light and Dark screenshots when `E2E_OUT` is set.
+@MainActor
+final class DirectChatTerminalJourneyUITests: JourneyCase {
+    override func shot(_ name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let out = ProcessInfo.processInfo.environment["E2E_OUT"], !out.isEmpty {
+            try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+            try? screenshot.pngRepresentation.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name).png"))
+        }
+    }
+
+    private func setAppearance(_ appearance: XCUIDevice.Appearance) {
+        XCUIDevice.shared.appearance = appearance
+    }
+
+    private func waitForSurfaceText(_ text: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
+        let surface = app.descendants(matching: .any)["terminal.surface"].firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: timeout), "terminal surface did not appear", file: file, line: line)
+        let pred = NSPredicate(format: "value CONTAINS[c] %@", text)
+        let exp = XCTNSPredicateExpectation(predicate: pred, object: surface)
+        if XCTWaiter().wait(for: [exp], timeout: timeout) != .completed {
+            XCTFail("terminal surface never showed “\(text)” (actual: \(surface.value ?? "nil"))", file: file, line: line)
+        }
+    }
+
+    private func captureBothAppearances(_ stem: String) {
+        setAppearance(.light)
+        _ = app.windows.firstMatch.waitForExistence(timeout: 2)
+        shot("\(stem)-light")
+        setAppearance(.dark)
+        _ = app.windows.firstMatch.waitForExistence(timeout: 2)
+        shot("\(stem)-dark")
+        setAppearance(.light)
+    }
+
+    func test01DirectChatTerminalSwitchOrderPendingPromptAndEnd() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone Direct Chat ⇄ Terminal journey") }
+        let device = XCUIDevice.shared
+        let savedAppearance = device.appearance
+        let savedOrientation = device.orientation
+        defer {
+            device.orientation = savedOrientation
+            device.appearance = savedAppearance
+        }
+        device.orientation = .portrait
+        setAppearance(.light)
+
+        launch(["--demo"])
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 20))
+
+        // Open Threads tab and verify both Direct Chats are listed.
+        tabs.buttons["Threads"].tap()
+        let codexRow = element(containing: "Summarize the readme")
+        XCTAssertTrue(codexRow.waitForExistence(timeout: 15))
+
+        // 1. Chat-only Direct Chat (Codex): Terminal button must be completely absent.
+        codexRow.tap()
+        waitFor("README describes the Shop pricing helpers.", timeout: 10)
+        XCTAssertFalse(app.buttons["direct.terminal"].exists, "Terminal button must be absent for chat-only Direct Chat")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 2. Dual-view Direct Chat (Claude): open chat, verify Turn 1, write a draft to preserve.
+        let claudeRow = element(containing: "Check the discount helper")
+        XCTAssertTrue(claudeRow.waitForExistence(timeout: 10))
+        claudeRow.tap()
+        waitFor("Chat answer: priceWithDiscount lives in src/price.js.", timeout: 10)
+
+        let terminalButton = app.buttons["direct.terminal"].firstMatch
+        XCTAssertTrue(terminalButton.waitForExistence(timeout: 10))
+
+        let composerField = app.textFields["Message"].firstMatch.exists
+            ? app.textFields["Message"].firstMatch
+            : (app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch)
+        XCTAssertTrue(composerField.waitForExistence(timeout: 10))
+        let draftText = "Half-written phone note"
+        composerField.tap()
+        composerField.typeText(draftText)
+
+        // 3. Switch to Terminal on the SAME session via the confirmation sheet.
+        terminalButton.tap()
+        let confirmStart = app.buttons["direct.terminal.confirmStart"].firstMatch
+        XCTAssertTrue(confirmStart.waitForExistence(timeout: 10))
+        confirmStart.tap()
+
+        waitForSurfaceText("Claude Code (fake) session", timeout: 15)
+        let chatBackButton = app.buttons["terminal.returnToChat"].firstMatch
+        XCTAssertTrue(chatBackButton.waitForExistence(timeout: 10))
+
+        // Verify the phone's 8-key accessory row is present on the small screen.
+        let surface = app.descendants(matching: .any)["terminal.surface"].firstMatch
+        surface.tap()
+        let escKey = app.buttons["terminal.key.esc"].firstMatch
+        XCTAssertTrue(escKey.waitForExistence(timeout: 8), "Phone terminal must keep its keys row")
+        XCTAssertTrue(app.buttons["terminal.key.ctrl"].exists)
+        XCTAssertTrue(app.buttons["terminal.key.right"].exists)
+        captureBothAppearances("ios-terminal")
+
+        // 4. Type message 2 directly in the terminal.
+        let msg2 = "Add a note from phone terminal"
+        surface.typeText("\(msg2)\n")
+        waitForSurfaceText("Echo(1): \(msg2)", timeout: 15)
+
+        // 5. Switch back to Chat: draft preserved, both messages appear once and in order.
+        chatBackButton.tap()
+        waitFor("Echo(1): \(msg2)", timeout: 15)
+
+        let msg1Prompt = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "You said: Check the discount helper"))
+        let msg2Prompt = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "You said: \(msg2)"))
+        let msg2Reply = app.staticTexts.matching(NSPredicate(format: "label == %@", "Echo(1): \(msg2)"))
+        XCTAssertEqual(msg1Prompt.count, 1, "Message 1 must appear once in Chat")
+        XCTAssertEqual(msg2Prompt.count, 1, "Message typed in terminal must appear once in Chat")
+        XCTAssertEqual(msg2Reply.count, 1, "Terminal reply must appear once in Chat")
+        // Turn 1's answer appears above Turn 2's prompt in vertical screen coordinates.
+        let turn1Reply = element(containing: "Chat answer: priceWithDiscount")
+        XCTAssertTrue(turn1Reply.waitForExistence(timeout: 5))
+        XCTAssertLessThan(turn1Reply.frame.minY, msg2Prompt.firstMatch.frame.minY, "Turn 1 must appear before Turn 2")
+
+        // Half-written draft must survive the switch.
+        let preservedDraft = (composerField.value as? String) ?? ""
+        XCTAssertEqual(preservedDraft, draftText, "Half-written draft must survive switching to Terminal and back")
+        captureBothAppearances("ios-chat")
+
+        // 6. Switch back to Terminal instantaneously (no start confirmation sheet: terminal stayed running!).
+        terminalButton.tap()
+        XCTAssertFalse(app.buttons["direct.terminal.confirmStart"].exists, "Returning to Chat must leave the terminal running")
+        waitForSurfaceText("Echo(1): \(msg2)", timeout: 10)
+
+        // 7. Trigger pendingPrompt in terminal, return to Chat, verify single "Answer in terminal" row & Threads "Needs you".
+        surface.tap()
+        surface.typeText("ask permission\n")
+        waitForSurfaceText("Permission required", timeout: 10)
+        chatBackButton.tap()
+
+        let promptRow = app.descendants(matching: .any)["direct.pendingPrompt"].firstMatch
+        XCTAssertTrue(promptRow.waitForExistence(timeout: 10))
+        waitFor("Claude is asking for permission", timeout: 10)
+        let answerInTerminal = app.buttons["direct.pendingPrompt.answer"].firstMatch
+        XCTAssertTrue(answerInTerminal.waitForExistence(timeout: 5))
+        captureBothAppearances("ios-pending-prompt")
+
+        // Check Threads list shows "Waiting for you" / "Claude · Needs you".
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        waitFor("Waiting for you", timeout: 10)
+        waitFor("Claude · Needs you", timeout: 10)
+
+        // Re-open chat, tap "Answer in terminal", answer "1" in terminal, return to Chat -> prompt cleared.
+        element(containing: "Check the discount helper").tap()
+        XCTAssertTrue(answerInTerminal.waitForExistence(timeout: 10))
+        answerInTerminal.tap()
+        waitForSurfaceText("Permission required", timeout: 10)
+        surface.tap()
+        surface.typeText("1\n")
+        waitForSurfaceText("Allowed once.", timeout: 10)
+        chatBackButton.tap()
+        XCTAssertTrue(promptRow.waitForNonExistence(timeout: 10))
+
+        // 8. End terminal explicitly via More -> End terminal.
+        terminalButton.tap()
+        waitForSurfaceText("Allowed once.", timeout: 10)
+        let moreButton = app.buttons["terminal.more"].firstMatch
+        XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
+        moreButton.tap()
+        let endMenuItem = app.buttons["End terminal"].firstMatch
+        XCTAssertTrue(endMenuItem.waitForExistence(timeout: 5))
+        endMenuItem.tap()
+        let alertConfirm = app.alerts["End this terminal?"].buttons["End terminal"].firstMatch
+        XCTAssertTrue(alertConfirm.waitForExistence(timeout: 5))
+        alertConfirm.tap()
+
+        // Back in Chat; tapping Terminal again now asks to open a fresh session.
+        XCTAssertTrue(terminalButton.waitForExistence(timeout: 10))
+        terminalButton.tap()
+        XCTAssertTrue(confirmStart.waitForExistence(timeout: 10), "End terminal must end the terminal session")
+        app.navigationBars["Open terminal"].buttons["Cancel"].firstMatch.tap()
+    }
+}

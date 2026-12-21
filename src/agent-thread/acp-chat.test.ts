@@ -248,6 +248,17 @@ describe("Direct Chat with an ACP agent: the host", () => {
     const steps = new Map<string, { name: string; detail: string }>();
     expect(acpTurnLines({ sessionUpdate: "tool_call", toolCallId: "t1", title: "run npm test", kind: "execute", status: "pending" }, steps)).toEqual([{ kind: "message_start" }, { kind: "tool", id: "t1", name: "Run", detail: "run npm test", status: "running" }]);
     expect(acpTurnLines({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" }, steps)).toEqual([{ kind: "tool_status", id: "t1", status: "done" }]);
+    // ACP web search (Antigravity `search_web`) normalizes to "Web search" with "Searched the web for …" even when the query arrives in a later update.
+    expect(acpTurnLines({ sessionUpdate: "tool_call", toolCallId: "ws1", title: "search_web", kind: "search", status: "pending" }, steps)).toEqual([
+      { kind: "message_start" },
+      { kind: "tool", id: "ws1", name: "Web search", detail: "Searched the web", status: "running" },
+    ]);
+    expect(acpTurnLines({ sessionUpdate: "tool_call_update", toolCallId: "ws1", status: "in_progress", rawInput: { Query: "vitest workspace" } }, steps)).toEqual([
+      { kind: "tool", id: "ws1", name: "Web search", detail: "Searched the web for vitest workspace", status: "running" },
+    ]);
+    expect(acpTurnLines({ sessionUpdate: "tool_call_update", toolCallId: "ws1", status: "completed" }, steps)).toEqual([
+      { kind: "tool_status", id: "ws1", status: "done" },
+    ]);
     expect(acpTurnLines({ sessionUpdate: "permission", toolCallId: "t1", title: "run npm test", kind: "execute", granted: true }, steps)[0]).toMatchObject({ name: "Permission", detail: "Allowed once: run npm test", status: "done" });
     expect(acpTurnLines({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } }, steps)).toEqual([{ kind: "text", delta: "Hi" }]);
     expect(acpTurnLines({ sessionUpdate: "usage_update", used: 1200, size: 200000 }, steps)).toEqual([{ kind: "usage", usage: { contextTokens: 1200, contextWindow: 200000 } }]);

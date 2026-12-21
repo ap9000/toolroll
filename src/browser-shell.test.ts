@@ -77,22 +77,25 @@ describe("the workspace document", () => {
     expect(charset.indexOf("document.addEventListener('load',o,true)")).toBeLessThan(charset.indexOf('rel="stylesheet"'));
   });
 
-  test("a drawn conversation scrolls to the bottom inside the existing body script without adding a script tag or breaking the sensitive CSP contract", () => {
+  test("a drawn conversation is pinned to its latest message right after its markup, and a sensitive page keeps its one body script", () => {
     const document = html`<html><head><meta charset="utf-8"><title>Chat</title></head><body><main>Chat</main></body></html>`;
     const env = { now: 1, zone: "UTC", locale: "en-US", width: 390 };
     const drawn = { markup: reactMarkup('<div class="ui-conversation"><div><div id="chat-thread">hi</div></div></div>'), env };
     const chat = { sensitive: false, conversation: { sessionId: 1, messages: [] } } as unknown as BrowserWorkspace;
     const page = htmlString(browserWorkspaceDocument(document, chat, "n0nce", "", html``, drawn));
     const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
-    // Exact same 4 scripts (2 head + data + 1 trailing body script), every one carrying the nonce.
-    expect(scripts).toHaveLength(4);
+    // 5 scripts (2 head + the pin + data + 1 trailing body script), every one carrying the nonce.
+    expect(scripts).toHaveLength(5);
     for (const [, attrs] of scripts) expect(attrs).toContain('nonce="n0nce"');
-    const bodyScript = scripts[3]![2]!;
-    expect(bodyScript).toContain(".ui-conversation>div");
-    expect(bodyScript).toContain("c.scrollTop=c.scrollHeight");
-    // Runs after html.k-js unhides the drawn workspace and before the module loader appends workspace.js.
-    expect(bodyScript.indexOf("classList.add('k-js')")).toBeLessThan(bodyScript.indexOf("c.scrollTop=c.scrollHeight"));
-    expect(bodyScript.indexOf("c.scrollTop=c.scrollHeight")).toBeLessThan(bodyScript.indexOf("s.type='module'"));
+    // The head shows the drawn workspace (html.k-js) before the body is read...
+    expect(scripts.slice(0, 2).some(([, , body]) => body!.includes("classList.add('k-js')"))).toBe(true);
+    // ...and the pin runs the moment the drawn conversation ends, before the page's data and the module loader.
+    const pin = scripts.find(([, , body]) => body!.includes("c.scrollTop=c.scrollHeight"))!;
+    expect(pin[2]).toContain(".ui-conversation>div");
+    expect(page.indexOf('<div id="chat-thread">hi</div></div></div></div>' + pin[0])).toBeGreaterThan(0);
+    expect(page.indexOf(pin[0])).toBeLessThan(page.indexOf('id="standing-orders-workspace-data"'));
+    expect(page.indexOf(pin[0])).toBeLessThan(page.indexOf("s.type='module'"));
+    expect(scripts.filter(([, , body]) => body!.includes("c.scrollTop=c.scrollHeight"))).toHaveLength(1);
     // Sensitive page keeps its one executable script (data + 1 body script) and still scrolls after k-js.
     const sensitivePage = htmlString(browserWorkspaceDocument(document, { ...chat, sensitive: true } as BrowserWorkspace, "n0nce", "", html``, drawn));
     const sensitiveScripts = [...sensitivePage.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
