@@ -29,7 +29,7 @@ const secretFile = /^(?:\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-cr
 export function secretName(name: string, directory = false) {
   return secretFolder.test(name) || (!directory && secretFile.test(name) && !/^\.env\.(example|sample|template)$/i.test(name));
 }
-const settings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
+const settings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.gemini|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
 const editSettings = /^(?:\.vscode|(?:agents|claude|gemini)(?:\.[\w-]+)*\.md|\.mcp\.json|\.gitattributes|\.gitmodules|\.gitconfig|\.gitignore)$/i;
 const safeExtension = /^(?:\*\*\/)?\*\.(?:tsx?|jsx?|css|rs|go|swift|py|md|html)$/;
 export const searchRisk = "This search could show a file that may contain secrets.";

@@ -65,6 +65,8 @@ test("only the signed-in approver who owns a Direct Chat can decide its exact pe
     expect((await w.post(root+"/turbo",{action:"resume"})).status).toBe(200);
     expect((await w.post(root+"/turbo",{action:"pause"})).status).toBe(200);
     await w.post(settings,{repo,action:"resume",version:"0"});
+    expect(turboProject(store,repo).pausedBy).toBe("alex");
+    await w.post(settings,{repo,action:"resume",version:String(turboProject(store,repo).version)});
     expect(turboProject(store,repo).pausedBy).toBeNull();
     const answer = await w.send(path,"POST",{cookie:w.cookie,origin:w.origin,"content-type":"application/json","x-csrf-token":w.csrf},JSON.stringify(form));
     expect(answer.status,answer.body).toBe(200);

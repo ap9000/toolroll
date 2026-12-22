@@ -1,4 +1,4 @@
-import { changeTurbo, turboSettings } from "../turbo.js";
+import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
 import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
@@ -4411,11 +4411,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         (["repo","action","version","password"] as const).some(k => body.getAll(k).length > 1))
       return back("problem", "Check your Turbo mode settings and try again.");
     const password = body.get("password") ?? "";
-    const proved = action !== "resume" && authenticateCredential(who, password, repo).ok;
+    // A one-use sign-in check is spent only on a change that needs it.
+    const needsProof = action === "on" || action === "off" || (action === "scopes" && body.getAll("scope").some(id => !turboProject(store, repo).selected.some(one => one === id)));
+    const proved = needsProof && authenticateCredential(who, password, repo).ok;
     const result = store.transact(() => {
       const current = ctx.who.via === "cookie" ? rereadBrowser(runtime, ctx.request, ctx.who) : null;
       if (current?.role !== "approver" || current.name !== who.name || store.isDemo() || !store.accountCanAccess(current.name,repo)) return null;
-      return changeTurbo(store,repo,current.name,clock(),action === "resume" ? { action } : { action,version:Number(version),selected:body.getAll("scope"),proved });
+      return changeTurbo(store,repo,current.name,clock(),action === "resume" ? { action,version:Number(version) } : { action,version:Number(version),selected:body.getAll("scope"),proved });
     });
     if (!result) return back("problem", "An approver for this project changes Turbo mode.");
     return result.ok ? back("said",result.said) : back("problem",result.error);

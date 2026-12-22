@@ -109,7 +109,7 @@ function gitScope([sub, ...args]: string[], { path, treePath, regular, stageAll 
       return entry ? sub === "show" && treePath(entry[1]!) : path(v);
     });
   }
-  if (sub === "add") return args.some(v => v !== "--") && args.every(v => /^(?:-u|--)$/.test(v) || (v === "-A" ? stageAll() : path(v,true) && (regular(v) || stageAll())));
+  if (sub === "add") return args.some(v => v !== "--") && args.every(v => /^(?:-u|--)$/.test(v) || (v === "-A" ? stageAll() : !v.includes("\\") && path(v,true) && (regular(v) || stageAll())));
   if (sub !== "commit" || !args.length) return false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;

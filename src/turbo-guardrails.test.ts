@@ -104,6 +104,7 @@ const ask = [
   "npx vitest run","npx playwright test","npx eslint --fix src","npx prettier --write src",
   // The chat's copy holds a secret folder, so staging everything needs consent.
   "git add .","git add -A","git add -A && git diff --cached","git add src",
+  "git add '\\.github/workflows/ci.yml'",
   "touch b && cp a b","mv a b && mv c b","true || cd src && cat escape/a","mkdir -p .github/workflows","cp a src","mv a src","touch .env","git switch main","git switch -C name","git checkout -B name",
   "git show HEAD:.env","git show HEAD:../x","git add .github/workflows/a","git commit -m x --amend",
   'git commit -m "$(cat <<EOF\nx\nEOF\n)"',"git commit -m \"$(cat <<'EOF'\nx\nEOF\nrm x\nEOF\n)\"",
@@ -115,7 +116,7 @@ const ask = [
   "npm run test:migrate","npm run test:publish","npm test -- --update","eslint --fix .","npm test &","cat f 2>file","ls >out",
   "cat <(pwd)","cat <<EOF","cat $IFS","cat `pwd`","cat $(pwd)","(pwd)","cat \"$HOME\"","cat .e''nv","cat ./.env.local","cat .envrc",
   "cat ../a","cat outside/a","cat broken/new","cat credentialsAlias/file","cat .git/config","cat .claude/settings.json","cat .husky/a",
-  "cat .codex/hooks","cat id_rsa","cat server.pem","cat .npmrc","cat *","cat .e\u200bnv","cat café","cat a\nrm b",
+  "cat .codex/hooks","cat .gemini/settings.json","cat id_rsa","cat server.pem","cat .npmrc","cat *","cat .e\u200bnv","cat café","cat a\nrm b",
   "cd .. && cat x","cd missing && ls ; cat outside/a","cat alias/key.txt","cd outside && ls","cd src | cat x","ls || rm x","git -c core.pager=evil log","git -C .. status","git push",
   "git commit --amend","git commit -m x --no-verify","git add ../x","git add .env","git diff --ext-diff","git diff --output=x",
   "git log --output=x","git grep -O x","git reset --hard","git stash drop","git restore a","git rebase","git checkout -- .","git clean -fd",

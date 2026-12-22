@@ -21,12 +21,12 @@ export function turboSettings(store: Store, repo: string, canChange: boolean) {
 type Result = { ok: true; said: string } | { ok: false; status: number; error: string };
 const fail = (error: string, status = 409): Result => ({ ok: false, status, error });
 export function changeTurbo(store: Store, repo: string, actor: string, now: Date,
-  change: { action: "pause" | "resume" } | { action: "on" | "off" | "scopes"; version: number; selected: string[]; proved: boolean }): Result {
+  change: { action: "pause" | "resume"; version?: number } | { action: "on" | "off" | "scopes"; version: number; selected: string[]; proved: boolean }): Result {
   return store.transact(() => {
     const before = turboProject(store, repo), at = now.toISOString();
     let { enabled, pausedBy, pausedAt, selected } = before;
+    if (change.version !== undefined && before.version !== change.version) return fail("Turbo mode changed. Reload and try again.");
     if ("selected" in change) {
-      if (before.version !== change.version) return fail("Turbo mode changed. Reload and try again.");
       if (change.action === "scopes" && !enabled) return fail("Turbo mode is off.");
       enabled = change.action !== "off";
       if (enabled) {
