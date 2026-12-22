@@ -441,35 +441,37 @@ describe("the lead's turn", () => {
       clockAt += 40_000; // Advance wall clock so each step produces a distinct stamp.
       return responses.shift()!;
     }) as unknown as typeof fetch;
-    const opusConfig: ChatConfig = { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 };
-    const outcome = await turn("what flows do I have?", fetcher, { config: opusConfig, session: session(200_000_000) });
+    const opusConfig: ChatConfig = { ...CONFIG, model: "claude-opus-5-6", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 4, priceOutMicrousd: 20 };
+    const outcome = await turn("what flows do I have?", fetcher, {
+      config: opusConfig, session: session(200_000_000),
+      images: [{ mediaType: "image/png", dataBase64: "aW1hZ2U=" }],
+    });
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "All caught up." });
     expect(bodies).toHaveLength(3);
 
     type MsgBlock = Record<string, unknown>;
     type ReqBody = {
+      model: string;
       system: MsgBlock[];
       tools: MsgBlock[];
       messages: { role: string; content: MsgBlock[] | string }[];
     };
-    const stripCache = (msgs: ReqBody["messages"]) =>
-      msgs.map(m => ({
-        role: m.role,
-        content: Array.isArray(m.content)
-          ? m.content.map(b => {
-              const copy = { ...b };
-              delete copy["cache_control"];
-              return copy;
-            })
-          : m.content,
-      }));
     const req1 = JSON.parse(bodies[0]!) as ReqBody;
     const req2 = JSON.parse(bodies[1]!) as ReqBody;
     const req3 = JSON.parse(bodies[2]!) as ReqBody;
 
-    // Every earlier message (and its exact order) must be byte-identical across steps 1 -> 2 -> 3 (modulo moved cache_control).
-    expect(JSON.stringify(stripCache(req2.messages.slice(0, req1.messages.length)))).toBe(JSON.stringify(stripCache(req1.messages)));
-    expect(JSON.stringify(stripCache(req3.messages.slice(0, req2.messages.length)))).toBe(JSON.stringify(stripCache(req2.messages)));
+    expect(req1.model).toBe("claude-opus-5-6");
+    expect((req1.messages[0]!.content as MsgBlock[])[0]).toMatchObject({ type: "image", source: { data: "aW1hZ2U=" } });
+    expect(req2.messages[1]!.content).toEqual(expect.arrayContaining([redacted, thought1]));
+    expect(req2.messages.at(-1)!.content).toContainEqual({ type: "tool_addition", tool: { type: "tool_reference", name: "get_flows" } });
+    expect(req3.messages.findLast(m => m.role === "assistant")!.content).toContainEqual(thought2);
+    // Only cache markers may move. Compare the entire request with the newly appended messages removed.
+    const stripCache = (key: string, value: unknown) => key === "cache_control" ? undefined : value;
+    for (const [previous, next] of [[req1, req2], [req2, req3]] as const) {
+      expect(next.messages.length).toBeGreaterThan(previous.messages.length);
+      const prefix = { ...next, messages: next.messages.slice(0, previous.messages.length) };
+      expect(JSON.stringify(prefix, stripCache)).toBe(JSON.stringify(previous, stripCache));
+    }
     // Step 1's stamp stays on messages[0] in steps 2 and 3; step 2's stamp stays on its tool_result message in step 3.
     const step1Stamp = (req1.messages[0]!.content as MsgBlock[]).at(-1)!["text"] as string;
     const step2Stamp = (req2.messages[2]!.content as MsgBlock[]).at(-1)!["text"] as string;
@@ -561,7 +563,7 @@ describe("the lead's turn", () => {
     expect(listLeadSteps(store, legacyOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
   });
 
-  test("stop_reason max_tokens and refusal fail with explicit plain outcomes, settle usage cleanly, and never treat truncated or refused text as a finished answer", async () => {
+  test("halted replies give a plain failure, settle usage and never show partial text as an answer", async () => {
     // 1. max_tokens cut-off with partial text: never treated as finished; reports cut-off and offers continue/retry; settles spend cleanly.
     const cutoffScript = scripted([
       json({
@@ -644,6 +646,25 @@ describe("the lead's turn", () => {
       message: expect.stringMatching(/declined/i),
     });
     expect(store.recentChatTurns("alex").some(t => t.unknownSpend)).toBe(false);
+
+    const invalid = scripted([json({
+      type: "message", stop_reason: "schema_enforcement_failed",
+      content: [{ type: "text", text: "Unusable draft" }, call("recap")],
+      usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 100 },
+    })]);
+    const failedThread = thread();
+    const events: leadProgress.LeadProgress[] = [];
+    const failed = await turn("recap", invalid.fetcher, {
+      thread: failedThread, config: { ...CONFIG, model: "claude-sonnet-5-6" }, onProgress: event => events.push(event),
+    });
+    expect(failed).toMatchObject({ ok: false, failed: "provider-error", unknownSpend: false });
+    if (failed.ok || "refused" in failed) throw new Error("expected failed turn");
+    expect(store.getLeadTurn(failed.turn)).toMatchObject({ state: "failed", failureReason: "provider-error", tokensIn: 200, tokensOut: 20, settledMicrousd: 410 });
+    expect(store.recentChatTurns("alex", 1)[0]).toMatchObject({ state: "failed", failureReason: "provider-error", settledMicrousd: 410 });
+    expect(invalid.bodies).toHaveLength(1);
+    expect(events.some(event => event.kind === "tool" || event.kind === "text")).toBe(false);
+    expect(JSON.stringify([failed, events])).not.toContain("Unusable draft");
+    expect(store.listLeadMessages(failedThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
 
     // 5. OpenRouter finish_reason "length" and "content_filter" map to the same cut-off / declined outcomes.
     const orCutoff = await turn("long answer", scripted([

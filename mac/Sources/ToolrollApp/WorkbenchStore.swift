@@ -3511,7 +3511,7 @@ public final class WorkbenchStore {
         let buildCurrent = modelsRead.roles.first(where: { $0.key == "build" })?.current ?? ""
         let parts = buildCurrent.split(separator: "|", maxSplits: 1).map(String.init)
         let provider = parts.count == 2 ? parts[0] : "claude"
-        let model = parts.count == 2 ? parts[1] : "claude-opus-5-5"
+        let model = parts.count == 2 ? parts[1] : AgentChatProvider.claude.defaultModelId
 
         busyLabel = "Approving setup…"
         defer { busyLabel = nil }
