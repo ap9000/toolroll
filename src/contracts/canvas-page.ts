@@ -18,7 +18,7 @@ export type PageFrontmatter = {
   chosen_option: string | null;
 };
 export type PageRecord = { slug: string; path: string; frontmatter: PageFrontmatter; body: string; digest: string };
-export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string;
+export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string; digest: string;
   threadIds: string[]; taskIds: string[]; chosenOption: string | null; preview: string; options: (PageOption & { preview: string })[] };
 
 export type PageOption = { key: string; title: string };

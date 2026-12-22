@@ -20,6 +20,19 @@ import Testing
     #expect(try JSONDecoder().decode(CanvasPageList.self, from: Data(list.utf8)).invalid.count == 1)
 }
 
+@Test func pagesSplitAsTheServerSplitsThem() throws {
+    struct Case: Decodable {
+        let name: String, body: String, before: String, sections: [String: String], after: String
+    }
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/canvas-page-parts.json")
+    for one in try JSONDecoder().decode([Case].self, from: Data(contentsOf: file)) {
+        let parts = CanvasPageParts.split(one.body)
+        #expect(parts.context == one.before, "\(one.name)")
+        #expect(parts.sections == one.sections, "\(one.name)")
+        #expect(parts.tail == one.after, "\(one.name)")
+    }
+}
+
 @Test func onlyShownChoiceIsIncluded() {
     let context = "## Option ABC\n  ~~~\n## C: example\n~~~\n"
     let a = "## Option A — First\n### Details\n```\n## B: code\n```\n"
@@ -28,7 +41,7 @@ import Testing
     let parts = CanvasPageParts.split(context + a + b + tail)
     #expect(parts.sections == ["A": a, "B": b])
     #expect(parts.body(for: "B") == context + b + tail)
-    #expect(CanvasPageParts.split(a + b + a + tail).body(for: "B") == b + tail)
+    #expect(CanvasPageParts.split(a + b + a + tail).body(for: "B") == b + a + tail)
     #expect(CanvasPageParts.split(context).body(for: nil) == context)
     let old = context + a + "## B) Older\n" + tail
     let changes = CanvasPageDiff.lines(old: CanvasPageParts.split(old).body(for: "B"), new: parts.body(for: "B"))

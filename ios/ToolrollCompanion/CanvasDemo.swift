@@ -81,7 +81,7 @@ private actor DemoPage {
 
     func list(_ place: CanvasPagePlace) -> CanvasPageList {
         let row = CanvasPageSummary(slug: slug, title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided",
-                                    updatedAt: updated, path: "docs/pages/discounts.md", threadIds: [thread], taskIds: [task],
+                                    updatedAt: updated, path: "docs/pages/discounts.md", digest: digest, threadIds: [thread], taskIds: [task],
                                     chosenOption: selection, options: options, preview: "A half cent can change the total.")
         let rows = place == .thread(thread) || place == .task(task) ? [row] : []
         return CanvasPageList(project: project, canEdit: true, pages: rows, total: rows.count)

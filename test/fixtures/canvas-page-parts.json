@@ -1,0 +1,106 @@
+[
+  {
+    "name": "options between shared text",
+    "body": "## Option ABC\n  ~~~\n## C: example\n~~~\n## Option A — First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n# Decision\n## Why\n",
+    "before": "## Option ABC\n  ~~~\n## C: example\n~~~\n",
+    "sections": {
+      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": "# Decision\n## Why\n"
+  },
+  {
+    "name": "a repeated option stays readable at the end",
+    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n## Option A — First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n",
+    "before": "",
+    "sections": {
+      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": "## Option A — First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n"
+  },
+  {
+    "name": "a longer fence closes only on its own length",
+    "body": "## A: One\n````md\n```\n## B: inside\n````\nEnd\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n````md\n```\n## B: inside\n````\nEnd\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a fence with a language does not close one",
+    "body": "## A: One\n```\n```js\n## B: inside\n```\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n```\n```js\n## B: inside\n```\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "the other fence character does not close one",
+    "body": "## A: One\n~~~\n```\n## B: inside\n~~~\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n~~~\n```\n## B: inside\n~~~\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "text between options is shared",
+    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n# Costs\nShared\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": "# Costs\nShared\n"
+  },
+  {
+    "name": "an open fence hides later options",
+    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "no options",
+    "body": "# Title\nText\n",
+    "before": "# Title\nText\n",
+    "sections": {},
+    "after": ""
+  },
+  {
+    "name": "an option with no last newline",
+    "body": "Intro\n## Option A",
+    "before": "Intro\n",
+    "sections": {
+      "A": "## Option A"
+    },
+    "after": ""
+  },
+  {
+    "name": "letters that only start a word",
+    "body": "## Option A1\n## A1: x\n## Option A: Yes\n",
+    "before": "## Option A1\n## A1: x\n",
+    "sections": {
+      "A": "## Option A: Yes\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "accents and emoji",
+    "body": "## A: Café 🧾\nÜber 🧾\n## B) Second\r\nBody\r\n",
+    "before": "",
+    "sections": {
+      "A": "## A: Café 🧾\nÜber 🧾\n",
+      "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  }
+]

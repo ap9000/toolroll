@@ -268,8 +268,21 @@ test("Page summaries and decisions track the actual file even when size and modi
   expect(updatePage(repo, "notes", { ...who, chosenOption: "Z" })).toMatchObject({ error: "unknown-option" });
   writeFileSync(path, readFileSync(path, "utf8").replace("Second", "Edited"));
   utimesSync(path, T0, T0);
-  expect(listPages(repo).pages[0]!.options[1]?.preview).toBe("Edited");
+  const edited = listPages(repo).pages[0]!;
+  expect(edited.options[1]?.preview).toBe("Edited");
+  const read = readPage(repo, "notes");
+  expect(read.ok && read.page.digest, "Apply from a card names the version it shows").toBe(edited.digest);
+  expect(edited.digest).not.toBe(first.digest);
   rmSync(path);
   symlinkSync("../private", path);
   expect(listPages(repo)).toMatchObject({ pages: [], invalid: [{ slug: "notes" }] });
+});
+
+test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.json", import.meta.url), "utf8")) as
+  { name: string; body: string; before: string; sections: Record<string, string>; after: string }[],
+)("a Page splits the same here and in the Mac and iPhone apps: $name", ({ body, before, sections, after }) => {
+  const parts = pageParts(body);
+  expect([parts.before, parts.after]).toEqual([before, after]);
+  expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
+    Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)/, "")]));
 });

@@ -257,7 +257,7 @@ private struct CanvasPageCard: View {
 
     private func apply() {
         guard !saving, canEdit, app.canRunActions else { return }
-        let session = app.canvasSession, target = place, picked = option, opened = detail
+        let session = app.canvasSession, target = place, picked = option, opened = detail, fromReader = presented
         let directAccess = app.leadChat.directAccessGeneration
         let chat = app.leadChat, ticket = app.leadChat.ticket()
         func stillHere() -> Bool {
@@ -284,11 +284,8 @@ private struct CanvasPageCard: View {
                     message = "Reopen this page to check access."
                     return
                 }
-                guard opened != nil || (current.page.frontmatter.title == summary.title &&
-                      current.page.frontmatter.updatedAt == summary.updatedAt &&
-                      current.page.frontmatter.chosenOption == summary.chosenOption &&
-                      current.options.map(\.key) == summary.options.map(\.key) &&
-                      current.options.map(\.title) == summary.options.map(\.title)) else {
+                // Only the exact version on screen is applied: the reader's own, or the one this card shows.
+                guard fromReader || current.page.digest == summary.digest else {
                     detail = current
                     message = pageChanged
                     presented = true

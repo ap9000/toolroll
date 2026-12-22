@@ -191,9 +191,9 @@ function* scanPages(project: string) {
   }
 }
 
-function summaryOf({ slug, frontmatter: f, path, body }: PageRecord): PageSummary {
+function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): PageSummary {
   const options = pageParts(body).options.map(({ key, title, body }) => ({ key, title, preview: plainPreview(body, 280) }));
-  return { slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path,
+  return { slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path, digest,
     threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option, options, preview: plainPreview(body, 280) };
 }
 

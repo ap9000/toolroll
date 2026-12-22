@@ -36,6 +36,7 @@ public struct CanvasPageSummary: Codable, Sendable, Hashable, Identifiable {
     public var status: String
     public var updatedAt: String
     public var path: String
+    public var digest: String
     public var threadIds: [String]
     public var taskIds: [String]
     public var chosenOption: String?
@@ -44,7 +45,7 @@ public struct CanvasPageSummary: Codable, Sendable, Hashable, Identifiable {
     public var id: String { slug }
 
     public init(slug: String, title: String, genre: String, status: String, updatedAt: String,
-                path: String, threadIds: [String], taskIds: [String], chosenOption: String? = nil,
+                path: String, digest: String, threadIds: [String], taskIds: [String], chosenOption: String? = nil,
                 options: [CanvasPageOption], preview: String) {
         self.slug = slug
         self.title = title
@@ -52,6 +53,7 @@ public struct CanvasPageSummary: Codable, Sendable, Hashable, Identifiable {
         self.status = status
         self.updatedAt = updatedAt
         self.path = path
+        self.digest = digest
         self.threadIds = threadIds
         self.taskIds = taskIds
         self.chosenOption = chosenOption
@@ -204,43 +206,55 @@ public struct CanvasPageParts: Sendable, Hashable {
     }
 
     private static let option = try! NSRegularExpression(
-        pattern: #"^##\s+(?:Option\s+([A-Z])(?![A-Za-z0-9_])\s*[:.)—-]?|([A-Z])\s*[:.)—-])"#
+        pattern: #"^##\s+(?:Option\s+([A-Z])(?![A-Za-z0-9_])|([A-Z])\s*[:.)—-])"#
     )
+    private static let marker = try! NSRegularExpression(pattern: "^[ \\t]*(`{3,}|~{3,})")
+    private static let top = try! NSRegularExpression(pattern: #"^#{1,2}(?:\s|$)"#)
 
+    /// Splits exactly as `pageParts` in src/contracts/canvas-page.ts does, so the option shown is the option chosen
+    /// (both run test/fixtures/canvas-page-parts.json).
     public static func split(_ body: String) -> Self {
-        var context = "", sections: [String: String] = [:], tail = ""
+        let units = Array(body.utf16)
+        func text(_ from: Int, _ to: Int) -> String { String(decoding: units[from..<to], as: UTF16.self) }
+        func first(_ pattern: NSRegularExpression, _ line: String) -> NSTextCheckingResult? {
+            pattern.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count))
+        }
+        var context = body, sections: [String: String] = [:], tail = "", fence = ""
         var active: String?
-        var fenced = false, duplicate = false
-        var start = body.startIndex
-        while start < body.endIndex {
-            let end = body[start...].firstIndex { $0 == "\n" || $0 == "\r\n" } ?? body.endIndex
-            let next = end == body.endIndex ? end : body.index(after: end)
-            let line = String(body[start..<end])
-            let trimmed = line.drop(while: \.isWhitespace)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fenced.toggle()
-            } else if !fenced && line.hasPrefix("#") {
-                let heading = line.prefix(while: { $0 == "#" })
-                if heading.count <= 2 && line.dropFirst(heading.count).first?.isWhitespace != false {
-                    active = nil
-                    duplicate = false
-                    if let match = option.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                       let range = Range(match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1), in: line) {
-                        let key = String(line[range])
-                        duplicate = sections[key] != nil
-                        if !duplicate {
-                            active = key
-                            tail = ""
-                        }
-                    }
+        var start = 0, at = 0
+        while at <= units.count {
+            let end = units[at...].firstIndex { [0x0A, 0x0D, 0x2028, 0x2029].contains($0) } ?? units.count
+            let line = text(at, end), here = at
+            at = end + 1
+            if let found = first(marker, line) {
+                let run = (line as NSString).substring(with: found.range(at: 1))
+                if fence.isEmpty { fence = run }
+                else if run.hasPrefix(fence) && line.trimmingCharacters(in: .whitespacesAndNewlines) == run { fence = "" }
+                continue
+            }
+            guard fence.isEmpty, first(top, line) != nil else { continue }
+            if let key = active {
+                sections[key] = text(start, here)
+                start = here
+                active = nil
+            }
+            if let match = first(option, line) {
+                let group = match.range(at: 1).location == NSNotFound ? 2 : 1
+                let key = (line as NSString).substring(with: match.range(at: group))
+                if sections[key] == nil {
+                    if sections.isEmpty { context = text(0, here) } else { tail += text(start, here) }
+                    active = key
+                    start = here
+                    continue
                 }
             }
-            let piece = body[start..<next]
-            if let active { sections[active, default: ""].append(contentsOf: piece) }
-            else if sections.isEmpty { context.append(contentsOf: piece) }
-            else if !duplicate { tail.append(contentsOf: piece) }
-            start = next
+            if !sections.isEmpty {
+                tail += text(start, here)
+                start = here
+            }
         }
+        if let active { sections[active] = text(start, units.count) }
+        else if !sections.isEmpty { tail += text(start, units.count) }
         return Self(context: context, sections: sections, tail: tail, document: body)
     }
 }

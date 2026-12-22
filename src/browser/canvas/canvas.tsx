@@ -87,7 +87,7 @@ function summaryOf({page,options}: Detail): Summary {
   const meta = page.frontmatter;
   const parts = pageParts(page.body);
   return {
-    slug:page.slug, path:page.path, title:meta.title, genre:meta.genre, status:meta.status, updatedAt:meta.updated_at,
+    slug:page.slug, path:page.path, digest:page.digest, title:meta.title, genre:meta.genre, status:meta.status, updatedAt:meta.updated_at,
     threadIds:meta.thread_ids, taskIds:meta.task_ids, chosenOption:meta.chosen_option, preview:plainPreview(page.body,280),
     options: options.map(option => ({ ...option, preview: plainPreview(parts.options.find(o => o.key === option.key)?.body ?? "", 280) })),
   };
@@ -265,10 +265,8 @@ function Page({source,summary,initial,context,back}: {
       if (!mounted.current) return;
       if (!data.canEdit) { setDetail(data); say("You can no longer apply this page."); return; }
       const fresh = data.options.find(o => o.key === key) ?? null;
-      if ((detail && detail.page.digest !== data.page.digest) ||
-        (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id)) ||
-        data.page.frontmatter.updated_at !== card.updatedAt || fresh?.title !== option?.title || (!!key !== !!fresh) ||
-        (!detail && summaryOf(data).options.find(o => o.key === key)?.preview !== option?.preview)) {
+      // Only the exact version on screen is applied.
+      if (data.page.digest !== card.digest || (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
         setDetail(data);
         say(changed);
         return;

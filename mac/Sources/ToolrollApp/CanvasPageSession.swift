@@ -175,14 +175,8 @@ final class CanvasPageSession {
             } else if card != nil {
                 current = try await client.canvasPage(slug, in: source.scope)
             } else { return }
-            if let card {
-                guard current.page.frontmatter.updatedAt == card.updatedAt,
-                      current.page.frontmatter.title == card.title,
-                      current.page.frontmatter.chosenOption == card.chosenOption,
-                      current.options.map(\.key) == card.options.map(\.key),
-                      current.options.map(\.title) == card.options.map(\.title)
-                else { throw ToolrollClientError.httpStatus(409, "stale") }
-            }
+            // Only the exact version on the card is applied.
+            if let card, current.page.digest != card.digest { throw ToolrollClientError.httpStatus(409, "stale") }
             guard operation == id, store.client === client, current.canEdit == true,
                   current.project.id == project, current.page.slug == slug,
                   target == nil || current.returns.contains(where: { $0.place == target })
@@ -202,6 +196,7 @@ final class CanvasPageSession {
                     if let i = list?.pages.firstIndex(where: { $0.slug == slug }) {
                         list?.pages[i].chosenOption = option.key
                         list?.pages[i].status = "decided"
+                        list?.pages[i].digest = saved.page.digest
                         list?.pages[i].updatedAt = saved.page.frontmatter.updatedAt ?? meta.updatedAt ?? ""
                     }
                 }

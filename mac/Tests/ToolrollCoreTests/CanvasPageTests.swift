@@ -10,7 +10,7 @@ struct CanvasPageTests {
             if request.path == "/engine/canvas/pages" {
                 return .json(200, """
                 {"ok":true,"repo":"/private/work","project":{"id":"p1","name":"Work"},"canEdit":true,
-                 "pages":[{"slug":"layout","title":"Layout","genre":"ab-decision","status":"open","updatedAt":"today",
+                 "pages":[{"slug":"layout","title":"Layout","genre":"ab-decision","status":"open","updatedAt":"today","digest":"abc",
                  "path":"docs/pages/layout.md","threadIds":[],"taskIds":["t+1"],"chosenOption":null,
                  "options":[{"key":"B","title":"Split","preview":"Keep both views."}],"preview":"Pick a layout."}],
                  "total":1,"invalid":[]}
