@@ -13,6 +13,10 @@ type State = { telemetry: ServerTelemetry; measuringWait: boolean };
  * end of a transaction in which nothing at all was counted since it opened (it has nothing to take back). */
 let writes = 0;
 export const writesSoFar = (): number => writes;
+/** Main database write commits seen by this thread's WAL trackers, including an outermost RELEASE. */
+let commits = 0;
+export const commitsSoFar = (): number => commits;
+export function recordWalCommit(): void { commits++; }
 /** The request's saved reads (work-reads.ts registers them here when it loads): a Store method asked many times per
  * request reads through them, and a saving store is unwrapped to its own connection, without store.ts or owner-mode.ts
  * importing work-reads.ts (that would close an import cycle through workspace-revision.ts and runner.ts). */
