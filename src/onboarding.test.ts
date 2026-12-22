@@ -364,7 +364,7 @@ test("a laptop install: choosing the agent starts its models on that agent's def
   await until(() => store.getChatConfig() !== null && store.phaseConfig("installation", "build") !== null);
   expect(store.getChatConfig()?.provider).toBe("codex-subscription");
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "codex", model: "gpt-6-sol" });
-  expect(store.phaseConfig("installation", "plan")).toMatchObject({ provider: "codex", model: "gpt-6-astra" });
+  expect(store.phaseConfig("installation", "plan")).toMatchObject({ provider: "codex", model: "gpt-6.3-astra" });
   // The local owner's "Use this one" for Claude Code moves the lead, and leaves the models as they are.
   signedIn = "claude";
   const cookie = cookieOf((await raw(server.mintLocalLink()!)).headers);
@@ -376,14 +376,14 @@ test("a laptop install: choosing the agent starts its models on that agent's def
   // With nothing set, the same act fills Claude Code's Sized by job in the same write.
   store.handle.exec("DELETE FROM phase_config; DELETE FROM phase_tier_config;");
   expect((await use("claude")).headers.get("location")).toBe("/welcome");
-  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
+  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });
   expect(store.phaseTierConfig("installation", "build", "light")).toMatchObject({ provider: "claude", model: "claude-haiku-5-5" });
   // In Secure mode, Settings → Models stays an operator's step-up: the local owner can't apply a preset there.
   setOwnerMode(store, "secure", "alex", new Date());
   const models = await fetch(`${base}/settings/models/apply`, { method: "POST", redirect: "manual", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf, preset: "opus" }) });
   expect(models.status).toBe(303);
   expect(decodeURIComponent(models.headers.get("location") ?? "")).toContain("Only an instance operator");
-  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
+  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });
 }, 20_000);
 
 test("instant start: the first start finds the signed-in agent, files the first task to it, and every screen says so; a read starts no check", async () => {
@@ -460,8 +460,8 @@ test("a laptop install whose lead was already settled when no agent was signed i
   // and Codex's tools in processes of their own, and no pass starts until it finishes — on a loaded runner that ran
   // past 2 s. The sign-in check after it is exactly one (Date stands still from here) and sees the sign-in.
   await until(() => store.phaseConfig("installation", "plan") !== null, 750);
-  expect(store.phaseConfig("installation", "plan")).toMatchObject({ provider: "claude", model: "claude-opus-5-5", updatedBy: "toolroll" });
-  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
+  expect(store.phaseConfig("installation", "plan")).toMatchObject({ provider: "claude", model: "claude-opus-5-6", updatedBy: "toolroll" });
+  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });
   expect(store.getChatConfig()).toBeNull();
 }, 20_000);
 

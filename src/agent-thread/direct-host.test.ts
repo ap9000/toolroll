@@ -86,6 +86,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     try {
       hostB.reconcileRunningTurns();
       let detail = hostB.getThread("alex", started.thread.id)!;
+      expect(detail.thread.modelId).toBe("claude-opus-5-6");
       expect(detail.running).toBe(true); expect(detail.thread.providerSessionId).toBe("sess-abc"); expect(detail.turns[0]?.tools[0]?.status).toBe("done");
       appendFileSync(logPath, `${JSON.stringify({ type: "result", subtype: "success", result: "All tests passed." })}\n`);
       custody.kill(fakePid(110)); hostB.reconcileRunningTurns(); detail = hostB.getThread("alex", started.thread.id)!;
@@ -279,6 +280,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       appendFileSync(turnLogPath, [JSON.stringify({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", delta: { type: "text_delta", text: "## Summary\n\n- Looks great!" } } }), JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "## Summary\n\n- Looks great!" }], usage: { input_tokens: 120, cache_read_input_tokens: 45000, cache_creation_input_tokens: 880, output_tokens: 340 } } }), JSON.stringify({ type: "result", subtype: "success", result: "## Summary\n\n- Looks great!", total_cost_usd: 0.21, usage: { input_tokens: 120, cache_read_input_tokens: 45000, cache_creation_input_tokens: 880, output_tokens: 340, output_tokens_details: { thinking_tokens: 90 } }, modelUsage: { "claude-opus-5-5": { contextWindow: 1000000, thinkingTokens: 90, costUSD: 0.21 } } })].join("\n") + "\n");
       custody.kill(s.turn.pid!); host.reconcileRunningTurns(); d = host.getThread("alex", s.thread.id)!;
       expect(d.turns[0]?.usage).toMatchObject({ contextTokens: 46000, contextWindow: 1000000, outputTokens: 340, thinkingTokens: 90, costUsd: 0.21 });
+      expect(d.thread.modelId).toBe("opus"); // The reported version doesn't replace the saved short name.
       expect(d.thread.usage).toMatchObject({ contextTokens: 46000, contextWindow: 1000000 });
       const leadMsgs = store.listLeadMessages(leadThread.id, 10);
       expect(leadMsgs).toHaveLength(1); expect(leadMsgs[0]!.turn).toBeNull(); expect(leadMsgs[0]!.text).toContain(`[Review it](/direct-chats/${s.thread.id})`);

@@ -25,6 +25,7 @@ export const LEAD_FAILURE_COPY = {
   secretReply: "The lead's reply contained something that looked like a password or key, so it was thrown away. Nothing was kept. Ask again, without asking for a password or key.",
   notStarted: "The reply couldn't be started. Nothing was kept or charged. Send your message again.",
   notInstalled: "The chat app the lead uses isn't installed on this computer, so it couldn't answer. Nothing was kept. Install it, or choose another provider in Settings → Lead.",
+  invalidFormat: "The chat provider couldn't produce the required format. Toolroll discarded the reply. Try again.",
   unreadable: "The chat provider sent an unreadable reply. Send your message again.",
   signIn: "The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again.",
   refused: "The chat provider turned the request down. Try again in a minute.",

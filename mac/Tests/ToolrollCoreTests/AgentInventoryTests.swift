@@ -56,6 +56,10 @@ func chatOffersComeFromTheInventory() {
     #expect(read.chatOffer(for: .claude)?.reason == "Tools need a check.")
     #expect(read.chatOffer(for: .pi)?.fix == "pi /login")
     let fallback = AgentChatProvider.fallbackCatalogModels
+    #expect(AgentChatProvider.claude.defaultModelId == "claude-opus-5-6")
+    #expect(AgentChatProvider.codex.defaultModelId == "gpt-6.3-astra")
+    #expect(AgentChatProvider.claude.presets.map(\.id) == ["claude-opus-5-6", "claude-sonnet-5-6", "opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"])
+    #expect(AgentChatProvider.codex.presets.first?.id == AgentChatProvider.codex.defaultModelId)
     #expect(read.chatOffer(for: .pi)?.selectableModels(fallback).isEmpty == true)
     #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).allSatisfy { $0.provider == .claude } == true)
     #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).isEmpty == false)

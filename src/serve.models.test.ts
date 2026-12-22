@@ -104,6 +104,8 @@ test("a preset shows its exact diff first; applying it carries that diff's diges
   expect(preview).toContain('action="/settings/models/apply"');
   expect(preview).not.toMatch(/type="password" name="password"/);
   expect(preview).toContain("claude-haiku-5-5");
+  expect(preview).toContain("claude-opus-5-6");
+  expect(preview).toContain("claude-sonnet-5-6");
   const hidden = (name: string) => field(preview.slice(preview.indexOf('action="/settings/models/apply"')), name);
   const apply = (over: Record<string, string> = {}) => new URLSearchParams({ csrf, scope: hidden("scope"), preset: hidden("preset"), digest: hidden("digest"), change: hidden("change"), ...over });
   // A different preset under this preview's digest is not what was reviewed.
@@ -111,6 +113,8 @@ test("a preset shows its exact diff first; applying it carries that diff's diges
   expect(rows()).toEqual([]);
   expect((await post({ cookie }, "/settings/models/apply", apply())).location).toMatch(/said=Sized by job: 7 changes saved/);
   expect(store.phaseTierConfig(INSTALLATION_SCOPE, "build", "light")?.model).toBe("claude-haiku-5-5");
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "plan")?.model).toBe("claude-opus-5-6");
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe("claude-sonnet-5-6");
   // The same preview, applied again, is stale: the rows it was computed from moved.
   expect((await post({ cookie }, "/settings/models/apply", apply())).location).toMatch(/problem=Models changed since this page loaded/);
 });
@@ -143,7 +147,7 @@ test("a fresh installation: the page opens on Sized by job, ready to apply, with
   expect(approveSetup(store, repo, inputs, preview.fingerprint, "alex", password, new Date())).toEqual({ ok: true });
   expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
   expect(presetInUse(store, repo)).toBe("sized");
-  expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.5 is what it inherits: no project row of its own
+  expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.6 is what it inherits: no project row of its own
   // A second project's setup leaves the chosen installation alone.
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
 });
