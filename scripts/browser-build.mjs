@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Build a self-contained browser client. No CDN, provider token, or runtime loader. */
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
@@ -16,6 +16,13 @@ const outdir = join(root, "dist", "browser");
 // reads React's own warnings for markup the server and the browser drew differently. Never shipped.
 const development = process.argv.includes("--development");
 const mode = { minify: !development, define: { "process.env.NODE_ENV": development ? '"development"' : '"production"' } };
+
+// Styles rendered inside one component, including on the server. Keep the picker CSS in its
+// on-demand module and the saved rows in Settings without adding a request to first paint.
+for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_PICKER__", "model-effort-picker"]]) {
+  const source = await readFile(join(root, "src/browser/models", file + ".css"), "utf8");
+  mode.define[name] = JSON.stringify((await transform(source, { loader: "css", minify: mode.minify })).code);
+}
 
 // Split views whose stylesheet stays out of shared workspace.css: built with esbuild into a content-hashed CSS chunk
 // (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),

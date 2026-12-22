@@ -477,6 +477,15 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
   if (profile !== null) {
     for (const setting of SETTINGS) {
       const presentFields = setting.fields.filter(key => key in profile).map(key => `profile.${key}` as BoundField);
+      if (setting.words === effortWords && route?.legs.some(leg => leg.effort !== undefined)) {
+        const parts = route.legs.flatMap(leg => {
+          const effort = leg.phase === "build" ? profile.effort : leg.phase === "repair" ? profile.repairEffort : leg.effort;
+          return effort === undefined ? [] : [`${leg.phase} ${effort}`];
+        });
+        if (profile.provider === "claude" && profile.alwaysThinking !== undefined) parts.push(`always thinking ${profile.alwaysThinking ? "on" : "off"}`);
+        decisions.push({ label: setting.label, words: parts.join(" · "), fields: [...presentFields, "route"] });
+        continue;
+      }
       if (setting.optional && presentFields.length === 0) continue;
       const row: SummaryRow = { label: setting.label, words: setting.words(profile), fields: presentFields };
       if (usualProfile !== null && valueOf(profile, setting.fields) !== valueOf(usualProfile, setting.fields)) differs.push({ ...row, words: `${row.words} (usually ${setting.words(usualProfile)})`, ...(setting.routine(profile) ? {} : { risky: true }) });

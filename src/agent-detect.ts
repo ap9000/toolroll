@@ -24,7 +24,7 @@
  *
  * The first task (preference order): an agent a person chose in Settings → Models, when it can take tasks now;
  * otherwise Claude Code, then Codex — the two Toolroll can start with no further choice (each has a default set of
- * models, model-choices.ts AGENT_PRESETS). Gemini CLI and OpenRouter need their models chosen first, and an ACP agent
+ * models, model-choices.ts STARTER_ROUTES). Gemini CLI and OpenRouter need their models chosen first, and an ACP agent
  * needs its one-time check (acp-check.ts) and its models; their lines say so.
  */
 import { readFileSync, statSync } from "node:fs";

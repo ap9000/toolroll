@@ -1,6 +1,6 @@
 /**
  * Settings → Models' one write path (docs/plans/spend-dashboard.md slice 3): the actor re-proved inside the
- * transaction, stale forms refused, a preset all-or-nothing, every row and clear ledgered before → after, the result
+ * transaction, stale forms refused, a starter route all-or-nothing, every row and clear ledgered before → after, the result
  * validated with inheritance, and sealed work untouched.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -13,7 +13,7 @@ import { openStore, BUILT_IN, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { INSTALLATION_SCOPE, resolveAgentAuthority, resolveRouteCandidates } from "./agentconfig.js";
 import { recommendRoute, routeProblems } from "./phase-routing.js";
-import { applyModelChoices, checkScope, fillDefaultRouting, FIRST_TASK_AGENT_FACT, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, rowAt, SONNET, stateDigest, switchChange, type ApplyInput, type ModelAuthority, type ModelChange } from "./model-choices.js";
+import { applyModelChoices, checkScope, fillDefaultRouting, FIRST_TASK_AGENT_FACT, HAIKU, OPUS, starterChange, previewModelChange, rowAt, SONNET, stateDigest, switchChange, type ApplyInput, type ModelAuthority, type ModelChange } from "./model-choices.js";
 import { runOperate, writeModelRow } from "./operate.js";
 import { setPasswordless } from "./passwordless.js";
 
@@ -33,6 +33,8 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
+const allOpus = (): ModelChange[] => starterChange("claude").map(({ slot, to }) =>
+  ({ slot, to: to === null ? null : { provider: "claude", model: OPUS } }));
 const operator = (over: Partial<ModelAuthority> = {}): ModelAuthority => ({ actor: "alex", generation: store.accountOf("alex")!.generation, method: "password-now", live: () => true, ...over });
 const input = (change: readonly ModelChange[], over: Partial<ApplyInput> = {}, scope = INSTALLATION_SCOPE): ApplyInput => {
   const preview = previewModelChange(store, scope, change);
@@ -46,11 +48,31 @@ const everythingElse = () => Object.fromEntries((store.raw().prepare("SELECT nam
   .map(({ name }) => [name, JSON.stringify(store.raw().prepare(`SELECT * FROM "${name}"`).all())]));
 
 describe("who may write", () => {
+  test("an effort-only save binds the preview, current generation, and operator authority", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "codex", "gpt-6-astra", "alex", T0);
+    const change = (effort: "high" | "ultra" | null): ModelChange[] => [
+      { slot: { phase: "build", tier: "routine" }, to: { provider: "codex", model: "gpt-6-astra", effort } },
+    ];
+    const reviewed = input(change("ultra"));
+    expect(previewModelChange(store, INSTALLATION_SCOPE, reviewed.change).rows).toMatchObject([{ before: { effort: null }, after: { effort: "ultra" } }]);
+    expect(applyModelChoices(store, reviewed, operator({ live: () => false }), T0)).toMatchObject({ ok: false, reason: "authority" });
+    expect(applyModelChoices(store, { ...reviewed, change: change("high") }, operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
+    expect(applyModelChoices(store, reviewed, operator(), T0)).toMatchObject({ ok: true });
+    expect(applyModelChoices(store, reviewed, operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
+    for (const [provider, effort] of [["gemini", "high"], ["openrouter", "low"], ["claude", "ultra"], ["pi", "max"], ["codex", "persistent"]]) {
+      const bad = [{ slot: change(null)[0]!.slot, to: { provider, model: "test", effort } }] as ModelChange[];
+      expect(applyModelChoices(store, input(bad), operator(), T0)).toMatchObject({ ok: false, reason: "invalid", problem: expect.stringMatching(/effort/i) });
+    }
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.effort).toBe("ultra");
+    expect(applyModelChoices(store, input(change(null)), operator(), T0)).toMatchObject({ ok: true });
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.effort).toBeNull();
+  });
+
   test("only a live instance operator at the generation they proved; nothing is written otherwise", () => {
     const sam = addApprover(store, "sam", T0, { name: "alex", token });
     if (!sam.ok) throw new Error("sam");
     expect(store.setAccountProjects("sam", [REPO], "alex", T0)).toEqual({ ok: true });
-    const change = presetChange("sized");
+    const change = starterChange("claude");
     const refused = [
       operator({ live: () => false }), // the session ended between the password and the write
       operator({ generation: store.accountOf("alex")!.generation - 1 }), // the credential rotated in between
@@ -65,12 +87,12 @@ describe("who may write", () => {
   });
 
   test("an unknown project is refused; a stale state or a different change than previewed writes nothing", () => {
-    const change = presetChange("sized");
+    const change = starterChange("claude");
     expect(applyModelChoices(store, input(change, {}, "/elsewhere"), operator(), T0)).toMatchObject({ ok: false, reason: "unknown-project" });
     const seen = input(change);
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", "claude-opus-5-5", "alex", T0); // another tab saved first
     expect(applyModelChoices(store, seen, operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
-    expect(applyModelChoices(store, input(change, { expected: { state: stateDigest(store, INSTALLATION_SCOPE), change: previewModelChange(store, INSTALLATION_SCOPE, presetChange("opus")).change } }), operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
+    expect(applyModelChoices(store, input(change, { expected: { state: stateDigest(store, INSTALLATION_SCOPE), change: previewModelChange(store, INSTALLATION_SCOPE, allOpus()).change } }), operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
     expect(store.listPhaseConfig(INSTALLATION_SCOPE).map(one => one.phase)).toEqual(["plan"]);
     // A project's form is stale when the installation rows it inherits move, even with its own rows unchanged.
     const projectForm = input(change, {}, REPO);
@@ -80,12 +102,12 @@ describe("who may write", () => {
   });
 });
 
-describe("a preset", () => {
+describe("a starter route", () => {
   test("writes exactly its table as exact ids, ledgers every row and clear, and `config show --json` reads them back", async () => {
     store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", "sonnet", "alex", T0);
-    const result = applyModelChoices(store, input(presetChange("sized")), operator(), T0);
+    const result = applyModelChoices(store, input(starterChange("claude")), operator(), T0);
     expect(result).toMatchObject({ ok: true, unresolved: null });
-    expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe(SONNET);
     expect(Object.fromEntries(store.listPhaseConfig(INSTALLATION_SCOPE).map(one => [one.phase, `${one.provider}:${one.model}`]))).toEqual({ plan: `claude:${OPUS}`, build: `claude:${SONNET}`, review: `claude:${OPUS}` });
     expect(store.listPhaseTierConfig(INSTALLATION_SCOPE).map(one => `${one.phase}-${one.tier}:${one.model}`)).toEqual([`build-light:${HAIKU}`, `build-strong:${OPUS}`, `plan-strong:${OPUS}`, `review-strong:${OPUS}`]);
     expect(policyEntries()).toEqual([
@@ -105,13 +127,13 @@ describe("a preset", () => {
     expect(shown.resolved.map(one => `${one.phase}:${one.model}`)).toEqual([`plan:${OPUS}`, `build:${SONNET}`, "repair:null", `review:${OPUS}`]);
     expect(shown.installationStrong.map(one => `${one.phase}-${one.tier}:${one.model}`)).toEqual([`build-light:${HAIKU}`, `build-strong:${OPUS}`, `plan-strong:${OPUS}`, `review-strong:${OPUS}`]);
     // Applied again, nothing moves and nothing more is ledgered.
-    const again = applyModelChoices(store, input(presetChange("sized")), operator(), T0);
+    const again = applyModelChoices(store, input(starterChange("claude")), operator(), T0);
     expect(again).toMatchObject({ ok: true, diff: [] });
     expect(policyEntries()).toHaveLength(9);
   });
 
   test("is all or nothing: a bad last row writes none of the rows before it", () => {
-    const change: ModelChange[] = [...presetChange("opus").slice(0, -1), { slot: { phase: "review", tier: "routine" }, to: { provider: "gemini", model: "gemini-2.5-pro" } }];
+    const change: ModelChange[] = [...allOpus().slice(0, -1), { slot: { phase: "review", tier: "routine" }, to: { provider: "gemini", model: "gemini-2.5-pro" } }];
     expect(applyModelChoices(store, input(change), operator(), T0)).toMatchObject({ ok: false, reason: "invalid" });
     expect(store.listPhaseConfig(INSTALLATION_SCOPE)).toEqual([]);
     expect(store.listPhaseTierConfig(INSTALLATION_SCOPE)).toEqual([]);
@@ -119,29 +141,29 @@ describe("a preset", () => {
   });
 
   test("the result is checked with inheritance: an installation change can't break a project that inherits from it", () => {
-    expect(applyModelChoices(store, input(presetChange("sized")), operator(), T0)).toMatchObject({ ok: true });
+    expect(applyModelChoices(store, input(starterChange("claude")), operator(), T0)).toMatchObject({ ok: true });
     // The project keeps Claude repairs of its own; moving the installation's builder to Codex would orphan them.
     store.setPhaseConfig(REPO, "repair", "claude", SONNET, "alex", T0);
     const codex: ModelChange[] = [{ slot: { phase: "build", tier: "routine" }, to: { provider: "codex", model: "gpt-5-codex" } }];
     expect(applyModelChoices(store, input(codex), operator(), T0)).toMatchObject({ ok: false, reason: "invalid", problem: expect.stringContaining(REPO) });
-    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" })).toEqual({ provider: "claude", model: SONNET });
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" })).toEqual({ provider: "claude", model: SONNET, effort: null });
     // A project inherits the installation's light and strong builders until it sets its own.
     const resolved = resolveAgentAuthority(store, REPO, [], T0);
     expect(resolved.ok).toBe(true);
   });
 
   test("switch to a newer model rewrites only the rows that named the old one", () => {
-    applyModelChoices(store, input(presetChange("sized")), operator(), T0);
+    applyModelChoices(store, input(starterChange("claude")), operator(), T0);
     const change = switchChange(store, INSTALLATION_SCOPE, OPUS, "claude-opus-6");
     expect(change.map(one => `${one.slot.phase}-${one.slot.tier}`)).toEqual(["plan-routine", "plan-strong", "build-strong", "review-routine", "review-strong"]);
     expect(applyModelChoices(store, input(change), operator(), T0)).toMatchObject({ ok: true });
-    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" })).toEqual({ provider: "claude", model: SONNET });
-    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "plan", tier: "routine" })).toEqual({ provider: "claude", model: "claude-opus-6" });
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" })).toEqual({ provider: "claude", model: SONNET, effort: null });
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "plan", tier: "routine" })).toEqual({ provider: "claude", model: "claude-opus-6", effort: null });
   });
 });
 
 describe("sealed work stays sealed", () => {
-  test("a preset, a switch and a project override leave a filed and approved scope, its route and its next run's stamp byte-identical; a new filing gets the new choice", () => {
+  test("a starter route, a switch and a project override leave a filed and approved scope, its route and its next run's stamp byte-identical; a new filing gets the new choice", () => {
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig(INSTALLATION_SCOPE, phase, "claude", "sonnet", "alex", T0);
     store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", "haiku", "alex", T0);
     store.createTask({ id: "sealed", title: "sealed" }, T0);
@@ -159,7 +181,7 @@ describe("sealed work stays sealed", () => {
     expect(sealed.repair).toBe("haiku");
     const before = everythingElse();
 
-    expect(applyModelChoices(store, input(presetChange("opus")), operator(), T0)).toMatchObject({ ok: true });
+    expect(applyModelChoices(store, input(allOpus()), operator(), T0)).toMatchObject({ ok: true });
     expect(applyModelChoices(store, input(switchChange(store, INSTALLATION_SCOPE, OPUS, "claude-opus-6")), operator(), T0)).toMatchObject({ ok: true });
     expect(applyModelChoices(store, input([{ slot: { phase: "build", tier: "routine" }, to: { provider: "claude", model: HAIKU } }], {}, REPO), operator(), T0)).toMatchObject({ ok: true });
 
@@ -191,7 +213,7 @@ describe("the command line", () => {
 
 describe("review round 1 (PR #270)", () => {
   const rotate = () => store.raw().prepare("UPDATE approver SET generation = generation + 1 WHERE name = 'alex'").run();
-  const sized = () => expect(applyModelChoices(store, input(presetChange("sized")), operator(), T0)).toMatchObject({ ok: true });
+  const sized = () => expect(applyModelChoices(store, input(starterChange("claude")), operator(), T0)).toMatchObject({ ok: true });
   const routeOf = (repo: string | null, size: "small" | "medium" | "large", phase: string, strict = false) => {
     const candidates = resolveRouteCandidates(store, repo);
     if (!candidates.ok) throw new Error(candidates.problem);
@@ -210,18 +232,18 @@ describe("review round 1 (PR #270)", () => {
   test("2: a Passwordless proof stands only while Passwordless is still on at the write", () => {
     setPasswordless(store, true, "alex", T0);
     const session = operator({ method: "session" });
-    expect(applyModelChoices(store, input(presetChange("sized")), session, T0)).toMatchObject({ ok: true });
+    expect(applyModelChoices(store, input(starterChange("claude")), session, T0)).toMatchObject({ ok: true });
     setPasswordless(store, false, "alex", T0); // turned off between the handler's proof and the write
-    expect(applyModelChoices(store, input(presetChange("opus")), session, T0)).toMatchObject({ ok: false, reason: "authority" });
-    expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
+    expect(applyModelChoices(store, input(allOpus()), session, T0)).toMatchObject({ ok: false, reason: "authority" });
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe(SONNET);
   });
 
   test("3: a preview's rows and digests come from one snapshot; a row moved after it, or a change it never showed, is refused", () => {
-    const preview = previewModelChange(store, INSTALLATION_SCOPE, presetChange("opus"));
+    const preview = previewModelChange(store, INSTALLATION_SCOPE, allOpus());
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "codex", "gpt-5", "alex", T0);
-    expect(applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: presetChange("opus"), expected: { state: preview.state, change: preview.change }, strict: true, knownProject: () => false }, operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
-    const again = previewModelChange(store, INSTALLATION_SCOPE, presetChange("opus"));
-    const applied = applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: presetChange("opus"), expected: { state: again.state, change: again.change }, strict: true, knownProject: () => false }, operator(), T0);
+    expect(applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: allOpus(), expected: { state: preview.state, change: preview.change }, strict: true, knownProject: () => false }, operator(), T0)).toMatchObject({ ok: false, reason: "stale" });
+    const again = previewModelChange(store, INSTALLATION_SCOPE, allOpus());
+    const applied = applyModelChoices(store, { scope: INSTALLATION_SCOPE, change: allOpus(), expected: { state: again.state, change: again.change }, strict: true, knownProject: () => false }, operator(), T0);
     expect(applied.ok && applied.diff.map(row => row.slot)).toEqual(again.rows.map(row => row.slot));
   });
 
@@ -229,24 +251,24 @@ describe("review round 1 (PR #270)", () => {
     sized();
     const change: ModelChange[] = [{ slot: { phase: "build", tier: "light" }, to: { provider: "codex", model: "gpt-5-codex" } }, { slot: { phase: "repair", tier: "routine" }, to: { provider: "claude", model: SONNET } }];
     expect(applyModelChoices(store, input(change), operator(), T0)).toMatchObject({ ok: false, reason: "invalid", problem: expect.stringContaining("small tasks") });
-    expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe(SONNET);
   });
 
-  test("5: a project's Opus for everything builds small tasks on Opus too, and 'in use' reads the effective routes", () => {
+  test("5: a project's Opus for everything builds small tasks on Opus too, and clearing its light row restores inheritance", () => {
     sized();
-    expect(applyModelChoices(store, input(presetChange("opus"), {}, REPO), operator(), T0)).toMatchObject({ ok: true });
+    expect(applyModelChoices(store, input(allOpus(), {}, REPO), operator(), T0)).toMatchObject({ ok: true });
     expect(routeOf(REPO, "small", "build").model).toBe(OPUS);
-    expect(presetInUse(store, REPO)).toBe("opus");
+    expect(routeOf(REPO, "medium", "build").model).toBe(OPUS);
     // An installation-only change the project inherits makes it a custom set, read from what would run.
     store.clearPhaseTierConfig(REPO, "build", "light");
-    expect(presetInUse(store, REPO)).toBeNull();
+    expect(routeOf(REPO, "small", "build").model).toBe(HAIKU);
   });
 
-  test("6: presets set the strong reviewer too, so strict reviews run on Opus", () => {
+  test("6: starter routes set the strong reviewer too, so strict reviews run on Opus", () => {
     store.setPhaseTierConfig(INSTALLATION_SCOPE, "review", "strong", "claude", HAIKU, "alex", T0);
     sized();
     expect(routeOf(null, "medium", "review", true).model).toBe(OPUS);
-    expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
+    expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe(SONNET);
   });
 
   test("7: command-line writes face the same target and result checks; incomplete is said, invalid refused", async () => {
@@ -303,7 +325,7 @@ describe("review round 2 (PR #270)", () => {
   });
 
   test("7b: a missing planner doesn't hide a repair that can't resume its builder; incomplete is said on the command line", async () => {
-    applyModelChoices(store, input(presetChange("sized")), operator(), T0);
+    applyModelChoices(store, input(starterChange("claude")), operator(), T0);
     expect((await cli(["clear", "plan", ...as()])).code).toBe(0);
     const cleared = await cli(["clear", "plan", "--tier", "strong", ...as()]);
     expect(cleared.code).toBe(0);
@@ -325,7 +347,7 @@ test("a Gemini builder and planner stay configurable from the command line, one 
   expect(await cli(["set", "plan", "--provider", "gemini", "--model", "gemini-2.5-pro", ...as])).toBe(0);
   expect(await cli(["set", "review", "--provider", "claude", "--model", "sonnet", ...as])).toBe(0);
   expect(checkScope(store, null).kind).toBe("ok");
-  expect(rowAt(store, INSTALLATION_SCOPE, { phase: "plan", tier: "routine" })).toEqual({ provider: "gemini", model: "gemini-2.5-pro" });
+  expect(rowAt(store, INSTALLATION_SCOPE, { phase: "plan", tier: "routine" })).toEqual({ provider: "gemini", model: "gemini-2.5-pro", effort: null });
 });
 
 describe("the command line in separate processes (0.9.84 release check)", () => {
@@ -346,7 +368,7 @@ describe("the command line in separate processes (0.9.84 release check)", () => 
   }, 120_000);
 
   test("concurrent writes that together would break repairs: whichever lands second is refused on the real result", async () => {
-    applyModelChoices(store, input(presetChange("sized")), operator(), T0);
+    applyModelChoices(store, input(starterChange("claude")), operator(), T0);
     store.close();
     const results = await Promise.all([
       cliProcess(["set", "build", "--tier", "light", "--provider", "codex", "--model", "gpt-5-codex", ...as()]),
@@ -404,8 +426,8 @@ describe("switching the builder brings repair along (G1)", () => {
   test("switching claude to antigravity in one command moves repair (and unbacked repair-strong) along and says so", async () => {
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", T0);
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", T0);
-    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0);
-    store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0, "high");
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", T0, "max");
     store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", T0);
 
     const switched = await cli(["set", "build", "--provider", "antigravity", "--model", "gemini-4-neon", "--as", "alex", "--token", token]);
@@ -417,12 +439,14 @@ describe("switching the builder brings repair along (G1)", () => {
     expect(routeOf("medium", "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
     expect(routeOf("large", "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
 
-    // A repair model already on antigravity is kept when build stays on antigravity.
-    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "antigravity", "gemini-4-argon", "alex", T0);
+    expect(routeOf("medium", "repair").effort).toBeUndefined();
+    expect(routeOf("large", "repair").effort).toBeUndefined();
+    // A repair model already on antigravity keeps its own effort when build stays on antigravity.
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "antigravity", "gemini-4-argon", "alex", T0, "high");
     const sameProvider = await cli(["set", "build", "--provider", "antigravity", "--model", "gemini-4-carbon", "--as", "alex", "--token", token]);
     expect(sameProvider.code, sameProvider.out).toBe(0);
     expect(sameProvider.out).not.toContain("repair moved with it");
-    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-argon" });
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-argon", effort: "high" });
   });
 
   test("switching build --tier strong moves repair-strong onto the new provider in the same transaction", async () => {
@@ -499,10 +523,10 @@ describe("switching the builder brings repair along (G1)", () => {
         { slot: "repair-strong", provider: "claude", model: OPUS },
       ],
     });
-    expect(rowAt(store, REPO, { phase: "build", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(rowAt(store, REPO, { phase: "build", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon", effort: null });
     expect(rowAt(store, REPO, { phase: "build", tier: "strong" })).toBeNull();
-    expect(rowAt(store, REPO, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
-    expect(rowAt(store, REPO, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS });
+    expect(rowAt(store, REPO, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon", effort: null });
+    expect(rowAt(store, REPO, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS, effort: null });
     expect(checkScope(store, REPO)).toEqual({ kind: "ok" });
 
     const candidates = resolveRouteCandidates(store, REPO);
@@ -549,8 +573,8 @@ describe("switching the builder brings repair along (G1)", () => {
       T0,
     );
     expect(saved).toMatchObject({ ok: true });
-    expect(rowAt(store, repo2, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
-    expect(rowAt(store, repo2, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS });
+    expect(rowAt(store, repo2, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon", effort: null });
+    expect(rowAt(store, repo2, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS, effort: null });
     expect(checkScope(store, repo2)).toEqual({ kind: "ok" });
     const cand2 = resolveRouteCandidates(store, repo2);
     expect(cand2.ok).toBe(true);
