@@ -1,0 +1,92 @@
+# Headless offscreen SwiftUI/AppKit screenshots of key macOS views for PR review.
+# Strictly path-filtered to mac/** and swift/** so web/server PRs never spin up macOS runners.
+# Informational, not a required check.
+name: Mac screenshots
+
+on:
+  pull_request:
+    paths:
+      - "mac/**"
+      - "swift/**"
+      - ".github/workflows/mac-screenshots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-screenshots-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Mac UI screenshots (offscreen)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
+          # Pick the newest installed Xcode 26.x so a runner image bump does not break the pin.
+          chosen="$(python3 - <<'PY'
+          from pathlib import Path
+
+          def version_key(path):
+              parts = path.name.removeprefix("Xcode_").removesuffix(".app").split(".")
+              return tuple(int(part) if part.isdigit() else 0 for part in parts)
+
+          apps = sorted(Path("/Applications").glob("Xcode_26*.app"), key=version_key)
+          if not apps:
+              raise SystemExit("error: no Xcode 26.x found under /Applications")
+          print(apps[-1])
+          PY
+          )"
+          echo "Using $chosen"
+          echo "DEVELOPER_DIR=$chosen/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Cache verified GhosttyKit xcframework
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+            ~/Library/Caches/org.swift.swiftpm/repositories/libghostty-spm-97da710c
+          key: ghosttykit-v1-${{ hashFiles('mac/scripts/seed-ghostty.sh', 'mac/Package.resolved') }}
+      - name: Seed verified GhosttyKit xcframework
+        run: bash mac/scripts/seed-ghostty.sh --fetch
+      - name: Render key Mac views offscreen
+        working-directory: mac
+        env:
+          TOOLROLL_WINDOW_OUT: ${{ runner.temp }}/mac-screenshots
+          TOOLROLL_WINDOW_ONLY: main,home,lead,roadmap,fleet,chat,canvas,automations,settings-appearance
+        run: |
+          set -euo pipefail
+          mkdir -p "$TOOLROLL_WINDOW_OUT"
+          swift test --force-resolved-versions --filter renderWindowsForReview
+          python3 - "$TOOLROLL_WINDOW_OUT" <<'PY'
+          from pathlib import Path
+          import sys
+
+          out_dir = Path(sys.argv[1])
+          pngs = sorted(out_dir.glob("*.png"))
+          if len(pngs) < 18:
+              sys.exit(f"error: expected at least 18 PNGs, found {len(pngs)}")
+          for p in pngs:
+              data = p.read_bytes()
+              if len(data) < 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                  sys.exit(f"error: invalid PNG {p} ({len(data)} bytes)")
+          print(f"Verified {len(pngs)} valid Mac PNG screenshots in {out_dir}")
+          PY
+      - name: Upload Mac screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-screenshots
+          path: ${{ runner.temp }}/mac-screenshots
+          if-no-files-found: error
+          retention-days: 14
