@@ -1,5 +1,6 @@
 import { LIBRARY_LABEL, LIBRARY_KINDS, type LibraryView as Directory } from "../../contracts/library-types.js";
 import { KActs, KButton, KCount, KDisclose, KEmpty, KInput, KLinkButton, KNotice, KNote, KPageHeader, KRow, KSelect } from "../ui/kit/index.js";
+import { useBrowserState } from "../render-env.js";
 import { threadWhen, whenTitle } from "./when.js";
 import { libraryHref } from "./library-shared.js";
 export { ensureStyles } from "./library-shared.js";
@@ -8,9 +9,12 @@ export function LibraryView({ view }: { view: Directory }) {
   const { query, items, count } = view;
   const offset = query.offset ?? 0;
   const filtered = Boolean(query.project || query.kind || query.maker || query.state || query.updated);
+  const [ready] = useBrowserState(() => false, () => true);
+  const kinds: [string,string][] = [["canvas", "Canvas"], ["report", "Report"], ["reference", "Reference"], ["file", "File"]];
+  if (ready || query.kind === "page" || query.kind === "deck") kinds.unshift(["page", "Page"], ["deck", "Deck"]);
   const fields: [keyof typeof query, string, [string,string][]][] = [
     ["project", "Project", [...view.projects, ["general", "General"]]],
-    ["kind", "Kind", [["canvas", "Canvas"], ["report", "Report"], ["reference", "Reference"], ["file", "File"]]],
+    ["kind", "Kind", kinds],
     ["maker", "Made by", [["me", "Me"], ["person", "People"], ["agent", "Agents"]]],
     ["state", "State", [["active", "Active"], ["archived", "Archived"], ["unavailable", "Unavailable"]]],
     ["updated", "Updated", [["day", "Past day"], ["week", "Past week"], ["month", "Past 30 days"]]],

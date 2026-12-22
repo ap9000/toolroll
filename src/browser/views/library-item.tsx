@@ -1,7 +1,9 @@
 import { VOCABULARY } from "../../design/vocabulary.js";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { LIBRARY_KINDS, LIBRARY_LABEL, type LibraryItemView, type LibraryDetail } from "../../contracts/library-types.js";
 import { KDisclose, KDoc, KDocHeader, KEmpty, KLinkButton, KNotice, KNote } from "../ui/kit/index.js";
+import { loadCanvas } from "../canvas/attached.js";
+import { useBrowserState } from "../render-env.js";
 import { threadWhen } from "./when.js";
 export { ensureStyles } from "./library-shared.js";
 
@@ -13,6 +15,7 @@ function Capture({ src, label }: { src: string; label: string }) {
 
 function Content({ detail, endpoint }: { detail: LibraryDetail; endpoint: string }) {
   switch (detail.type) {
+    case "page": return null;
     case "unavailable": return <KNotice>Couldn’t open this item. Reload to try again.</KNotice>;
     case "reference": return <>
       <KNote>Revision {detail.revision}</KNote>
@@ -79,8 +82,15 @@ function Content({ detail, endpoint }: { detail: LibraryDetail; endpoint: string
   }
 }
 
+const Page = lazy(async () => ({default: (await loadCanvas()).LibraryPage}));
+
 export function LibraryItem({ view }: { view: LibraryItemView }) {
+  const [ready] = useBrowserState(() => false, () => true);
   const {item, detail} = view;
+  if (detail.type === "page") {
+    const loading = <p className="k-note" role="status">Opening Canvas…</p>;
+    return ready ? <Suspense fallback={loading}><Page key={item.id} detail={detail} back={view.back} /></Suspense> : loading;
+  }
   return <div className="so-library library-reader" data-kit-page><KDoc>
     <KDocHeader title={item.title} back={[view.back, "Back to " + LIBRARY_LABEL]}
       meta={[LIBRARY_KINDS[item.kind], item.title === item.project ? "" : item.project, item.maker, threadWhen(item.updatedAt)].filter(Boolean).join(" · ")} />

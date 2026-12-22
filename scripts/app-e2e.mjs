@@ -51,7 +51,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 3, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
+  "direct-chat": { journeys: 4, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -5388,6 +5388,248 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     }
     return { turns: 3, stopped: true, continued: true };
   } finally {
+    await install.stop();
+  }
+});
+
+await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and a task opens beside it, is compared and applied, and returns to the same place", [], async () => {
+  const install = await freshInstall("canvas", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  const context = await w.browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const failures = [];
+  const monitor = on => {
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) failures.push(String(error)); });
+    on.on("request", request => { if (request.url().includes("canvas-image.invalid")) failures.push("Remote image requested"); });
+    on.on("console", event => {
+      if (event.type() !== "error") return;
+      if (event.location().url === install.base + "/engine/canvas/pages/checkout" && /Failed to load resource:.*409/.test(event.text())) return;
+      failures.push(event.text());
+    });
+  };
+  const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
+  mkdirSync(folder, { recursive: true });
+  const button = (where, name) => where.getByRole("button", { name, exact: true });
+  try {
+    const on = await context.newPage();
+    monitor(on);
+    await on.goto(install.link);
+    await on.goto(install.base + "/welcome");
+    await waitFor(on.locator("[data-welcome]"), "Welcome", { seen: () => saysNow(on) });
+    await waitForClaudeSignIn(on, install, "Claude Code signed in");
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+    const task = await fileLocally(on, install.base, "Make discounts easier to compare at checkout.");
+    await on.goto(install.base + "/direct-chats");
+    const start = on.locator("[data-direct-chat-new-composer] button[type=submit]");
+    await until("Claude ready for the checkout review", () => start.isEnabled(), { timeoutMs: 30_000 });
+    const orders = Array.from({ length: 24 }, (_, i) => "Order " + (i + 1) + " — " + (i + 2) + " units at $5, 15% off.");
+    await on.fill("#dc-new-prompt", ["Check these totals before we choose the layout.", ...orders].join("\n"));
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), start.click()]);
+    await waitFor(on.locator("[data-turn] h2", { hasText: "Discount check" }), "the scripted answer");
+    const chat = on.url();
+    const thread = new URL(chat).pathname.split("/").pop();
+    const project = realpathSync(freshRows(install.db, "SELECT repo FROM direct_chat_thread")[0].repo);
+    if (!project.startsWith(realpathSync(install.root) + "/")) throw new Error("Expected the isolated sample project");
+    const path = "docs/pages/checkout.md";
+    const file = join(project, path);
+    const write = text => writeFileSync(file, text);
+    mkdirSync(dirname(file), { recursive: true });
+    const original = [
+      "---", "toolroll: page/v1", "title: Checkout layout", "genre: ab-decision", "status: active",
+      'updated_at: "2026-12-18T18:30:00Z"', 'thread_ids: ["' + thread + '"]', 'task_ids: ["' + task + '"]', "---",
+      "Keep the discount visible before payment.", "",
+      '<script>window.canvasRan = true</script> [Details](javascript:alert(1)) ![Receipt](https://canvas-image.invalid/receipt.png)', "",
+      "## Option A: Summary", "Show one line above the total.", "",
+      "## Option B: Breakdown", "List each discount.", "", "| Item | Amount |", "| --- | ---: |", "| Shipping | $5 |", "",
+      "## C: Receipt", "Show the receipt after payment.", "", "## Why", "Customers can verify their savings.", "",
+    ].join("\n");
+    write(original);
+    const git = (...args) => execFileSync("git", ["-C", project, ...args], { env: checkedEnv(install.env), stdio: "ignore" });
+    git("add", "--", path);
+    git("commit", "-qm", "Compare checkout layouts", "--", path);
+    const edited = original.replace("List each discount.", "Show **each saving** beside its item.");
+    const draft = "Please keep the tax calculation as it is.";
+    const expected = draft + "\nGo with option B: Breakdown (docs/pages/checkout.md).";
+    const card = on.locator('[data-canvas-card="checkout"]');
+    const pane = on.locator('[data-canvas-pane="checkout"]');
+    const opener = button(card, "Open in Canvas");
+    const screen = async (tab, name) => {
+      await settle(tab);
+      const overflow = await tab.evaluate(() => [document.documentElement, ...document.querySelectorAll("[data-canvas-pane], [data-canvas-card], .cv-body")]
+        .some(el => el.scrollWidth > el.clientWidth + 1));
+      if (overflow) throw new Error(name + " overflowed");
+      if (await tab.evaluate(() => window.canvasRan || !!document.querySelector('.cv-document :is(script,img,a[href^="javascript:"])'))) throw new Error("Unsafe page content");
+      await tab.screenshot({ path: join(folder, name + ".png") });
+    };
+    // With no password set, a page can be read and compared here but not applied: the way on is said instead.
+    for (const [width, height] of [[1280, 800], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      write(edited);
+      await on.goto(chat);
+      await waitFor(opener, "the attached Page with no password", { seen: () => saysNow(on) });
+      if (await card.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered with no password");
+      await opener.click();
+      await waitFor(pane.getByRole("link", { name: "Set a password to apply" }), "the way to apply");
+      if (await pane.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered with no password");
+      await screen(on, "canvas-" + width + "-no-password");
+    }
+    const password = "a long laptop password";
+    await Promise.all([on.waitForNavigation(), pane.getByRole("link", { name: "Set a password to apply" }).click()]);
+    await on.fill('form[action="/password/set"] input[name="password"]', password);
+    await on.fill('form[action="/password/set"] input[name="again"]', password);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/password/set"] button[type="submit"]').click()]);
+    await until("back on the thread", async () => on.url() === chat, { timeoutMs: 15_000, seen: () => on.url() });
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = width === 1280 && colorScheme === "light" ? "no-preference" : "reduce";
+      const viewport = { width, height };
+      const prefix = "canvas-" + width + "-" + colorScheme + "-";
+      const capture = name => screen(on, prefix + name);
+      await on.setViewportSize(viewport);
+      await on.emulateMedia({ colorScheme, reducedMotion });
+      write(edited);
+      await on.goto(chat);
+      await waitFor(opener, "the attached Page", { seen: () => saysNow(on) });
+      const box = on.locator("#direct-chat-reply");
+      await box.fill(draft);
+      const scroll = on.locator("[data-direct-chat-scroll-body]");
+      await settle(on);
+      await scroll.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 16; });
+      await waitFor(on.locator("[data-jump-latest]"), "scrolled away from the end");
+      await capture("draft");
+      const before = await scroll.evaluate(el => el.scrollTop);
+      const open = async inPlace => {
+        // In place: tapped where it shows, as a person would (a locator click first scrolls a half-covered button into view).
+        const at = inPlace ? await opener.boundingBox() : null;
+        await (at ? on.mouse.click(at.x + 16, at.y + 6) : opener.click());
+        await waitFor(pane.getByText(/^Customers can verify their savings/), "the page and its context");
+      };
+      await open(true);
+      await capture("preview");
+      await button(pane, "C").click();
+      await waitFor(pane.getByText("Show the receipt after payment."), "option C");
+      await capture("receipt");
+      await button(pane, "B").click();
+      await waitFor(pane.getByText("each saving", { exact: true }), "option B");
+      if (await pane.getByText("Show the receipt after payment.").count()) throw new Error("Two options shown");
+      await capture("breakdown");
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added", { hasText: "beside its item" }), "the new line");
+      await waitFor(pane.locator(".cv-removed", { hasText: "List each discount." }), "the old line");
+      await capture("changes");
+      if (width > 760) {
+        await button(pane, "Focus").click();
+        await waitFor(button(pane, "Exit focus"), "Focus");
+        await capture("focus");
+        await on.keyboard.press("Escape");
+        await waitFor(button(pane, "Focus"), "the split again");
+      } else {
+        if (await pane.getAttribute("role") !== "dialog" || !await box.evaluate(el => !!el.closest("[inert]"))) throw new Error("Phone background reachable");
+      }
+      await on.goBack();
+      await pane.waitFor({ state: "detached" });
+      await capture("back");
+      const kept = { thread: on.url() === chat, draft: await box.inputValue() === draft, scroll: await scroll.evaluate(el => el.scrollTop) - before,
+        focus: await opener.evaluate(el => document.activeElement === el) };
+      if (!kept.thread || !kept.draft || kept.scroll !== 0 || !kept.focus) throw new Error("Back lost its place: " + JSON.stringify(kept));
+      await open();
+      await button(pane, "B").click();
+      await button(pane, "More").click();
+      await capture("more");
+      await on.getByRole("button", { name: /Copy link/ }).click();
+      await waitFor(pane.getByText("Link copied."), "the copied address");
+      const href = await on.evaluate(() => navigator.clipboard.readText());
+      const url = new URL(href);
+      if (url.origin !== install.base || url.pathname !== "/canvas/checkout" || !url.searchParams.get("project") ||
+          url.searchParams.get("option") !== "B" || url.searchParams.size !== 2 || decodeURIComponent(href).includes(project)) throw new Error("Wrong Canvas link");
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added"), "the comparison before editing");
+      write(edited.replace("their savings.", "their savings before checkout."));
+      const stale = on.waitForResponse(r => r.url().endsWith("/engine/canvas/pages/checkout") && r.status() === 409);
+      await Promise.all([stale, button(pane, "Apply to thread").click()]);
+      await waitFor(pane.getByText("This page changed. Check it and apply again."), "the stale choice");
+      if (await box.inputValue() !== draft || !await pane.locator(".cv-added").count() || readFileSync(file, "utf8").includes("chosen_option")) throw new Error("Stale choice applied or comparison lost");
+      await capture("stale");
+      await button(pane, "Apply to thread").click();
+      await until("the choice appended", async () => await box.inputValue() === expected);
+      if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Choice not saved");
+      await capture("applied");
+      await open();
+      await button(pane, "More").click();
+      await button(on, "Send image to chat").click();
+      await waitFor(on.locator("[data-composer-attachment]:not(.is-uploading)", { hasText: "checkout-B.png" }), "the attached PNG");
+      if (await box.inputValue() !== expected || await on.locator("[data-turn]").count() !== 1) throw new Error("Image changed or sent the message");
+      await capture("image");
+      write(edited);
+      const guest = await w.browser.newContext({ viewport, colorScheme, reducedMotion });
+      try {
+        const reader = await guest.newPage();
+        monitor(reader);
+        const response = await reader.goto(href);
+        if (!response || /Checkout layout|Customers can verify|beside its item/.test(await response.text())) throw new Error("Signed-out page disclosed content");
+        const back = new URL(reader.url()).searchParams.get("return");
+        if (back !== url.pathname + url.search) throw new Error("Sign-in lost the project or option");
+        await screen(reader, prefix + "sign-in");
+        const previous = openedLink(install);
+        await atLaptopTerminal(install, ["open", "--web"], prefix + "open", async () => {
+          const link = await until("a new sign-in link", async () => {
+            const now = openedLink(install);
+            return now && now !== previous ? now : null;
+          });
+          await reader.goto(link);
+        });
+        await reader.goto(new URL(back, install.base).href);
+        const library = reader.locator('[data-canvas-pane][data-library]');
+        await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the shared option after sign-in");
+        await waitFor(library.getByText("each saving", { exact: true }), "the shared preview");
+        await screen(reader, prefix + "library");
+      } finally { await guest.close(); }
+
+      write(edited);
+      await on.goto(install.base + "/t/" + encodeURIComponent(task));
+      await waitFor(opener, "the task card", { seen: () => saysNow(on) });
+      const taskBox = on.locator("#task-message");
+      if (!await taskBox.isVisible()) await button(on, "Activity").click();
+      await taskBox.fill(draft);
+      await button(on, "Close activity").click();
+      await capture("task");
+      await open();
+      await button(pane, "B").click();
+      await button(pane, "Changes").click();
+      await waitFor(pane.locator(".cv-added"), "the task comparison");
+      await capture("task-changes");
+      await button(pane, "Apply to task").click();
+      await until("Activity with the task draft", async () => await taskBox.isVisible() && await taskBox.inputValue() === expected);
+      if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Task choice not saved");
+      await capture("task-applied");
+      await button(on, "Close activity").click();
+
+      const note = edited.slice(0, edited.indexOf("Keep the discount")).replace("ab-decision", "note");
+      write(note);
+      await on.reload();
+      await opener.click();
+      await waitFor(pane.getByText("Nothing written yet."), "an empty page");
+      await capture("empty");
+      await button(pane, width > 760 ? "Close" : "Done").click();
+      await pane.waitFor({ state: "detached" });
+      write(note + "## Receipt details\n\n" + orders.join("\n\n").repeat(12));
+      await opener.click();
+      await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "the long document");
+      await capture("long");
+      await button(pane, width > 760 ? "Close" : "Done").click();
+      await pane.waitFor({ state: "detached" });
+      await on.route("**/engine/canvas/pages/checkout?*", route => route.fulfill({ status: 200, body: "unreadable" }), { times: 1 });
+      await opener.click();
+      await waitFor(pane.getByText("Couldn’t read this page.", { exact: false }).first(), "a failed read");
+      await capture("read-failed");
+      await button(pane, "Try again").click();
+      await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
+    }
+    if (failures.length) throw new Error(failures.join("\n"));
+    return { thread, task, appearances: 4 };
+  } finally {
+    await context.close();
     await install.stop();
   }
 });

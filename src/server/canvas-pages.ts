@@ -62,7 +62,8 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const projects = store.listProjects().filter(({ path: repo }) =>
       (ceiling === null || ceiling.includes(repo)) && runtime.visible(repo) && store.accountCanAccess(who.name, repo));
     return { person: who.name, projects, repos: projects.map(p => p.path), includeUnscoped: !runtime.restricted(),
-      canEdit: account.role === "approver" && who.role === "approver" && (who.via !== "bearer" || who.principal?.scope !== "read") };
+      // A laptop owner who has set no password can't change Pages (route-table.ts), so no one is offered an act it refuses.
+      canEdit: account.role === "approver" && who.role === "approver" && (who.via === "bearer" ? who.principal?.scope !== "read" : who.authority === "full") };
   }
 
   function locate(who: Reader, fields: Record<string, unknown>, filter: PageListFilter): { repo: string; project: PageProject } | null {

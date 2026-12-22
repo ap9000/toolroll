@@ -1,0 +1,431 @@
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { applyLine, pageParts, plainPreview } from "../../contracts/canvas-page.js";
+import type { PageOption, PageReturn, PageSummary as Summary, PageList as Listing, PageRead as Detail } from "../../contracts/canvas-page.js";
+import { createLazyStyleLoader } from "../lazy-style.js";
+import { keyed } from "../mutation-key.js";
+import { loadDocument, pushPane } from "../navigate.js";
+import { FormToken, LocalStepUpContext } from "../ui/index.js";
+import { KButton, KIcon, KLinkButton, KOverlay, KSeg, KSelect } from "../ui/kit/index.js";
+import { threadWhen } from "../views/when.js";
+import { Changes, section } from "./changes.js";
+import { pageLink, Preview } from "./markdown.js";
+import { move, usePane } from "./pane.js";
+import { snapshot } from "./snapshot.js";
+
+declare const __SO_CANVAS_CSS__: string | undefined;
+export const ensureStyles = createLazyStyleLoader(() => typeof __SO_CANVAS_CSS__ === "string" ? __SO_CANVAS_CSS__ : "", 3000);
+
+type Access = Pick<Detail, "project" | "canEdit">;
+export type Place = {
+  id:string;
+  kind:"thread" | "task";
+  competing:boolean;
+  readOnly?:boolean;
+  onOpen: () => void;
+  edit?: (text:string) => void;
+  attach?: (file:File) => void;
+  activity?: () => void;
+};
+
+const api = "/engine/canvas/pages/";
+const changed = "This page changed. Check it and apply again.";
+const applied = "Applied. Send the message when you’re ready.";
+const handoff = "toolroll.canvas.selection";
+
+async function read(slug: string, project: string, base = false): Promise<Detail> {
+  const query = new URLSearchParams({project});
+  if (base) query.set("base","head");
+  const response = await fetch(api + encodeURIComponent(slug) + "?" + query, {cache:"no-store", redirect:"error"});
+  if (!response.ok) throw new Error("Page unavailable", { cause: response.status });
+  return response.json();
+}
+
+function Options({options, current, select}: {options:PageOption[]; current:string; select:(key:string) => void}) {
+  if (options.length < 2) return null;
+  if (options.length > 5) return <KSelect aria-label="Option" value={current} onChange={e => select(e.target.value)}
+    items={options.map(({key,title}) => [key, [key,title].filter(Boolean).join(" · ")] as const)} />;
+  return <KSeg label="Option" items={options.map(({key,title}) => ({key,label:key,title}))} current={current} onChange={select} />;
+}
+
+function messageBox(place: Place) {
+  return document.querySelector<HTMLTextAreaElement>(place.kind === "thread" ? "#direct-chat-reply" :
+    "#task-activity :is(#task-message, [data-steer-note] textarea)");
+}
+
+function prepare(place: Place, line: string) {
+  const box = messageBox(place);
+  if (!box || box.disabled || box.readOnly) return "This conversation can’t take messages right now.";
+  const extra = (box.value && !box.value.endsWith("\n") ? "\n" : "") + line;
+  const next = box.value + extra;
+  if (box.maxLength > 0 && next.length > box.maxLength) return "Shorten your draft to make room for this line.";
+  return { box, extra, next };
+}
+
+function append(place: Place, line: string) {
+  const draft = prepare(place, line);
+  if (typeof draft === "string") return draft;
+  const { box, extra, next } = draft;
+  const edit = place.edit;
+  if (edit) {
+    flushSync(() => edit(next));
+    box.focus();
+  } else {
+    flushSync(() => place.activity?.());
+    box.focus();
+    if (document.activeElement !== box) return "Couldn’t focus the message box.";
+    box.setSelectionRange(box.value.length, box.value.length);
+    // Both task composers persist native edits in their own React onChange handlers.
+    if (!document.execCommand?.("insertText", false, extra) && box.value !== next) return "Copy this line into your message.";
+  }
+  if (box.value !== next) return "Couldn’t add the line to your draft.";
+  box.setSelectionRange(next.length, next.length);
+  return applied;
+}
+
+function summaryOf({page,options}: Detail): Summary {
+  const meta = page.frontmatter;
+  const parts = pageParts(page.body);
+  return {
+    slug:page.slug, path:page.path, title:meta.title, genre:meta.genre, status:meta.status, updatedAt:meta.updated_at,
+    threadIds:meta.thread_ids, taskIds:meta.task_ids, chosenOption:meta.chosen_option, preview:plainPreview(page.body,280),
+    options: options.map(option => ({ ...option, preview: plainPreview(parts.options.find(o => o.key === option.key)?.body ?? "", 280) })),
+  };
+}
+
+type Open = {slug:string; host:HTMLElement; trigger:HTMLElement};
+type Context = {place:Place; open:Open | null; show:(slug:string, trigger:HTMLElement) => void; close:(after?:() => void) => void};
+
+export function Cards({list, place}: {list:Listing; place:Place}) {
+  const [open,setOpen] = useState<Open | null>(null);
+  const entry = useRef<ReturnType<typeof pushPane>>(null);
+  const then = useRef<(() => void) | undefined>(undefined);
+  const [receipt, setReceipt] = useState("");
+  const active = useRef<HTMLElement | null>(null);
+  const current = useRef(place);
+  current.current = place;
+  useEffect(() => {
+    if (!list.canEdit || place.readOnly) return;
+    let pending: { kind: string; id: string; slug: string; project: string; key: string; digest: string } | null;
+    try {
+      pending = JSON.parse(sessionStorage.getItem(handoff) ?? "null");
+      if (pending?.kind !== place.kind || pending.id !== place.id || pending.project !== list.project.id) return;
+      sessionStorage.removeItem(handoff);
+    } catch { return; }
+    if (!/^[a-z0-9-]{1,80}$/.test(pending.slug)) return;
+    let left = false;
+    void read(pending.slug, list.project.id).then(data => {
+      if (left) return;
+      const chosen = data.options.find(o => o.key === pending.key);
+      if (!data.canEdit || data.page.digest !== pending.digest || (pending.key && (!chosen || data.page.frontmatter.chosen_option !== pending.key)) ||
+          !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id)) {
+        setReceipt(changed);
+        return;
+      }
+      const line = applyLine(data.page, chosen);
+      const message = append(current.current, line);
+      setReceipt(message === applied ? message : message + " " + line);
+    }).catch(() => { if (!left) setReceipt("Couldn’t open this page. Try again."); });
+    return () => { left = true; };
+  }, [place.kind, place.id, list.project.id, list.canEdit]);
+
+  const close = (after?:() => void) => {
+    if (!entry.current) { after?.(); return; }
+    then.current ??= after;
+    entry.current.close();
+  };
+  useLayoutEffect(() => () => entry.current?.stop(), []);
+  useEffect(() => { if (open && place.competing) close(); }, [place.competing,open]);
+
+  function show(slug:string, trigger:HTMLElement) {
+    const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page]");
+    const card = trigger.closest<HTMLElement>("[data-canvas-card]");
+    if (!host || !card) return;
+    active.current = trigger;
+    if (entry.current) { setOpen({slug,host,trigger}); return; }
+    const scroll = host.querySelector("[data-direct-chat-scroll-body]") ?? host.closest(".so-page-content") ?? host;
+    const top = scroll.scrollTop;
+    const item = pushPane(() => {
+      entry.current = null;
+      const origin = active.current ?? trigger;
+      move(origin.closest<HTMLElement>("[data-canvas-card]") ?? card,false,() => {
+        setOpen(null);
+        queueMicrotask(() => {
+          if (!host.isConnected) return;
+          scroll.scrollTop = top;
+          origin.focus({preventScroll:true});
+          const next = then.current;
+          then.current = undefined;
+          next?.();
+        });
+      });
+    });
+    if (!item) return;
+    entry.current = item;
+    move(card,true,() => {
+      if (entry.current !== item) return;
+      current.current.onOpen();
+      setOpen({slug,host,trigger});
+    });
+  }
+
+  const context = {place,open,show,close};
+  const cards = list.pages.slice(0,3);
+  useEffect(() => {
+    if (open && !list.pages.slice(0,3).some(page => page.slug === open.slug)) close();
+  }, [list,open]);
+  if (!cards.length && !receipt) return null;
+  return <div className="cv-cards">
+    {receipt && <div className="cv-status" role="status">{receipt}</div>}
+    {cards.map(summary => <Page key={summary.slug} source={list} summary={summary} context={context} />)}
+    {list.total > 3 && <a className="k-link" href={"/library?" + new URLSearchParams({kind:"page",project:list.project.id})}>{list.total-3} more in Library</a>}
+  </div>;
+}
+
+export function LibraryPage({detail,back}: {detail:Detail & {option?:string}; back:string}) {
+  const summary = useMemo(() => summaryOf(detail), [detail]);
+  return <Page source={detail} summary={summary} initial={detail} back={back} />;
+}
+
+function Page({source,summary,initial,context,back}: {
+  source:Access; summary:Summary; initial?:Detail & {option?:string}; context?:Context; back?:string;
+}) {
+  const {slug} = summary;
+  const project = source.project.id;
+  const csrf = useContext(FormToken);
+  const setPassword = useContext(LocalStepUpContext);
+  const [detail,setDetail] = useState(initial);
+  const [error,setError] = useState("");
+  const [status,say] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [selected,select] = useState(() => initial?.option || (initial && new URLSearchParams(location.search).get("option")) || "");
+  const [changes,setChanges] = useState(false);
+  const [retry,reload] = useState(0);
+  const open = context?.open?.slug === slug ? context.open : null;
+  const visible = !!initial || !!open;
+  const place = context?.place;
+  const latest = useRef(context);
+  latest.current = context;
+  const mounted = useRef(false);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const card = useMemo(() => detail ? summaryOf(detail) : summary, [detail,summary]);
+  const option = card.options.find(o => o.key === (selected || card.chosenOption)) ?? card.options[0] ?? null;
+  const key = option?.key ?? "";
+  const canEdit = !place?.readOnly && setPassword === undefined && source.canEdit && (detail?.canEdit ?? true);
+  const saved = card.chosenOption;
+  const text = useMemo(() => detail ? section(detail.page.body,key) : "", [detail,key]);
+  const choose = (value:string) => { if (!busy) { select(value); say(""); setFallback(""); } };
+  const [fallback,setFallback] = useState("");
+  const deliver = (line:string) => {
+    const put = () => {
+      if (!mounted.current || !latest.current) return;
+      const message = append(latest.current.place,line);
+      say(message);
+      setFallback(message === applied ? "" : line);
+    };
+    if (latest.current?.open?.slug === slug) latest.current.close(put);
+    else put();
+  };
+
+  useEffect(() => {
+    if (!visible && !busy) { setDetail(undefined); setError(""); say(""); }
+  }, [summary]);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setError("");
+    void read(slug,project).then(data => {
+      if (!cancelled) setDetail(data);
+    }, code => {
+      if (!cancelled) setError(code?.cause === 404 ? "This page was moved or deleted." : "Couldn’t read this page.");
+    });
+    return () => { cancelled = true; };
+  }, [open,slug,project,retry]);
+  useEffect(() => {
+    if (!visible || !changes || !detail || detail.base || busy) return;
+    let cancelled = false;
+    void read(slug,project,true).then(data => {
+      if (cancelled) return;
+      if (detail.page.digest !== data.page.digest) say(changed);
+      setDetail(data);
+    }, () => { if (!cancelled) setDetail({...detail,base:{state:"unreadable"}}); });
+    return () => { cancelled = true; };
+  }, [visible,changes,detail,slug,project,busy]);
+
+  async function apply(target?:PageReturn) {
+    if (!canEdit || busy) return;
+    if (place) {
+      const draft = prepare(place, applyLine(card, option));
+      if (typeof draft === "string") { say(draft); return; }
+    }
+    setBusy(true);
+    say("");
+    try {
+      let data = detail && option ? detail : await read(slug,project);
+      if (!mounted.current) return;
+      if (!data.canEdit) { setDetail(data); say("You can no longer apply this page."); return; }
+      const fresh = data.options.find(o => o.key === key) ?? null;
+      if ((detail && detail.page.digest !== data.page.digest) ||
+        (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id)) ||
+        data.page.frontmatter.updated_at !== card.updatedAt || fresh?.title !== option?.title || (!!key !== !!fresh) ||
+        (!detail && summaryOf(data).options.find(o => o.key === key)?.preview !== option?.preview)) {
+        setDetail(data);
+        say(changed);
+        return;
+      }
+      if (fresh && data.page.frontmatter.chosen_option !== key) {
+        const response = await fetch(api + encodeURIComponent(slug), {
+          method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
+          body:JSON.stringify({project,chosenOption:key,status:"decided",expectedDigest:data.page.digest,rationale:"Chose option " + key + " in Canvas."}),
+        });
+        const result = await response.json();
+        if (response.status === 409 && result.error === "stale") {
+          setDetail(await read(slug,project,changes));
+          say(changed);
+          return;
+        }
+        if (!response.ok || !result.ok) throw new Error();
+        data = {...data,...result};
+        setDetail(data);
+      }
+      if (!mounted.current) return;
+      const line = applyLine(data.page,fresh);
+      if (place) deliver(line);
+      else if (target) {
+        const destination = data.returns.find(r => r.visible && r.kind === target.kind && r.id === target.id);
+        if (!destination) { say("This conversation is no longer available."); return; }
+        try {
+          sessionStorage.setItem(handoff,JSON.stringify({kind:target.kind,id:target.id,project,slug,key,digest:data.page.digest}));
+          loadDocument(destination.href);
+        } catch { setFallback(line); say("Copy this line into your message."); }
+      }
+    } catch { say("Couldn’t apply this page. Open it again to check the latest version."); }
+    finally { setBusy(false); }
+  }
+
+  const controls = <Options options={card.options} current={key} select={choose} />;
+  const notice = <div role="status" className="cv-status">{status === applied && saved ? "Send the message when you’re ready." : status}{fallback && <p>{fallback}</p>}</div>;
+  const check = saved && <span className="cv-applied"><KIcon name="check" small /> Applied {saved}</span>;
+  const reader = visible && <Reader {...{open,detail,card,text,changes,setChanges,controls,canEdit,busy,apply,notice,check,error}}
+    setPassword={place?.readOnly ? undefined : setPassword} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => reload(n => n+1)}
+    attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
+    kind={place?.kind} />;
+  if (!context) return reader;
+  return <>
+    <article className="cv-card" data-canvas-card={slug}>
+      <div><strong>{card.title}</strong>
+        <div className="cv-meta">{card.genre === "ab-decision" ? "Decision" : "Page"} {threadWhen(card.updatedAt)}
+          {card.status === "archived" && " Archived"} {check}</div>
+      </div>
+      {controls}
+      <div>{option?.title && <strong>{option.title}</strong>}
+        <div className="cv-excerpt">{option ? option.preview : card.preview}</div></div>
+      <div className="cv-actions">
+        <KButton className="cv-open" label="Open in Canvas" aria-expanded={!!open} onClick={e => {
+          if (open) { open.host.querySelector<HTMLElement>("[data-canvas-pane] button")?.focus(); return; }
+          setChanges(false);
+          setDetail(undefined);
+          setError("");
+          say("");
+          setFallback("");
+          context.show(slug,e.currentTarget);
+        }} />
+        {option && canEdit && key !== saved && !open && <KButton variant="ghost" disabled={busy}
+          label={`Apply ${key} to ${context.place.kind}`} onClick={() => void apply()} />}
+      </div>
+      {!open && notice}
+    </article>
+    {open && createPortal(reader,open.host)}
+  </>;
+}
+
+function Reader({open,detail,card,text,option,setPassword,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
+  open:Open | null; detail:Detail | undefined; card:Summary; text:string; option:string; controls:React.ReactNode;
+  changes:boolean; setChanges:(changes:boolean) => void; apply:(target?:PageReturn) => Promise<void>;
+  canEdit:boolean; busy:boolean; close:() => void; notice:React.ReactNode; check:React.ReactNode;
+  setPassword:string | undefined; back:string; kind:Place["kind"] | undefined; attach:((file:File) => void) | undefined; error:string; retry:() => void;
+}) {
+  const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close);
+  const [menu,setMenu] = useState<{trigger:HTMLElement; more:boolean} | null>(null);
+  const [message,say] = useState("");
+  const [painting,paint] = useState(false);
+  const preview = useRef<HTMLDivElement>(null);
+  const returns = detail?.returns.filter(r => r.visible) ?? [];
+  const target = kind ?? (returns.length === 1 ? returns[0]!.kind : null);
+  const label = target ? "Apply to " + target : returns.length ? "Apply" : "Choose " + option;
+  useLayoutEffect(() => {
+    const content = panel.current?.querySelector(".cv-body");
+    if (content) content.scrollTop = 0;
+    say("");
+  }, [option,changes]);
+  async function copy() {
+    setMenu(null);
+    if (!detail) return;
+    const href = location.origin + pageLink(detail.project.id,card.slug,option);
+    try { await navigator.clipboard.writeText(href); say("Link copied."); }
+    catch { say("Copy this link " + href); }
+  }
+  async function image(send:boolean) {
+    setMenu(null);
+    if (!preview.current || painting) return;
+    paint(true);
+    try {
+      const blob = await snapshot(preview.current,card.title);
+      if (!preview.current) return;
+      const name = card.slug + (option ? "-" + option : "") + ".png";
+      if (send) attach?.(new File([blob],name,{type:"image/png"}));
+      else {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+        requestAnimationFrame(() => URL.revokeObjectURL(link.href));
+      }
+    } catch { say("Couldn’t make the image. Try again."); }
+    finally { paint(false); }
+  }
+  return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-focus={focus || undefined}
+    data-library={!open || undefined} aria-label="Canvas" role={phone && open ? "dialog" : "region"}>
+    <header className="cv-top" {...bar}>
+      {open ? <KButton variant="ghost" label={phone ? "Done" : "Close"} iconOnly="x" onClick={close} />
+        : <KLinkButton variant="ghost" lead="back" label="Back to Library" href={back} />}
+      <strong title={card.title}>{card.title}</strong>
+      {open && !phone && <KButton variant="ghost" label={focus ? "Exit focus" : "Focus"} onClick={() => setFocus(!focus)} />}
+      {detail && !error && <KButton variant="ghost" label="More" iconOnly="more" disabled={painting}
+        onClick={e => setMenu({trigger:e.currentTarget,more:true})} />}
+    </header>
+    {error ? <div role="status" className="cv-body">{error} <KButton label="Try again" onClick={retry} /></div> : <>
+      <div className="cv-controls"><div className="cv-switch">{controls}
+        <KSeg label="View" current={changes ? "Changes" : "Preview"} items={["Preview","Changes"].map(key => ({key,label:key}))}
+          onChange={key => setChanges(key === "Changes")} /></div>
+        {canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
+          disabled={busy || !detail || (changes && !detail.base) || (!!option && option === card.chosenOption)}
+          onClick={e => !kind && returns.length > 1 ? setMenu({trigger:e.currentTarget,more:false}) : void apply(kind ? undefined : returns[0])} />}
+        {setPassword !== undefined && option && <KLinkButton className="cv-apply" label="Set a password to apply" href={setPassword} />}
+      </div>
+      <div className="cv-info">
+        {card.status === "archived" && <span>Archived</span>}
+        {check}
+        {notice}
+        <span role="status">{message}</span>
+      </div>
+      <div className="cv-body" tabIndex={0}>
+        {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
+          <div className="cv-paper">
+            <div ref={preview} hidden={changes}><Preview text={text} project={detail.project.id} /></div>
+            {changes && <Changes current={text} option={option} base={detail.base} />}
+            {!open && returns.length > 0 && <nav className="cv-returns">{returns.map(r =>
+              <a className="k-link" key={r.kind+r.id} href={r.href}>Open {r.kind}{r.title && " · " + r.title}</a>)}</nav>}
+          </div>}
+      </div>
+    </>}
+    {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>
+      {menu.more ? <>
+        <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>Only people who can sign in</small></button>
+        <button type="button" onClick={() => void image(false)}>Save image</button>
+        {attach && <button type="button" onClick={() => void image(true)}>Send image to chat</button>}
+      </> : returns.map(r => <button type="button" key={r.kind+r.id} onClick={() => { setMenu(null); void apply(r); }}>
+        {r.kind === "thread" ? "Thread" : "Task"} · {r.title ?? r.id}</button>)}
+    </KOverlay>}
+  </section>;
+}

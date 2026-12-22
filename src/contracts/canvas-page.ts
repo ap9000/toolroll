@@ -37,13 +37,6 @@ export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
   | { state: "none" }
   | { state: "unreadable" };
-export type PageSelector = { repo: string } | { project: string } | { thread: string } | { task: string };
-export type PageChooseInput = PageSelector & {
-  chosenOption: string;
-  status: "decided";
-  expectedDigest: string;
-  rationale: string;
-};
 export type PageFailure = { ok: false; status: number; error: string; message: string };
 type PageResponse = { ok: true; repo: string; project: PageProject; canEdit: boolean };
 export type PageList = PageResponse & {
@@ -51,7 +44,7 @@ export type PageList = PageResponse & {
   total: number;
   invalid: { slug: string; message: string }[];
 };
-export type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
+type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
 export type PageRead = PageChoice & { links: ResolvedLink[]; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 
@@ -98,8 +91,9 @@ export function plainPreview(markdown: string, max: number): string {
     .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
     .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
     .replace(/^[ \t]*(?:-{3,}|={3,})[ \t]*$/gm, "")
-    .replace(/!?\[([^\[\]\n]*)\]\([^()\n]*\)/g, "$1")
-    .replace(/\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]/g, (_, target, label) => label ?? target)
+    .replace(/^[ \t]*\|.*\|[ \t]*$/gm, "")
+    .replace(/!?\[([^[\]\n]*)\]\([^()\n]*\)/g, "$1")
+    .replace(/\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g, (_, target, label) => label ?? target)
     .replace(/<[^<>\n]*>/g, "")
     .replace(/[`*~]/g, "")
     .replace(/_+/g, (run: string, index: number, text: string) =>

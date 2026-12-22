@@ -405,6 +405,28 @@ function record(url: URL, mode: "push" | "pop"): void {
   shownAt = here();
 }
 
+/** A transient pane over this very page. Its entry shares the address, so Back leaves the page mounted. */
+export function pushPane(onBack: () => void) {
+  if (host !== null && here() !== shownAt) return null;
+  cancelSave();
+  record(new URL(window.location.href), "push");
+  const entry = shownEntry;
+  const stop = () => window.removeEventListener("popstate", pop);
+  const pop = () => {
+    if (entryOf(window.history.state) === entry) return;
+    stop();
+    onBack();
+  };
+  window.addEventListener("popstate", pop);
+  let closing = false;
+  return { stop, close() {
+    if (!closing && entryOf(window.history.state) === entry) {
+      closing = true;
+      window.history.back();
+    }
+  } };
+}
+
 /** After the swap: focus to the page content, the title said politely, and the top of the page, or where it was left. */
 function arrive(title: string, hash: boolean, saved: Scroll | null): void {
   const main = document.getElementById("workspace-main");
