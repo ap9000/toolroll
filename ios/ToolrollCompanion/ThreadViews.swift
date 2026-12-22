@@ -134,7 +134,8 @@ struct ThreadsView: View {
         func add(_ card: ThreadCard) {
             groups[card.status == .unknown ? nil : card.status.group, default: []].append(card)
         }
-        for item in chat.directList ?? [] { add(ThreadCard(item)) }
+        let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
+        for item in chat.directList ?? [] { add(ThreadCard(item, turboPending: asking.contains(item.id))) }
         let legacy = app.macFeatures?.contains(DirectChat.liveFeature) != true
         for row in page.value?.rows ?? [] where legacy || row.threadAgent != nil || row.kind == .running || row.kind == .queued {
             add(ThreadCard(row, tile: app.liveTile(for: row.id)))

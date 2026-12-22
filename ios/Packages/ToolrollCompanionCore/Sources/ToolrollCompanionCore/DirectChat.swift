@@ -113,6 +113,7 @@ public struct DirectSnapshot: Decodable, Sendable {
     public let earlier: Bool
     public let turns: [DirectTurn]
     public let sessionView: SessionView?
+    public let guardrails: DirectChatGuardrails?
 
     public init(
         chat: DirectChatSummary,
@@ -126,7 +127,8 @@ public struct DirectSnapshot: Decodable, Sendable {
         holdReason: String? = nil,
         earlier: Bool = false,
         turns: [DirectTurn],
-        sessionView: SessionView? = nil
+        sessionView: SessionView? = nil,
+        guardrails: DirectChatGuardrails? = nil
     ) {
         self.chat = chat
         self.version = version
@@ -140,6 +142,7 @@ public struct DirectSnapshot: Decodable, Sendable {
         self.earlier = earlier
         self.turns = turns
         self.sessionView = sessionView
+        self.guardrails = guardrails
     }
 }
 

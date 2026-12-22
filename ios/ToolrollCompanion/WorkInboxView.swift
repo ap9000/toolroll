@@ -664,12 +664,15 @@ struct WorkInboxView: View {
         }
         var groups = [WorkSection](), pinned = [NeedsEntry]()
         var waitingCount = 0
+        var asking = Set<String>()
         for section in page.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true) {
             var entries = [NeedsEntry]()
             for entry in section.entries {
                 let key: String
                 switch entry {
-                case .ask(let need): key = need.listKey
+                case .ask(let need):
+                    if let thread = need.turboThread, !asking.insert(thread).inserted { continue }
+                    key = need.listKey
                 case .task: key = entry.id
                 }
                 switch lists[key] {
@@ -689,6 +692,32 @@ struct WorkInboxView: View {
         }
         if waitingCount > 1 { groups[0].reviewAll = true }
         return groups
+    }
+
+    private func turboLink(_ need: NeedRow, id: String) -> some View {
+        let chat = appState.leadChat
+        let title = chat.directList?.first { $0.id == id }?.title ?? need.line ?? "Direct Chat"
+        let count = page.value?.otherNeeds.filter { $0.turboThread == id }.count ?? 1
+        return Button {
+            chat.openThread(.direct(id), from: .work)
+        } label: {
+            HStack(spacing: 12) {
+                AgentFace(agent: "Claude", status: .asking)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(need.title).font(.body.weight(.medium))
+                    Text(title).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if count > 1 { Text("\(count) steps").font(.footnote).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Open chat")
+        .accessibilityIdentifier("work.turbo." + id)
+        .listRowBackground(ToolrollTheme.surface)
     }
 
     private func askLink(_ need: NeedRow) -> some View {
@@ -735,7 +764,12 @@ struct WorkInboxView: View {
             ForEach(entries) { entry in
                 switch entry {
                 case .task(let row): rowLink(row)
-                case .ask(let need): askLink(need)
+                case .ask(let need):
+                    if let id = need.turboThread {
+                        turboLink(need, id: id)
+                    } else {
+                        askLink(need)
+                    }
                 }
             }
         } header: {
@@ -984,8 +1018,9 @@ struct WorkInboxView: View {
 
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
+        let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
         return (appState.leadChat.directList ?? []).filter {
-            !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
+            !asking.contains($0.id) && !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
         }
     }
 

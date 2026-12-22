@@ -590,6 +590,7 @@ public actor DemoDirectChatBook {
         var terminalTurnSeq: Int = 0
     }
 
+    private(set) var turbo = DemoTurbo()
     private var threads: [String: ThreadState]
     private var order: [String]
 
@@ -640,8 +641,36 @@ public actor DemoDirectChatBook {
                 terminalUnavailableReason: "Live terminal view isn't available for Codex chats yet."
             )
         )
-        self.threads = [claude.id: claude, codex.id: codex]
-        self.order = [claude.id, codex.id]
+        let checkout = ThreadState(
+            id: DemoTurbo.thread, agent: "Claude", title: "Check checkout totals", project: DemoTurbo.project, changed: 1,
+            turns: [DirectTurn(id: 1, agent: "Claude", receipt: "received", prompt: "Fix the checkout totals and run the tests.",
+                               reply: "The totals now include tax after discounts. All checkout tests passed.", status: "running")],
+            running: true, sessionView: SessionView(views: ["chat"], driver: "chat", open: false,
+                                                    terminalId: nil, terminalUnavailableReason: nil)
+        )
+        self.threads = [claude.id: claude, codex.id: codex, checkout.id: checkout]
+        self.order = [claude.id, codex.id, checkout.id]
+    }
+
+    func applyTurbo(_ id: String, action: TurboAction) throws {
+        guard id == DemoTurbo.thread, var state = threads[id] else { throw DemoCompanionSource.workUnsupported }
+        try turbo.apply(action)
+        state.running = !turbo.pending.isEmpty
+        state.revision += 1
+        let queued = state.waiting
+        if !state.running { state.waiting = nil }
+        threads[id] = state
+        if !state.running, let queued { _ = try send(id, message: queued) }
+    }
+
+    func stopTurbo(_ id: String) {
+        guard id == DemoTurbo.thread else { return }
+        for request in turbo.pending {
+            turbo.history.insert(TurboStep(id: request.id, summary: request.title, outcome: "withdrawn", at: Date().ISO8601Format()), at: 0)
+        }
+        turbo.pending = []
+        threads[id]?.running = false
+        threads[id]?.revision += 1
     }
 
     public func list() -> [DirectChatSummary] {
@@ -666,7 +695,8 @@ public actor DemoDirectChatBook {
             holdReason: nil,
             earlier: false,
             turns: st.turns,
-            sessionView: st.sessionView
+            sessionView: st.sessionView,
+            guardrails: id == DemoTurbo.thread ? turbo.rails : nil
         )
         return .changed(snap)
     }
