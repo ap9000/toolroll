@@ -917,6 +917,14 @@ export const directChatsListSchema = z.object({
   models: z.array(directChatModelOptionSchema),
   threads: z.array(directChatSummarySchema),
 });
+export const directChatSlashCommandSchema = z.object({
+  name: z.string(),
+  usage: z.string(),
+  description: z.string(),
+  kind: z.enum(["builtin", "skill", "provider", "terminal"]),
+  opensInTerminal: z.boolean().optional(),
+  argsHint: z.string().nullable().optional(),
+});
 export const directChatDetailSchema = z.object({
   version,
   room: z.string(),
@@ -935,6 +943,7 @@ export const directChatDetailSchema = z.object({
   /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
+  slashCommands: z.array(directChatSlashCommandSchema).optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -977,6 +986,13 @@ export const directChatStartedSchema = z.discriminatedUnion("ok", [
     room: z.string(),
     queued: z.boolean().optional(),
     queuedFollowUp: directChatQueuedFollowUpSchema.optional(),
+    slashCommand: z.object({
+      command: z.string(),
+      kind: z.enum(["builtin", "skill", "provider", "terminal"]),
+      message: z.string(),
+      opensInTerminal: z.boolean().optional(),
+      terminalUrl: z.string().optional(),
+    }).optional(),
   }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
 ]);

@@ -18,6 +18,7 @@ import { identityEnv } from "../git-identity.js";
 import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
+import { DIRECT_CHAT_TERMINAL_URL, LOCAL_SLASH_RECEIPT_MARK, formatSlashSkillPrompt, predecessorUnchangedByLaterTurns, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
@@ -78,8 +79,17 @@ const STOPPED_QUEUE = "You stopped the agent before your queued message went out
 const ACCESS_CHANGED = { ok: false as const, status: 403, error: "Your access changed. Nothing was sent." };
 type DirectMessageInput = DirectAdmission & {
   owner: string; threadId: string; requestId: string; prompt: string;
+  displayPrompt?: string;
   expectedPredecessor?: string;
   carry?: DirectChatQueuedFollowUp;
+};
+
+export type DirectChatSlashReceipt = {
+  command: string;
+  kind: DirectChatSlashCommandKind;
+  message: string;
+  opensInTerminal?: boolean;
+  terminalUrl?: string;
 };
 
 export type DirectChatSwitchModelResult =
@@ -413,8 +423,8 @@ export class DirectChatHost {
   /** Whether the thread has no running turn, only an open custody row waiting for its process to leave. */
   isOnlyCustodyOpen(threadId: string): boolean {
     const last = this.qGet(
-      "SELECT status, EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL) AS open_custody FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
-      threadId,
+      "SELECT status, EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL) AS open_custody FROM direct_chat_turn WHERE thread_id = ? AND (switched_from_provider IS NULL OR switched_from_provider <> ?) ORDER BY seq DESC LIMIT 1",
+      threadId, LOCAL_SLASH_RECEIPT_MARK,
     );
     if (!last || last["status"] === "running" || last["open_custody"] !== 1) return false;
     return this.qGet("SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND status = 'running' LIMIT 1", threadId) === undefined;
@@ -711,19 +721,160 @@ export class DirectChatHost {
     }
     return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", threadId)!), turn: started.turn, created: true };
   }
+  listRepoSkills(repo: string): { name: string; description: string }[] {
+    try {
+      return effectiveSkillsForRepo(this.store, repo).packages.map(p => ({ name: p.name, description: p.description }));
+    } catch {
+      return [];
+    }
+  }
+  private recordLocalTurn(thread: DirectChatThreadRow, requestId: string, userPrompt: string, assistantText: string): DirectChatTurnRow {
+    const priorTurns = this.loadTurns(thread.id);
+    const nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1;
+    const turnId = randomBytes(16).toString("hex");
+    const stamp = this.now().toISOString();
+    const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`);
+    const stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
+    this.qRun(
+      "INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'completed', NULL, ?, NULL, ?, ?)",
+      turnId, thread.id, nextSeq, requestId, userPrompt, LOCAL_SLASH_RECEIPT_MARK, logPath, stderrPath, this.bootId(), assistantText, stamp, stamp,
+    );
+    this.touchAndNotify(thread.id, turnId, "turn");
+    return this.reloadTurn(turnId)!;
+  }
+  private compactThread(owner: string, threadId: string, note: string): { ok: true; thread: DirectChatThreadRow } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    const thread = found.thread;
+    if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before compacting this chat." };
+    let built: ReturnType<DirectChatHost["buildSwitchHandoffBrief"]>;
+    try {
+      built = this.buildSwitchHandoffBrief(thread, thread.provider, thread.provider, thread.modelId, { note });
+    } catch (error) {
+      if (error instanceof HandoffBriefBudgetError) return { ok: false, status: 400, error: error.message };
+      throw error;
+    }
+    this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
+    this.pendingHandoffPrompt.set(thread.id, built.rendered);
+    this.touchAndNotify(thread.id);
+    return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!) };
+  }
+  private tryLocalSlashCommand(
+    thread: DirectChatThreadRow,
+    input: DirectMessageInput,
+    parsed: ParsedDirectChatSlashCommand,
+  ): { ok: true; turn: DirectChatTurnRow; created: boolean; slashCommand: DirectChatSlashReceipt } | { ok: false; status: number; error: string } | null {
+    const isBuiltin = parsed.name === "compact" || parsed.name === "model" || parsed.name === "effort";
+    const isTerminal = isTerminalOnlySlashCommand(parsed.name);
+    if (!isBuiltin && !isTerminal) return null;
+    if (!HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
+    const dup = this.turnForRequest(thread.id, input.requestId);
+    if (dup !== null) {
+      return {
+        ok: true,
+        turn: dup,
+        created: false,
+        slashCommand: {
+          command: parsed.name,
+          kind: isTerminal ? "terminal" : "builtin",
+          message: dup.assistantText,
+          ...(isTerminal ? { opensInTerminal: true, terminalUrl: DIRECT_CHAT_TERMINAL_URL } : {}),
+        },
+      };
+    }
+
+    if (isTerminal) {
+      const message = `/${parsed.name} is an interactive CLI command. Open the Terminal view (${DIRECT_CHAT_TERMINAL_URL}) to run /${parsed.name} directly.`;
+      const turn = this.recordLocalTurn(thread, input.requestId, parsed.raw, message);
+      return {
+        ok: true,
+        turn,
+        created: true,
+        slashCommand: { command: parsed.name, kind: "terminal", message, opensInTerminal: true, terminalUrl: DIRECT_CHAT_TERMINAL_URL },
+      };
+    }
+
+    if (parsed.name === "compact") {
+      const res = this.compactThread(input.owner, thread.id, parsed.args);
+      if (!res.ok) return res;
+      const noteText = parsed.args ? ` Note carried forward: "${parsed.args}".` : "";
+      const message = `Compacted this chat into a fresh ${directChatProviderLabel(res.thread.provider)} session. The next turn will carry a concise handoff brief of prior work.${noteText}`;
+      const turn = this.recordLocalTurn(res.thread, input.requestId, parsed.raw, message);
+      return { ok: true, turn, created: true, slashCommand: { command: "compact", kind: "builtin", message } };
+    }
+
+    if (parsed.name === "model") {
+      if (parsed.args === "") {
+        const effortPart = thread.effort ? ` (effort: ${thread.effort})` : "";
+        const message = `Current model: ${directChatProviderLabel(thread.provider)} · ${thread.modelId || "default"}${effortPart}. Pass a model id (e.g. /model sonnet) or provider:model (e.g. /model codex:gpt-6-astra) to switch.`;
+        const turn = this.recordLocalTurn(thread, input.requestId, parsed.raw, message);
+        return { ok: true, turn, created: true, slashCommand: { command: "model", kind: "builtin", message } };
+      }
+      const token = parsed.args.split(/\s+/)[0]!;
+      let targetProvider: DirectChatProvider = thread.provider;
+      let targetModel = token;
+      const colon = token.indexOf(":");
+      if (colon > 0) {
+        const maybeProvider = token.slice(0, colon).toLowerCase();
+        if (isDirectChatProvider(maybeProvider)) {
+          targetProvider = maybeProvider;
+          targetModel = token.slice(colon + 1);
+        }
+      }
+      const switched = this.switchModel({ owner: input.owner, threadId: thread.id, provider: targetProvider, modelId: targetModel });
+      if (!switched.ok) return switched;
+      const message = switched.queued && switched.queuedSwitch
+        ? `Queued model switch to ${directChatProviderLabel(switched.queuedSwitch.provider)} · ${switched.queuedSwitch.modelId} after this turn.`
+        : `Switched model to ${directChatProviderLabel(switched.thread.provider)} · ${switched.thread.modelId || "default"}.`;
+      const turn = this.recordLocalTurn(switched.thread, input.requestId, parsed.raw, message);
+      return { ok: true, turn, created: true, slashCommand: { command: "model", kind: "builtin", message } };
+    }
+
+    // /effort
+    if (parsed.args === "") {
+      const current = thread.effort ?? "default";
+      const message = `Current effort: ${current} (${directChatProviderLabel(thread.provider)} · ${thread.modelId || "default"}). Use /effort low, medium, high, xhigh, or max.`;
+      const turn = this.recordLocalTurn(thread, input.requestId, parsed.raw, message);
+      return { ok: true, turn, created: true, slashCommand: { command: "effort", kind: "builtin", message } };
+    }
+    const levelToken = parsed.args.split(/\s+/)[0]!.toLowerCase();
+    const normalized = normalizeDirectChatEffort(levelToken, thread.provider);
+    if (normalized === null) {
+      const supportsEffort = normalizeDirectChatEffort("high", thread.provider) !== null;
+      return {
+        ok: false,
+        status: 400,
+        error: supportsEffort
+          ? `Unknown effort level "${levelToken}". Use low, medium, high, xhigh, or max.`
+          : `${directChatProviderLabel(thread.provider)} does not support setting reasoning effort.`,
+      };
+    }
+    const switched = this.switchModel({ owner: input.owner, threadId: thread.id, provider: thread.provider, modelId: thread.modelId, effort: normalized });
+    if (!switched.ok) return switched;
+    const message = switched.queued
+      ? `Queued effort change to ${normalized} after this turn.`
+      : `Effort set to ${normalized} for ${directChatProviderLabel(switched.thread.provider)} · ${switched.thread.modelId || "default"}.`;
+    const turn = this.recordLocalTurn(switched.thread, input.requestId, parsed.raw, message);
+    return { ok: true, turn, created: true, slashCommand: { command: "effort", kind: "builtin", message } };
+  }
   private prepareTurnSkills(repo: string, label: string): { dir: string | null; prompt: string; manifest: SkillsManifest | null } {
     try { const snap = effectiveSkillsForRepo(this.store, repo); if (snap.packages.length === 0) return { dir: null, prompt: "", manifest: null }; const m = materializeProjectSkills(snap, join(this.stateRoot, "direct-chat", "skills"), label); return { dir: m.directory, prompt: formatSkillsBrief(m.catalog, "Skills supplied for this Direct Chat. "), manifest: m.manifest }; }
     catch { return { dir: null, prompt: "", manifest: null }; }
   }
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: false }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning: true }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
-  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }> {
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: false }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning: true }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
+  async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }> {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     let thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
       return { ok: false, status: 400, error: "Check the latest reply before sending your message." };
+    }
+    const slash = thread !== null && !thread.isLegacy ? parseDirectChatSlashCommand(input.prompt) : null;
+    if (thread !== null && slash !== null && input.carry === undefined) {
+      const local = this.tryLocalSlashCommand(thread, input, slash);
+      if (local !== null) return local;
     }
     if (thread !== null && this.sessionViewHook?.isTerminalDriving(thread.id) && this.sessionViewHook.sendMessage !== undefined) {
       return this.sessionViewHook.sendMessage({
@@ -808,6 +959,12 @@ export class DirectChatHost {
       this.setQueuedFollowUp(thread.id, queuedFollowUp);
       this.touchAndNotify(thread.id);
       return { ok: true, queued: true, queuedFollowUp };
+    }
+    // A /<skill> is expanded only when it is really sent, so a skill queued behind a running turn keeps the
+    // words the person typed and is expanded when the queued message goes out.
+    if (thread !== null && slash !== null) {
+      const skill = this.listRepoSkills(thread.repo).find(s => s.name.toLowerCase() === slash.name);
+      if (skill) input = { ...input, prompt: formatSlashSkillPrompt(skill, slash.args), displayPrompt: slash.raw };
     }
     // A message held back from an earlier turn (it stopped or failed first) goes out ahead of this one. It stays queued
     // until the turn carrying it is written (consumeQueued), so a refused or repeated send never loses it.
@@ -1075,7 +1232,7 @@ export class DirectChatHost {
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
       ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}),
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
-      this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
+      this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
     });
     const admitMs = Math.round(performance.now() - tAdmit);
@@ -1628,8 +1785,8 @@ export class DirectChatHost {
               const current = this.queuedFollowUp(thread.id);
               if (current === null || current.held) return false;
               if (afterStop) {
-                const last = this.qGet("SELECT id, status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", thread.id);
-                if (last?.["id"] !== turn.id || (last["status"] !== "stopped" && last["status"] !== "completed")) return false;
+                const last = predecessorUnchangedByLaterTurns(this.store.handle, thread.id, turn.id);
+                if (!last.found || !last.unchanged || (last.status !== "stopped" && last.status !== "completed")) return false;
               }
               return parts.every(part => !part.requiresAdmission || this.queuedAdmissions.get(part)?.("queued") === true);
             },
