@@ -190,8 +190,19 @@ export class GiveUp extends Error {}
 /** How long a wait on a real Claude turn may take: a slow turn, plus the worker's own retry of a failed one. */
 export const REAL_TURN_MS = 300_000;
 
+/** The first pause between a wait's tries, in ms: short enough to see a quick scripted change, long enough not to spin. */
+export const POLL_FIRST_MS = 50;
+
+/** The next pause after one of `pause` ms, growing 50, 150, 250 and doubling after that, never past `everyMs`. */
+export function nextPollMs(pause, everyMs) {
+  const grown = pause < 150 ? 150 : pause < 250 ? 250 : pause * 2;
+  return Math.max(pause, Math.min(grown, everyMs));
+}
+
 /**
- * Wait until `test` answers something truthy, trying every `everyMs`. A wait that runs out names what it waited for and
+ * Wait until `test` answers something truthy. The pauses between tries start short (POLL_FIRST_MS) and grow toward
+ * `everyMs`, which stays the longest pause: a scripted change that lands in tens of ms is seen soon after, and a long
+ * wait still settles to one try every `everyMs`. A wait that runs out names what it waited for and
  * for how long, with the last error and, when `seen` is given, what it saw at the end (`seen` is read only then).
  * A release check caps every wait (TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS) unless `capped` is false: a wait whose
  * deadline is a fixed time the product itself sets (a schedule's next firing) can't be shortened.
@@ -204,9 +215,11 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
   }
   const deadline = Date.now() + timeoutMs;
   let last;
+  let pause = Math.min(POLL_FIRST_MS, everyMs);
   while (Date.now() < deadline) {
     try { last = await test(); if (last) return last; } catch (error) { if (error instanceof GiveUp) throw new Error(`Gave up waiting for ${what}: ${error.message}`); last = error; }
-    await sleep(everyMs);
+    await sleep(Math.min(pause, Math.max(0, deadline - Date.now()))); // guard: bound pause between tries of a wait on a fact, capped by everyMs and the deadline
+    pause = nextPollMs(pause, everyMs);
   }
   const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, error => ` — couldn't read what it saw: ${error.message}`);
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${last instanceof Error ? ` (last error: ${last.message})` : ""}${saw}`);
