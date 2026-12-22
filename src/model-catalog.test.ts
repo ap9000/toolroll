@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { configHelp } from "./cli-help.js";
-import { checkModels, livePin, modelOptions, parseAgyCatalog, reconcileStaleChatPricePin, recordCatalog } from "./model-catalog.js";
+import { checkModels, livePin, modelOptions, modelWords, parseAgyCatalog, recordAgyCatalog, reconcileStaleChatPricePin, recordCatalog, seenModel } from "./model-catalog.js";
 import { PROVIDER_IDS } from "./provider.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
@@ -46,6 +46,42 @@ describe("ACP and Antigravity model catalog options", () => {
       { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
     ]);
     expect(parsed.map(one => one.id)).not.toContain("gemini-4-neon");
+  });
+
+  test("Gemini Helium: a versionless id parses from agy and OpenRouter, keeps its four efforts' labels, and reads as Gemini Helium", async () => {
+    // agy 1.6 lists every effort; it may name xhigh "Extra High" and may omit a label. Nothing is doubled or invented.
+    expect(parseAgyCatalog([
+      "gemini-helium-low\tGemini Helium (Low)", "gemini-helium-medium\tGemini Helium (Medium)",
+      "gemini-helium-high\tGemini Helium", "gemini-helium-xhigh\tGemini Helium (Extra High)", "gemini-helium-xhigh\tdup",
+    ].join("\n"))).toEqual([
+      { id: "gemini-helium-low", label: "Gemini Helium (Low)" }, { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+      { id: "gemini-helium-high", label: "Gemini Helium (High)" }, { id: "gemini-helium-xhigh", label: "Gemini Helium (Extra High)" },
+    ]);
+    expect(parseAgyCatalog("gemini-helium-xhigh  Gemini Helium")).toEqual([{ id: "gemini-helium-xhigh", label: "Gemini Helium (Extra High)" }]);
+
+    const store = openStore(":memory:");
+    try {
+      // Before any capture: the known name for the base id and its variants; unknown ids stay as typed.
+      expect(modelWords(store, "antigravity", "gemini-helium")).toBe("Gemini Helium");
+      expect(modelWords(store, "gemini", "gemini-helium")).toBe("Gemini Helium");
+      expect(modelWords(store, "antigravity", "gemini-4-hydrogen-high")).toBe("Gemini 4 Hydrogen");
+      expect(modelWords(store, "antigravity", "gemini-unknown")).toBe("gemini-unknown");
+      // Captured variants only: the base id reads as the model, a variant as agy labelled it.
+      recordAgyCatalog([{ id: "gemini-helium-high", label: "Gemini Helium (High)" }], store);
+      expect(modelWords(store, "antigravity", "gemini-helium")).toBe("Gemini Helium");
+      expect(modelWords(store, "antigravity", "gemini-helium-high")).toBe("Gemini Helium (High)");
+
+      // OpenRouter's google/gemini-helium is a Gemini model with its live price and release date, New for two weeks.
+      const now = new Date("2026-12-21T12:00:00.000Z");
+      const listed = [
+        { id: "google/gemini-helium", name: "Google: Gemini Helium", context_length: 1_000_000, supported_parameters: ["tools"], pricing: { prompt: "0.0000015", completion: "0.0000075" }, created: Date.parse("2026-12-18T00:00:00Z") / 1000 },
+        { id: "google/gemini-helium-tts", name: "Google: Gemini Helium TTS", context_length: 32_000, supported_parameters: [], pricing: { prompt: "0.000001", completion: "0.00001" }, created: Date.parse("2026-12-18T00:00:00Z") / 1000 },
+      ];
+      await checkModels(store, now, { path: "", fetcher: (async () => new Response(JSON.stringify({ data: listed }), { status: 200 })) as typeof fetch });
+      expect(seenModel(store, "gemini", "gemini-helium")).toMatchObject({ name: "Gemini Helium", inputUsd: 1.5, outputUsd: 7.5, context: 1_000_000 });
+      expect(seenModel(store, "gemini", "gemini-helium-tts")).toBeNull();
+      expect(modelOptions(store, "gemini", now)).toEqual([{ value: "gemini-helium", label: "Gemini Helium · $1.5 / $7.5 per 1M tokens · New", isNew: true }]);
+    } finally { store.close(); }
   });
 
   test("modelOptions returns captured agy models first, else passing check models, and passing check models for other ACP agents", async () => {
