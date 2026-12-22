@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
-  attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataSource,
 } from "./pages.js";
+import { gitIn } from "../test/warm-pool.js";
+import { applyLine, pageParts } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
@@ -221,4 +223,51 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
       { kind: "task", id: "t-missing", href: "/tasks/t-missing", title: null, visible: false },
     ]);
   });
+});
+
+test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized"])("Page at HEAD — %s", async mode => {
+  const { repo, store } = world();
+  store.close();
+  const project = mode === "subfolder" ? join(repo, "packages", "site [one]") : repo;
+  mkdirSync(project, { recursive: true });
+  if (mode === "no git") rmSync(join(repo, ".git"), { recursive: true });
+  else gitIn(repo, "init", "-q", "-b", "main");
+  const path = join(project, "docs", "pages", "notes.md");
+  createPage(project, "notes", { ...who, body: "Original\n" });
+  if (mode === "symlink") {
+    rmSync(path);
+    symlinkSync("../../README.md", path);
+  }
+  if (mode === "oversized") writeFileSync(path, "x".repeat(256 * 1024 + 1));
+  if (mode !== "no git" && mode !== "unborn") {
+    if (mode !== "uncommitted") gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "Save notes", "--allow-empty");
+  }
+  rmSync(path);
+  createPage(project, "notes", { ...who, body: "Local edit\n" });
+  const base = await pageBase(project, "notes");
+  if (mode === "committed" || mode === "subfolder") {
+    expect(base).toEqual({ state: "ok", commit: gitIn(repo, "rev-parse", "HEAD"), committedAt: gitIn(repo, "log", "-1", "--format=%cI"), body: "Original\n" });
+  } else expect(base).toEqual({ state: mode === "uncommitted" || mode === "no git" || mode === "unborn" ? "none" : "unreadable" });
+});
+
+test("Page summaries and decisions track the actual file even when size and modification time are restored", () => {
+  const { repo, store } = world();
+  store.close();
+  const body = "# Context\n~~~~\n```\n## Z: Sample\n~~~~\n## A: Wide\nFirst\n## B: Tall\nSecond\n## Decision\nLater\n";
+  createPage(repo, "notes", { ...who, body });
+  const path = join(repo, "docs", "pages", "notes.md");
+  utimesSync(path, T0, T0);
+  const first = listPages(repo).pages[0]!;
+  expect(pageParts(body)).toEqual({ before: body.split("## A:")[0], after: "## Decision\nLater\n",
+    options: [{ key: "A", title: "Wide", body: "First\n" }, { key: "B", title: "Tall", body: "Second\n" }] });
+  expect(applyLine(first, first.options[1])).toBe("Go with option B: Tall (docs/pages/notes.md).");
+  expect(applyLine(first, null)).toBe("Use docs/pages/notes.md: notes.");
+  expect(updatePage(repo, "notes", { ...who, chosenOption: "Z" })).toMatchObject({ error: "unknown-option" });
+  writeFileSync(path, readFileSync(path, "utf8").replace("Second", "Edited"));
+  utimesSync(path, T0, T0);
+  expect(listPages(repo).pages[0]!.options[1]?.preview).toBe("Edited");
+  rmSync(path);
+  symlinkSync("../private", path);
+  expect(listPages(repo)).toMatchObject({ pages: [], invalid: [{ slug: "notes" }] });
 });

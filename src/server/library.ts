@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { libraryQuery } from "../contracts/library.js";
 import { LIBRARY_LABEL, type LibraryQuery, type LibraryView } from "../contracts/library-types.js";
 import { admitted, libraryActor } from "../library/access.js";
-import { canvasAlias, libraryBlob, libraryDetail, libraryImage } from "../library/items.js";
+import { canvasAlias, libraryBlob, libraryDetail, libraryImage, libraryPage, pageAlias } from "../library/items.js";
 import { libraryList } from "../library/search.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -48,6 +48,7 @@ export function libraryHandlers(runtime: ServerRuntime, indexState: () => Librar
     const missing = () => json(404, { error: "Item unavailable." });
     if (!actor) return missing();
     const params = url.searchParams;
+    const option = params.get("option");
     const id = url.pathname.split("/")[4] ?? "";
     const redirect = (location: string) => {
       response.writeHead(302, { ...SAFETY, Location: location });
@@ -56,8 +57,13 @@ export function libraryHandlers(runtime: ServerRuntime, indexState: () => Librar
     switch (route.id) {
       case "canvas.alias": return redirect("/library?kind=canvas");
       case "canvas.item": {
-        const item = canvasAlias(actor, url.pathname.split("/")[2]!);
-        return item ? redirect("/library?item=" + encodeURIComponent(item)) : missing();
+        const slug = url.pathname.split("/")[2]!;
+        const item = canvasAlias(actor, slug);
+        if (item) return redirect("/library?item=" + encodeURIComponent(item));
+        const target = pageAlias(actor, slug, params.get("project"));
+        if (!target) return missing();
+        if (!target.has("q") && option && /^[A-Z]$/.test(option)) target.set("option", option);
+        return redirect("/library?" + target);
       }
       case "engine.library.image": {
         const image = libraryImage(actor, id, { screen: params.get("screen") ?? "",
@@ -91,10 +97,13 @@ export function libraryHandlers(runtime: ServerRuntime, indexState: () => Librar
       return result;
     };
     if (route.id !== "library.page") return json(200, listing());
-    const view = item === null ? listing() : libraryDetail(actor, item, runtime.evidenceRoot, now);
+    const slug = params.get("page");
+    const view = item !== null ? libraryDetail(actor, item, runtime.evidenceRoot, now)
+      : slug !== null ? libraryPage(actor, query.project ?? "", slug, now) : listing();
     if (!view) return runtime.sendScreen(response, 404, viewScreen(LIBRARY_LABEL, { kind: "not-found", path: "/library", title: "Item unavailable." },
       { chrome: runtime.chromeFor(null, "none") }));
     if (view.kind === "library-item") {
+      if (view.detail.type === "page" && option && view.detail.options.some(o => o.key === option)) view.detail.option = option;
       const back = new URLSearchParams(Object.entries(query).map(([k,v]) => [k, String(v)])).toString();
       if (back) view.back += "?" + back;
     }

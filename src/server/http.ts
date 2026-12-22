@@ -415,9 +415,9 @@ export function safeReturn(raw: string | null | undefined): string {
  * work and board views, and the fixed control destinations a phone
  * button can name, and a Settings change document (`/settings/change/<section>`, the page an
  * identity-provider re-check returns to). Nothing here is a second redirect framework: one
- * same-site path, or "/".
+ * same-site path, or "/". A Page's copied link (`/canvas/<slug>?project=&option=`) lands on it after sign-in.
  */
-const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
+const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|canvas\/[a-zA-Z0-9_-]{1,100}|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
   if (safe === "/") return "/";

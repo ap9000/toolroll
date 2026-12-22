@@ -12,17 +12,17 @@
  */
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
-import type { RoadmapViewerAccess } from "../roadmap-reads.js";
+import type { PageProject } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
 
-type Reader = { person: string; repos: string[] | null; includeUnscoped: boolean; canEdit: boolean };
+type Reader = { person: string; projects: { path: string; name: string }[]; repos: string[]; includeUnscoped: boolean; canEdit: boolean };
 
 const PREFIXES = ["/api/canvas/pages", "/engine/canvas/pages", "/api/pages"];
 const ACTIONS = ["list", "create", "data", "roadmap-backlinks", "read", "update", "backlinks", "embeds", "link", "attach"] as const;
@@ -44,20 +44,45 @@ const strings = (value: unknown): string[] | undefined => Array.isArray(value) &
 export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
 
-  function reader(ctx: HandlerContext): Reader | null {
+  function reader(ctx: HandlerContext, afterWait = false): Reader | null {
     const { who } = ctx;
-    const admitted = store.listProjects().map(p => p.path);
-    const ceiling = runtime.admissionList();
-    if (who.via === "cookie") {
-      const current = rereadBrowser(runtime, ctx.request, who);
-      if (current === null) return null;
-      const repos = admitted.filter(repo => (ceiling === null || ceiling.includes(repo)) && store.accountCanAccess(who.name, repo));
-      return { person: who.name, repos, includeUnscoped: !runtime.restricted(), canEdit: current.role === "approver" };
-    }
     const account = store.accountOf(who.name);
-    if (who.via !== "bearer" || account === null || account.revokedAt !== null || account.generation !== who.generation) return null;
-    const repos = admitted.filter(repo => (ceiling === null || ceiling.includes(repo)) && store.accountCanAccess(who.name, repo));
-    return { person: who.name, repos, includeUnscoped: !runtime.restricted(), canEdit: account.role === "approver" && who.principal?.scope !== "read" };
+    if (!account || account.revokedAt !== null) return null;
+    if (who.via === "cookie") {
+      if (!rereadBrowser(runtime, ctx.request, who)) return null;
+    } else {
+      if (account.generation !== who.generation) return null;
+      if (afterWait) {
+        const again = runtime.identify(ctx.request, false);
+        if (again?.via !== "bearer" || again.name !== who.name || again.generation !== who.generation
+          || again.principal?.tokenId !== who.principal?.tokenId) return null;
+      }
+    }
+    const ceiling = runtime.admissionList();
+    const projects = store.listProjects().filter(({ path: repo }) =>
+      (ceiling === null || ceiling.includes(repo)) && runtime.visible(repo) && store.accountCanAccess(who.name, repo));
+    return { person: who.name, projects, repos: projects.map(p => p.path), includeUnscoped: !runtime.restricted(),
+      canEdit: account.role === "approver" && who.role === "approver" && (who.via !== "bearer" || who.principal?.scope !== "read") };
+  }
+
+  function locate(who: Reader, fields: Record<string, unknown>, filter: PageListFilter): { repo: string; project: PageProject } | null {
+    const candidates = new Set<unknown>();
+    if (fields.repo != null && fields.repo !== "") candidates.add(fields.repo);
+    if (filter.threadId) candidates.add(pageThread(store, filter.threadId, who.person)?.repo);
+    if (filter.taskId) {
+      const task = pageTask(store, filter.taskId);
+      if (!task || (task.repo === null && (!who.includeUnscoped || (!candidates.size && !fields.project)))) return null;
+      if (task.repo !== null) candidates.add(task.repo);
+    }
+    if (candidates.size > 1) return null;
+    const id = fields.project;
+    if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))) return null;
+    for (const { path: repo, name } of who.projects) {
+      if (candidates.size && !candidates.has(repo)) continue;
+      const identity = pageProjectId(repo);
+      if (identity && (id === undefined || identity === id)) return { repo, project: { id: identity, name } };
+    }
+    return null;
   }
 
   async function handle(ctx: HandlerContext): Promise<void> {
@@ -76,29 +101,35 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       body = raw.data;
     }
     const parts = tailOf(ctx.url.pathname);
-    const repoRaw = write ? body["repo"] : ctx.url.searchParams.get("repo") ?? undefined;
-    const visible = who.repos ?? [];
-    let project: string;
-    if (repoRaw === undefined || repoRaw === null || repoRaw === "") {
-      if (visible.length !== 1) return json(400, { ok: false, error: "repo-required", message: "Name the project as repo (a project path)." });
-      project = visible[0]!;
-    } else if (typeof repoRaw !== "string" || !visible.includes(repoRaw)) {
-      return json(404, { ok: false, error: "not-found", message: "No such project." });
-    } else project = repoRaw;
-
-    const access: RoadmapViewerAccess = { person: who.person, repos: who.repos, includeUnscoped: who.includeUnscoped, canEdit: false };
-    const detail = (page: PageRecord) => ({ options: pageOptions(page.body), returns: pageReturns(store, project, page, who.person) });
-    const view = (slug: string) => {
-      const read = readPage(project, slug);
-      if (!read.ok) return json(read.status, read);
-      return json(200, { ok: true, repo: project, page: read.page, links: resolvePageLinks(store, project, read.page, access, ctx.now),
-        backlinks: pageBacklinks(project, slug), ...detail(read.page) });
-    };
+    const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
+    if (write && [fields.repo, fields.project, fields.thread, fields.task].filter(value => value != null).length > 1) {
+      return json(400, { ok: false, error: "bad-request", message: "Choose one project, thread or task." });
+    }
+    const filter: PageListFilter = {};
+    if (fields.thread !== undefined) {
+      if (typeof fields.thread !== "string" || !/^[a-f0-9]{32}$/.test(fields.thread)) return json(400, { ok: false, error: "bad-thread" });
+      filter.threadId = fields.thread;
+    }
+    if (fields.task !== undefined) {
+      if (typeof fields.task !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(fields.task)) return json(400, { ok: false, error: "bad-task" });
+      filter.taskId = fields.task;
+    }
+    if ((fields.repo == null || fields.repo === "") && fields.project === undefined && !filter.threadId && !filter.taskId && who.repos.length !== 1) {
+      return json(400, { ok: false, error: "repo-required", message: "Choose a project." });
+    }
+    const missing = () => json(404, { ok: false, error: "not-found", message: "No such project." });
+    const found = locate(who, fields, filter);
+    if (!found) return missing();
+    const project = found.repo;
+    const canEdit = who.canEdit && !store.isDemo();
+    const detail = (page: PageRecord) => ({ ...found, canEdit, options: pageOptions(page.body),
+      returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
     const writeInput = (): PageWrite | { bad: string } => {
       const threadIds = body["threadIds"], taskIds = body["taskIds"], chosen = body["chosenOption"];
       if (threadIds !== undefined && strings(threadIds) === undefined) return { bad: "threadIds must be a list of thread ids." };
       if (taskIds !== undefined && strings(taskIds) === undefined) return { bad: "taskIds must be a list of task ids." };
       if (chosen !== undefined && chosen !== null && typeof chosen !== "string") return { bad: "chosenOption must be a letter or null." };
+      if (body.expectedDigest !== undefined && typeof body.expectedDigest !== "string") return { bad: "Read this page again before saving." };
       return {
         ...(typeof body["title"] === "string" ? { title: body["title"] } : {}),
         ...(typeof body["genre"] === "string" ? { genre: body["genre"] } : {}),
@@ -119,23 +150,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
 
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
-      if (!write) {
-        const filter: PageListFilter = {};
-        const thread = ctx.url.searchParams.get("thread"), task = ctx.url.searchParams.get("task");
-        if (thread !== null) {
-          if (!/^[a-f0-9]{32}$/.test(thread)) return json(400, { ok: false, error: "bad-thread", message: "thread must be a Direct Chat thread id (32 hex characters)." });
-          filter.threadId = thread;
-        }
-        if (task !== null) {
-          if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(task)) return json(400, { ok: false, error: "bad-task", message: "task must be a task id." });
-          filter.taskId = task;
-        }
-        return json(200, { ok: true, repo: project, ...listPages(project, filter) });
-      }
+      if (!write) return json(200, { ok: true, ...found, canEdit, ...listPages(project, filter) });
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
       const made = createPage(project, body["slug"], got.input);
-      return made.ok ? json(201, { ok: true, repo: project, page: made.page, ...detail(made.page) }) : json(made.status, made);
+      return made.ok ? json(201, { ok: true, page: made.page, ...detail(made.page) }) : json(made.status, made);
     }
     if (action === "data") {
       const binding: PageDataBinding = { source: (ctx.url.searchParams.get("source") ?? "") as PageDataSource, project,
@@ -152,16 +171,24 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const slugProblem = pageSlugProblem(slug);
     if (slugProblem) return json(400, { ok: false, error: "bad-slug", message: slugProblem });
     if (action === "read" || action === "update") {
-      if (!write) return view(slug);
+      if (!write) {
+        const base = ctx.url.searchParams.get("base") === "head" ? await pageBase(project, slug) : undefined;
+        const current = base ? reader(ctx, true) : who;
+        if (!current) return missing();
+        const checked = base ? locate(current, fields, filter) : found;
+        if (checked?.repo !== project || checked.project.id !== found.project.id) return missing();
+        const view = pageView(store, project, checked.project, slug, current, ctx.now);
+        return view.ok ? json(200, { ...view, base }) : json(view.status, view);
+      }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
       const saved = updatePage(project, slug, got.input);
-      return saved.ok ? json(200, { ok: true, repo: project, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
+      return saved.ok ? json(200, { ok: true, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
     }
     if (action === "backlinks") return json(200, { ok: true, repo: project, slug, backlinks: pageBacklinks(project, slug) });
     if (action === "embeds") {
       const read = readPage(project, slug);
-      return read.ok ? json(200, { ok: true, repo: project, slug, links: resolvePageLinks(store, project, read.page, access, ctx.now) }) : json(read.status, read);
+      return read.ok ? json(200, { ok: true, repo: project, slug, links: resolvePageLinks(store, project, read.page, who, ctx.now) }) : json(read.status, read);
     }
     if (action === "link") {
       const got = input();
@@ -184,7 +211,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(typeof threadId === "string" ? { threadId } : {}),
         ...(typeof taskId === "string" ? { taskId } : {}),
       }, detach === true, got.input);
-      return attached.ok ? json(200, { ok: true, repo: project, page: attached.page, changed: attached.changed, ...detail(attached.page) }) : json(attached.status, attached);
+      return attached.ok ? json(200, { ok: true, page: attached.page, changed: attached.changed, ...detail(attached.page) }) : json(attached.status, attached);
     }
     return json(404, { ok: false, error: "not-found", message: "No such Pages address." });
   }
