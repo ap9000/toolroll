@@ -47,7 +47,11 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
     }
 
     func testCanvasPagePreservesThreadAndAppendsChoice() throws {
-        launch(["--demo"])
+        for mode in ["light", "dark"] { try checkCanvasPage(mode) }
+    }
+
+    private func checkCanvasPage(_ mode: String) throws {
+        launch(["--demo", "--scheme", mode])
         let threads = app.tabBars.buttons["Threads"].firstMatch
         XCTAssertTrue(threads.waitForExistence(timeout: 20))
         threads.tap()
@@ -59,16 +63,16 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         composer.tap()
         composer.typeText(draft)
         let position = open.frame.midY
-        captureBothAppearances("canvas-card")
+        shot("canvas-card-\(mode)")
         open.tap()
         let option = app.segmentedControls.buttons["B"].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
-        captureBothAppearances("canvas-page")
+        shot("canvas-page-\(mode)")
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")
-        captureBothAppearances("canvas-changes")
+        shot("canvas-changes-\(mode)")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
         if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }
@@ -89,7 +93,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         let appended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: composer)
         wait(for: [appended], timeout: 10)
         XCTAssertTrue(app.buttons["Send"].firstMatch.isEnabled)
-        captureBothAppearances("canvas-applied")
+        shot("canvas-applied-\(mode)")
     }
 
     func test01DirectChatTerminalSwitchOrderPendingPromptAndEnd() throws {
