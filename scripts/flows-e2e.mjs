@@ -58,6 +58,8 @@ const skipBuild = flag("--skip-build");
 const FLOW_SPEEDUP = 30;
 const w = await world(group === null ? "flows" : `flows-${group}`, { groups: GROUPS, flowSpeedup: FLOW_SPEEDUP });
 const { base, page, cli, rows, until, say, git, json, shot, script, repo, auth } = w;
+// The same minimum age the server enforces (src/flow-triggers.ts), read from the build world() made.
+const { FORM_MIN_AGE_MS } = await import("../dist/flow-triggers.js");
 const root = w.root;
 const alexPassword = w.passwords?.alex, samPassword = w.passwords?.sam;
 const baseSha = w.listing ? null : git("rev-parse", "HEAD");
@@ -491,8 +493,6 @@ await journey("triggers", SCRIPTED, "A script that starts a browser waits until 
   return { status };
 });
 
-/** How long after its page was shown a public form's submission is accepted (receiveFlowForm in src/flow-triggers.ts). */
-const FORM_MIN_AGE_MS = 2000;
 
 const trigger = async (flow, fill) => {
   await page.goto(`${base}/flows/${flow}`); await page.waitForSelector("[data-zone]");
@@ -529,7 +529,7 @@ await journey("triggers", SCRIPTED, "A button shared as a public form makes a ca
   const shown = /name="t" value="(\d+)"/.exec(html)[1];
   // The form drops a submission sent less than 2 s after its page was shown (it takes it for a bot's) and still says
   // "Thanks", so wait until the page's own shown time says it is old enough, not for a fixed pause.
-  await until("the form to be old enough to send", async () => Date.now() - Number(shown) >= FORM_MIN_AGE_MS, { timeoutMs: 15_000 });
+  await until("the form to be old enough to send", async () => Date.now() - Number(shown) >= FORM_MIN_AGE_MS, { timeoutMs: 15_000, everyMs: 150 });
   const sent = await fetch(`${base}${path}`, { method: "POST", body: new URLSearchParams({ t: shown, website: "", a0: "Search is slow on the phone", a1: "The search page" }) });
   if (!(await sent.text()).includes("Thanks")) throw new Error("the form didn't thank the sender");
   const card = await until("the form's card", async () => (await flowView(checksFlow)).cards.find(one => one.title === "Search is slow on the phone"));

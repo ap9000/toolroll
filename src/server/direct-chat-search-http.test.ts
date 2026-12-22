@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { mintApiToken } from "../api-tokens.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -124,5 +125,21 @@ describe("Search finds Direct Chat messages", () => {
     expect(proxied.body).not.toContain("pangolin prompt");
     const direct = await search(w, "pangolin");
     expect(direct.view!.directChats ?? []).toHaveLength(2);
+  });
+
+  test("gives no Direct Chat results to a request signed in with a bearer API token instead of the browser cookie", async () => {
+    const w = await openWorld(); worlds.push(w);
+    chat(w.store, { owner: "alex", repo: w.repo, title: "Private", turns: [["pangolin prompt", "pangolin reply"]] });
+    const minted = mintApiToken();
+    w.store.createApiToken({ id: minted.id, account: "alex", name: "search-bearer", secretHash: minted.hash, access: "act",
+      expiresAt: new Date(Date.UTC(2099, 0, 1)).toISOString(), by: "alex" }, T0);
+    const raw = await w.send("/search?q=pangolin", { authorization: "Bearer " + minted.token });
+    // A bearer request gets the signed-out Search page (no workspace snapshot), which lists no Direct Chat hits.
+    expect(raw.body).not.toContain("standing-orders-workspace-data");
+    expect(raw.body).not.toContain("/direct-chats/");
+    expect(raw.body).not.toContain("pangolin prompt");
+    expect(raw.body).not.toContain("pangolin reply");
+    const cookie = await search(w, "pangolin");
+    expect(cookie.view!.directChats ?? []).toHaveLength(2);
   });
 });
