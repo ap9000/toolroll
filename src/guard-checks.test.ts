@@ -763,3 +763,35 @@ describe("rule 9 schema version collision guard and open-branch claims", () => {
     });
   });
 });
+
+describe("rule 12: synchronous subprocesses inside SQLite write transactions", () => {
+  const hits = (after: string, added?: number[]) => checkFiles({
+    files: [{ path: "src/example.ts", before: "", after, added: new Set(added ?? after.split("\n").map((_, at) => at + 1)) }],
+  }).findings.filter((one: { rule: number }) => one.rule === 12);
+
+  test("flags execFileSync, spawnSync, execSync, import aliases, same-file wrappers and sync git helpers inside BEGIN IMMEDIATE and transact callbacks", () => {
+    expect(hits('db.exec("BEGIN IMMEDIATE");\ntry {\n  execFileSync("git", ["fetch"]);\n  db.exec("COMMIT");\n} catch (e) { db.exec("ROLLBACK"); }')).toHaveLength(1);
+    expect(hits('store.transact(() => {\n  spawnSync("git", ["status"]);\n});')).toHaveLength(1);
+    expect(hits('transactRoadmap(store, () => {\n  execSync("ls");\n  return { ok: true };\n});')).toHaveLength(1);
+    expect(hits('import { execFileSync as run } from "node:child_process";\nstore.savepoint(() => { run("git"); });')).toHaveLength(1);
+    expect(hits('function gitFetch() { return execFileSync("git", ["fetch"]); }\nstore.transact(() => {\n  gitFetch();\n});')).toHaveLength(1);
+    expect(hits('import { runTrustedCloneGit } from "./git-workspace.js";\ndb.exec("BEGIN IMMEDIATE");\ntry {\n  runTrustedCloneGit(b, ["fetch"]);\n  db.exec("COMMIT");\n} catch (e) {}')).toHaveLength(1);
+    expect(hits('const write = () => { execFileSync("git"); };\nstore.transact(write);')).toHaveLength(1);
+    expect(hits('store.transact(() => {\n  spawnSync("git");\n});')[0]!.message).toContain("move synchronous subprocess or git I/O out of the SQLite write transaction");
+  });
+
+  test("leaves subprocesses after COMMIT, asynchronous spawns, and names inside strings alone", () => {
+    expect(hits('db.exec("BEGIN IMMEDIATE");\nwrite();\ndb.exec("COMMIT");\nexecFileSync("git", ["fetch"]);')).toHaveLength(0);
+    expect(hits('store.transact(() => {\n  spawn("git", ["status"]);\n  execFile("git", []);\n});')).toHaveLength(0);
+    expect(hits('store.transact(() => { log("execFileSync("); });')).toHaveLength(0);
+    expect(hits('execFileSync("git", ["fetch"]);\nstore.transact(() => { write(); });')).toHaveLength(0);
+  });
+
+  test("judges only the diff: an old subprocess in an old transaction stays silent until the call or the transaction's opening is added", () => {
+    const text = 'db.exec("BEGIN IMMEDIATE");\nexecFileSync("git");\ndb.exec("COMMIT");\nconst later = 1;';
+    expect(hits(text, [4])).toHaveLength(0);
+    expect(hits(text, [2])).toHaveLength(1);
+    // Wrapping an existing call in a new transaction is caught at the added BEGIN.
+    expect(hits(text, [1]).map((one: { line: number }) => one.line)).toEqual([1]);
+  });
+});
