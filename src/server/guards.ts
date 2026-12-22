@@ -45,6 +45,8 @@ export interface GuardsRuntime {
   actionTarget: (url: URL, who: Who, request: IncomingMessage, body?: FormView<FormFieldOf<"ledgerTarget">> | null) => { repo: string | null; taskId: string | null; runId: number | null; action: string; };
   team: { execute: import("../team-contract.js").TeamExecute; start: () => void; close: () => Promise<void>; pass: () => Promise<void>; cursor: (actor: import("../team-contract.js").TeamActor, conversationId?: string) => number | null; domain: import("../team-leads.js").TeamLeads; };
   joinSourceOf: (request: IncomingMessage) => string;
+  /** The server's clock (serve.ts clock, injectable through ServeOptions.clock), so sign-in budgets, token expiry and session lifetime read one time. */
+  clock: () => Date;
   signInBudget: SourceBudget;
   passwordAllowed: (name: string) => boolean;
   sessions: PersistentSessions;
@@ -342,7 +344,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     // v101: an API token. Wrong ones spend the address's tries like a wrong password; expired or revoked ones, and a removed account's, name no one.
     const presented = /^Bearer (so_\S+)$/.exec(request.headers.authorization ?? "")?.[1];
     if (presented !== undefined) {
-      const source = runtime.joinSourceOf(request), at = Date.now();
+      const source = runtime.joinSourceOf(request), at = runtime.clock().getTime();
       if (runtime.signInBudget.waitFor(source, at) > 0) return null;
       // The one credential check (api-tokens.ts): only a person's API token signs in here.
       const found = runtime.store.presentedCredential(presented);
@@ -368,7 +370,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     const bearer = /^Bearer (.+):(.+)$/.exec(request.headers.authorization ?? "");
     if (bearer !== null) {
       // A password on a request is a sign-in too: the same per-address tries and per-name lock.
-      const source = runtime.joinSourceOf(request), at = Date.now();
+      const source = runtime.joinSourceOf(request), at = runtime.clock().getTime();
       if (runtime.signInBudget.waitFor(source, at) > 0) return null;
       const authenticated = authenticateAccount(runtime.store, bearer[1] as string, bearer[2] as string);
       if (!authenticated.ok && authenticated.reason === "unknown") runtime.signInBudget.failed(source, at);
@@ -405,7 +407,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     // v101: not in memory, maybe from before a restart.
     if (found === null) { const loaded = runtime.sessions.load(candidate); if (loaded !== null) found = [candidate, loaded]; }
     for (const [id, session] of found === null ? [] : [found]) {
-      const now = Date.now();
+      const now = runtime.clock().getTime();
       if (!sessionWithinLifetime(session, now)) {
         runtime.sessions.delete(id);
         return null;

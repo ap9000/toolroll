@@ -336,6 +336,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get actionTarget() { return actionTarget; },
     get team() { return team; },
     get joinSourceOf() { return joinSourceOf; },
+    get clock() { return clock; },
     get signInBudget() { return signInBudget; },
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
@@ -359,7 +360,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   // Live terminals (docs/plans/live-terminal.md): on a machine that runs agents, when this install has a pty library.
   const terminals = terminalHostFor(store, options);
-  const serverClock = options.clock ?? (() => new Date());
+  const serverClock = options.clock ?? (() => new Date(Date.now()));
   const clock = () => {
     const reads = pageReadsOf(store);
     return reads === null ? serverClock() : new Date(reads.value("page-now", () => serverClock().getTime()));
