@@ -19,6 +19,10 @@ type PageStatus = (typeof PAGE_STATUSES)[number];
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 const MAX_PAGE_BYTES = 256 * 1024;
 const MAX_PAGES = 500;
+const MAX_ATTACHMENTS = 20;
+const THREAD_ID = /^[a-f0-9]{32}$/;
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const OPTION_KEY = /^[A-Z]$/;
 
 type PageFrontmatter = {
   title: string;
@@ -28,9 +32,16 @@ type PageFrontmatter = {
   updated_by: string | null;
   rationale: string | null;
   links: string[];
+  /** Direct Chat threads (32 hex ids) and tasks this Page is attached to, so each can list and open it and return. */
+  thread_ids: string[];
+  task_ids: string[];
+  /** The A/B/C option chosen on an ab-decision Page, or null while it is open. */
+  chosen_option: string | null;
 };
 export type PageRecord = { slug: string; project: string; path: string; frontmatter: PageFrontmatter; body: string; digest: string };
-type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string };
+export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string;
+  threadIds: string[]; taskIds: string[]; chosenOption: string | null };
+export type PageListFilter = { threadId?: string; taskId?: string };
 type PageFailure = { ok: false; status: number; error: string; message: string };
 type Result<T> = ({ ok: true } & T) | PageFailure;
 
@@ -70,7 +81,11 @@ function renderPage(frontmatter: PageFrontmatter, body: string): string {
   ];
   if (frontmatter.updated_by !== null) lines.push("updated_by: " + quote(frontmatter.updated_by));
   if (frontmatter.rationale !== null) lines.push("rationale: " + quote(frontmatter.rationale));
-  lines.push("links: [" + frontmatter.links.map(quote).join(", ") + "]", "---", "");
+  lines.push("links: [" + frontmatter.links.map(quote).join(", ") + "]");
+  if (frontmatter.thread_ids.length > 0) lines.push("thread_ids: [" + frontmatter.thread_ids.map(quote).join(", ") + "]");
+  if (frontmatter.task_ids.length > 0) lines.push("task_ids: [" + frontmatter.task_ids.map(quote).join(", ") + "]");
+  if (frontmatter.chosen_option !== null) lines.push("chosen_option: " + quote(frontmatter.chosen_option));
+  lines.push("---", "");
   return lines.join("\n") + body.replace(/^\n+/, "");
 }
 
@@ -100,8 +115,12 @@ function parsePage(slug: string, project: string, text: string): Result<{ page: 
   const updatedAt = updated instanceof Date ? updated.toISOString() : typeof updated === "string" ? updated : "";
   const links = Array.isArray(data["links"]) ? data["links"].filter((one): one is string => typeof one === "string" && pageSlugProblem(one) === null) : [];
   const str = (key: string) => (typeof data[key] === "string" ? (data[key] as string) : null);
+  const ids = (key: string, shape: RegExp) => (Array.isArray(data[key])
+    ? [...new Set(data[key].filter((one): one is string => typeof one === "string" && shape.test(one)))].slice(0, MAX_ATTACHMENTS) : []);
+  const chosen = typeof data["chosen_option"] === "string" && OPTION_KEY.test(data["chosen_option"]) ? data["chosen_option"] : null;
   return { ok: true, page: { slug, project, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
-    frontmatter: { title, genre, status: status as PageStatus, updated_at: updatedAt, updated_by: str("updated_by"), rationale: str("rationale"), links } } };
+    frontmatter: { title, genre, status: status as PageStatus, updated_at: updatedAt, updated_by: str("updated_by"), rationale: str("rationale"), links,
+      thread_ids: ids("thread_ids", THREAD_ID), task_ids: ids("task_ids", TASK_ID), chosen_option: chosen } } };
 }
 
 /** docs/pages under the project, only when every folder on the way is a real folder (never a link). Null when absent. */
@@ -134,7 +153,7 @@ function pageFiles(dir: string): string[] {
   } catch { return []; }
 }
 
-export function listPages(project: string): { pages: PageSummary[]; invalid: { slug: string; message: string }[] } {
+export function listPages(project: string, filter: PageListFilter = {}): { pages: PageSummary[]; invalid: { slug: string; message: string }[] } {
   const dir = pagesDir(project, false);
   const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
   if (dir === null) return { pages, invalid };
@@ -144,7 +163,10 @@ export function listPages(project: string): { pages: PageSummary[]; invalid: { s
     if (parsed === null) { invalid.push({ slug, message: "The page file can't be read safely." }); continue; }
     if (!parsed.ok) { invalid.push({ slug, message: parsed.message }); continue; }
     const f = parsed.page.frontmatter;
-    pages.push({ slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path: parsed.page.path });
+    if (filter.threadId !== undefined && !f.thread_ids.includes(filter.threadId)) continue;
+    if (filter.taskId !== undefined && !f.task_ids.includes(filter.taskId)) continue;
+    pages.push({ slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path: parsed.page.path,
+      threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option });
   }
   return { pages, invalid };
 }
@@ -173,6 +195,10 @@ function allPages(project: string): PageRecord[] {
 
 export type PageWrite = {
   title?: string; genre?: string; status?: string; body?: string; links?: string[];
+  /** Replace the attached threads / tasks (empty list detaches all). */
+  threadIds?: string[]; taskIds?: string[];
+  /** "A".."Z" chooses an option; null reopens the decision; undefined keeps it. */
+  chosenOption?: string | null;
   /** Required on every write: who wrote and why, kept in the file's frontmatter. */
   actor: string; rationale: string; now: Date;
   /** Optimistic concurrency: the digest read earlier. */
@@ -187,6 +213,12 @@ function checkWrite(input: PageWrite): PageFailure | null {
   if (input.status !== undefined && !(PAGE_STATUSES as readonly string[]).includes(input.status)) return fail(400, "bad-status", "status must be one of " + PAGE_STATUSES.join(", ") + ".");
   if (input.body !== undefined && (typeof input.body !== "string" || Buffer.byteLength(input.body) > MAX_PAGE_BYTES)) return fail(400, "bad-body", "body must be text under 256 KB.");
   if (input.links !== undefined && (!Array.isArray(input.links) || input.links.length > 100 || input.links.some(one => pageSlugProblem(one) !== null))) return fail(400, "bad-links", "links must be up to 100 page slugs.");
+  const attachments = (value: unknown, shape: RegExp) => Array.isArray(value) && value.length <= MAX_ATTACHMENTS && value.every(one => typeof one === "string" && shape.test(one));
+  if (input.threadIds !== undefined && !attachments(input.threadIds, THREAD_ID)) return fail(400, "bad-thread", "threadIds must be up to 20 Direct Chat thread ids (32 hex characters).");
+  if (input.taskIds !== undefined && !attachments(input.taskIds, TASK_ID)) return fail(400, "bad-task", "taskIds must be up to 20 task ids.");
+  if (input.chosenOption !== undefined && input.chosenOption !== null && (typeof input.chosenOption !== "string" || !OPTION_KEY.test(input.chosenOption))) {
+    return fail(400, "bad-option", "chosenOption must be one capital letter A to Z, or null.");
+  }
   return null;
 }
 
@@ -209,7 +241,8 @@ export function createPage(project: string, slug: unknown, input: PageWrite): Re
   const title = (input.title ?? name).trim();
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
   writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
-    updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])] }, body));
+    updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
+    thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body));
   return readPage(project, name);
 }
 
@@ -225,6 +258,9 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
     title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
     updated_at: input.now.toISOString(), updated_by: input.actor.trim(), rationale: input.rationale.trim(),
     links: input.links !== undefined ? [...new Set(input.links)] : f.links,
+    thread_ids: input.threadIds !== undefined ? [...new Set(input.threadIds)] : f.thread_ids,
+    task_ids: input.taskIds !== undefined ? [...new Set(input.taskIds)] : f.task_ids,
+    chosen_option: input.chosenOption !== undefined ? input.chosenOption : f.chosen_option,
   }, input.body ?? current.page.body));
   return readPage(project, slug);
 }
@@ -239,6 +275,63 @@ export function linkPage(project: string, slug: unknown, target: unknown, input:
   if (current.page.frontmatter.links.includes(target as string)) return { ok: true, page: current.page, added: false };
   const written = updatePage(project, slug, { ...input, links: [...current.page.frontmatter.links, target as string] });
   return written.ok ? { ok: true, page: written.page, added: true } : written;
+}
+
+export type PageAttachment = { threadId?: string; taskId?: string };
+
+/** Attaches (or detaches) a Page to one Direct Chat thread and/or one task, keeping its other attachments. Idempotent. */
+export function attachPage(project: string, slug: unknown, target: PageAttachment, detach: boolean, input: PageWrite): Result<{ page: PageRecord; changed: boolean }> {
+  if (target.threadId === undefined && target.taskId === undefined) return fail(400, "target-required", "Name a threadId or a taskId.");
+  const current = readPage(project, slug);
+  if (!current.ok) return current;
+  const f = current.page.frontmatter;
+  const next = (list: string[], id: string | undefined) => id === undefined ? list : detach ? list.filter(one => one !== id) : list.includes(id) ? list : [...list, id];
+  const threadIds = next(f.thread_ids, target.threadId), taskIds = next(f.task_ids, target.taskId);
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((one, i) => one === b[i]);
+  if (same(threadIds, f.thread_ids) && same(taskIds, f.task_ids)) return { ok: true, page: current.page, changed: false };
+  const written = updatePage(project, slug, { ...input, threadIds, taskIds });
+  return written.ok ? { ok: true, page: written.page, changed: true } : written;
+}
+
+export type PageOption = { key: string; title: string };
+
+/** The A/B/C options of a Page: its "## Option A" (or "## A:", "## A.") headings, outside fenced code, in order. */
+export function pageOptions(body: string): PageOption[] {
+  const out: PageOption[] = [];
+  let fenced = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const labelled = /^##\s+Option\s+([A-Z])\b\s*[:.)\u2014-]?\s*(.*)$/.exec(line);
+    const bare = labelled === null ? /^##\s+([A-Z])\s*[:.)\u2014-]\s*(.*)$/.exec(line) : null;
+    const m = labelled ?? bare;
+    if (!m || out.some(one => one.key === m[1])) continue;
+    out.push({ key: m[1]!, title: m[2]!.trim().slice(0, 200) });
+  }
+  return out.slice(0, 26);
+}
+
+export type PageReturn = { kind: "thread" | "task"; id: string; href: string; title: string | null; visible: boolean };
+
+/**
+ * Where a reader returns from a Page: each attached thread and task, with the address of its view. A thread is visible
+ * only to its owner, in this project; a task only when it lives in this project (or nowhere yet). Invisible ones keep
+ * their id but carry no title.
+ */
+export function pageReturns(store: Store, project: string, page: PageRecord, person: string): PageReturn[] {
+  const out: PageReturn[] = [];
+  for (const id of page.frontmatter.thread_ids) {
+    const row = store.handle.prepare("SELECT title, owner, repo FROM direct_chat_thread WHERE id = ?").get(id) as { title?: unknown; owner?: unknown; repo?: unknown } | undefined;
+    const visible = row !== undefined && row.owner === person && row.repo === project;
+    out.push({ kind: "thread", id, href: "/direct-chats/" + id, title: visible && typeof row!.title === "string" ? row!.title : null, visible });
+  }
+  for (const id of page.frontmatter.task_ids) {
+    const row = store.handle.prepare("SELECT t.title, r.repo FROM task t LEFT JOIN task_ref r ON r.external_id = t.id WHERE t.id = ? LIMIT 1")
+      .get(id) as { title?: unknown; repo?: unknown } | undefined;
+    const visible = row !== undefined && (row.repo === null || row.repo === undefined || row.repo === project);
+    out.push({ kind: "task", id, href: "/tasks/" + encodeURIComponent(id), title: visible && typeof row!.title === "string" ? row!.title : null, visible });
+  }
+  return out;
 }
 
 // ---- links ------------------------------------------------------------------------------------------------------------

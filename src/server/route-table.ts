@@ -598,9 +598,11 @@ post("settings", "engine.directions.add", "/engine/directions", { callers: ["coo
 patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
 // Pages (Canvas Phase 1): git-file Pages in a project's docs/pages. Reads for any signed-in reader, writes for approvers.
+// A list takes ?thread=<32 hex> or ?task=<id> to list the Pages attached to one Direct Chat thread or task.
 const PAGE_SLUG = "[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?";
 const PAGES_READ = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, ...free };
 const PAGES_ACT = { ...PAGES_READ, jsonBody: true as const, ...anyApprover("Sign in as an approver to change Pages.", "/library") };
+// The same Pages answer under Canvas (/api/canvas/pages, /engine/canvas/pages), where the Mac, iPhone and web Canvas open them.
 get("pages", "api.pages.list", "/api/pages", PAGES_READ);
 post("pages", "api.pages.create", "/api/pages", PAGES_ACT);
 get("pages", "api.pages.data", "/api/pages/data", PAGES_READ);
@@ -610,6 +612,27 @@ post("pages", "api.pages.update", `^\/api\/pages\/${PAGE_SLUG}$`, { ...PAGES_ACT
 get("pages", "api.pages.backlinks", `^\/api\/pages\/${PAGE_SLUG}\/backlinks$`, { ...PAGES_READ, sample: "/api/pages/notes/backlinks" });
 get("pages", "api.pages.embeds", `^\/api\/pages\/${PAGE_SLUG}\/embeds$`, { ...PAGES_READ, sample: "/api/pages/notes/embeds" });
 post("pages", "api.pages.link", `^\/api\/pages\/${PAGE_SLUG}\/link$`, { ...PAGES_ACT, sample: "/api/pages/notes/link" });
+post("pages", "api.pages.attach", `^\/api\/pages\/${PAGE_SLUG}\/attach$`, { ...PAGES_ACT, sample: "/api/pages/notes/attach" });
+get("pages", "api.canvas.pages.list", "/api/canvas/pages", PAGES_READ);
+post("pages", "api.canvas.pages.create", "/api/canvas/pages", PAGES_ACT);
+get("pages", "api.canvas.pages.data", "/api/canvas/pages/data", PAGES_READ);
+get("pages", "api.canvas.pages.roadmap-backlinks", `^\/api\/canvas\/pages\/roadmap\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/canvas/pages/roadmap/rm-1" });
+get("pages", "api.canvas.pages.read", `^\/api\/canvas\/pages\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes" });
+post("pages", "api.canvas.pages.update", `^\/api\/canvas\/pages\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes" });
+get("pages", "api.canvas.pages.backlinks", `^\/api\/canvas\/pages\/${PAGE_SLUG}\/backlinks$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/backlinks" });
+get("pages", "api.canvas.pages.embeds", `^\/api\/canvas\/pages\/${PAGE_SLUG}\/embeds$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/embeds" });
+post("pages", "api.canvas.pages.link", `^\/api\/canvas\/pages\/${PAGE_SLUG}\/link$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/link" });
+post("pages", "api.canvas.pages.attach", `^\/api\/canvas\/pages\/${PAGE_SLUG}\/attach$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/attach" });
+get("pages", "engine.canvas.pages.list", "/engine/canvas/pages", PAGES_READ);
+post("pages", "engine.canvas.pages.create", "/engine/canvas/pages", PAGES_ACT);
+get("pages", "engine.canvas.pages.data", "/engine/canvas/pages/data", PAGES_READ);
+get("pages", "engine.canvas.pages.roadmap-backlinks", `^\/engine\/canvas\/pages\/roadmap\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/roadmap/rm-1" });
+get("pages", "engine.canvas.pages.read", `^\/engine\/canvas\/pages\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes" });
+post("pages", "engine.canvas.pages.update", `^\/engine\/canvas\/pages\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes" });
+get("pages", "engine.canvas.pages.backlinks", `^\/engine\/canvas\/pages\/${PAGE_SLUG}\/backlinks$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/backlinks" });
+get("pages", "engine.canvas.pages.embeds", `^\/engine\/canvas\/pages\/${PAGE_SLUG}\/embeds$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/embeds" });
+post("pages", "engine.canvas.pages.link", `^\/engine\/canvas\/pages\/${PAGE_SLUG}\/link$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes/link" });
+post("pages", "engine.canvas.pages.attach", `^\/engine\/canvas\/pages\/${PAGE_SLUG}\/attach$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes/attach" });
 // Roadmap: pages and one Engine API across Web, Mac, iOS/iPadOS, TUI, and CLI (dual-caller cookie + bearer).
 const RM_ID = "rm-[1-9][0-9]{0,9}";
 const RM_COL = "[A-Za-z0-9_-]{1,64}";

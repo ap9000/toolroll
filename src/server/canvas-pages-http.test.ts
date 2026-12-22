@@ -125,4 +125,47 @@ describe("Pages HTTP API", () => {
     expect(forged.status).toBeGreaterThanOrEqual(400);
     expect(existsSync(join(w.repo, "docs", "pages", "forged.md"))).toBe(false);
   });
+
+  test("Pages answer inside Canvas, attach to a thread and a task, and say where to return", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const thread = "c".repeat(32), stamp = T0.toISOString();
+    w.store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
+      VALUES (?, 'alex', 1, 'Canvas thread', ?, '/tmp/clone', 'main', 'abc', 'claude', 'm', ?, ?)`).run(thread, w.repo, stamp, stamp);
+    w.store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-3', 'Drawer task', 'queued', ?, ?)").run(stamp, stamp);
+    const jsonPost = (path: string, body: unknown) => w.send(path, { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json" }, "POST", JSON.stringify(body));
+    const q = "?repo=" + encodeURIComponent(w.repo);
+    const body = "# UX\n\n## Option A: Drawer\n\n## Option B: Sheet\n\n## Option C: Focus\n";
+    const made = await jsonPost("/api/canvas/pages", { repo: w.repo, slug: "ux", genre: "ab-decision", title: "UX", body, threadIds: [thread], rationale: "plan the UX" });
+    expect(made.status, made.body).toBe(201);
+    expect((await jsonPost("/engine/canvas/pages", { repo: w.repo, slug: "other", taskIds: ["t-3"], rationale: "task page" })).status).toBe(201);
+
+    const attached = await jsonPost("/api/canvas/pages/ux/attach", { repo: w.repo, taskId: "t-3", rationale: "also the task" });
+    expect(attached.status, attached.body).toBe(200);
+    expect(JSON.parse(attached.body).changed).toBe(true);
+    expect((await jsonPost("/api/pages/ux/attach", { repo: w.repo, threadId: "nope", rationale: "bad" })).status).toBe(400);
+
+    for (const base of ["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"]) {
+      const byThread = JSON.parse((await w.send(base + q + "&thread=" + thread, { cookie: w.cookie })).body);
+      expect(byThread.pages.map((p: { slug: string }) => p.slug), base).toEqual(["ux"]);
+      const byTask = JSON.parse((await w.send(base + q + "&task=t-3", { cookie: w.cookie })).body);
+      expect(byTask.pages.map((p: { slug: string }) => p.slug), base).toEqual(["other", "ux"]);
+      const read = JSON.parse((await w.send(base + "/ux" + q, { cookie: w.cookie })).body);
+      expect(read.options, base).toEqual([{ key: "A", title: "Drawer" }, { key: "B", title: "Sheet" }, { key: "C", title: "Focus" }]);
+      expect(read.returns, base).toEqual([
+        { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Canvas thread", visible: true },
+        { kind: "task", id: "t-3", href: "/tasks/t-3", title: "Drawer task", visible: true },
+      ]);
+    }
+    expect((await w.send("/api/canvas/pages" + q + "&thread=zz", { cookie: w.cookie })).status).toBe(400);
+    expect([301, 302, 303, 401, 403]).toContain((await w.send("/engine/canvas/pages" + q)).status);
+
+    const chose = await jsonPost("/engine/canvas/pages/ux", { repo: w.repo, chosenOption: "A", status: "decided", rationale: "pick A" });
+    expect(chose.status, chose.body).toBe(200);
+    expect(JSON.parse(chose.body).page.frontmatter).toMatchObject({ chosen_option: "A", thread_ids: [thread], task_ids: ["t-3"] });
+    const detached = await jsonPost("/api/canvas/pages/ux/attach", { repo: w.repo, taskId: "t-3", detach: true, rationale: "done" });
+    expect(JSON.parse(detached.body).page.frontmatter.task_ids).toEqual([]);
+
+    const canvas = await w.send("/canvas", { cookie: w.cookie });
+    expect([200, 302, 303]).toContain(canvas.status);
+  });
 });

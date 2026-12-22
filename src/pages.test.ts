@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
-  createPage, linkPage, listPages, pageBacklinks, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataSource,
 } from "./pages.js";
 import { libraryActor } from "./library/access.js";
@@ -155,5 +155,70 @@ describe("Library indexing", () => {
     expect(libraryList(libraryActor(store, "alex", 1, () => false, "chat")!, { kind: "page" }, T0).count).toBe(0);
     rmSync(join(repo, "docs", "pages", "notes.md"));
     expect(libraryList(alex, { kind: "page" }, T0).count).toBe(0);
+  });
+});
+
+describe("Pages attached to threads and tasks, A/B/C options", () => {
+  const thread = "a".repeat(32), otherThread = "b".repeat(32);
+  test("attaches a Page to threads and tasks, filters the list by each, and keeps attachments across edits and links", () => {
+    const { repo } = world();
+    expect(createPage(repo, "ux-options", { ...who, genre: "ab-decision", title: "UX options", threadIds: [thread], taskIds: ["t-7"] }).ok).toBe(true);
+    expect(createPage(repo, "task-only", { ...who, taskIds: ["t-7", "t-8"] }).ok).toBe(true);
+    expect(createPage(repo, "loose", { ...who }).ok).toBe(true);
+    expect(listPages(repo, { threadId: thread }).pages.map(p => p.slug)).toEqual(["ux-options"]);
+    expect(listPages(repo, { taskId: "t-7" }).pages.map(p => p.slug)).toEqual(["task-only", "ux-options"]);
+    expect(listPages(repo, { taskId: "t-9" }).pages).toEqual([]);
+    expect(listPages(repo).pages.find(p => p.slug === "ux-options")).toMatchObject({ threadIds: [thread], taskIds: ["t-7"] });
+
+    expect(attachPage(repo, "loose", { threadId: otherThread }, false, who)).toMatchObject({ ok: true, changed: true });
+    expect(attachPage(repo, "loose", { threadId: otherThread, taskId: "t-8" }, false, who)).toMatchObject({ ok: true, changed: true });
+    expect(attachPage(repo, "loose", { taskId: "t-8" }, false, who)).toMatchObject({ ok: true, changed: false });
+    expect(updatePage(repo, "loose", { ...who, title: "Loose notes" }).ok).toBe(true);
+    expect(linkPage(repo, "loose", "task-only", who).ok).toBe(true);
+    const loose = readPage(repo, "loose");
+    expect(loose.ok && loose.page.frontmatter).toMatchObject({ title: "Loose notes", thread_ids: [otherThread], task_ids: ["t-8"], links: ["task-only"] });
+    expect(attachPage(repo, "loose", { threadId: otherThread }, true, who)).toMatchObject({ ok: true, changed: true });
+    expect(listPages(repo, { threadId: otherThread }).pages).toEqual([]);
+    expect(attachPage(repo, "loose", {}, false, who)).toMatchObject({ ok: false, status: 400 });
+
+    expect(createPage(repo, "bad-thread", { ...who, threadIds: ["../x"] })).toMatchObject({ ok: false, status: 400, error: "bad-thread" });
+    expect(createPage(repo, "bad-task", { ...who, taskIds: ["a/b"] })).toMatchObject({ ok: false, status: 400, error: "bad-task" });
+    const text = readFileSync(join(repo, "docs", "pages", "loose.md"), "utf8");
+    expect(text).not.toContain("thread_ids");
+  });
+
+  test("reads A/B/C options from headings and records the chosen option", () => {
+    const { repo } = world();
+    const body = "# UX\n\n## Option A: Split drawer\n\n## Option B — Full sheet\n\n```\n## Option Z\n```\n\n## C. Focus\n\n## Decision\n";
+    expect(pageOptions(body)).toEqual([{ key: "A", title: "Split drawer" }, { key: "B", title: "Full sheet" }, { key: "C", title: "Focus" }]);
+    expect(createPage(repo, "ux", { ...who, genre: "ab-decision", body }).ok).toBe(true);
+    expect(updatePage(repo, "ux", { ...who, chosenOption: "B", status: "decided" }).ok).toBe(true);
+    expect(updatePage(repo, "ux", { ...who, title: "UX again" }).ok).toBe(true);
+    const read = readPage(repo, "ux");
+    expect(read.ok && read.page.frontmatter.chosen_option).toBe("B");
+    expect(updatePage(repo, "ux", { ...who, chosenOption: "b" })).toMatchObject({ ok: false, error: "bad-option" });
+    expect(updatePage(repo, "ux", { ...who, chosenOption: null }).ok).toBe(true);
+    const reopened = readPage(repo, "ux");
+    expect(reopened.ok && reopened.page.frontmatter.chosen_option).toBe(null);
+  });
+
+  test("returns name the attached thread and task with their addresses, and hide titles the reader may not see", () => {
+    const { repo, store } = world();
+    const stamp = T0.toISOString();
+    store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
+      VALUES (?, 'alex', 1, 'Plan the canvas', ?, '/tmp/clone', 'main', 'abc', 'claude', 'm', ?, ?)`).run(thread, repo, stamp, stamp);
+    store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
+      VALUES (?, 'sam', 1, 'Someone else', ?, '/tmp/clone2', 'main', 'abc', 'claude', 'm', ?, ?)`).run(otherThread, repo, stamp, stamp);
+    store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-7', 'Build the drawer', 'queued', ?, ?)").run(stamp, stamp);
+    store.handle.prepare("INSERT INTO task_ref (backend, external_id, repo) VALUES ('local', 't-7', ?)").run(repo);
+    const made = createPage(repo, "ux", { ...who, threadIds: [thread, otherThread], taskIds: ["t-7", "t-missing"] });
+    expect(made.ok).toBe(true);
+    if (!made.ok) return;
+    expect(pageReturns(store, repo, made.page, "alex")).toEqual([
+      { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Plan the canvas", visible: true },
+      { kind: "thread", id: otherThread, href: "/direct-chats/" + otherThread, title: null, visible: false },
+      { kind: "task", id: "t-7", href: "/tasks/t-7", title: "Build the drawer", visible: true },
+      { kind: "task", id: "t-missing", href: "/tasks/t-missing", title: null, visible: false },
+    ]);
   });
 });

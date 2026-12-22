@@ -306,9 +306,10 @@ export const CONSOLE_FORMS = {
   // PATCH and DELETE rows, outside this POST inventory.
   directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
   // Pages (Canvas Phase 1): JSON bodies naming the project, the page and a rationale.
-  pagesCreate: formContract("POST /api/pages", ["repo", "slug", "title", "genre", "status", "body", "links", "rationale"]),
-  pagesUpdate: formContract("POST /api/pages/<slug>", ["repo", "title", "genre", "status", "body", "links", "expectedDigest", "rationale"]),
-  pagesLink: formContract("POST /api/pages/<slug>/link", ["repo", "target", "rationale"]),
+  pagesCreate: formContract("POST /api/pages, /api/canvas/pages, /engine/canvas/pages", ["repo", "slug", "title", "genre", "status", "body", "links", "threadIds", "taskIds", "chosenOption", "rationale"]),
+  pagesUpdate: formContract("POST /api/pages/<slug>, /api/canvas/pages/<slug>, /engine/canvas/pages/<slug>", ["repo", "title", "genre", "status", "body", "links", "threadIds", "taskIds", "chosenOption", "expectedDigest", "rationale"]),
+  pagesLink: formContract("POST /api/pages/<slug>/link, /api/canvas/pages/<slug>/link, /engine/canvas/pages/<slug>/link", ["repo", "target", "rationale"]),
+  pagesAttach: formContract("POST /api/pages/<slug>/attach, /api/canvas/pages/<slug>/attach, /engine/canvas/pages/<slug>/attach", ["repo", "threadId", "taskId", "detach", "expectedDigest", "rationale"]),
   canvasCapture: formContract("POST /engine/canvas/capture", ["repo", "digest", "fullResolution"]),
   // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
   // 1Password item and field, never a secret.

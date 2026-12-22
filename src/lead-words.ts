@@ -110,6 +110,7 @@ const WORDS: { [N in LeadToolName]: Words } = {
   page_create: fixed("Creating a page", "Created a page"),
   page_write: fixed("Editing a page", "Edited a page"),
   page_link: fixed("Linking pages", "Linked pages"),
+  page_attach: fixed("Attaching a page", "Attached a page"),
   roadmap_schema: fixed("Checking the roadmap", "Checked the roadmap"),
   list_roadmap: fixed("Reading the roadmap", "Read the roadmap"),
   roadmap_add: counted("Adding", "Added", "roadmap idea", "roadmap ideas"),
