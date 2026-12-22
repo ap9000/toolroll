@@ -48,26 +48,28 @@ type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; retu
 export type PageRead = PageChoice & { links: ResolvedLink[]; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 
+/** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and
+ * tabs count as space here, so both read every page the same (test/fixtures/canvas-page-parts.json). */
 export function pageParts(body: string): { before: string; options: PageSection[]; after: string } {
   const options: PageSection[] = [];
   let before = body, after = "", start = 0, fence = "";
   let current: PageSection | undefined;
   for (const match of body.matchAll(/^.*$/gm)) {
     const line = match[0], at = match.index!;
-    const marker = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
+    const [, marker, rest] = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
     if (fence) {
-      if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+      if (marker?.startsWith(fence) && !/[^ \t]/.test(rest!)) fence = "";
       continue;
     }
     if (marker) { fence = marker; continue; }
-    if (!/^#{1,2}(?:\s|$)/.test(line)) continue;
+    if (!/^#{1,2}(?:[ \t]|$)/.test(line)) continue;
     if (current) {
       current.body = body.slice(start, at);
       start = at;
       current = undefined;
     }
-    const heading = /^##\s+Option\s+([A-Z])\b\s*[:.)—-]?\s*(.*)$/.exec(line)
-      ?? /^##\s+([A-Z])\s*[:.)—-]\s*(.*)$/.exec(line);
+    const heading = /^##[ \t]+Option[ \t]+([A-Z])\b[ \t]*[:.)—-]?[ \t]*(.*)$/.exec(line)
+      ?? /^##[ \t]+([A-Z])[ \t]*[:.)—-][ \t]*(.*)$/.exec(line);
     if (heading && !options.some(option => option.key === heading[1])) {
       if (!options.length) before = body.slice(0, at);
       else after += body.slice(start, at);

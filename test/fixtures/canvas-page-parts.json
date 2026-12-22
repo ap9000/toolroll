@@ -1,23 +1,23 @@
 [
   {
     "name": "options between shared text",
-    "body": "## Option ABC\n  ~~~\n## C: example\n~~~\n## Option A — First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n# Decision\n## Why\n",
+    "body": "## Option ABC\n  ~~~\n## C: example\n~~~\n## Option A \u2014 First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n# Decision\n## Why\n",
     "before": "## Option ABC\n  ~~~\n## C: example\n~~~\n",
     "sections": {
-      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "A": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n",
       "B": "## B) Second\r\nBody\r\n"
     },
     "after": "# Decision\n## Why\n"
   },
   {
     "name": "a repeated option stays readable at the end",
-    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n## Option A — First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n",
+    "body": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n## Option A \u2014 First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n",
     "before": "",
     "sections": {
-      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "A": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n",
       "B": "## B) Second\r\nBody\r\n"
     },
-    "after": "## Option A — First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n"
+    "after": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n# Decision\n## Why\n"
   },
   {
     "name": "a longer fence closes only on its own length",
@@ -51,20 +51,20 @@
   },
   {
     "name": "text between options is shared",
-    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n# Costs\nShared\n## B) Second\r\nBody\r\n",
+    "body": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n# Costs\nShared\n## B) Second\r\nBody\r\n",
     "before": "",
     "sections": {
-      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n",
+      "A": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n",
       "B": "## B) Second\r\nBody\r\n"
     },
     "after": "# Costs\nShared\n"
   },
   {
     "name": "an open fence hides later options",
-    "body": "## Option A — First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n",
+    "body": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n",
     "before": "",
     "sections": {
-      "A": "## Option A — First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n"
+      "A": "## Option A \u2014 First\n### Details\n```\n## B: code\n```\n~~~\n## B) Second\r\nBody\r\n"
     },
     "after": ""
   },
@@ -95,11 +95,93 @@
   },
   {
     "name": "accents and emoji",
-    "body": "## A: Café 🧾\nÜber 🧾\n## B) Second\r\nBody\r\n",
+    "body": "## A: Caf\u00e9 \ud83e\uddfe\n\u00dcber \ud83e\uddfe\n## B) Second\r\nBody\r\n",
     "before": "",
     "sections": {
-      "A": "## A: Café 🧾\nÜber 🧾\n",
+      "A": "## A: Caf\u00e9 \ud83e\uddfe\n\u00dcber \ud83e\uddfe\n",
       "B": "## B) Second\r\nBody\r\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a no-break space does not make a heading",
+    "body": "##\u00a0A: One\n#\u00a0Title\n## B) Second\nBody\n",
+    "before": "##\u00a0A: One\n#\u00a0Title\n",
+    "sections": {
+      "B": "## B) Second\nBody\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a no-break space does not close a fence",
+    "body": "## A: One\n```\n```\u00a0\n## B: inside\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n```\n```\u00a0\n## B: inside\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a byte order mark does not make a heading",
+    "body": "##\ufeffA: One\n#\ufeffTitle\n## B) Second\nBody\n",
+    "before": "##\ufeffA: One\n#\ufeffTitle\n",
+    "sections": {
+      "B": "## B) Second\nBody\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a byte order mark does not close a fence",
+    "body": "## A: One\n```\n```\ufeff\n## B: inside\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n```\n```\ufeff\n## B: inside\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a next line does not make a heading",
+    "body": "##\u0085A: One\n#\u0085Title\n## B) Second\nBody\n",
+    "before": "##\u0085A: One\n#\u0085Title\n",
+    "sections": {
+      "B": "## B) Second\nBody\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a next line does not close a fence",
+    "body": "## A: One\n```\n```\u0085\n## B: inside\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n```\n```\u0085\n## B: inside\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a vertical tab does not make a heading",
+    "body": "##\u000bA: One\n#\u000bTitle\n## B) Second\nBody\n",
+    "before": "##\u000bA: One\n#\u000bTitle\n",
+    "sections": {
+      "B": "## B) Second\nBody\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a vertical tab does not close a fence",
+    "body": "## A: One\n```\n```\u000b\n## B: inside\n",
+    "before": "",
+    "sections": {
+      "A": "## A: One\n```\n```\u000b\n## B: inside\n"
+    },
+    "after": ""
+  },
+  {
+    "name": "a line separator starts a line",
+    "body": "Intro\u2028## A: One\u2029Text\r## B: Two",
+    "before": "Intro\u2028",
+    "sections": {
+      "A": "## A: One\u2029Text\r",
+      "B": "## B: Two"
     },
     "after": ""
   }

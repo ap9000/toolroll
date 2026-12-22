@@ -200,16 +200,19 @@ public struct CanvasPageParts: Sendable, Hashable {
     public let tail: String
     private let document: String
 
-    public func body(for key: String?) -> String {
+    /// An option this copy can't find shows the whole page, never the page without it; an earlier version may simply not have it yet.
+    public func body(for key: String?, earlier: Bool = false) -> String {
         guard let key, !sections.isEmpty else { return document }
-        return [context, sections[key] ?? "", tail].joined()
+        guard let section = sections[key] else { return earlier ? context + tail : document }
+        return context + section + tail
     }
 
     private static let option = try! NSRegularExpression(
-        pattern: #"^##\s+(?:Option\s+([A-Z])(?![A-Za-z0-9_])|([A-Z])\s*[:.)—-])"#
+        pattern: #"^##[ \t]+(?:Option[ \t]+([A-Z])(?![A-Za-z0-9_])|([A-Z])[ \t]*[:.)—-])"#
     )
-    private static let marker = try! NSRegularExpression(pattern: "^[ \\t]*(`{3,}|~{3,})")
-    private static let top = try! NSRegularExpression(pattern: #"^#{1,2}(?:\s|$)"#)
+    // \z, not $: here $ also matches before a next line or vertical tab, which JavaScript reads as text.
+    private static let marker = try! NSRegularExpression(pattern: "^[ \\t]*(`{3,}|~{3,})([ \\t]*\\z)?")
+    private static let top = try! NSRegularExpression(pattern: #"^#{1,2}(?:[ \t]|\z)"#)
 
     /// Splits exactly as `pageParts` in src/contracts/canvas-page.ts does, so the option shown is the option chosen
     /// (both run test/fixtures/canvas-page-parts.json).
@@ -229,7 +232,7 @@ public struct CanvasPageParts: Sendable, Hashable {
             if let found = first(marker, line) {
                 let run = (line as NSString).substring(with: found.range(at: 1))
                 if fence.isEmpty { fence = run }
-                else if run.hasPrefix(fence) && line.trimmingCharacters(in: .whitespacesAndNewlines) == run { fence = "" }
+                else if run.hasPrefix(fence) && found.range(at: 2).location != NSNotFound { fence = "" }
                 continue
             }
             guard fence.isEmpty, first(top, line) != nil else { continue }

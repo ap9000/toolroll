@@ -59,7 +59,7 @@ struct CanvasPageChanges: View {
         switch detail.base?.state {
         case "ok":
             if let body = detail.base?.body {
-                let old = CanvasPageParts.split(body.replacingOccurrences(of: "\r\n", with: "\n")).body(for: key)
+                let old = CanvasPageParts.split(body.replacingOccurrences(of: "\r\n", with: "\n")).body(for: key, earlier: true)
                 if old == preview {
                     Text("No changes since the last commit.")
                 } else {

@@ -284,5 +284,5 @@ test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.js
   const parts = pageParts(body);
   expect([parts.before, parts.after]).toEqual([before, after]);
   expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
-    Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)/, "")]));
+    Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)?/, "")]));
 });

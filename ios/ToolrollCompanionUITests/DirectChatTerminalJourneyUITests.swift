@@ -59,17 +59,24 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         composer.tap()
         composer.typeText(draft)
         let position = open.frame.midY
+        captureBothAppearances("canvas-card")
         open.tap()
         let option = app.segmentedControls.buttons["B"].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
+        captureBothAppearances("canvas-page")
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")
+        captureBothAppearances("canvas-changes")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
         if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }
-        else { bar.swipeDown() }
+        else {
+            // The whole way down: a swipe inside the bar's own height can be too short to close a sheet.
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        }
         XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, draft)
         let samePosition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -82,6 +89,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         let appended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: composer)
         wait(for: [appended], timeout: 10)
         XCTAssertTrue(app.buttons["Send"].firstMatch.isEnabled)
+        captureBothAppearances("canvas-applied")
     }
 
     func test01DirectChatTerminalSwitchOrderPendingPromptAndEnd() throws {

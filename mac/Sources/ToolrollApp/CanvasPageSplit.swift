@@ -103,7 +103,7 @@ struct CanvasPageCards: View {
                 Text(verbatim: card.title).font(DesignTokens.typeBody.weight(.semibold)).lineLimit(2)
                 HStack {
                     Text(card.genre == "ab-decision" ? "Decision" : "Page")
-                    if let date = DirectChatDateParser.parse(card.updatedAt) { Text(date, style: .relative) }
+                    if let date = DirectChatDateParser.parse(card.updatedAt) { Text(RelativeTime.ago(date)) }
                     if card.status == "archived" { Text("Archived") }
                     if let key = card.chosenOption {
                         Label("Applied \(key)", systemImage: "checkmark")

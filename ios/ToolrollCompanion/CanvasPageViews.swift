@@ -173,7 +173,7 @@ private struct CanvasPageCard: View {
                     .font(DesignTokens.typeBody.weight(.semibold)).lineLimit(2)
                 HStack {
                     Text(summary.genre == "ab-decision" ? "Decision" : "Page")
-                    if let date = RelativeTime.date(summary.updatedAt) { Text(date, style: .relative) }
+                    if let date = RelativeTime.date(summary.updatedAt) { Text(RelativeTime.ago(date)) }
                     if summary.status == "archived" { Text("Archived") }
                 }.font(.footnote).foregroundStyle(.secondary)
             }
@@ -285,7 +285,7 @@ private struct CanvasPageCard: View {
                     return
                 }
                 // Only the exact version on screen is applied: the reader's own, or the one this card shows.
-                guard fromReader || current.page.digest == summary.digest else {
+                guard (fromReader && opened != nil) || current.page.digest == summary.digest else {
                     detail = current
                     message = pageChanged
                     presented = true
@@ -549,7 +549,7 @@ private struct PageChanges: View {
             }
             .task(id: detail.page.digest) {
                 let result = await Task.detached(priority: .userInitiated) { [option, body = detail.page.body] in
-                    let old = CanvasPageParts.split(base.body ?? "").body(for: option)
+                    let old = CanvasPageParts.split(base.body ?? "").body(for: option, earlier: true)
                     return CanvasPageDiff.lines(old: old, new: CanvasPageParts.split(body).body(for: option))
                 }.value
                 if !Task.isCancelled { lines = result }
