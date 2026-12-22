@@ -56,9 +56,22 @@ struct CanvasPageChanges: View {
     let key: String?
     @State private var rows: [CanvasPageDiff.Line]?
 
-    private struct Version: Hashable { let digest: String, commit: String?, key: String? }
+    private struct Version: Hashable { let digest: String, base: String?, commit: String?, key: String? }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) { content }
+        .task(id: Version(digest: detail.page.digest, base: detail.base?.state, commit: detail.base?.commit, key: key)) {
+            rows = nil
+            guard detail.base != nil else { return }
+            let result = await Task.detached(priority: .userInitiated) { [detail, key] in
+                let base = (detail.base?.body ?? "").replacingOccurrences(of: "\r\n", with: "\n")
+                return CanvasPageDiff.lines(old: CanvasPageParts.split(base).body(for: key, earlier: true), new: detail.preview(key))
+            }.value
+            if !Task.isCancelled { rows = result }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch detail.base?.state {
         case "ok" where detail.base?.body != nil:
             if rows?.isEmpty == true { Text("No changes since the last commit.") }
@@ -88,13 +101,6 @@ struct CanvasPageChanges: View {
             } else { ProgressView() }
         }
         .textSelection(.enabled)
-        .task(id: Version(digest: detail.page.digest, commit: detail.base?.commit, key: key)) {
-            let result = await Task.detached(priority: .userInitiated) { [detail, key] in
-                let base = (detail.base?.body ?? "").replacingOccurrences(of: "\r\n", with: "\n")
-                return CanvasPageDiff.lines(old: CanvasPageParts.split(base).body(for: key, earlier: true), new: detail.preview(key))
-            }.value
-            if !Task.isCancelled { rows = result }
-        }
     }
 
     private func line(_ text: String, sign: String, label: String, fill: Color) -> some View {

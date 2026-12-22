@@ -72,6 +72,10 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")
+        app.segmentedControls.buttons["A"].firstMatch.tap()
+        waitFor("No changes since the last commit.")
+        option.tap()
+        waitFor("Added Add the discounts first")
         shot("canvas-changes-\(mode)")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
