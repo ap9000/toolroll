@@ -561,12 +561,16 @@ describe("Never Stuck dispatch diagnosis", () => {
     const reset = new Date(T0.getTime() + 2 * 86_400_000).toISOString();
     store.recordProviderLimits({ provider: "antigravity", plan: null, partial: true, windows: [{ window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true }] }, T0);
     expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    // A versionless Gemini id (and its effort variant) is a Gemini model: Gemini windows, never partner quota.
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-helium" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-helium-xhigh" }, T0)).toEqual({ window: "weekly", resetAt: reset });
     expect(outOfQuota(store, { provider: "antigravity", model: "claude-opus-4" }, T0)).toBeNull();
     expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro", authMode: "api-key" }, T0)).toBeNull();
     expect(quotaStallWords("gemini-3-pro", { window: "weekly", resetAt: reset }, T0, "UTC")).toBe("gemini-3-pro is out of weekly quota until Sep 10 16:00; add a fallback");
     expect(quotaStallWords("gemini-3-pro", { window: null, resetAt: null }, T0)).toBe("gemini-3-pro is out of quota until it resets; add a fallback");
     store.recordProviderLimits({ provider: "antigravity", plan: null, partial: true, windows: [{ window: "seven_day_partner", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true }] }, T0);
     expect(outOfQuota(store, { provider: "antigravity", model: "claude-opus-4" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-helium" }, new Date(Date.parse(reset) + 1))).toBeNull();
     expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro" }, new Date(Date.parse(reset) + 1))).toBeNull();
   });
 
