@@ -153,7 +153,7 @@ export function releaseFilesOnly({ event, entries, contents = null }) {
  * The before/after text of package.json and package-lock.json between the merge base of `base` and `head`, and the
  * head, or null when git can't give them. Only meaningful for paths the diff modified in place.
  */
-export function releaseContents(root, base, head) {
+function releaseContents(root, base, head) {
   if (!SHA.test(base ?? "") || !SHA.test(head ?? "")) return null;
   try {
     const git = args => readGit(["-C", root], args, { PATH: process.env.PATH ?? "/usr/bin:/bin" });

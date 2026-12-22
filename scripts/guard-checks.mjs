@@ -582,7 +582,7 @@ const END_TRANSACTION = /^["'`]\s*(COMMIT|END|ROLLBACK)(\s+TRANSACTION)?\s*;?\s*
  * end of its block) or inside the callback of transact/transactRoadmap/savepoint/transaction (or a same-file callback
  * passed to one of those). `opener` is the line that opened the transaction.
  */
-export function subprocessesInTransactions(ts, pairs) {
+function subprocessesInTransactions(ts, pairs) {
   const n = ts.length;
   const code = at => isCode(ts[at]);
   // Brace depth before each token: a transaction never reaches past the block it began in.
