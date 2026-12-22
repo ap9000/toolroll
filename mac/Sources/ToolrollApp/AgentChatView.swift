@@ -71,6 +71,8 @@ public struct AgentChatView: View {
     @State private var diffSelectionEnd: Int? = nil
     @State private var diffCommentDraft: String = ""
     @State private var isDiffBatchExpanded: Bool = false
+    @State private var chatSize: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPosturePopoverOpen: Bool = false
     @State private var isUsagePopoverOpen: Bool = false
     @State private var isHarnessSwitcherOpen: Bool = false
@@ -364,8 +366,19 @@ public struct AgentChatView: View {
                 .background(DesignTokens.surfaceQuestion)
             }
 
+            ZStack {
+                if let step = thread.pendingStep {
+                    TurboStepCard(store: store, threadID: thread.id, step: step,
+                                  count: thread.guardrails?.pending.count ?? 1, maxTextHeight: chatSize.height * 0.4)
+                        .id(step.id)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeOut(duration: 0.15),
+                       value: thread.pendingStep?.id)
             composerFooter
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
     }
 
     private var chatModeGlassSwitch: some View {
@@ -382,80 +395,131 @@ public struct AgentChatView: View {
     }
 
     private var workspaceStatusStrip: some View {
-        HStack(spacing: 8) {
-            chatModeGlassSwitch
-
-            if !thread.branch.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 9.5))
-                    Text(thread.branch)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(ToolrollPalette.muted)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .help("Isolated local clone — cannot modify your main repo refs, hooks, or config")
-            }
-
-            Button {
-                isPosturePopoverOpen.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: thread.posture.sandboxed ? "checkmark.shield" : "bolt.shield")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
-                    Text(thread.posture.summary)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $isPosturePopoverOpen, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: thread.posture.sandboxed ? "checkmark.shield.fill" : "bolt.shield.fill")
-                            .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
-                        Text(thread.posture.summary)
-                            .font(.system(size: 12, weight: .semibold))
+        Group {
+            if let rules = thread.guardrails {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        chatModeGlassSwitch
+                        branchLabel
+                        turboButton(rules.line, paused: rules.state == "paused")
+                        Spacer()
+                        workspaceFacts
                     }
-                    Text(thread.posture.detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Changes stay isolated locally until you press Ship (⌘⏎).")
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            chatModeGlassSwitch
+                            turboButton(rules.line, paused: rules.state == "paused")
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: 8) {
+                            branchLabel
+                            Spacer(minLength: 0)
+                            workspaceFacts
+                        }
+                    }
                 }
-                .padding(12)
-                .frame(width: 280)
-                .workspaceBackground()
-            }
-
-            Spacer()
-
-            if let usage = thread.usage, usage.contextTokens > 0 || usage.totalTokens > 0 {
-                contextUsagePill(usage)
-            }
-
-            if store.directChatBackgroundOn {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark").accessibilityHidden(true)
-                    Text("Background on")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(ToolrollPalette.muted)
+            } else {
+                HStack(spacing: 8) {
+                    chatModeGlassSwitch
+                    branchLabel
+                    postureButton
+                    Spacer()
+                    workspaceFacts
                 }
-                .help("Chats keep running even if you close Toolroll")
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .background(ToolrollPalette.ground)
         .overlay(alignment: .bottom) { HairlineDivider() }
+    }
+
+    private func turboButton(_ line: String, paused: Bool) -> some View {
+        Button { isPosturePopoverOpen.toggle() } label: {
+            Text(verbatim: line)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(paused ? ToolrollPalette.ink : ToolrollPalette.muted)
+                .padding(.horizontal, 7)
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isPosturePopoverOpen, arrowEdge: .bottom) {
+            if let rules = thread.guardrails {
+                TurboPopover(store: store, threadID: thread.id, rules: rules)
+            }
+        }
+    }
+
+    @ViewBuilder private var branchLabel: some View {
+        if !thread.branch.isEmpty {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 9.5))
+                Text(thread.branch)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(ToolrollPalette.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .help("Isolated local clone — cannot modify your main repo refs, hooks, or config")
+        }
+    }
+
+    private var postureButton: some View {
+        Button {
+            isPosturePopoverOpen.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: thread.posture.sandboxed ? "checkmark.shield" : "bolt.shield")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
+                Text(thread.posture.summary)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isPosturePopoverOpen, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: thread.posture.sandboxed ? "checkmark.shield.fill" : "bolt.shield.fill")
+                        .foregroundStyle(thread.posture.sandboxed ? ToolrollPalette.success : ToolrollPalette.warning)
+                    Text(thread.posture.summary)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                Text(thread.posture.detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Changes stay isolated locally until you press Ship (⌘⏎).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(width: 280)
+            .workspaceBackground()
+        }
+    }
+
+    @ViewBuilder private var workspaceFacts: some View {
+        if let usage = thread.usage, usage.contextTokens > 0 || usage.totalTokens > 0 {
+            contextUsagePill(usage)
+        }
+
+        if store.directChatBackgroundOn {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark").accessibilityHidden(true)
+                Text("Background on")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+            .help("Chats keep running even if you close Toolroll")
+        }
     }
 
     private func contextUsagePill(_ usage: DirectChatUsage) -> some View {
@@ -601,7 +665,7 @@ public struct AgentChatView: View {
             Button("Repair git binding") {
                 Task { await store.repairChatGitBinding(threadId: thread.id) }
             }
-            .buttonStyle(KitButtonStyle(.primary, compact: true))
+            .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
             .disabled(isRunning)
         }
         .padding(.horizontal, 16)
@@ -725,7 +789,7 @@ public struct AgentChatView: View {
                 Button("Ship (⌘⏎)") {
                     Task { await store.openChatShipSheet(threadId: thread.id) }
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
                 .disabled(isRunning)
                 Button("Refresh") {
                     Task {
@@ -954,7 +1018,7 @@ public struct AgentChatView: View {
                         )
                         clearChatDiffSelection()
                     }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
                     .disabled(diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") {
                         clearChatDiffSelection()
@@ -1054,7 +1118,7 @@ public struct AgentChatView: View {
                     isDiffBatchExpanded = false
                     Task { await store.sendQueuedChatReviewBatch(threadId: thread.id) }
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
                 .disabled(isRunning)
             }
         }
@@ -1258,7 +1322,10 @@ public struct AgentChatView: View {
                     }
                 } label: {
                     HStack(spacing: 7) {
-                        if msg.isStreaming {
+                        if msg.isStreaming && thread.pendingStep != nil {
+                            StatusGlyph(tone: .needs)
+                            Text("Needs you")
+                        } else if msg.isStreaming {
                             ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
                                 .frame(width: 12, height: 12)
                             Text(isWritingText ? "Writing reply…" : liveStepHeadline(tool: runningTool ?? msg.tools.last))
@@ -1325,6 +1392,11 @@ public struct AgentChatView: View {
                             .frame(width: 1)
                             .padding(.leading, 4)
                     }
+                }
+            } else if msg.isStreaming && thread.pendingStep != nil {
+                HStack(spacing: 6) {
+                    StatusGlyph(tone: .needs)
+                    Text("Needs you").font(.callout)
                 }
             } else if msg.isStreaming {
                 KineticThinkingRow(provider: thread.provider.rawValue, label: msg.text.isEmpty ? "Thinking…" : "Writing reply…")
@@ -1431,14 +1503,16 @@ public struct AgentChatView: View {
                 } label: {
                     HStack(spacing: 5) {
                         ProviderBrandGlyph(provider: thread.pickerChoice.id, size: 20)
-                        Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .lineLimit(1)
-                        if let eff = thread.effort, !eff.isEmpty {
-                            Text("· \(eff)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(ToolrollPalette.muted)
+                        if thread.guardrails == nil || chatSize.width >= 520 {
+                            Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(1)
+                            if let eff = thread.effort, !eff.isEmpty {
+                                Text("· \(eff)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                            }
                         }
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .semibold))
@@ -1449,6 +1523,7 @@ public struct AgentChatView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                 .popover(isPresented: $isHarnessSwitcherOpen, arrowEdge: .top) {
                     inChatHarnessSwitcherPopover
                 }
@@ -1491,7 +1566,7 @@ public struct AgentChatView: View {
                         }
                         .font(.system(size: 12, weight: .semibold))
                     }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
                     .disabled(draft.isEmpty || draft.isSending)
                 }
             }

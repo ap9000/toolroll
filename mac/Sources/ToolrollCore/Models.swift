@@ -174,6 +174,14 @@ public struct NeedRow: Codable, Sendable, Equatable {
     public var project: String? = nil
     public var age: String? = nil
     public var action: NeedAction? = nil
+    public var href: String? = nil
+
+    public var turboThreadId: String? {
+        let prefix = "/direct-chats/"
+        guard id.hasPrefix("turbo:"), let path = action?.href ?? href, path.hasPrefix(prefix) else { return nil }
+        let thread = String(path.dropFirst(prefix.count))
+        return ToolrollClient.isHex32ThreadId(thread) ? thread : nil
+    }
     public var at: String? = nil
     public let state: String
     public let ask: String?

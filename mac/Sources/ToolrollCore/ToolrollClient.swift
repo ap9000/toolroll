@@ -1290,6 +1290,7 @@ public actor ToolrollClient {
     public struct ProjectSettingsSnapshot: Sendable, Equatable {
         public let repoPath: String
         public let projectName: String
+        public let turbo: TurboSettings?
         public let liveCommandsShown: Bool
         public let liveViewNonce: String?
         public let networkOpen: Bool
@@ -1310,10 +1311,12 @@ public actor ToolrollClient {
             networkHosts: String,
             concurrency: Int,
             suggestedSetupCommand: String,
+            turbo: TurboSettings? = nil,
             networkRequests: [AgentNetworkRequestTerms] = []
         ) {
             self.repoPath = repoPath
             self.projectName = projectName
+            self.turbo = turbo
             self.liveCommandsShown = liveCommandsShown
             self.liveViewNonce = liveViewNonce
             self.networkOpen = networkOpen
@@ -1658,18 +1661,22 @@ public actor ToolrollClient {
     }
 
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {
-        let encoded = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? repo
-        let req = try makeRequest(path: "/settings/project?repo=\(encoded)", method: "GET", accept: "text/html")
-        let (data, resp) = try await session.data(for: req)
+        let req = try makeRequest(path: "/settings/project?" + Self.formEncoded([("repo", repo)]), method: "GET", accept: "text/html")
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status >= 200 && status < 300 else {
             throw ToolrollClientError.refused("Could not load project settings (HTTP \(status)).")
         }
         let html = String(data: data, encoding: .utf8) ?? ""
-        return Self.parseProjectSettingsHTML(html, repo: repo)
+        return Self.parseProjectSettingsHTML(html, repo: repo, nativeTurbo: canEditTurboHere)
     }
 
-    public static func parseProjectSettingsHTML(_ html: String, repo: String) -> ProjectSettingsSnapshot {
+    private var canEditTurboHere: Bool {
+        guard case .localSession(let local) = transport else { return false }
+        return local.authMethod != .localOwnerProver
+    }
+
+    public static func parseProjectSettingsHTML(_ html: String, repo: String, nativeTurbo: Bool = true) -> ProjectSettingsSnapshot {
         let liveCommandsShown = html.contains(#"data-live-view-setting="commands""#)
 
         // Extract single-use nonce scoped to the live-view form
@@ -1739,6 +1746,7 @@ public actor ToolrollClient {
             networkHosts: networkHosts,
             concurrency: concurrency,
             suggestedSetupCommand: suggested,
+            turbo: nativeTurbo ? TurboSettings.parse(html, repo: repo) : nil,
             networkRequests: AgentNetworkRequestTerms.parse(projectSettingsHTML: html)
         )
     }

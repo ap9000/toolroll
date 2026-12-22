@@ -529,17 +529,25 @@ private struct ToolrollMenuBarContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(store.activeProfile.displayTitle)
                 .font(.system(size: 12, weight: .semibold))
-            Text(store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
+            Text(!store.turboNeeds.isEmpty ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Divider()
+            ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
+                if let id = need.turboThreadId {
+                    Button("Allow this step? · \(store.turboTitle(need))") {
+                        showMain()
+                        store.openTurboChat(id)
+                    }
+                }
+            }
             ForEach(store.needsRows.prefix(5)) { row in
                 Button("Needs you: \(row.title)") {
                     showMain()
                     Task { await store.selectTask(row.id) }
                 }
             }
-            if !store.needsRows.isEmpty {
+            if !store.needsRows.isEmpty || !store.turboNeeds.isEmpty {
                 Divider()
             }
             Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {

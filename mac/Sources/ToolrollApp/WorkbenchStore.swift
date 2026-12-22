@@ -10,6 +10,7 @@ import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.WorkActivity
+import struct ToolrollShared.TurboStep
 import enum ToolrollShared.WorkStatusKind
 import UniformTypeIdentifiers
 
@@ -506,6 +507,9 @@ public final class WorkbenchStore {
     public internal(set) var chatThreads: [AgentChatThread] = []
     public var selectedChatThreadId: String? = nil
     public private(set) var runningChatThreadIds: Set<String> = []
+    var turboSending: Set<String> = []
+    var demoStepHistory: [String: [TurboStep]] = [:]
+    @ObservationIgnored private var detailVersions: [String: Int] = [:]
     public private(set) var chatThreadDiffs: [String: AgentChatGitDiff] = [:]
     public private(set) var chatTurnDiffs: [String: AgentChatGitDiff] = [:]
     public var chatDiffScope: DiffScopeMode = .branch
@@ -798,6 +802,8 @@ public final class WorkbenchStore {
         didSet {
             if oldValue !== client {
                 if oldValue != nil { savedLogin.clear() }
+                turboSending.removeAll()
+                detailVersions.removeAll()
                 computerUse.reset()
                 cancelQueuedReplies()
             }
@@ -914,11 +920,12 @@ public final class WorkbenchStore {
         modelPickerSteps = nil
         modelPickerTaskId = nil
         pendingModelPick = nil
+        demoStepHistory = [:]
         workRowsResponse = DemoFixtures.workRows
         agentsRead = DemoFixtures.agents
         modelsRead = DemoFixtures.models
         directChatModels = AgentChatProvider.fallbackCatalogModels
-        chatThreads = DemoFixtures.directChatThreads
+        chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats
         chatThreadDiffs = DemoFixtures.directChatDiffs
         leadChat = DemoFixtures.leadChat
         projectSettingsSnapshot = nil
@@ -2449,6 +2456,7 @@ public final class WorkbenchStore {
     func dockBadgeCount(for rows: [WorkRow]) -> Int {
         var total = 0
         if notificationPreferences.needsYou.appBadge {
+            total += turboNeeds.count
             total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
         }
         if notificationPreferences.error.appBadge {
@@ -2468,7 +2476,7 @@ public final class WorkbenchStore {
     }
 
     public var notificationBellBadgeCount: Int {
-        needsRows.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
+        needsRows.count + turboNeeds.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
 
     public func markDirectChatAlertRead(_ id: String) {
@@ -2533,7 +2541,7 @@ public final class WorkbenchStore {
             directChatProblem = nil
             directChatBackgroundOn = true
             if chatThreads.isEmpty {
-                chatThreads = DemoFixtures.directChatThreads
+                chatThreads = DemoFixtures.directChatThreads + DemoFixtures.turboChats
                 chatThreadDiffs = DemoFixtures.directChatDiffs
             }
             runningChatThreadIds = Set(chatThreads.filter(\.running).map(\.id))
@@ -2619,12 +2627,19 @@ public final class WorkbenchStore {
         }
         guard let client, isLocalSession else { return }
         let queued = chatReplyDrafts[threadId]?.queueID
+        let version = detailVersions[threadId, default: 0]
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
             guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
                 try? await refreshDirectChatPicker(project: updated.projectName)
+            }
+            guard self.client === client, !deletingChatThreadIds.contains(threadId),
+                  version == detailVersions[threadId, default: 0] else { return }
+            let priorStep = chatThreads.first { $0.id == threadId }?.pendingStep
+            if priorStep?.id != updated.pendingStep?.id {
+                Task { await refreshTurboNeeds() }
             }
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx] = updated
@@ -2679,6 +2694,17 @@ public final class WorkbenchStore {
                 break
             }
         }
+    }
+
+    func reloadTurbo(threadId: String) async {
+        detailVersions[threadId, default: 0] += 1
+        await refreshDirectChatDetail(threadId: threadId)
+    }
+
+    func refreshTurboNeeds() async {
+        guard let client, let rows = await rowsInOrder(client), self.client === client else { return }
+        workRowsResponse = rows
+        updateDockBadge(for: rows.rows)
     }
 
     private var queuedChatIDs: [String] {
@@ -2946,6 +2972,13 @@ public final class WorkbenchStore {
         deliverChatMessage(threadId: threadId, sent: sent)
     }
 
+    func finishDemoTurboTurn(_ id: String) {
+        runningChatThreadIds.remove(id)
+        guard let message = chatThreads.first(where: { $0.id == id })?.messages.last,
+              let sent = chatReplyDrafts[id]?.turnEnded(running: false, turn: message.turnID, status: message.status) else { return }
+        deliverChatMessage(threadId: id, sent: sent)
+    }
+
     private func deliverChatMessage(threadId: String, sent: ComposerDraft.Submission) {
         if activeProfile.isDemo, let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
             let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
@@ -3044,7 +3077,10 @@ public final class WorkbenchStore {
         }
         if activeProfile.isDemo {
             runningChatThreadIds.remove(threadId)
-            if let i = chatThreads.firstIndex(where: { $0.id == threadId }) { chatThreads[i].running = false }
+            if let i = chatThreads.firstIndex(where: { $0.id == threadId }) {
+                if chatThreads[i].pendingStep != nil { finishDemoStep(at: i, decision: nil) }
+                chatThreads[i].running = false
+            }
             return
         }
         guard let client, isLocalSession else { return }
@@ -4014,7 +4050,7 @@ public final class WorkbenchStore {
     }
 
     public var needsCount: Int {
-        max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count)
+        max(workRowsResponse.needsCount, workRowsResponse.rows.filter { $0.status == .needs }.count + turboNeeds.count)
     }
 
     public var selectedRow: WorkRow? {
@@ -7713,6 +7749,7 @@ public final class WorkbenchStore {
         guard let client else { return nil }
         do {
             let snap = try await client.fetchProjectSettings(repo: repoPath)
+            guard self.client === client else { return nil }
             projectSettingsSnapshot = snap
             return snap
         } catch {
