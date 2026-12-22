@@ -25,7 +25,7 @@ type Verdict = { verdict: "auto"; scope: Scope | null; summary: string } | { ver
 const unknown = "Toolroll couldn't verify this step.";
 const push = "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.";
 const secretFolder = /^\.(?:ssh|aws|gnupg|kube|docker)$/i;
-const secretFile = /^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
+const secretFile = /^(?:\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
 export function secretName(name: string, directory = false) {
   return secretFolder.test(name) || (!directory && secretFile.test(name) && !/^\.env\.(example|sample|template)$/i.test(name));
 }
@@ -94,6 +94,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     reason = "This could overwrite an existing file.";
     return false;
   };
+  const regular = (v: string) => ctx.isFile?.(resolve(cwd,v)) === true;
   const search = (v: string) => {
     if (!path(v)) return false;
     const root = resolve(cwd,v);
@@ -148,10 +149,16 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     const commands = tokenize(command);
     if (!commands) return ask();
     let strictest: Scope = "read";
-    let mayHaveWritten = false;
+    let paths = { path, treePath, search, fresh, glob, localBin, regular };
+    const no = () => false, nothing = { ...paths, path:no, treePath:no, search:no, glob:no, regular:no };
+    let mayHaveWritten = false, moved = false;
     for (const words of commands) {
       if (words[0] === "git" && words[1] === "push") return ask(push);
       if (ctx.paused) return ask(paused);
+      // Every path was checked before the chain runs. A copy or move changes what a later path means, so later
+      // paths need consent. Checks may change files too, but their code can already read what the sandbox allows.
+      if (moved) paths = nothing;
+      if (words[0] === "cd" && moved) return ask();
       if (words[0] === "cd" && words.length === 2 && path(words[1]!)) {
         const next = resolve(cwd, words[1]!);
         try { if (ctx.resolvePath(next) !== next) return ask(); } catch { return ask(); }
@@ -160,9 +167,10 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
       }
       // Earlier writes can invalidate the destination check before cp or mv starts.
       if (mayHaveWritten && (words[0] === "cp" || words[0] === "mv")) return ask();
-      const scope = commandScope(words, { path, treePath, search, fresh, glob, localBin });
+      const scope = commandScope(words, paths);
       if (!scope) return ask(reason);
       if (scope !== "read") mayHaveWritten = true;
+      if (words[0] === "cp" || words[0] === "mv") moved = true;
       if (!ctx.scopes.includes(scope)) return allows(scope);
       if (scopes.indexOf(scope) > scopes.indexOf(strictest)) strictest = scope;
     }

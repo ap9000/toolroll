@@ -20,6 +20,8 @@ const ctx = { ...turboPaths(clone,clone), scopes, paused:false };
 const ordinary = join(root,"ordinary");
 mkdirSync(join(ordinary,"src"),{recursive:true});
 const clean = { ...turboPaths(ordinary,ordinary), scopes, paused:false };
+for (const name of ["a","b","moved"]) writeFileSync(join(ordinary,name),"x");
+mkdirSync(join(ordinary,".github"));
 const examples = [
   "grep -rn \"foo\" src",
   "grep -rnE 'foo|bar\\b' src",
@@ -79,7 +81,7 @@ const examples = [
   "git commit -m \"$(cat <<'EOF'\nline $1\n$(literal)\nEOF\n)\"",
   "git commit -m 'Régler le coût — $5'", "cat 'src/$file'", "cat 'src/a\\b'",
   "git branch --show-current","git switch -c name","git checkout -b name","git stash list",
-  "mkdir -p src/x","touch src/x","cp a b","mv a b", 'grep -rnE "foo|bar\\b" src', "cat AGENTS.md","npx jest src/a.test.ts",
+  "mkdir -p src/x","touch src/x","cp a new","mv a new", 'grep -rnE "foo|bar\\b" src', "cat AGENTS.md","npx jest src/a.test.ts",
 ];
 test.each(examples)("routine command and redirects – %s",command => {
   for (const suffix of [""," 2>/dev/null"," >/dev/null 2>&1",' || echo "none"']) {
@@ -96,6 +98,8 @@ const auto = [
   "cd src && cat a | sort -u", "pwd ; wc -l b","npm test 2>&1 | head -n 10","npm test >/dev/null",
 ];
 const ask = [
+  // Some shells end a heredoc at a line that only starts with its delimiter.
+  "git commit -m \"$(cat <<'EOF'\nx\nEOF)\"; rm x; echo \"\nEOF\n)\"","git commit -m \"$(cat <<'EOF'\nx\n  EOFX\nEOF\n)\"",
   "npx vitest run","npx playwright test","npx eslint --fix src","npx prettier --write src",
   "touch b && cp a b","mv a b && mv c b","true || cd src && cat escape/a","mkdir -p .github/workflows","cp a src","mv a src","touch .env","git switch main","git switch -C name","git checkout -B name",
   "git show HEAD:.env","git show HEAD:../x","git add .github/workflows/a","git commit -m x --amend",
@@ -204,4 +208,16 @@ test("local check binaries and read globs stay inside the clone",() => {
   expect(bash("cat *.ts")).toBe("auto");
   symlinkSync(join(root,"eslint"),join(folder,"other.ts"));
   expect(bash("cat *.ts")).toBe("ask");
+});
+
+test("a move can't hide a protected folder or change what a later path means",() => {
+  const verdict = (command: string) => classifyStep("Bash",{command},clean).verdict;
+  expect(verdict("mv .github gh")).toBe("ask");
+  expect(verdict("cp -r .github gh")).toBe("ask");
+  expect(verdict("mv a src/new && cat src/new")).toBe("ask");
+  expect(verdict("mv a new && cd src && ls")).toBe("ask");
+  expect(verdict("cp a new && git add new")).toBe("ask");
+  expect(verdict("mv a new && git add -A && git commit -m 'Move'")).toBe("auto");
+  expect(verdict("diff a b")).toBe("auto");
+  expect(verdict("diff src .github")).toBe("ask");
 });

@@ -5657,8 +5657,11 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
       await waitFor(on.locator("[data-turn]").last().getByText("Needs you", { exact: true }), "Needs you");
     };
     const send = async text => {
+      const turns = await on.locator("[data-turn]").count();
       await on.fill("#direct-chat-reply", text);
-      await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+      await on.locator("#direct-chat-reply").press("Enter");
+      // A reply sent as the last answer settles is queued on this page; any other reloads it.
+      await waitFor(on.locator("[data-turn]").nth(turns).getByText(text, { exact: true }), text, { seen: () => saysNow(on) });
     };
     // The stand-in cannot reach git push until npm test has been approved.
     await ask("git push");

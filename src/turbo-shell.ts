@@ -9,7 +9,10 @@ function commitLiteral(source: string) {
   const index = source.indexOf(end, start[0].length - 1);
   const after = index + end.length;
   if (index < 0 || !source.startsWith(')"', after) || !/^(?: |$|[;&|])/.test(source.slice(after + 2))) return null;
-  return { text: source.slice(start[0].length, index), length: after + 2 };
+  const text = source.slice(start[0].length, index);
+  // Shells differ on a line that only starts with the delimiter ("EOF)" ends it in some). Never guess which.
+  if (text.split("\n").some(line => line.trimStart().startsWith(start[1]!))) return null;
+  return { text, length: after + 2 };
 }
 
 // Unquoted * is only legal as part of a checked file operand, never an option,
@@ -77,6 +80,8 @@ type Paths = {
   glob: (value: string) => boolean;
   search: (value: string) => boolean;
   fresh: (value: string) => boolean;
+  /** An existing regular file: a folder can hold protected names its own name doesn't show. */
+  regular: (value: string) => boolean;
   localBin: (name: string) => boolean;
 };
 const plain = (value: string) => !!value && !value.startsWith("-") && !value.includes(star);
@@ -189,7 +194,7 @@ export function commandScope([name = "", ...args]: string[], paths: Paths): Scop
   if (checkCommand(name,args,paths)) return "checks";
   if ((name === "mkdir" && a === "-p" && args.length === 2 && paths.path(b,true)) ||
       (name === "touch" && args.length === 1 && paths.path(a,true)) ||
-      ((name === "cp" || name === "mv") && args.length === 2 && paths.path(a,name === "mv") && paths.path(b,true) && paths.fresh(b))) return "edit";
+      ((name === "cp" || name === "mv") && args.length === 2 && paths.path(a,name === "mv") && paths.regular(a) && paths.path(b,true) && paths.fresh(b))) return "edit";
   if ((name === "pwd" || name === "true") && !args.length) return "read";
   if (name === "echo" && args.every(v => !v.includes(star))) return "read";
   if (name === "which" && args.length === 1 && /^\w[\w.-]*$/.test(a)) return "read";
@@ -198,7 +203,7 @@ export function commandScope([name = "", ...args]: string[], paths: Paths): Scop
   if (name === "wc" && files(/^-[clwm]+$/)) return "read";
   if (name === "sort" && files(/^-[nru]+$/)) return "read";
   if (name === "uniq" && args.length === 1 && a === "-c") return "read";
-  if (name === "diff" && args.length === 2 && paths.path(a) && paths.path(b)) return "read";
+  if (name === "diff" && args.length === 2 && [a,b].every(v => paths.path(v) && paths.regular(v))) return "read";
   if (name === "cut" && /^-d[^*]$/.test(a) && !a.includes(star) && /^-f\d+$/.test(b) && args.slice(2).every(file)) return "read";
   if (name === "tr" && args.length === 2 && args.every(plain)) return "read";
   if (name === "jq" && a === "." && args.slice(1).every(file)) return "read";
