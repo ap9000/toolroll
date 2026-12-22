@@ -540,6 +540,21 @@ describe("the scripted provider", () => {
     expect(both.map(out => JSON.parse(out).is_error).sort()).toEqual([false, true]);
   });
 
+  test("scripted startup probes match plain Node output without starting Node, and counting shims journal every probe", () => {
+    const provider = make();
+    const counted = countingProvider(join(dir!, "counted"), provider.bin);
+    const script = resolve("scripts/fixtures/scripted-provider.mjs");
+    const probes = [["claude", "auth"], ["codex", "login"], ["claude", "--version"], ["claude", "-v"], ["codex", "--version"], ["codex", "-v"]] as const;
+    for (const [name, arg] of probes) {
+      const argv = [arg, "status"];
+      const plain = execFileSync(process.execPath, [script, name, ...argv], { env: { TOOLROLL_SCRIPTED_PROVIDER: provider.dir } });
+      // An accidental Node startup would reject this option.
+      expect(execFileSync(provider.shims[name]!, argv, { env: { NODE_OPTIONS: "--invalid-option" } })).toEqual(plain);
+      expect(execFileSync(counted.shims[name]!, argv)).toEqual(plain);
+    }
+    expect(counted.journal()).toEqual(probes.map(([provider, role]) => expect.objectContaining({ provider, role, mode: "real" })));
+  });
+
   test("the counting provider runs the real CLI unchanged and counts its turns", () => {
     dir = mkdtempSync(join(tmpdir(), "so-counting-provider-"));
     const real = join(dir, "real");

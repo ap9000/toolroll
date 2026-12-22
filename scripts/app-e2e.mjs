@@ -1356,7 +1356,7 @@ async function watchLiveReply(on, message, settled) {
       const reply = document.querySelector("[data-live-reply]");
       if (reply === null) return;
       window.__live.push({ at: performance.now() - (window.__sentAt ?? 0), status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
-        rows: reply.querySelectorAll("[data-live-row]").length, last: reply.lastElementChild?.matches("[data-live-row]") === true, checks: reply.querySelectorAll('[data-role="status.done"]').length,
+        done: reply.hasAttribute("data-live-done"), rows: reply.querySelectorAll("[data-live-row]").length, last: reply.lastElementChild?.matches("[data-live-row]") === true, checks: reply.querySelectorAll('[data-role="status.done"]').length,
         acts: reply.querySelectorAll("button, form, [data-view=chat-card], input").length, saved: document.querySelectorAll(selector).length });
     };
     new MutationObserver(seen).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
@@ -1390,7 +1390,8 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: o
     if (!live.some(one => one.status === "Writing")) throw new Error(`${where}: the live row never read Writing: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
     // It names what it reads, and there is never a second live row, a check mark or "Working on it".
     if (!live.some(one => /^Looking (through (the|a|\d+)|for) tasks?$/.test(one.status))) throw new Error(`${where}: the live row never named the tasks: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
-    if (live.some(one => one.rows !== 1 || !one.last)) throw new Error(`${where}: not exactly one live row, last, while it worked: ${JSON.stringify(live.find(one => one.rows !== 1 || !one.last))}`);
+    const wrongRow = live.find(one => one.done ? one.rows !== 0 : one.rows !== 1 || !one.last);
+    if (wrongRow) throw new Error(`${where}: expected one live row last while working and none after completion: ${JSON.stringify(wrongRow)}`);
     if (live.some(one => one.checks > 0 || /Working on it/.test(one.status))) throw new Error(`${where}: an empty status or a check mark in the live reply`);
     // Shaped on the server as the final reply is, and never a card, button or form while it is written.
     const raw = texts.find(one => one.includes("**") || one.includes("#12"));
@@ -4634,6 +4635,21 @@ const agentsSaid = async (on, base) => {
   const rows = (read?.agents ?? []).filter(one => one.id === "claude" || one.id === "codex");
   return rows.length === 0 ? "no inventory" : JSON.stringify(rows).slice(0, 1200);
 };
+// Welcome reads the last check. Ask the console to check again after an inconclusive startup.
+async function waitForClaudeSignIn(on, install, label) {
+  const ready = on.locator('[data-agent="claude"][data-state="signed-in"]');
+  await until(label, async () => {
+    if (await ready.count() === 1) return true;
+    const check = await on.request.post(`${install.base}/engine/agents/check`, {
+      form: { csrf: await csrfOf(on) },
+      headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+      maxRedirects: 0,
+    });
+    if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
+    await on.reload();
+    return await ready.count() === 1;
+  }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
+}
 /** `toolroll <argv>` typed at this install's own terminal (script's pseudo-terminal; nothing of this run above it, as
  * startUp does); resolves with what it printed once it has ended. */
 async function atLaptopTerminal(install, argv, name, whileRunning = async () => {}) {
@@ -4783,12 +4799,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   // 1. Agent: Claude Code, signed in; "Use this one" if it isn't the one in use yet.
   await on.goto(`${install.base}/welcome`);
   await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
-  await until("Claude Code's sign-in check", async () => {
-    const state = await on.locator('[data-agent="claude"]').getAttribute("data-state").catch(() => null);
-    if (state === "signed-in") return true;
-    await on.reload();
-    return false;
-  }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
+  await waitForClaudeSignIn(on, install, "Claude Code's sign-in check");
   await bothSizes(on, "1-welcome", "easy-start");
   const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
   if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
@@ -5296,17 +5307,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await on.goto(install.link);
     await on.goto(`${install.base}/welcome`);
     await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
-    await until("Claude Code signed in", async () => {
-      if (await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1) return true;
-      const check = await on.request.post(`${install.base}/engine/agents/check`, {
-        form: { csrf: await csrfOf(on) },
-        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
-        maxRedirects: 0,
-      });
-      if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
-      await on.reload();
-      return await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1;
-    }, { timeoutMs: 60_000, everyMs: 1000, seen: async () => `${await saysNow(on)} — the console says: ${await agentsSaid(on, install.base)}` });
+    await waitForClaudeSignIn(on, install, "Claude Code signed in");
     const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
     if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
