@@ -466,7 +466,7 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
     const account = store.accountOf(signedIn.account)!;
     const id = randomBytes(32).toString("hex");
     const keyed = keyFor(request);
-    sessions.set(id, { ...arrival(request), ...FULL_SESSION, ...keyed.fields, name: signedIn.account, csrf: randomBytes(32).toString("hex"), role: account.role, generation: account.generation, createdAt: Date.now(), sawBoardAt: null, lastSeen: Date.now(),
+    sessions.set(id, { ...arrival(request), ...FULL_SESSION, ...keyed.fields, name: signedIn.account, csrf: randomBytes(32).toString("hex"), role: account.role, generation: account.generation, createdAt: clock().getTime(), sawBoardAt: null, lastSeen: clock().getTime(),
       project: runtime.defaultProject, projectRevision: 1, sso: { at: handoff.checkedAt ?? 0 } });
     recordSignIn(signedIn.account, "signed in", settings.label);
     return signedInTo(response, keyed.key, handoff.returnTo, [signInSpent("/login/sso/finish"), `${SESSION_COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/${cookieSecure}`]);
@@ -527,9 +527,9 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
       csrf: randomBytes(32).toString("hex"),
       role: authenticated.role,
       generation: authenticated.generation,
-      createdAt: Date.now(),
+      createdAt: clock().getTime(),
       sawBoardAt: null,
-      lastSeen: Date.now(),
+      lastSeen: clock().getTime(),
       project: runtime.defaultProject,
       projectRevision: 1,
       // A password typed on this computer starts this session's freshness window (cockpit B2); from anywhere else, never.
@@ -604,9 +604,9 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
       csrf,
       role: authenticated.role,
       generation: authenticated.generation,
-      createdAt: Date.now(),
+      createdAt: clock().getTime(),
       sawBoardAt: null,
-      lastSeen: Date.now(),
+      lastSeen: clock().getTime(),
       project: runtime.defaultProject,
       projectRevision: 1,
       // A password typed to sign in on this computer starts this session's freshness window (cockpit B2); from anywhere
@@ -711,9 +711,9 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
       csrf: randomBytes(32).toString("hex"),
       role: made.role,
       generation: 1,
-      createdAt: Date.now(),
+      createdAt: clock().getTime(),
       sawBoardAt: null,
-      lastSeen: Date.now(),
+      lastSeen: clock().getTime(),
       project: runtime.defaultProject,
       projectRevision: 1,
     });
@@ -949,9 +949,9 @@ export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (re
       csrf: randomBytes(32).toString("hex"),
       role: account.role,
       generation: enrolled.generation,
-      createdAt: Date.now(),
+      createdAt: clock().getTime(),
       sawBoardAt: null,
-      lastSeen: Date.now(),
+      lastSeen: clock().getTime(),
       project: who.session.project ?? runtime.defaultProject,
       projectRevision: 1,
       // A password typed on this computer starts this session's freshness window (cockpit B2), as signing in does.

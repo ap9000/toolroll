@@ -561,7 +561,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The same validity lookupSession applies, read again at the act: held here, within its idle and absolute
     // lifetimes, under the account's current credential generation, not revoked.
     const live = () => {
-      const now = Date.now(), account = store.accountOf(who.name);
+      // Session stamps are on the server clock (login, touch), so the lifetime re-check reads that clock too.
+      const now = clock().getTime(), account = store.accountOf(who.name);
       return sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, now)
         && account !== null && account.revokedAt === null && account.generation === session.generation;
     };

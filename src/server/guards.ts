@@ -424,9 +424,8 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       }
       // Ended in another process (or from Sessions): the cached copy is dropped, never used.
       if (!runtime.sessions.stillSaved(id)) { Map.prototype.delete.call(runtime.sessions, id); return null; }
-      // Sessions are stamped and re-proved against Date.now() elsewhere (login, freshness live() checks), so a touch
-      // keeps lastSeen on that wall clock even when the injected clock differs; only the lifetime check reads the clock.
-      if (touch) { session.lastSeen = Date.now(); runtime.sessions.persist(session, true); }
+      // Sessions are stamped on the server clock when they sign in, so a touch keeps lastSeen on that same clock.
+      if (touch) { session.lastSeen = now; runtime.sessions.persist(session, true); }
       // A touch that found the session ended elsewhere dropped it: this request is not signed in by it.
       if (touch && !runtime.sessions.holds(session)) return null;
       return session;
