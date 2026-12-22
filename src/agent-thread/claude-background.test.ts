@@ -4,14 +4,15 @@
  * direct-host.ts multi-result accumulation, progress text, interrupting background-only work,
  * and cumulative budget accounting.
  */
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { makeFakeClaude, makeTurnSpec } from "../../test/claude-chat.js";
 import { fakePid } from "../../test/fake-pid.js";
-import { openStore, type Store } from "../store.js";
+import { openStore } from "../store.js";
 import { cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { directChatCapArgs } from "./chat-spend.js";
-import { runChatTurn, type ChatTurnSpec } from "./chat-turn.js";
+import { runChatTurn } from "./chat-turn.js";
 import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost } from "./direct-host.js";
 import { buildProviderCommand } from "./providers.js";
@@ -51,68 +52,6 @@ class ManualCustody implements CustodyIO {
   }
 }
 
-/** Creates an executable fake `claude` script backed by node for runChatTurn tests. */
-function makeFakeClaude(dir: string, jsBody: string): string {
-  const script = join(dir, "fake-claude.mjs");
-  const bin = join(dir, "claude");
-  writeFileSync(script, jsBody, { mode: 0o755 });
-  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 });
-  chmodSync(bin, 0o755);
-  return bin;
-}
-
-function makeTurnSpec(input: {
-  store: Store;
-  stateRoot: string;
-  repo: string;
-  binary: string;
-  prompt: string;
-  sessionId?: string | null;
-  capMicrousd?: number | null;
-}): { specPath: string; turnId: string; threadId: string } {
-  const threadId = hex("a"), turnId = hex("b");
-  const turnDir = join(input.stateRoot, "direct-chat", "turns", threadId);
-  mkdirSync(turnDir, { recursive: true });
-  const specPath = join(turnDir, `${turnId}.chat.json`);
-  const ownedPath = join(turnDir, `${turnId}.owned.json`);
-  const logPath = join(turnDir, `${turnId}.jsonl`);
-  const stderrPath = join(turnDir, `${turnId}.stderr`);
-  const stamp = T0.toISOString();
-  input.store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at)
-    VALUES (?, 'alex', 1, 1, ?, 'BG test', ?, ?, NULL, NULL, NULL, 0, 'toolroll/chat-1', '0', 'claude', 'opus', '', ?, NULL, NULL, ?, ?)`).run(threadId, hex("c"), input.repo, input.repo, input.sessionId ?? null, stamp, stamp);
-  input.store.handle.prepare(`INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at)
-    VALUES (?, ?, 1, ?, ?, NULL, ?, ?, 0, ?, ?, ?, 'boot-1', 'running', NULL, '', NULL, ?, NULL)`).run(turnId, threadId, hex("c"), input.prompt, logPath, stderrPath, process.pid, "s-test", process.pid, stamp);
-  input.store.handle.prepare("INSERT INTO direct_chat_custody (turn_id) VALUES (?)").run(turnId);
-  const owned = { temp: "", skills: null };
-  const spec: ChatTurnSpec = {
-    version: 1,
-    provider: "claude",
-    binary: input.binary,
-    model: "opus",
-    effort: null,
-    prompt: input.prompt,
-    sessionId: input.sessionId ?? null,
-    capMicrousd: input.capMicrousd ?? null,
-    cwd: input.repo,
-    env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    secretEnv: [],
-    fence: null,
-    network: null,
-    socketRoots: [],
-    temp: null,
-    home: null,
-    tools: { turnId, threadId, person: "alex", repo: input.repo },
-    untrusted: [input.repo],
-    databaseFile: input.store.databaseFile()!,
-    stateRoot: input.stateRoot,
-    owned,
-    notice: null,
-  };
-  writeFileSync(ownedPath, JSON.stringify(owned), { mode: 0o600 });
-  writeFileSync(specPath, JSON.stringify(spec), { mode: 0o600 });
-  return { specPath, turnId, threadId };
-}
-
 describe("Claude background work (item 5)", () => {
   const dirs: string[] = [];
   const tempDir = (p = "dc-bg-") => mkTempDir(dirs, p);
@@ -128,7 +67,8 @@ describe("Claude background work (item 5)", () => {
       toolArgv: ["--mcp-config", "/tmp/tools.json"],
       stdinPrompt: true,
     });
-    expect(argv).toContain("--input-format");
+    expect(argv).toEqual(["-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages",
+      "--permission-mode","auto","--model","opus","--effort","high","--resume","sess-123","--mcp-config","/tmp/tools.json"]);
     expect(argv[argv.indexOf("--input-format") + 1]).toBe("stream-json");
     expect(argv).toContain("--output-format");
     expect(argv).toContain("--resume");

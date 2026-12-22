@@ -57,6 +57,7 @@ import { LEAD_STOPPED_NOTICE, leadFailureText, leadTimeoutNotice } from "./lead-
 import { answeredMessagesInWork, readLeadWork } from "./lead-work-read.js";
 import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
+import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
 import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
@@ -322,7 +323,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 234;
+export const SCHEMA_VERSION = 237;
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
 
@@ -349,10 +350,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234]);
-/** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 237]);
+/** v201, v202, v204, v207, v208, v211, v222, v235 and v236 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V237_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V237_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -366,7 +367,11 @@ const V178_SCHEMA = "CREATE INDEX IF NOT EXISTS action_ledger_action ON action_l
 /** Whether a database settled at `version` reaches this build's schema through update-safe migrations alone. */
 export function updateSafeSchema(version: number | null): boolean {
   if (version === null || !Number.isSafeInteger(version) || version <= 0 || version > SCHEMA_VERSION) return false;
-  for (let next = version + 1; next <= SCHEMA_VERSION; next++) if (!UPDATE_SAFE_MIGRATIONS.includes(next)) return false;
+  // v235 and v236 belong to unmerged branches. This branch goes directly from v234 to v237.
+  if (version === 235 || version === 236) return false;
+  for (let next = version + 1; next <= SCHEMA_VERSION; next++) {
+    if (next !== 235 && next !== 236 && !UPDATE_SAFE_MIGRATIONS.includes(next)) return false;
+  }
   return true;
 }
 
@@ -1737,6 +1742,7 @@ const TEAM_TABLES = ["team_lead", "team_lead_project", "team_lead_member", "team
 
 function initializeStore(db: Database, file: string, options: OpenOptions = {}): Store {
   const read = schemaVersionPreflight(db, file);
+  if (read !== null && [235, 236].includes(Math.abs(read))) throw new Error(`${file}: this build cannot migrate schema v${read}`);
   if (read !== null && Math.abs(read) < MIN_COMPAT_SCHEMA_VERSION) throw new Error(olderThanBaseline(file, read));
   if (read !== null) {
     const identityProblem = workspaceIdentityShapeProblem(db);
@@ -1768,7 +1774,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? turboShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1842,6 +1848,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("lead-thread-summary", adoptLeadThreadSummary, leadThreadSummaryShapeProblem);
   runStep("web-login-passkeys", adoptWebLoginPasskeys, webLoginPasskeyShapeProblem);
   runStep("lead-work", adoptLeadWork, leadWorkShapeProblem);
+  runStep("turbo", adoptTurbo, turboShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {

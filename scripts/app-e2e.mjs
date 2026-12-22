@@ -5211,6 +5211,34 @@ const say = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
 const usage = { input_tokens: 1800, output_tokens: 420, cache_creation_input_tokens: 0, cache_read_input_tokens: 1200 };
 const session = "sess-direct-chat-live-1";
 
+// With Turbo enabled this stand-in never executes the proposed commands.
+if (args.includes("--permission-prompt-tool")) {
+  const lines = require("node:readline").createInterface({ input: process.stdin });
+  const commands = ["npm test", "git push"];
+  let index = 0;
+  function ask(hook) {
+    const tool_use_id = "turbo_" + index, input = { command: commands[index] };
+    const request = hook
+      ? { subtype: "hook_callback", callback_id: "g1", tool_use_id, input: { tool_name: "Bash", tool_input: input } }
+      : { subtype: "can_use_tool", tool_use_id, tool_name: "Bash", input };
+    say({ type: "control_request", request_id: request.subtype + index, request });
+  }
+  lines.on("line", line => {
+    const frame = JSON.parse(line);
+    if (frame.request?.subtype === "initialize") {
+      say({ type: "control_response", response: { request_id: frame.request_id, subtype: "success", response: {} } });
+    } else if (frame.type === "user") ask(true);
+    else {
+      const response = frame.response.response;
+      if (response.hookSpecificOutput?.permissionDecision === "ask") return ask(false);
+      if (++index < commands.length) return ask(true);
+      const text = response.behavior === "allow" ? "You allowed the push. This copy has no remote." : "The changes stayed in this copy.";
+      say({ type: "result", subtype: "success", is_error: false, session_id: session, result: text, usage });
+    }
+  });
+  return;
+}
+
 function readPrompt() {
   const dash = args.indexOf("--");
   if (dash >= 0 && args[dash + 1] !== undefined) return args.slice(dash + 1).join(" ");

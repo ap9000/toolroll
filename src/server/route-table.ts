@@ -237,6 +237,8 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "term.close": "take-over",
   "term.remove": "take-over",
   "direct-chat.start": "direct-chat-start",
+  "direct-chat.step": "direct-chat-send",
+  "direct-chat.turbo": "direct-chat-send",
   "direct-chat.send": "direct-chat-send",
   "direct-chat.stop": "direct-chat-stop",
   "direct-chat.model": "direct-chat-manage",
@@ -351,6 +353,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   // Fast-mode local-owner admissions (plan-v2 §Slice B #2): handlers gate on fastOwnerMay(...) and refuse in secure mode.
   "settings.project-check-access": "project-check-access",
   "settings.project-sandbox": "project-sandbox",
+  "settings.project-turbo": "project-turbo",
   "settings.project-lead-plans": "project-lead-plans",
   "settings.models-apply": "change-models",
   "mode.confirm": "mode-sign",
@@ -937,6 +940,9 @@ post("tasks", "term.cancel-switch", "/term/cancel-switch", TERM);
 for (const one of ["sign-in", "install"]) post("tasks", `term.agent-${one}`, `/term/agent/${one}`, { ...TERM, scope: "step-up" });
 for (const one of ["close", "remove"]) post("tasks", `term.${one}`, `^\\/term\\/${TERMINAL}\\/${one}$`, { ...TERM, sample: `/term/${"a".repeat(32)}/${one}` });
 post("tasks", "direct-chat.start", "/engine/direct-chats", { ...DIRECT_CHAT, scope: "step-up" });
+get("tasks", "direct-chat.steps", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/steps$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/steps` });
+post("tasks", "direct-chat.step", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/steps\\/[1-9][0-9]{0,14}$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/steps/1` });
+post("tasks", "direct-chat.turbo", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/turbo$`, { ...DIRECT_CHAT, jsonBody: true, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/turbo` });
 post("tasks", "direct-chat.send", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/messages$`, { ...DIRECT_CHAT, scope: "step-up", sample: `/engine/direct-chats/${"a".repeat(32)}/messages` });
 post("tasks", "direct-chat.stop", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/stop$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/stop` });
 post("tasks", "direct-chat.model", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/model$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/model` });
@@ -1020,6 +1026,7 @@ post("settings", "settings.project-fallback", "/settings/project/fallback", { sc
 post("settings", "settings.project-writes", "/settings/project/writes", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-check-access", "/settings/project/check-access", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-sandbox", "/settings/project/sandbox", { scope: "step-up", callers: ["cookie"] });
+post("settings", "settings.project-turbo", "/settings/project/turbo", { project: "form", callers: ["cookie"], ...approver("An approver for this project changes Turbo mode.", "/settings/project") });
 post("settings", "settings.project-lead-plans", "/settings/project/lead-plans", { project: "form", callers: ["cookie"], ...approver("An approver for this project changes whether the lead approves build plans.", "/settings/project") });
 // Flexible projects (flexible.ts, slice F1): an approver of the project, from a browser. Turning it on takes a typed
 // password over exactly the terms shown (the handler proves it as a credential act); lowering and turning off are one

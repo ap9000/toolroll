@@ -1,3 +1,5 @@
+import { turboProject } from "../turbo.js";
+import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
 /**
  * `toolroll internal chat-turn --spec <file>`: one Direct Chat turn with Claude, Codex, OpenRouter (Codex on the
@@ -16,7 +18,7 @@ import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
  */
 import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, realpathSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { computerNetwork, type FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
@@ -44,6 +46,10 @@ const MAX_CLAUDE_OBSERVER_LINE_BYTES = 8 * 1024 * 1024;
 export type ChatTurnOptions = {
   /** Override the empty-background-list stdin grace (ms) in tests. */
   emptyGraceMs?: number;
+  clock?: () => Date;
+  signal?: AbortSignal;
+  /** Test-only process identity for a stand-in on hosts where the process table is unavailable. */
+  spawnedIdentity?: (pid: number) => ReturnType<typeof lookupProcessSpawn>;
   /** Override the max idle hold duration (ms) in tests. */
   idleMaxMs?: number;
   /** @internal Test seams for proving concurrent proxy/tools startup and refusal cleanup. */
@@ -200,17 +206,24 @@ export async function runChatTurn(
   };
   // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
   // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
+  let turbo = false;
   if (turn.tools !== null) {
     const tCustody = performance.now();
     const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
     if (!opened.ok) { custodyMs = Math.round(performance.now() - tCustody); emitTiming("error"); out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
     try {
+      const initial = opened.store.handle.prepare("SELECT pid FROM direct_chat_turn WHERE id=?").get(turn.tools.turnId);
+      const identity = initial?.["pid"] === null ? lookupProcessSpawn(defaultCustodyIO(), process.pid) : null;
       opened.store.transact(() => {
-        const row = opened.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(turn.tools!.turnId);
+        const owner = turn.tools!;
+        const row = opened.store.handle.prepare(`SELECT t.pid, h.repo, h.clone_path FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id=t.id
+          JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=? AND h.archived_at IS NULL AND c.settled_at IS NULL`)
+          .get(owner.turnId,owner.threadId,owner.person,owner.repo);
         if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
+        turbo = turn.provider === "claude" && turboProject(opened.store, String(row["repo"])).enabled;
+        if (turbo && realpathSync.native(String(row["clone_path"])) !== turn.cwd) throw Error(initError);
         if (row["pid"] === null) {
-          const identity = lookupProcessSpawn(defaultCustodyIO(), process.pid);
-          if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
+          if (!identity || identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
           opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, turn.tools!.turnId);
         }
       });
@@ -226,6 +239,7 @@ export async function runChatTurn(
   let stopHook: (() => void) | null = null;
   let stopKillTimer: ReturnType<typeof setTimeout> | null = null;
   const end = async (line: Line | null, code: number, provenGone = false): Promise<number> => {
+    opts?.signal?.removeEventListener("abort", onStop);
     process.off("SIGTERM", onStop);
     process.off("SIGINT", onStop);
     if (stopKillTimer !== null) { clearTimeout(stopKillTimer); stopKillTimer = null; }
@@ -258,6 +272,7 @@ export async function runChatTurn(
     stopKillTimer.unref();
   };
   process.on("SIGTERM", onStop);
+  opts?.signal?.addEventListener("abort", onStop, { once: true });
   process.on("SIGINT", onStop);
   if (turn.notice !== null) out({ kind: "notice", text: turn.notice });
   // Start the egress proxy and project-tools broker concurrently: neither depends on the other, and whichever succeeds
@@ -298,7 +313,7 @@ export async function runChatTurn(
   if (tools?.privateDir !== undefined) { try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {} }
   if (stopping) { emitTiming("refused"); return end(null, 0); }
   const useClaudeStdin = turn.provider === "claude";
-  const argv = directChatCapArgs(turn.provider, buildProviderCommand({ provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(useClaudeStdin ? { stdinPrompt: true } : {}), ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
+  const argv = directChatCapArgs(turn.provider, buildProviderCommand({ turbo, provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(useClaudeStdin ? { stdinPrompt: true } : {}), ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
   if (argv === null) { emitTiming("refused"); return end({ kind: "failed", message: `${name} can't hold the spending cap this chat needs, so nothing was started.` }, 1); }
   const env: Record<string, string> = withoutLeadTokenEnv({ ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) });
   if (tools?.computerUse && turn.provider !== "claude") {
@@ -339,6 +354,8 @@ export async function runChatTurn(
     catch (error) { spawnMs = Math.round(performance.now() - tSpawn); emitTiming("error"); done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     spawnMs = Math.round(performance.now() - tSpawn);
     child = spawned;
+    let channel: ReturnType<typeof turboChannel> | undefined;
+    const writeFiltered = tools?.computerUse ? logWriter(turn.provider, line => { writeSync(1, line); }) : (chunk: Buffer) => { writeSync(1, chunk); };
     let stdinClosed = false;
     let pendingBgTasks = 0;
     let awaitingBgFollowUp = false;
@@ -354,7 +371,7 @@ export async function runChatTurn(
     };
     const scheduleEmptyGrace = () => {
       clearEmptyGrace();
-      if (stdinClosed || stopping) return;
+      if (stdinClosed || stopping || channel?.pending()) return;
       // guard: bound waiting for Claude to start a follow-up turn after background tasks empty
       emptyGraceTimer = setTimeout(() => { emptyGraceTimer = null; closeStdin(); }, emptyGraceMs);
       emptyGraceTimer.unref();
@@ -362,6 +379,7 @@ export async function runChatTurn(
     const resetIdleTimer = () => {
       if (!useClaudeStdin || stopping) return;
       clearIdleTimer();
+      if (channel?.pending()) { clearEmptyGrace(); return; }
       // guard: bound maximum idle time without output on an open Claude stream-json turn
       idleTimer = setTimeout(() => {
         idleTimer = null;
@@ -376,7 +394,9 @@ export async function runChatTurn(
       }, idleMaxMs);
       idleTimer.unref();
     };
-    stopHook = () => { clearIdleTimer(); closeStdin(); };
+    const closeChannel = () => { try { channel?.close(); } catch { identityError = channelError; } };
+    const fail = (message: string) => { identityError = message; onStop(); };
+    stopHook = () => { clearIdleTimer(); closeStdin(); closeChannel(); };
     let lineChunks: Buffer[] = [], lineBytes = 0, skipLine = false;
     const observeClaudeLine = (line: string) => {
       const trimmed = line.trim();
@@ -385,6 +405,11 @@ export async function runChatTurn(
       try { parsed = JSON.parse(trimmed); } catch { return; }
       if (!isRecord(parsed)) return;
       const type = typeof parsed["type"] === "string" ? parsed["type"] : "";
+      if (turbo) {
+        if (type.startsWith("control_")) { channel?.handle(parsed); return; }
+        if (!channel?.ready() && type === "result") { fail(initError); return; }
+        try { writeFiltered(Buffer.from(line + "\n")); } catch { fail(channelError); return; }
+      }
       if (type === "system" && parsed["subtype"] === "background_tasks_changed") {
         const tasks = Array.isArray(parsed["tasks"]) ? parsed["tasks"] : [];
         pendingBgTasks = tasks.length;
@@ -410,7 +435,7 @@ export async function runChatTurn(
         if (nl < 0) {
           if (!skipLine && start < chunk.length) {
             const tail = chunk.subarray(start);
-            if (lineBytes + tail.length > MAX_CLAUDE_OBSERVER_LINE_BYTES) { lineChunks = []; lineBytes = 0; skipLine = true; }
+            if (lineBytes + tail.length > MAX_CLAUDE_OBSERVER_LINE_BYTES) { lineChunks = []; lineBytes = 0; skipLine = true; if (turbo) fail(channelError); }
             else { lineChunks.push(Buffer.from(tail)); lineBytes += tail.length; }
           }
           return;
@@ -420,7 +445,7 @@ export async function runChatTurn(
           if (lineBytes + piece.length <= MAX_CLAUDE_OBSERVER_LINE_BYTES) {
             const line = lineChunks.length === 0 ? piece.toString("utf8") : Buffer.concat([...lineChunks, piece]).toString("utf8");
             observeClaudeLine(line);
-          }
+          } else if (turbo) fail(channelError);
         }
         lineChunks = []; lineBytes = 0; skipLine = false;
         start = nl + 1;
@@ -429,7 +454,10 @@ export async function runChatTurn(
     const onStdoutChunk = (chunk: Buffer) => {
       if (useClaudeStdin) { resetIdleTimer(); feedClaudeStdout(chunk); }
     };
-    if (tools?.computerUse) {
+    if (turbo) {
+      spawned.stdout?.on("data", onStdoutChunk);
+      spawned.stderr?.on("data", resetIdleTimer);
+    } else if (tools?.computerUse) {
       const writeLog = logWriter(turn.provider, line => { writeSync(1, line); });
       spawned.stdout?.on("data", (chunk: Buffer) => { onStdoutChunk(chunk); writeLog(chunk); });
       spawned.stderr?.on("data", () => { if (useClaudeStdin) resetIdleTimer(); });
@@ -441,6 +469,8 @@ export async function runChatTurn(
     const finish = (error: string | null) => {
       if (finished) return;
       finished = true;
+      if (channel && !channel.ready() && !stopping) identityError = initError;
+      closeChannel();
       clearEmptyGrace();
       clearIdleTimer();
       stopHook = null;
@@ -463,7 +493,7 @@ export async function runChatTurn(
     const tGate = performance.now();
     try {
       if (spawned.pid === undefined || turn.tools === null) throw new Error("the agent has no process record");
-      const identity = lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
+      const identity = opts?.spawnedIdentity?.(spawned.pid) ?? lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
       if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
       const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
       if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
@@ -477,7 +507,15 @@ export async function runChatTurn(
       else if (useClaudeStdin) {
         emitTiming("started");
         resetIdleTimer();
-        spawned.stdin?.write(`start\n${encodeClaudeStreamPrompt(turn.prompt)}`);
+        if (turbo) {
+          const connection = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
+          if (!connection.ok) throw Error(initError);
+          channel = turboChannel(connection.store, turn.tools, turn.cwd, opts?.clock ?? (() => new Date()),
+            frame => { spawned.stdin?.write(JSON.stringify(frame) + "\n"); },
+            () => { spawned.stdin?.write(encodeClaudeStreamPrompt(turn.prompt)); }, resetIdleTimer, fail);
+          spawned.stdin?.write("start\n");
+          channel.start();
+        } else spawned.stdin?.write(`start\n${encodeClaudeStreamPrompt(turn.prompt)}`);
       } else {
         emitTiming("started");
         spawned.stdin?.end("start\n");

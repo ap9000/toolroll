@@ -6,6 +6,9 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### New
+- Settings → Project → Turbo mode can approve routine Claude Direct Chat steps automatically. Review other steps in the chat.
+
 ### Changed
 - Settings → Models presets now use Claude Opus and Sonnet 5.6 and GPT-6.3 Astra. Saved choices stay as they are.
 - New Direct Chats default to Opus 5.6 or GPT-6.3 Astra. Claude short names follow the installed CLI.

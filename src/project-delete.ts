@@ -100,6 +100,7 @@ const SETTINGS: [table: string, column: string][] = [
   ["fallback_setting", "repo"],
   // Its Flexible terms (flexible.ts), live and ended: a project added again at the same path starts Secure.
   ["flexible_terms", "repo"],
+  ["turbo_project", "repo"],
 ];
 
 /** The project's Models rows, counted with its settings and deleted by forgetProjectModels only. */
@@ -453,6 +454,7 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("flow", IN("id"), F);
 
   // Library children cascade from the item, including the search documents whose delete trigger updates FTS.
+  del("turbo_step", "repo = ?", repo);
   del("library_item", "repo = ?", repo);
   del("installation_fact", "key = ?", projectLeadKey(repo));
   // Settings, knowledge and the project itself.

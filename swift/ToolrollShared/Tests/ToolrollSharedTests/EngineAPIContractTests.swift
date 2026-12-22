@@ -14,7 +14,7 @@ private func engineFixture(_ name: String, file: String = #filePath) throws -> D
     throw CocoaError(.fileNoSuchFile)
 }
 
-@Test("All 58 test/fixtures/engine-api/*.json response fixtures decode cleanly")
+@Test("All test/fixtures/engine-api/*.json response fixtures decode cleanly")
 func allEngineAPIFixturesDecode() throws {
     let decoder = JSONDecoder()
 
@@ -26,7 +26,9 @@ func allEngineAPIFixturesDecode() throws {
     _ = try decoder.decode(AutomationsResponse.self, from: engineFixture("automations"))
     _ = try decoder.decode(DirectChatAttachedResponse.self, from: engineFixture("direct-chat-attach-refused"))
     _ = try decoder.decode(DirectChatAttachedResponse.self, from: engineFixture("direct-chat-attached"))
-    _ = try decoder.decode(DirectChatDetailResponse.self, from: engineFixture("direct-chat-detail"))
+    let chat = try decoder.decode(DirectChatDetailResponse.self, from: engineFixture("direct-chat-detail"))
+    #expect(chat.guardrails == nil)
+    _ = try decoder.decode(DirectChatStepsResponse.self, from: engineFixture("direct-chat-steps"))
     _ = try decoder.decode(DirectChatMutatedResponse.self, from: engineFixture("direct-chat-mutate-refused"))
     _ = try decoder.decode(DirectChatMutatedResponse.self, from: engineFixture("direct-chat-mutated"))
     _ = try decoder.decode(DirectChatShipPreview.self, from: engineFixture("direct-chat-ship-preview"))

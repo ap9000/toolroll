@@ -91,8 +91,8 @@ describe("update-safe migrations", () => {
     // v227 widens passkey_challenges.kind to record 'flow' challenges (workflow decisions from a paired iPhone).
     // v233 adds sign-in passkeys (web_login_passkey, web_login_challenge, web_session.login_passkey), strictly additive.
     // v234 adds lead_message.work, mate_turn.work and lead_config.live_session, strictly additive.
-    expect(SCHEMA_VERSION).toBe(234);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234]);
+    expect(SCHEMA_VERSION).toBe(237);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 237]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

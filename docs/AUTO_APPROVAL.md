@@ -40,3 +40,20 @@ toolroll task plan task-id --as owner
 ```
 
 Schema v55 adds the pending plan-authorization record. Migration preserves existing mode bytes and project grants; older binaries must not open the upgraded database. This source change does not enable a policy or migrate the running desktop installation automatically.
+
+## Turbo mode for Claude Direct Chats
+
+Open **Settings → Project → Turbo mode** and choose **Approve routine steps automatically**. Turbo starts off. Turning it on or off takes effect from the next message. An approver signs in through the console and confirms with their Toolroll credential to turn it on, turn it off or add a scope. Removing a scope takes one click.
+
+All four scopes start selected. Choose which steps Claude can take on its own.
+
+- **Read files** covers reads and searches inside the chat’s copy.
+- **Edit files** covers creating and editing ordinary files there.
+- **Run tests and builds** covers recognized check commands. Tests and builds run the project’s own code. The sandbox contains that code. Review the project before enabling this scope.
+- **Local git** covers status, diff, log, show, listing branches, adding files and committing with a message.
+
+Deletion and destructive Git operations, network requests, installs, project tools, shipping or publishing, secrets, paths outside the copy, Git or agent settings, and steps Toolroll cannot verify ask first. Allowing a step leaves the sandbox unchanged. The copy normally has no Git remote. Use **Ship** to send work out.
+
+An approver can pause or resume in chat. Scope changes and pauses apply at the next step, including during a reply. While paused, only internal task lists and entering planning mode can continue automatically. The signed-in chat owner must be a project approver to choose **Allow once** or **Don't allow**. A paired phone can answer too. If the full input cannot be shown safely, only denial is available. Changed input is refused. Requests expire after four hours and close when the turn stops.
+
+Open **Steps approved automatically** for the history. Toolroll keeps steps for 90 days and records settings changes and human decisions in the action ledger. Claude’s interactive terminal asks in the terminal and keeps its decisions separate. Codex, OpenRouter, Pi, Gemini and ACP chats run outside Turbo mode.

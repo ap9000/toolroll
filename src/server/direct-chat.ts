@@ -1,3 +1,5 @@
+import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
+import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { randomBytes } from "node:crypto";
 import type { SessionViewState } from "../contracts/session-view.js";
 import { tmpdir } from "node:os";
@@ -84,7 +86,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     // The one OpenRouter key (openrouter-key.ts), under this console's configured home.
     openRouterKey: () => readOpenRouterKey({ home: runtime.providerHome })?.key ?? null,
     ...deps.seams,
-    onNotify: note => { deps.seams?.onNotify?.(note); deps.bus.publish({ revision: `dc:${note.threadId}:${Date.now()}` }); },
+    onNotify: note => { deps.seams?.onNotify?.(note); deps.bus.publish({ revision: `dc:${note.threadId}:${runtime.clock().getTime()}` }); },
   });
   const rehearsing = inRehearsal();
   if (!rehearsing && !deps.disableLegacyImport && !store.isDemo() && dbFile && dbFile !== ":memory:" && ownerMode(store) === "fast") {
@@ -216,6 +218,33 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     checked(ctx, 200, "directChatMutated", { ok: true, said: res.said } satisfies DirectChatMutated);
   }
 
+  const turboPath = /^\/engine\/direct-chats\/([a-f0-9]{32})\/(?:turbo|steps(?:\/(\d+))?)$/;
+  async function steps(ctx: HandlerContext) {
+    const a = admitJsonThread(ctx, null, "refusal", { pattern: turboPath });
+    if (!a) return;
+    const before = Number(ctx.url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
+    if (!Number.isSafeInteger(before) || before <= 0) return checked(ctx,400,"refusal",{ error:"Invalid step cursor." });
+    return checked(ctx,200,"directChatSteps",stepHistory(store,a.threadId,before));
+  }
+  async function turboMutation(ctx: HandlerContext) {
+    const result = store.transact(() => {
+      const a = admitJsonThread(ctx, "direct-chat-send", "directChatMutated", { pattern: turboPath });
+      if (!a) return null;
+      const id = a.match?.[2];
+      if (["action","digest","decision"].some(k => ctx.posted.getAll(k).length > 1)) return { ok:false as const,status:400,error:"Send one answer." };
+      if (id) {
+        const answer = readForm(ctx.posted, CONSOLE_FORMS.directChatStep);
+        return decideStep(store, a.threadId, a.who.name, Number(id), answer.get("digest") ?? "", answer.get("decision") ?? "", runtime.clock());
+      }
+      const action = readForm(ctx.posted, CONSOLE_FORMS.directChatTurbo).get("action");
+      if (action !== "pause" && action !== "resume") return { ok:false as const,status:400,error:"Choose pause or resume." };
+      return changeTurbo(store,a.thread.repo,a.who.name,runtime.clock(),{ action });
+    });
+    if (!result) return;
+    if (result.ok) host.notifyThreadChanged(turboPath.exec(ctx.url.pathname)![1]!);
+    return result.ok ? checked(ctx,200,"directChatMutated",result) : checked(ctx,result.status,"directChatMutated",{ ok:false,error:result.error });
+  }
+
   function isBackgroundOn(): boolean {
     if (!dbFile || dbFile === ":memory:") return false;
     try { return backgroundInstalled(); } catch { return false; }
@@ -264,6 +293,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const sessionView = deps.sessionViewOf?.(gate.who.name, found.thread.id) ?? null;
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
+      guardrails: guardrails(store, found.thread, directChatProviderLabel(found.thread.provider)),
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
       turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),
       attachments: found.attachments.map(toArtifactView),
@@ -594,6 +624,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       workspace: {
         view: {
           kind: "direct-chat-detail",
+          guardrails: guardrails(store, thread, providerLabel),
           usage: thread.usage,
           id: thread.id,
           title: thread.title || "Direct Chat",
@@ -728,6 +759,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       "direct-chat.page-list": pageList, "direct-chat.page": pageDetail, "direct-chat.page-ship-review": pageShipReview,
       "direct-chat.page-ship": pageShip, "direct-chat.page-ship-review-again": pageShipReviewAgain, "direct-chat.page-ship-done": pageShipDone,
       "direct-chat.page-reply": pageReply, "direct-chat.list": list, "direct-chat.detail": detail, "direct-chat.start": start,
+      "direct-chat.steps": steps, "direct-chat.step": ctx => turboMutation(ctx), "direct-chat.turbo": ctx => turboMutation(ctx),
       "direct-chat.send": send, "direct-chat.stop": stop, "direct-chat.model": switchModel, "direct-chat.delete": remove,
       "direct-chat.artifact": artifact, "direct-chat.attach": attach, "direct-chat.apply-main": applyMain,
       "direct-chat.repair": repair, "direct-chat.ship-preview": shipPreview, "direct-chat.ship": ship, "direct-chat.ship-cancel": shipCancel,

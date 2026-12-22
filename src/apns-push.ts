@@ -445,6 +445,7 @@ const TIME_SENSITIVE_CLASSES = new Set(["decision", "pick", "merge", "release"])
 const TIME_SENSITIVE_KINDS = new Set([
   "decision",
   "task-ask",
+  "direct-chat-step",
   "plan-ready",
   "pull-request-ready",
   "acceptance-ready",

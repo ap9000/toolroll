@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c"
+    public static let engineContractDigest = "0d2c9552ff59728fbc0c8c5a7531701695654810c73378f7c3339cefeeefd379"
     public static let engineAPIVersion = 1
 }
 
@@ -2937,6 +2937,34 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct TurboStep: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let summary: String
+    public let scopeLabel: String?
+    public let outcome: String
+    public let by: String?
+    public let at: String
+
+    public init(id: Int, summary: String, scopeLabel: String? = nil, outcome: String, by: String? = nil, at: String) {
+        self.id = id
+        self.summary = summary
+        self.scopeLabel = scopeLabel
+        self.outcome = outcome
+        self.by = by
+        self.at = at
+    }
+}
+
+public struct DirectChatStepsResponse: Codable, Equatable, Sendable {
+    public let steps: [TurboStep]
+    public let next: Int?
+
+    public init(steps: [TurboStep] = [], next: Int? = nil) {
+        self.steps = steps
+        self.next = next
+    }
+}
+
 public struct DirectChatTool: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let ordinal: Int
@@ -3117,6 +3145,60 @@ public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
     }
 }
 
+public struct TurboScope: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct TurboRequest: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let digest: String
+    public let title: String
+    public let reason: String
+    public let detail: String
+    public let hidden: Bool
+    public let askedAt: String
+
+    public init(id: Int, digest: String, title: String, reason: String, detail: String, hidden: Bool, askedAt: String) {
+        self.id = id
+        self.digest = digest
+        self.title = title
+        self.reason = reason
+        self.detail = detail
+        self.hidden = hidden
+        self.askedAt = askedAt
+    }
+}
+
+public struct DirectChatGuardrails: Codable, Equatable, Sendable {
+    public let state: String
+    public let governed: Bool
+    public let scopes: [TurboScope]
+    public let line: String
+    public let note: String?
+    public let canPause: Bool
+    public let canResume: Bool
+    public let autoCount: Int
+    public let pending: [TurboRequest]
+
+    public init(state: String, governed: Bool, scopes: [TurboScope] = [], line: String, note: String? = nil, canPause: Bool, canResume: Bool, autoCount: Int, pending: [TurboRequest] = []) {
+        self.state = state
+        self.governed = governed
+        self.scopes = scopes
+        self.line = line
+        self.note = note
+        self.canPause = canPause
+        self.canResume = canResume
+        self.autoCount = autoCount
+        self.pending = pending
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3128,8 +3210,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let slashCommands: [DirectChatSlashCommand]?
+    public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, guardrails: DirectChatGuardrails? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3140,6 +3223,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
         self.slashCommands = slashCommands
+        self.guardrails = guardrails
     }
 }
 

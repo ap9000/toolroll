@@ -504,6 +504,7 @@ export type ProjectSettingsView = {
     signInsUnavailable?: string | null;
   };
   flexible?: FlexibleSettingsView | undefined;
+  turbo?: ReturnType<typeof import("./turbo.js").turboSettings>;
   leadPlans?: { enabled: boolean; fastMode: boolean; canChange: boolean; changed: { by: string; at: string } | null };
 };
 

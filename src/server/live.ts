@@ -397,12 +397,15 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   const directChatRooms = createLiveRooms<string, Viewer>(threadId => {
     const row = store.handle.prepare(`
       SELECT th.updated_at AS updated_at,
+             (SELECT version FROM turbo_project WHERE repo=th.repo) AS turbo_version,
+             (SELECT MAX(id) FROM turbo_step WHERE thread_id=th.id) AS turbo_last,
+             (SELECT COUNT(*) FROM turbo_step WHERE thread_id=th.id AND state='pending') AS turbo_waiting,
              (SELECT status || ':' || byte_offset || ':' || length(assistant_text) || ':' || COALESCE(length(usage_json), 0) FROM direct_chat_turn WHERE thread_id = th.id ORDER BY seq DESC LIMIT 1) AS turn_fp,
              (SELECT COUNT(*) FROM direct_chat_tool tl JOIN direct_chat_turn tn ON tn.id = tl.turn_id WHERE tn.thread_id = th.id) AS tools_count
       FROM direct_chat_thread th WHERE th.id = ? AND th.archived_at IS NULL
     `).get(threadId) as Record<string, unknown> | undefined;
     if (!row) return null;
-    return `${String(row["updated_at"] ?? "")}:${String(row["turn_fp"] ?? "")}:${String(row["tools_count"] ?? 0)}`;
+    return `${row["turbo_version"]}:${row["turbo_last"]}:${row["turbo_waiting"]}:${String(row["updated_at"] ?? "")}:${String(row["turn_fp"] ?? "")}:${String(row["tools_count"] ?? 0)}`;
   }, null, { bus: live.bus, minIntervalMs: TURN_SETTLE_MS });
   // The Live grid: one room per viewer and scope, watching only (no lease, no seen mark).
   // Each Live page's own lead tiles, read as its viewer's saved session now (a page's room key carries the page).

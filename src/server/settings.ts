@@ -1,3 +1,5 @@
+import { changeTurbo, turboSettings } from "../turbo.js";
+import { rereadBrowser } from "./live.js";
 import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
@@ -505,6 +507,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           remoteUrl: store.projectRemote(chosen),
           codeMap: codeMapView(chosen),
           flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }),
+          turbo: turboSettings(store, chosen, who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen)),
           leadPlans: {
             enabled: leadPlanSetting!.enabled,
             fastMode: ownerMode(store, ctx.now) === "fast",
@@ -3245,6 +3248,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.project-writes": projectWrites,
     "settings.project-check-access": projectCheckAccess,
     "settings.project-sandbox": projectSandbox,
+    "settings.project-turbo": projectTurbo,
     "settings.project-lead-plans": projectLeadPlans,
     "settings.project-delete": projectDelete,
     "settings.policy-send": policySave,
@@ -4420,9 +4424,29 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return done("said", wanted === "fast" ? "Fast mode is on." : "Secure mode is on. Setup and approvals ask for your password.");
   }
 
+  async function projectTurbo(ctx: HandlerContext): Promise<void> {
+    const { response, posted } = ctx;
+    const who = browserCaller(ctx.who);
+    const body = readForm(posted, CONSOLE_FORMS.projectTurbo);
+    const repo = body.get("repo") ?? "", action = body.get("action"), version = body.get("version") ?? "";
+    if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
+    const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`, "#turbo");
+    if ((action !== "on" && action !== "off" && action !== "scopes") || !/^\d+$/.test(version) ||
+        (["repo","action","version","password"] as const).some(k => body.getAll(k).length > 1))
+      return back("problem", "Check your Turbo mode settings and try again.");
+    const password = body.get("password") ?? "";
+    const proved = !!password && authenticateCredential(who, password, repo).ok;
+    const result = store.transact(() => {
+      const current = ctx.who.via === "cookie" ? rereadBrowser(runtime, ctx.request, ctx.who) : null;
+      if (current?.role !== "approver" || current.name !== who.name || store.isDemo() || !store.accountCanAccess(current.name,repo)) return null;
+      return changeTurbo(store,repo,current.name,clock(),{ action,version:Number(version),selected:body.getAll("scope"),proved });
+    });
+    if (!result) return back("problem", "An approver for this project changes Turbo mode.");
+    return result.ok ? back("said",result.said) : back("problem",result.error);
+  }
+
   // Settings → Project → Build plans (lead-plan-approval.ts): off takes one click and withdraws unstarted
-  // lead-for-owner seals; on takes a live credential proof. Kept last so existing
-  // handler positions stay pinned.
+  // lead-for-owner seals; on takes a live credential proof.
   async function projectLeadPlans(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
     const who = browserCaller(ctx.who);
