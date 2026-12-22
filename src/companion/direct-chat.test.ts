@@ -97,10 +97,12 @@ test("a paired owner can deny a step, pause while locked and resume only with se
   const {threadId,turnId} = makeTurnSpec({store,repo,stateRoot:mkTempDir(dirs),binary:"/fake/claude",prompt:"Review totals"});
   changeTurbo(store,repo,"alex",now,{action:"on",selected:["read"],proved:true,version:0});
   const first = await call("read",{threadId});
-  const step = recordStep(store,{threadId,turnId,repo,person:"alex"},"x","Bash",{command:"git push"},{clone:repo,resolvePath:p => p},now);
+  const step = recordStep(store,{threadId,turnId,repo,person:"alex"},"x","Bash",{command:"git push"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
   expect(await call("read",{threadId,version:first["version"]})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
   const params = {threadId,step:step.id,digest:step.digest,decision:"deny"};
   for (const kind of ["lead","token","model"]) await expect(direct.call({...phone,kind} as PairedDevicePrincipal,"chat.direct.step",params)).rejects.toThrow();
+  await expect(call("step",{...params,decision:"allow"})).rejects.toMatchObject({code:"passkey_step_up_required"});
+  expect(await call("read",{threadId})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
   expect(await call("step",params)).toMatchObject({ok:true});
   expect(await call("steps",{threadId})).toMatchObject({steps:[{outcome:"denied"}]});
   expect(await call("turbo",{threadId,action:"pause"})).toMatchObject({ok:true});

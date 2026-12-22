@@ -5478,7 +5478,7 @@ if (args.includes("--permission-prompt-tool")) {
   function ask(hook) {
     const tool_use_id = "turbo_" + index, input = { command: commands[index] };
     const request = hook
-      ? { subtype: "hook_callback", callback_id: "g1", tool_use_id, input: { tool_name: "Bash", tool_input: input } }
+      ? { subtype: "hook_callback", callback_id: "g1", tool_use_id, input: { cwd: process.cwd(), tool_name: "Bash", tool_input: input } }
       : { subtype: "can_use_tool", tool_use_id, tool_name: "Bash", input };
     say({ type: "control_request", request_id: request.subtype + index, request });
   }

@@ -350,7 +350,7 @@ export async function runChatTurn(
   const started = await new Promise<{ code: number | null; error: string | null; pgid: number | null }>(done => {
     let spawned: ChildProcess;
     const tSpawn = performance.now();
-    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
+    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env, ...(turbo ? { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" } : {}) }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { spawnMs = Math.round(performance.now() - tSpawn); emitTiming("error"); done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     spawnMs = Math.round(performance.now() - tSpawn);
     child = spawned;

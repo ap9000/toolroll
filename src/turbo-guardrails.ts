@@ -2,7 +2,8 @@
  * Permission prompts for Claude Direct Chats. A check runs the project's own code.
  * Only the sandbox contains that code. A command classification is never a grant.
  */
-import { relative, resolve, isAbsolute } from "node:path";
+import { relative, resolve, isAbsolute, dirname, basename } from "node:path";
+import { commandScope, tokenize } from "./turbo-shell.js";
 import { scanForSecrets } from "./evidence.js";
 
 export const scopeLabels = { read: "Read files", edit: "Edit files", checks: "Run tests and builds", git: "Local git" };
@@ -10,6 +11,12 @@ export type Scope = keyof typeof scopeLabels;
 export const scopes = Object.keys(scopeLabels) as Scope[];
 export type Context = {
   clone: string; scopes: readonly Scope[]; paused: boolean;
+  cwd: string | null;
+  isDirectory: (absolute: string) => boolean;
+  isFile?: (absolute: string) => boolean;
+  hasSecretFile?: (absolute: string) => boolean;
+  globMatches?: (directory: string, suffix: string) => string[];
+  localBin?: (name: string) => boolean;
   resolvePath: (absolute: string) => string | null;
   /** A whole-file Write can only create a file. Changes to existing text use Edit. */
   isNewFile?: (absolute: string) => boolean;
@@ -17,8 +24,19 @@ export type Context = {
 type Verdict = { verdict: "auto"; scope: Scope | null; summary: string } | { verdict: "ask"; reason: string; summary: string };
 const unknown = "Toolroll couldn't verify this step.";
 const push = "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.";
-const secret = /^(?:\.env.*|\.ssh|\.gnupg|\.aws|\.config|\.netrc|\.npmrc|\.pypirc|\.docker|\.kube|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa).*|.*(?:secret|credential|password|token|private[-_]?key|api[-_]?key).*|keys?|.*[-_.]keys?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx))$/i;
-const settings = /^(?:\.git.*|\.claude(?:\.json)?|\.codex|\.husky|\.agents|\.cursor|\.toolroll|\.vscode|hooks|(?:agents|claude|gemini)\.md|\.mcp\.json|\.envrc)$/i;
+const secretFolder = /^\.(?:ssh|aws|gnupg|kube|docker)$/i;
+const secretFile = /^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
+export function secretName(name: string, directory = false) {
+  return secretFolder.test(name) || (!directory && secretFile.test(name) && !/^\.env\.(example|sample|template)$/i.test(name));
+}
+const settings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
+const editSettings = /^(?:\.vscode|(?:agents|claude|gemini)\.md|\.mcp\.json|\.gitattributes|\.gitmodules|\.gitconfig|\.gitignore)$/i;
+const safeExtension = /^(?:\*\*\/)?\*\.(?:tsx?|jsx?|css|rs|go|swift|py|md|html)$/;
+export const searchRisk = "This search could show a file that may contain secrets.";
+export function insideClone(clone: string, value: string) {
+  const rel = relative(clone, value);
+  return !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
+}
 const unsafeText = /[\p{Cf}\p{Cs}\u2028\u2029]/u;
 
 export function stepDetail(tool: string, input: unknown) {
@@ -26,130 +44,111 @@ export function stepDetail(tool: string, input: unknown) {
   if (detail.length > 4000) return { hidden: true, detail: "The input is too long to show in full." };
   if (unsafeText.test(detail) || /\\u(?:00[01]|d[89a-f])/i.test(detail))
     return { hidden: true, detail: "The input contains hidden characters." };
-  if (scanForSecrets(detail).length || /--(?:password|token|api[-_]?key|secret)\s/i.test(detail) || /(?:password|token|api[_-]?key|authorization|secret)["']?\s*[:=]|:\/\/[^/ ]+:[^/ ]+@/i.test(detail))
+  const credentialArgument = tool === "Bash" && /(?:--(?:password|token|api[-_]?key|secret)(?:\s+|=)|(?:-H|--header)\s+["'\\]*Authorization:\s*)\S/i.test(detail);
+  if (scanForSecrets(detail).length || credentialArgument || /:\/\/[^/ ]+:[^/ ]+@/i.test(detail))
     return { hidden: true, detail: "The input may contain a secret." };
   return { hidden: false, detail };
 }
 
-// Quotes group literal words. Expansions, escapes and shell grammar outside this subset never reach an option parser.
-function tokenize(source: string): string[][] | null {
-  if (/[^ -~]|[$`\\]/.test(source)) return null;
-  const commands: string[][] = [];
-  let words: string[] = [], word = "", quote = "", started = false, pipeline = false, changedDirectory = false;
-  const finish = () => { if (started) words.push(word); started = false; word = ""; };
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i]!;
-    if (quote) { if (c === quote) quote = ""; else word += c; continue; }
-    if (c === "'" || c === '"') { quote = c; started = true; continue; }
-    if (c === " ") { finish(); continue; }
-    if (c === ";" || c === "|" || source.startsWith("&&", i)) {
-      finish();
-      if (!words.length || (words[0] === "cd" && (pipeline || c !== "&"))) return null;
-      // A failed cd can skip the rest of its && chain. A subsequent list might run in either folder.
-      if (words[0] === "cd") changedDirectory = true;
-      if (changedDirectory && c === ";") return null;
-      pipeline = c === "|";
-      commands.push(words); words = [];
-      if (c === "&") i++;
-      continue;
-    }
-    if (!started) {
-      const redirect = /^(?:2>&1|> *\/dev\/null)(?= |$)/.exec(source.slice(i));
-      if (redirect && words.length) { i += redirect[0].length - 1; continue; }
-    }
-    if ("&<>(){}*?[]~!#".includes(c)) return null;
-    word += c; started = true;
-  }
-  finish();
-  return quote || !words.length || (pipeline && words[0] === "cd") ? null : [...commands, words];
-}
-
-type PathCheck = (value: string) => boolean;
-function commandScope([name, ...args]: string[], path: PathCheck): Scope | undefined {
-  const [a = "", b = "", c = ""] = args;
-  const flags = (allowed: RegExp, rest = args) => rest.every(v => allowed.test(v));
-  const files = (allowed: RegExp, rest = args) => rest.every(v => v.startsWith("-") ? allowed.test(v) : path(v));
-  const only = (re: RegExp) => args.length === 1 && re.test(a);
-  if (name === "git") {
-    const more = args.slice(1);
-    if (a === "status" && flags(/^(?:-s|-b|-sb|--short|--branch|--porcelain)$/, more)) return "git";
-    if (a === "branch" && flags(/^(?:-a|-v|-vv|--list|--show-current|--all)$/, more)) return "git";
-    if (["log","show","diff"].includes(a) && more.every(v =>
-      /^(?:--stat|--shortstat|--oneline|--cached|--staged|--name-only|--name-status|--check|--color=never|--no-color|--graph|--decorate|--all|-p|-\d+|-n\d+|--|HEAD(?:~\d+)?|[a-f0-9]{7,40})$/.test(v) || path(v))) return "git";
-    if (a === "add" && more.length && more.some(v => v !== "--") && files(/^(?:-A|-u|--)$/, more)) return "git";
-    if (a === "commit" && args.length === 2 && /^--message=.+/.test(b)) return "git";
-    if (a === "commit" && args.length === 3 && ["-m","-am","--message"].includes(b) && c.trim()) return "git";
-    return;
-  }
-  if (["npm","pnpm","yarn","bun"].includes(name!) && args.length === 2 && a === "run" &&
-    /^(?:test|lint|typecheck|build|check|format:check|format-check|(?:test|lint|check|build):[\w][\w:.-]*)$/.test(b) &&
-    !/deploy|publish|release|push|prod|migrate|install|upload|network|fetch|merge|delete|clean/i.test(b)) return "checks";
-  if ((name === "npm" && only(/^test$/)) || (name === "vitest" && only(/^run$/)) ||
-      (name === "tsc" && only(/^--noEmit$/)) || (name === "cargo" && only(/^(test|build|check|clippy)$/)) ||
-      (name === "swift" && only(/^(test|build)$/)) || (name === "make" && only(/^(test|build|check)$/)) ||
-      (name === "go" && /^(test|build|vet)$/.test(a) && (args.length === 1 || (args.length === 2 && b === "./..."))) ||
-      (["eslint","pytest"].includes(name!) && files(/^-q$/))) return "checks";
-  if (name === "pwd" && !args.length) return "read";
-  if (name === "ls" && files(/^-[alhAtrSd1]+$/)) return "read";
-  if (name === "cat" && args.length && files(/^-[nbEsT]+$/)) return "read";
-  if (name === "wc" && files(/^-[clwm]+$/)) return "read";
-  if (name === "sort" && files(/^-[nru]+$/)) return "read";
-  if (name === "head" || name === "tail") {
-    const rest = a === "-n" && /^\d+$/.test(b) ? args.slice(2) : args;
-    if (files(name === "tail" ? /^(?:-f|-\d+)$/ : /^-\d+$/, rest)) return "read";
-  }
-  if (name === "sed" && a === "-n" && /^\d+(?:,\d+)?p$/.test(b) && args.slice(2).every(path)) return "read";
-  if (name === "rg" || name === "grep") {
-    const rest = [...args];
-    while (rest.length && /^(?:-[inwFcl]+|--line-number|--fixed-strings)$/.test(rest[0]!)) rest.shift();
-    const pattern = rest.shift();
-    if (pattern && ((name === "rg" && pattern === "--files") || !pattern.startsWith("-")) && rest.every(path)) return "read";
-  }
-  if (name === "find" && path(a) && (args.length === 1 || (args.length === 3 && b === "-type" && /^[fd]$/.test(c)))) return "read";
-  return;
-}
-
 export function classifyStep(tool: string, input: unknown, ctx: Context): Verdict {
-  const shown = stepDetail(tool, input);
+  try { return classify(tool,input,ctx); }
+  catch { return { verdict:"ask",reason:unknown,summary:"Requested a tool" }; }
+}
+
+function classify(tool: string, input: unknown, ctx: Context): Verdict {
+  // A description is untrusted commentary. Keep the full request bound to the
+  // digest and checked for display, but classify only what Bash can execute.
+  const action = tool === "Bash" && input && typeof input === "object" && !Array.isArray(input)
+    ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "description")) : input;
+  const shown = stepDetail(tool, action);
   let summary = "Requested a tool";
   const ask = (reason = unknown): Verdict => ({ verdict: "ask", reason, summary:summary.replace(/^Ran /,"").replace(/^Edited /,"Edit ") });
   if (shown.hidden) return ask(shown.detail);
-  if (!input || typeof input !== "object" || Array.isArray(input)) return ask();
-  const data = input as Record<string, unknown>;
+  if (!action || typeof action !== "object" || Array.isArray(action)) return ask();
+  const data = action as Record<string, unknown>;
   const keys = (...allowed: string[]) => Object.keys(data).every(k => allowed.includes(k));
   const allows = (scope: Scope): Verdict => ctx.scopes.includes(scope)
     ? { verdict: "auto", scope, summary } : ask(`“${scopeLabels[scope]}” is off for this project.`);
-  if ((tool === "TodoWrite" && Array.isArray(data["todos"]) && keys("todos")) ||
-      (tool === "EnterPlanMode" && keys())) return { verdict: "auto", scope: null, summary: tool === "TodoWrite" ? "Updated the task list" : "Started planning" };
   let cwd = ctx.clone, reason = unknown;
-  function safe(value: string) {
-    const rel = relative(ctx.clone, value);
-    if (isAbsolute(rel) || rel === ".." || rel.startsWith("../")) { reason = "This path is outside the chat’s copy."; return false; }
-    const parts = rel.split("/");
-    if (parts.some(v => secret.test(v))) { reason = "This file may contain secrets."; return false; }
-    if (parts.some(v => settings.test(v))) { reason = "This could affect Git or agent settings."; return false; }
+  function safe(value: string, edit: boolean) {
+    if (!insideClone(ctx.clone,value)) { reason = "This path is outside the chat’s copy."; return false; }
+    const parts = relative(ctx.clone,value).split("/");
+    if (parts.some((part,i) => secretName(part,i < parts.length - 1) &&
+      (secretFolder.test(part) || !ctx.isDirectory(value)))) { reason = "This file may contain secrets."; return false; }
+    if (parts.some((part,i) => settings.test(part) || (edit && (editSettings.test(part) || (part.toLowerCase() === ".github" && parts[i+1]?.toLowerCase() === "workflows"))))) {
+      reason = "This could affect Git or agent settings."; return false;
+    }
     return true;
   }
-  const path = (v: string): boolean => {
-    if (!v || v.startsWith("-") || !/^[\w./+@ -]+$/.test(v) || v.split("/").includes("..")) return false;
-    const absolute = resolve(cwd, v);
-    if (!safe(absolute)) return false;
-    try {
-      const real = ctx.resolvePath(absolute);
-      return !!real && safe(real);
-    } catch { return false; }
+  const resolved = (v: string, edit = false): string | null => {
+    if (!v || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(v) || v.split("/").includes("..")) return null;
+    const absolute = resolve(cwd,v);
+    if (!safe(absolute,edit)) return null;
+    const real = ctx.resolvePath(absolute);
+    return real && safe(real,edit) ? real : null;
   };
+  const path = (v: string, edit = false) => !v.startsWith("-") && /^[\w./+@ $\\-]+$/.test(v) && !!resolved(v,edit);
+  const treePath = (v: string) => !isAbsolute(v) && !v.startsWith("-") && /^[\w./+@ -]+$/.test(v) && !!resolved(ctx.clone + "/" + v);
+  const fresh = (v: string) => {
+    if (ctx.isNewFile?.(resolve(cwd,v))) return true;
+    reason = "This could overwrite an existing file.";
+    return false;
+  };
+  const search = (v: string) => {
+    if (!path(v)) return false;
+    const root = resolve(cwd,v);
+    try {
+      if (ctx.isFile?.(root) || ctx.hasSecretFile?.(root) === false) return true;
+    } catch { /* An unreadable search root needs the same warning. */ }
+    reason = searchRisk;
+    return false;
+  };
+  const glob = (v: string) => {
+    const dir = dirname(v), leaf = basename(v);
+    if (!safeExtension.test(leaf) || !path(dir) || v.startsWith("-") || !ctx.globMatches) return false;
+    const matches = ctx.globMatches(resolve(cwd,dir),leaf.slice(1));
+    return matches.every(match => (v.includes("/") || !basename(match).startsWith("-")) && !!resolved(match));
+  };
+  const localBin = (name: string) => {
+    try { if (ctx.localBin?.(name)) return true; } catch { /* Missing and inaccessible both need consent. */ }
+    reason = "This could install a package.";
+    return false;
+  };
+  if (typeof ctx.cwd !== "string" || !isAbsolute(ctx.cwd)) return ask();
+  const start = resolved(ctx.cwd);
+  if (!start || !ctx.isDirectory(start)) return ask(reason);
+  cwd = start;
+  const internal = (summary: string): Verdict => ({ verdict:"auto",scope:null,summary });
+  if (tool === "TodoWrite" && Array.isArray(data["todos"]) && keys("todos")) return internal("Updated the task list");
+  if (tool === "EnterPlanMode" && keys()) return internal("Started planning");
+  if (tool === "ExitPlanMode" && keys("plan","allowedPrompts") && (!("plan" in data) || typeof data["plan"] === "string") &&
+      (!("allowedPrompts" in data) || (Array.isArray(data["allowedPrompts"]) && !data["allowedPrompts"].length))) return internal("Finished planning");
+  if (tool === "Skill") return ask(); // Skills can run commands outside the requested tool input.
+  if (tool === "ToolSearch" && typeof data["query"] === "string" && keys("query","max_results") &&
+      (!("max_results" in data) || Number.isSafeInteger(data["max_results"]))) return internal("Looked up available tools");
+  if (tool === "KillShell" && keys("shell_id") && typeof data["shell_id"] === "string" && data["shell_id"])
+    return internal("Stopped a background command");
+  if (tool === "BashOutput" && keys("bash_id","filter") && typeof data["bash_id"] === "string" && data["bash_id"] &&
+      (!("filter" in data) || typeof data["filter"] === "string")) return internal("Read background output");
   const paused = "Turbo mode is paused.";
-  const file = data["file_path"], command = data["command"];
+  if ((tool === "Agent" || tool === "Task") && typeof data["prompt"] === "string" && data["prompt"] &&
+      Object.entries(data).every(([k,v]) => k === "run_in_background" ? typeof v === "boolean" : k === "max_turns" ? Number.isSafeInteger(v) : typeof v === "string") &&
+      keys("prompt","description","subagent_type","model","run_in_background","resume","name","team_name","max_turns")) {
+    summary = "Started a subagent";
+    return ctx.paused ? ask(paused) : internal(summary);
+  }
+  const notebook = tool === "NotebookEdit" || tool === "NotebookRead";
+  const file = data[notebook ? "notebook_path" : "file_path"], command = data["command"];
   if (tool === "Bash" && typeof command === "string") {
-    summary = ("Ran " + command.replace(/\s+/g, " ")).slice(0, 150);
-    if (!keys("command","description","timeout","run_in_background") ||
-        ("description" in data && typeof data["description"] !== "string") ||
+    const line = command.replaceAll(ctx.clone + "/", "").replaceAll(ctx.clone,".").replace(/\s+/g," ");
+    summary = /(?:^|[\s'"])(?:\/[^\s]+)/.test(line.replaceAll("/dev/null","")) ? "Ran a shell command" : ("Ran " + line).slice(0,150);
+    if (!keys("command","timeout","run_in_background") ||
         ("timeout" in data && !Number.isSafeInteger(data["timeout"])) ||
-        ("run_in_background" in data && data["run_in_background"] !== false)) return ask();
+        ("run_in_background" in data && typeof data["run_in_background"] !== "boolean")) return ask();
     const commands = tokenize(command);
     if (!commands) return ask();
     let strictest: Scope = "read";
+    let mayHaveWritten = false;
     for (const words of commands) {
       if (words[0] === "git" && words[1] === "push") return ask(push);
       if (ctx.paused) return ask(paused);
@@ -159,8 +158,11 @@ export function classifyStep(tool: string, input: unknown, ctx: Context): Verdic
         cwd = next;
         continue;
       }
-      const scope = commandScope(words, path);
+      // Earlier writes can invalidate the destination check before cp or mv starts.
+      if (mayHaveWritten && (words[0] === "cp" || words[0] === "mv")) return ask();
+      const scope = commandScope(words, { path, treePath, search, fresh, glob, localBin });
       if (!scope) return ask(reason);
+      if (scope !== "read") mayHaveWritten = true;
       if (!ctx.scopes.includes(scope)) return allows(scope);
       if (scopes.indexOf(scope) > scopes.indexOf(strictest)) strictest = scope;
     }
@@ -176,28 +178,29 @@ export function classifyStep(tool: string, input: unknown, ctx: Context): Verdic
       ["-n","-i","multiline"].includes(k) ? typeof v !== "boolean" : typeof v !== "string")) return ask();
     if (typeof data["type"] === "string" && !/^[a-zA-Z0-9_]+$/.test(data["type"])) return ask();
     if ("output_mode" in data && !["content","files_with_matches","count"].includes(String(data["output_mode"]))) return ask();
-    if (typeof data["path"] === "string") {
-      if (!path(data["path"])) return ask(reason);
-      cwd = resolve(ctx.clone, data["path"]);
-    }
-    if (glob !== undefined && (typeof glob !== "string" ||
-        (!/^(?:\*\*\/)?\*\.(?:tsx?|jsx?|css|rs|go|swift|py|md|html)$/.test(glob) && !path(glob)))) return ask(reason);
+    const root = data["path"] ?? ".";
+    if (typeof root !== "string" || !path(root)) return ask(reason);
+    const restricted = typeof glob === "string" && safeExtension.test(glob);
+    if (tool === "Grep" && !restricted && !search(root)) return ask(reason);
+    cwd = resolve(cwd,root);
+    if (glob !== undefined && !restricted && (typeof glob !== "string" || !path(glob))) return ask(reason);
     return ctx.paused ? ask(paused) : allows("read");
   }
-  if (typeof file === "string" && ["Read","Write","Edit"].includes(tool)) {
-    const read = tool === "Read";
-    summary = ((read ? "Read " : "Edited ") + file.replace(/\s+/g, " ")).slice(0, 150);
-    if (!(read ? keys("file_path","offset","limit","pages") : tool === "Write" ? keys("file_path","content") && typeof data["content"] === "string" :
+  if (typeof file === "string" && (notebook || ["Read","Write","Edit"].includes(tool))) {
+    const read = tool === "Read" || tool === "NotebookRead";
+    const absolute = resolve(cwd,file);
+    summary = ((read ? "Read " : "Edited ") + (insideClone(ctx.clone,absolute) ? relative(ctx.clone,absolute) || "." : "a file outside the chat’s copy")).slice(0,150);
+    if (notebook) {
+      if (Object.values(data).some(v => typeof v !== "string")) return ask();
+      if (read ? !keys("notebook_path","cell_id") :
+        !keys("notebook_path","cell_id","cell_type","edit_mode","new_source") || typeof data["new_source"] !== "string" ||
+        ("edit_mode" in data && !["replace","insert"].includes(String(data["edit_mode"])))) return ask();
+    } else if (!(read ? keys("file_path","offset","limit","pages") : tool === "Write" ? keys("file_path","content") && typeof data["content"] === "string" :
       keys("file_path","old_string","new_string","replace_all") && typeof data["old_string"] === "string" && typeof data["new_string"] === "string")) return ask();
     if (["offset","limit"].some(k => k in data && !Number.isSafeInteger(data[k])) ||
         ("pages" in data && typeof data["pages"] !== "string") ||
         ("replace_all" in data && typeof data["replace_all"] !== "boolean")) return ask();
-    if (!path(file)) return ask(reason);
-    if (tool === "Write") {
-      try {
-        if (!ctx.isNewFile?.(resolve(cwd, file))) return ask("This could overwrite an existing file.");
-      } catch { return ask(); }
-    }
+    if (!resolved(file,!read) || (tool === "Write" && !fresh(file))) return ask(reason);
     return ctx.paused ? ask(paused) : allows(read ? "read" : "edit");
   }
   return ask();

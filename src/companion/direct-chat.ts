@@ -659,7 +659,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
           onlyKeys(params,["threadId","step","digest","decision"]);
           const step = Number(params["step"]);
           if (!Number.isSafeInteger(step) || step < 1) refuse("invalid_params","Invalid step.");
-          return decideStep(store,id,actor.name,step,stringOf(params,"digest",true)!,stringOf(params,"decision",true)!,clock());
+          const decision = stringOf(params,"decision",true)!;
+          if (decision === "allow") unlocked(p,current.repo);
+          return decideStep(store,id,actor.name,step,stringOf(params,"digest",true)!,decision,clock());
         }
         onlyKeys(params,["threadId","action"]);
         const action = params["action"];
