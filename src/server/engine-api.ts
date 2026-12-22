@@ -89,10 +89,10 @@ export type RunLiveRead = { ok: false } | { ok: true; run: Run; window: MainWind
  * saved browser session still held (not just the cookie) and the run in view from its current row, before the read and
  * again after it, before a byte is sent; only this computer's runs have a file to read.
  */
-export function readRunLive(runtime: Pick<ServerRuntime, "identify" | "sessions" | "store" | "taskRepoOf" | "runVisible" | "options" | "evidenceRoot"> & { clock?: () => Date },
+export function readRunLive(runtime: Pick<ServerRuntime, "identify" | "sessions" | "store" | "taskRepoOf" | "runVisible" | "options" | "evidenceRoot" | "clock">,
   request: IncomingMessage, who: Who, runId: number, file: "main" | "sub", cursor: string | null, key: Buffer): RunLiveRead {
   const { store, options } = runtime;
-  const clock = runtime.clock ?? (() => new Date());
+  const { clock } = runtime;
   const allowed = (): boolean => {
     if (who.via === "cookie") {
       if (rereadBrowser(runtime, request, who) === null) return false;
@@ -640,7 +640,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       const saved = store.webSession(admitted.idHash), account = store.accountOf(who.name);
       return saved !== null && saved.idHash === admitted.idHash && saved.account === admitted.account && saved.generation === admitted.generation && saved.role === admitted.role
         && saved.authority === admitted.authority && saved.localGeneration === admitted.localGeneration && saved.keyEpoch === admitted.keyEpoch && saved.keyHash === admitted.keyHash
-        && saved.createdAt === admitted.createdAt && sessionWithinLifetime(saved, Date.now()) && runtime.sessions.holds(who.session)
+        && saved.createdAt === admitted.createdAt && sessionWithinLifetime(saved, clock().getTime()) && runtime.sessions.holds(who.session)
         && account !== null && account.revokedAt === null && account.generation === saved.generation && account.generation === who.session.generation && account.role === saved.role
         && admitFlexibleThreadOwner(store, { thread: id, viewer: { name: who.name }, canAccess: repo => store.accountCanAccess(who.name, repo) }).ok;
     };
