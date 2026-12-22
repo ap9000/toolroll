@@ -46,6 +46,44 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         setAppearance(.light)
     }
 
+    func testCanvasPagePreservesThreadAndAppendsChoice() throws {
+        launch(["--demo"])
+        let threads = app.tabBars.buttons["Threads"].firstMatch
+        XCTAssertTrue(threads.waitForExistence(timeout: 20))
+        threads.tap()
+        waitFor("Check the discount helper").tap()
+        let open = app.buttons["Open in Canvas"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        let composer = app.textFields["Message"].firstMatch.exists ? app.textFields["Message"].firstMatch : app.textViews.firstMatch
+        let draft = "Please check the receipt totals."
+        composer.tap()
+        composer.typeText(draft)
+        let position = open.frame.midY
+        open.tap()
+        let option = app.segmentedControls.buttons["B"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        option.tap()
+        let changes = app.segmentedControls.buttons["Changes"].firstMatch
+        changes.tap()
+        waitFor("Added Add the discounts first")
+        let bar = app.navigationBars["How should we round discounts?"].firstMatch
+        XCTAssertTrue(bar.exists)
+        if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }
+        else { bar.swipeDown() }
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, draft)
+        let samePosition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { abs(open.frame.midY - position) < 2 }
+        }, object: open)
+        wait(for: [samePosition], timeout: 5)
+        open.tap()
+        tap("Apply B to thread")
+        let expected = draft + "\nGo with option B: Round the total (docs/pages/discounts.md)."
+        let appended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: composer)
+        wait(for: [appended], timeout: 10)
+        XCTAssertTrue(app.buttons["Send"].firstMatch.isEnabled)
+    }
+
     func test01DirectChatTerminalSwitchOrderPendingPromptAndEnd() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone Direct Chat ⇄ Terminal journey") }
         let device = XCUIDevice.shared

@@ -1,7 +1,27 @@
 import Foundation
 
+public enum CanvasPagePlace: Hashable, Sendable {
+    case thread(String), task(String)
+
+    public var id: String {
+        switch self {
+        case .thread(let id), .task(let id): id
+        }
+    }
+
+    public var kind: String {
+        switch self {
+        case .thread: "thread"
+        case .task: "task"
+        }
+    }
+}
+
 /// Where the Canvas comes from: the Mac (RPCs, src/companion/canvas.ts) or the built-in demo.
 public protocol CanvasDataSource: Sendable {
+    func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
+    func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail
+    func choose(project: String, slug: String, option: String, expectedDigest: String, idempotencyKey: String) async throws -> CanvasPageDetail
     func projects() async throws -> CanvasProjects
     func listing(project: String) async throws -> CanvasListing
     func pins(project: String, screen: String?) async throws -> CanvasPins
@@ -77,6 +97,22 @@ public struct LiveCanvasSource: CanvasDataSource {
         let offset: Int
         let length: Int
         let key: String?
+    }
+
+    public func pages(at place: CanvasPagePlace) async throws -> CanvasPageList {
+        try await client.call("canvas.pages.list", params: [place.kind: place.id])
+    }
+
+    public func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail {
+        var params = ["project": project, "slug": slug]
+        if head { params["base"] = "head" }
+        return try await client.call("canvas.page.read", params: params)
+    }
+
+    public func choose(project: String, slug: String, option: String, expectedDigest: String,
+                       idempotencyKey: String) async throws -> CanvasPageDetail {
+        try await client.call("canvas.page.choose", params: ["project": project, "slug": slug, "option": option,
+                              "expectedDigest": expectedDigest, "idempotencyKey": idempotencyKey])
     }
 
     public func projects() async throws -> CanvasProjects {

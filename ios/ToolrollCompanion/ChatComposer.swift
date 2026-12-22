@@ -32,6 +32,7 @@ struct ChatComposer: View {
     var stopping = false
     var canStop = true
     var focusRequest = 0
+    var focusChanged: (Bool) -> Void = { _ in }
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
@@ -104,6 +105,7 @@ struct ChatComposer: View {
             }
         }
         .onChange(of: focusRequest) { _, _ in focused = true }
+        .onChange(of: focused) { _, value in focusChanged(value) }
         .onDisappear {
             if voice.isListening { voice.stop() }
         }
