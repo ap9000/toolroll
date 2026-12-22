@@ -81,7 +81,7 @@ describe("DirectChatHost universal slash commands", () => {
       if (!eBad.ok) expect(eBad.status).toBe(400);
 
       // /compact clears provider session id and preserves note in feedback
-      store.db.prepare("UPDATE direct_chat_thread SET provider_session_id = ? WHERE id = ?").run("sess-123", created.thread.id);
+      store.handle.prepare("UPDATE direct_chat_thread SET provider_session_id = ? WHERE id = ?").run("sess-123", created.thread.id);
       const compacted = await host.sendMessage({ owner: "alex", threadId: created.thread.id, requestId: "6".repeat(32), prompt: "/compact focus on tests" });
       expect(compacted.ok).toBe(true);
       if (!compacted.ok) return;
