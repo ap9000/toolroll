@@ -124,6 +124,10 @@ describe("Direct Chat rewind and fork", () => {
       const fork = host.getThread("alex", res.thread.id)!;
       expect(fork.turns.map(t => t.userPrompt)).toEqual(["First question", "Second question"]);
       expect(fork.turns.map(t => t.assistantText)).toEqual(detail.turns.slice(0, 2).map(t => t.assistantText));
+      // The fork keeps each copied turn's steps (its timeline comes from the turn's log) and its saved diff.
+      expect(detail.turns[0]!.timeline).toBeDefined();
+      expect(fork.turns.map(t => t.timeline)).toEqual(detail.turns.slice(0, 2).map(t => t.timeline));
+      expect(fork.turns.every(t => existsSync(t.logPath))).toBe(true);
       expect(existsSync(join(res.thread.clonePath, "turn-2.txt"))).toBe(true); expect(existsSync(join(res.thread.clonePath, "turn-3.txt"))).toBe(false);
       expect(readFileSync(join(res.thread.clonePath, "notes.txt"), "utf8")).toBe("notes after 2\n");
       expect(gitOut(res.thread.clonePath, "branch", "--show-current")).toBe(res.thread.branch);

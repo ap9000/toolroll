@@ -1527,6 +1527,15 @@ export class DirectChatHost {
       }
       this.store.handle.exec("COMMIT");
     } catch (e) { this.store.handle.exec("ROLLBACK"); discard(); throw e; }
+    // Each copied turn keeps its own log, stderr and saved diff, so the fork shows the same steps and per-turn
+    // changes as the original. File I/O, after the commit: never inside the write transaction.
+    const copyTurnFile = (from: string, to: string) => { try { if (existsSync(from)) { mkdirSync(dirname(to), { recursive: true, mode: 0o700 }); writeFileSync(to, readFileSync(from), { mode: 0o600 }); } } catch { /* best effort: a missing copy only drops that turn's steps or diff */ } };
+    for (const { turn: t, id } of copies) {
+      const dir = join(this.stateRoot, "direct-chat", "turns", threadId);
+      copyTurnFile(t.logPath, join(dir, `${id}.jsonl`));
+      copyTurnFile(t.stderrPath, join(dir, `${id}.stderr`));
+      copyTurnFile(this.turnDiffPath(thread.id, t.id), this.turnDiffPath(threadId, id));
+    }
     const made = this.getThreadRecord(asked.owner, threadId)!;
     this.refreshDiffCache(made);
     this.touchAndNotify(threadId);
