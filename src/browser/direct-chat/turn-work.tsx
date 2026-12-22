@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { VOCABULARY } from "../../design/vocabulary.js";
 import type { BrowserDirectChatTimelineEntry, BrowserDirectChatTool } from "../views/extra-types.js";
 import { LiveRow, WorkFold } from "../lead-work.js";
-import { KIcon } from "../ui/kit/index.js";
+import { KIcon, RowStatusGlyph } from "../ui/kit/index.js";
 import {
   formatToolStep,
   isWebSearchTool,
@@ -93,12 +93,14 @@ function splitFinishedTimeline(timeline: readonly BrowserDirectChatTimelineEntry
 export function TurnWork({
   turn,
   running,
+  waiting,
   hydrated,
   paths,
   onOpenFile,
 }: {
   turn: DirectChatTurnItem;
   running: boolean;
+  waiting?: boolean;
   hydrated: boolean;
   paths: Map<string, number>;
   onOpenFile: (path: string, offset: number) => void;
@@ -109,7 +111,9 @@ export function TurnWork({
   const durationMs = turnDurationMs(turn);
   const startedAtMs = turn.createdAt ? Date.parse(turn.createdAt) : NaN;
   const liveSince = hydrated && Number.isFinite(startedAtMs) ? startedAtMs : undefined;
-  const liveLabel = liveActivityForTurn(turn);
+  const status = waiting
+    ? <p className="lc-row" role="status"><RowStatusGlyph tone="ask" small />{VOCABULARY.groups.you}</p>
+    : <LiveRow label={liveActivityForTurn(turn)} since={liveSince} />;
 
   // The single tool currently represented in LiveRow while running (avoid duplicating it as a plain row right above LiveRow).
   let activeLiveToolId: string | null = null;
@@ -139,7 +143,7 @@ export function TurnWork({
             return <StepRow key={`tool-${tool.id}-${idx}`} tool={tool} active />;
           })}
           {extraTools.filter(t => t.id !== activeLiveToolId).map(tool => <StepRow key={`extra-${tool.id}`} tool={tool} active />)}
-          <LiveRow label={liveLabel} since={liveSince} />
+          {status}
         </div>
       );
     }
@@ -199,7 +203,7 @@ export function TurnWork({
             <DirectChatMarkdown text={turn.assistantText} paths={paths} onOpenFile={onOpenFile} />
           </div>
         )}
-        <LiveRow label={liveLabel} since={liveSince} />
+        {status}
       </div>
     );
   }

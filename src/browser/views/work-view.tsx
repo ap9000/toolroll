@@ -9,6 +9,7 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
+import { chatThreads } from "../direct-chat/turbo-api.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
@@ -240,13 +241,16 @@ function stillListed(sections: Section[], item: Item) {
 
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
-function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
+function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>, titles: ReadonlyMap<string, string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
   // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
   const needs: Section[] = workNeedGroups(view).map(group => {
     const all = group.rows;
-    const items = all.filter(row => !gone.has(row.id)).map(row =>
-      homeItem(!row.project && view.project ? { ...row, project: view.projectName } : row, row.task));
+    const items = all.filter(row => !gone.has(row.id)).map(row => {
+      const project = !row.project && view.project ? view.projectName : row.project;
+      const line = row.id.startsWith("turbo:") ? titles.get(row.href) || row.line : row.line;
+      return homeItem({ ...row, project, line }, row.task);
+    });
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
   if (current === "needs-you") return needs;
@@ -334,7 +338,18 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
     }
   };
-  const rawSections = useMemo(() => sectionsOf(view, gone), [view, gone]);
+  // Home projects a generic line for step requests. Resolve all visible titles in one bounded list read.
+  const [titles, setTitles] = useState(new Map<string, string>());
+  const requests = view.needs.flatMap(group => group.rows.filter(row => row.id.startsWith("turbo:")).map(row => row.id)).join();
+  useEffect(() => {
+    if (!requests) return;
+    const controller = new AbortController();
+    chatThreads(undefined, controller.signal).then(threads => {
+      if (!controller.signal.aborted) setTitles(new Map(threads.map(t => ["/direct-chats/" + t.id, t.title])));
+    }).catch(() => { /* The server's Claude Direct Chat label and link still work. */ });
+    return () => controller.abort();
+  }, [requests]);
+  const rawSections = useMemo(() => sectionsOf(view, gone, titles), [view, gone, titles]);
   const latestSections = useRef(rawSections);
   useLayoutEffect(() => { latestSections.current = rawSections; }, [rawSections]);
   const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
@@ -487,6 +502,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           if (canPick) {
             if (target.closest("a")) event.preventDefault();
             togglePick(item.id);
+            return;
+          }
+          if (item.id.startsWith("turbo:")) {
+            if (!target.closest("a")) event.currentTarget.querySelector<HTMLAnchorElement>(".k-row-t")?.click();
             return;
           }
           if ((oneColumn && !item.home) || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
@@ -730,10 +749,10 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
       </div>
     </>;
   }
-  if (row !== null && OWN_PAGE.has(row.ask ?? "other")) return <>
+  if (row !== null && (row.id.startsWith("turbo:") || OWN_PAGE.has(row.ask ?? "other"))) return <>
     {kicker(false)}
     <CardTitle item={item} />
-    {row.line && <p className="so-open-x"><WithCode text={answerOf(row.line)} /></p>}
+    {row.line && <p className="so-open-x">{row.id.startsWith("turbo:") ? row.line : <WithCode text={answerOf(row.line)} />}</p>}
     <CardFacts item={item} />
     {row.action && <div className="k-acts"><KLinkButton label={row.action.label} href={row.action.href} /></div>}
   </>;

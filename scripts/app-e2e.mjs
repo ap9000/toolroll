@@ -51,7 +51,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 3, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
+  "direct-chat": { journeys: 4, about: "Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -5583,6 +5583,175 @@ if (prompt.includes("Run the long audit")) {
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`);
   chmodSync(join(bin, "claude"), 0o755);
 }
+
+await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", [], async () => {
+  const install = await freshInstall("dc-turbo", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`Turbo mode: ${String(error)}`); });
+    await watchHydration(on);
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitForClaudeSignIn(on, install, "Claude Code signed in");
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    const pictures = async (name, target) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await on.emulateMedia({ colorScheme });
+        for (const [width, height] of [[1280, 800], [390, 844]]) {
+          await on.setViewportSize({ width, height });
+          await settle(on);
+          await target.scrollIntoViewIfNeeded();
+          const problem = await target.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            if (document.documentElement.scrollWidth > innerWidth + 1 || box.left < -1 || box.right > innerWidth + 1) return "horizontal overflow";
+            if (el.matches(".dc-ask")) {
+              const composer = document.querySelector(".dc-composer").getBoundingClientRect();
+              if (box.bottom > composer.top || composer.bottom > innerHeight + 1) return "composer overlap";
+              if ([...el.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1 || (innerWidth === 390 && b.offsetHeight < 44))) return "button size";
+            }
+          });
+          if (problem) throw Error(`${name} at ${width}: ${problem}`);
+          await on.screenshot({ path: join(w.out, `turbo-${name}-${colorScheme}-${width}.png`) });
+        }
+      }
+      await on.setViewportSize({ width: 1280, height: 800 });
+      await on.emulateMedia({ colorScheme: "light" });
+    };
+
+    // Laptop installs start passwordless. Set the synthetic owner's password before enabling Turbo.
+    const password = "a long laptop password";
+    await on.goto(`${install.base}/password/set?next=%2Fsettings%2Fproject`);
+    const set = on.locator('form[action="/password/set"]');
+    await set.locator('[name="password"]').fill(password);
+    await set.locator('[name="again"]').fill(password);
+    await Promise.all([on.waitForNavigation(), set.locator('button[type="submit"]').click()]);
+    await on.goto(`${install.base}/settings/project#turbo`);
+    await untilHydrated(on);
+    const settings = on.locator("#turbo");
+    const mode = settings.getByRole("switch", { name: "Approve routine steps automatically" });
+    await mode.click();
+    const proof = on.locator("#turbo-mode-pop");
+    await proof.locator('input[type="password"]').fill(password);
+    await Promise.all([on.waitForEvent("load"), proof.locator("[data-k-sconfirm]").click()]);
+    await untilHydrated(on);
+    if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
+    await pictures("settings", settings);
+
+    const prompt = "Check the discount and push the fix";
+    await on.goto(`${install.base}/direct-chats`);
+    await untilHydrated(on);
+    await on.fill("#dc-new-prompt", prompt);
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), on.locator("[data-direct-chat-new-composer] button[type=submit]").click()]);
+    const chat = new URL(on.url()).pathname;
+    const card = on.locator(".dc-ask");
+    const button = name => on.getByRole("button", { name, exact: true });
+    const ask = async command => {
+      await waitFor(card.locator("pre", { hasText: command }), command, { seen: () => saysNow(on) });
+      if (await card.count() !== 1 || await card.locator("pre").innerText() !== command) throw Error("Expected one exact command");
+      await waitFor(on.locator("[data-turn]").last().getByText("Needs you", { exact: true }), "Needs you");
+    };
+    const send = async text => {
+      await on.fill("#direct-chat-reply", text);
+      await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    };
+    // The stand-in cannot reach git push until npm test has been approved.
+    await ask("git push");
+    await pictures("ask", card);
+    await on.goto(install.base + "/");
+    await untilHydrated(on);
+    const waiting = on.locator('[data-card^="turbo:"]');
+    await waitFor(waiting.getByText(prompt, { exact: true }), "the waiting chat title", { seen: () => saysNow(on) });
+    await pictures("needs-you", waiting);
+    await waiting.getByRole("link", { name: "Open chat" }).click();
+    await on.waitForURL(install.base + chat);
+    await ask("git push");
+    await button("Don't allow").click();
+    await waitFor(on.getByText("The changes stayed in this copy.", { exact: true }), "denied push");
+    await send("Run the tests and try the push again");
+    await ask("git push");
+    await button("Allow once").click();
+    await waitFor(on.getByText("You allowed the push. This copy has no remote.", { exact: true }), "allowed push");
+    await on.getByText("Turbo mode on", { exact: true }).click();
+    const activity = on.locator(".dc-activity-toggle");
+    await waitFor(activity, "automatic step count");
+    if (await activity.locator(".tabular-nums").innerText() !== "2") throw Error("Expected two automatic approvals");
+    await activity.click();
+    const list = on.locator(".dc-activity");
+    await waitFor(list.getByText("Not allowed", { exact: false }), "the denied push");
+    if (await list.getByText(/^Allowed by /).count() !== 1 || await list.getByText("Ran npm test", { exact: true }).count() !== 2) throw Error(await list.innerText());
+    await pictures("activity", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.locator(".dc-turbo").getByRole("button", { name: "Pause", exact: true }).click();
+    await waitFor(on.locator(".dc-turbo-line", { hasText: "Turbo mode paused" }), "paused");
+    await on.keyboard.press("Escape");
+    await send("Run the tests once more");
+    await ask("npm test");
+    await pictures("paused", card);
+
+    // Additional read-only display fixtures during the same wait. Never answer a substituted card.
+    const detailUrl = install.base + "/engine" + chat;
+    const sample = await (await on.request.get(detailUrl)).json();
+    const original = sample.guardrails.pending[0];
+    const long = "git push origin " + "discount-".repeat(45) + "rounding";
+    const hidden = { ...original, id: 900002, title: "Requested a tool", hidden: true,
+      detail: "The input may contain a secret.", reason: "The input may contain a secret." };
+    sample.guardrails.pending = [
+      { ...original, id: 900001, title: "git push", detail: JSON.stringify({ tool: "Bash", input: { command: long } }) },
+      hidden, { ...original, id: 900003 },
+    ];
+    await on.route(detailUrl, route => route.fulfill({ json: sample }));
+    await waitFor(card.getByText("1 of 3"), "parallel requests");
+    await on.evaluate(() => { document.documentElement.style.fontSize = "125%"; });
+    await card.getByRole("button", { name: "Show all" }).click();
+    await waitFor(card.getByText(long), "the entire long command");
+    await pictures("synthetic-long", card);
+    await on.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
+    sample.guardrails.pending.shift();
+    await waitFor(card.getByText(hidden.reason), "hidden input");
+    if (await button("Allow once").count()) throw Error("Hidden input offered approval");
+    await pictures("synthetic-hidden", card);
+    await on.unroute(detailUrl);
+    await ask("npm test");
+
+    const stepsUrl = detailUrl + "/steps";
+    await on.route(stepsUrl, route => route.fulfill({ status: 503, json: { error: "Activity unavailable." } }));
+    await on.locator(".dc-turbo-line").click();
+    await activity.click();
+    await waitFor(list.getByRole("button", { name: "Try again" }), "failed activity");
+    await pictures("synthetic-failure", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.unroute(stepsUrl);
+    await on.route(stepsUrl, route => route.fulfill({ json: { steps: [], next: null } }));
+    await list.getByRole("button", { name: "Try again" }).click();
+    await waitFor(list.getByText("Nothing yet."), "empty activity");
+    await pictures("synthetic-empty", on.locator(".dc-turbo .dc-usage-pop"));
+    await on.unroute(stepsUrl);
+    await on.keyboard.press("Escape");
+    await ask("npm test");
+    await button("Don't allow").click();
+    await ask("git push");
+    await button("Don't allow").click();
+    await waitFor(on.locator("[data-turn]").last().getByText("The changes stayed in this copy."), "the final denial");
+    await on.goto(`${install.base}/settings/project#turbo`);
+    await untilHydrated(on);
+    await Promise.all([on.waitForEvent("load"), settings.getByRole("button", { name: "Resume" }).click()]);
+    await untilHydrated(on);
+    if (await settings.getByText(/^Paused by /).count()) throw Error("Turbo is still paused");
+    const read = settings.getByRole("switch", { name: "Read files" });
+    await Promise.all([on.waitForEvent("load"), read.click()]);
+    await untilHydrated(on);
+    if (await read.getAttribute("aria-checked") !== "false") throw Error("Read still enabled");
+    await kitSave(on, settings.locator("#turbo-read"), { button: read, password });
+    if (await read.getAttribute("aria-checked") !== "true") throw Error("Read still disabled");
+    await context.close();
+  } finally {
+    await install.stop();
+  }
+});
 
 await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing steps, stopping and continuing", [], async () => {
   const install = await freshInstall("dc-live", { claude: false, laptop: true, agents: liveDirectChatAgents });
