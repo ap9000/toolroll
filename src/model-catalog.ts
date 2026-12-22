@@ -487,7 +487,7 @@ export const agyBaseId = (id: string): string => AGY_EFFORT_SUFFIX.exec(id)?.[1]
 /** "Gemini Helium (Extra High)" → "Gemini Helium". */
 export const stripAgyTier = (label: string): string => label.replace(AGY_TIER_SUFFIX, "").trim();
 
-export type GeminiEffort = "low" | "medium" | "high" | "xhigh";
+type GeminiEffort = "low" | "medium" | "high" | "xhigh";
 export type KnownGeminiModel = { id: string; label: string; efforts: readonly GeminiEffort[] };
 const UP_TO_HIGH: readonly GeminiEffort[] = Object.freeze(["low", "medium", "high"]);
 const UP_TO_XHIGH: readonly GeminiEffort[] = Object.freeze(["low", "medium", "high", "xhigh"]);
