@@ -1028,6 +1028,7 @@ export type BrowserDirectChatDetailView = {
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];
   attachments?: BrowserDirectChatArtifact[];
+  slashCommands?: import("../../agent-thread/slash-commands.js").DirectChatSlashCommand[];
   queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null; held?: string | null } | null;
   queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null } | null;
   sessionView?: BrowserSessionViewState | null;

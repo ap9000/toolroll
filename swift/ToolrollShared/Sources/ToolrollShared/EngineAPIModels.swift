@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "bf0e029e3004889ad0106afd94b1c7b5e64d6eb2e5714cfc415b6c7875e62b35"
+    public static let engineContractDigest = "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c"
     public static let engineAPIVersion = 1
 }
 
@@ -3099,6 +3099,24 @@ public struct DirectChatQueuedFollowUp: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
+    public let name: String
+    public let usage: String
+    public let description: String
+    public let kind: String
+    public let opensInTerminal: Bool?
+    public let argsHint: String?
+
+    public init(name: String, usage: String, description: String, kind: String, opensInTerminal: Bool? = nil, argsHint: String? = nil) {
+        self.name = name
+        self.usage = usage
+        self.description = description
+        self.kind = kind
+        self.opensInTerminal = opensInTerminal
+        self.argsHint = argsHint
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3109,8 +3127,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let diff: DirectChatDiff
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
+    public let slashCommands: [DirectChatSlashCommand]?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3120,6 +3139,23 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.diff = diff
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
+        self.slashCommands = slashCommands
+    }
+}
+
+public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
+    public let command: String
+    public let kind: String
+    public let message: String
+    public let opensInTerminal: Bool?
+    public let terminalUrl: String?
+
+    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil) {
+        self.command = command
+        self.kind = kind
+        self.message = message
+        self.opensInTerminal = opensInTerminal
+        self.terminalUrl = terminalUrl
     }
 }
 
@@ -3130,16 +3166,18 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let room: String?
     public let queued: Bool?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
+    public let slashCommand: DirectChatSlashReceipt?
     public let error: String?
     public let code: String?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommand: DirectChatSlashReceipt? = nil, error: String? = nil, code: String? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
         self.room = room
         self.queued = queued
         self.queuedFollowUp = queuedFollowUp
+        self.slashCommand = slashCommand
         self.error = error
         self.code = code
     }
