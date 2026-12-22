@@ -40,7 +40,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 18, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  console: { journeys: 20, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -748,12 +748,16 @@ async function reviewFromHome(id) {
     if (streams.length > 0) throw new Error(`the password approval's page opened a live connection: ${streams.join(", ")}`);
   } finally { page.off("request", heard); }
 }
-async function approveOnPage(id) {
+async function approveOnPage(id, effort = null) {
   await watchHydration(page);
   await page.goto(`${base}/t/${id}`);
   await untilHydrated(page);
   const form = page.locator("form[data-task-approval]");
   await form.waitFor({ timeout: 15_000 });
+  if (effort) {
+    await form.locator(".approval-row").filter({ hasText: new RegExp(`build ${effort}\\b`, "i") }).first().waitFor();
+    await shot("models-build-approval");
+  }
   // A typed password posts the native form (a page load); a one-click approval is sent in place and the page stays.
   const navigated = page.waitForNavigation({ timeout: 30_000 }).then(() => true, () => false);
   await form.locator(".k-slots button.k-btn-primary:visible, button.k-btn-primary:visible").first().click();
@@ -806,11 +810,25 @@ function mathFiles({ negative = false, multiply = false } = {}) {
   };
 }
 
-let firstTask = null;
+let firstTask = null, buildEffort = null, buildRule = null;
 await journey("task", SCRIPTED, "File a task in the console; the planner (Claude) drafts its scope; approve it with your password", [], async () => {
   // The planner's scope comes from the title (the scripted provider's default plan); the build adds subtract. Briefs
   // carry random names (worktrees, digests), so each answer matches the exact words of its note.
-  script({ role: "builder", when: [/subtract/], unless: [/subtract\(2, 5\) is -3/, /multiply\(a, b\)/], answer: { files: mathFiles(), conclusion: "Added subtract(a, b) to src/math.js, with a test." } });
+  if (w.scripted) {
+    await watchHydration(page);
+    await page.goto(`${base}/settings/models`);
+    await untilHydrated(page);
+    const editor = page.locator("#models-agent");
+    await editor.getByRole("button", { name: "By step", exact: true }).click();
+    await editor.locator('[data-model-step="build"] button.step-effort').click();
+    const slider = page.getByRole("slider", { name: "Effort" });
+    await slider.press("End");
+    await page.getByRole("dialog").getByRole("button", { name: "Apply" }).click();
+    buildEffort = await editor.locator('[name="build-effort"]').inputValue();
+    if (buildEffort !== "max") throw Error(`Expected explicit Max effort, got ${buildEffort}`);
+    await saveModels(page, w.passwords.alex);
+  }
+  [buildRule] = script({ role: "builder", when: [/subtract/], unless: [/subtract\(2, 5\) is -3/, /multiply\(a, b\)/], answer: { files: mathFiles(), conclusion: "Added subtract(a, b) to src/math.js, with a test." } });
   await page.goto(`${base}/chat`);
   await page.click('a[href="/tasks/new"][aria-label="New task"]');
   await page.waitForSelector('form[action="/tasks/add"]');
@@ -825,13 +843,17 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   const scope = rows(`SELECT goal FROM task_scope WHERE task_id = '${firstTask}'`)[0];
   if (!/subtract/i.test(scope.goal)) throw new Error(`the planner's goal: ${scope.goal}`);
   await reviewFromHome(firstTask);
-  await approveOnPage(firstTask);
+  await approveOnPage(firstTask, buildEffort);
   await shot("task-approved");
   return { task: firstTask, plan: planned.plan, goal: scope.goal.slice(0, 160) };
 });
 
 await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, and the result shows what changed on the task's own page; mark it complete", ["File a task in the console; the planner (Claude) drafts its scope; approve it with your password"], async () => {
   const run = await builtAndChecked(firstTask);
+  if (w.scripted) {
+    const call = w.provider.journal().find(entry => entry.role === "builder" && entry.rule === buildRule);
+    if (!call || call.provider !== "claude" || call.effort !== buildEffort) throw Error(`The scripted builder received --effort ${call?.effort ?? "(missing)"}, expected ${buildEffort}`);
+  }
   const diff = execFileSync("git", ["-C", repo, "diff", "main", `refs/heads/${rows(`SELECT branch FROM run WHERE id = ${run.id}`)[0].branch}`, "--", "src/math.js"], { encoding: "utf8" });
   if (!/subtract/.test(diff)) throw new Error(`the build's branch doesn't add subtract: ${diff.slice(0, 300)}`);
   // One task view, outcome first (one-workspace plan S1): the result leads the task's own page — its status, then the
@@ -2349,6 +2371,243 @@ createInterface({ input: process.stdin }).on("line", line => {
   const tested = await answer();
   if (!/echo works: 1 tool/.test(tested)) throw new Error(`testing said: ${tested}`);
 });
+
+async function saveModels(on, password, refused = false) {
+  const form = on.locator("#models-agent");
+  await form.locator('input[type="password"]').fill(password);
+  const button = form.getByRole("button", { name: "Save models" });
+  if (refused) {
+    await button.click();
+    await form.getByRole("alert").filter({ hasText: /password/i }).waitFor();
+    if (await form.locator('input[type="password"]').inputValue()) throw Error("Refused password was retained");
+    return;
+  }
+  await Promise.all([on.waitForEvent("load"), button.click()]);
+  await untilHydrated(on);
+  const query = new URL(on.url()).searchParams;
+  if (!query.has("said")) {
+    throw Error(`Unexpected model save response: ${query.get("problem") ?? query.get("said") ?? "no result"}`);
+  }
+}
+
+async function inspectModels(on, name) {
+  await settle(on);
+  const problems = await on.evaluate(() => {
+    const issues = [];
+    for (const node of document.querySelectorAll("html, .so-main-content, .models, #models-agent, .step-row, .model-picker, .model-results")) {
+      if (node.clientWidth && node.scrollWidth > node.clientWidth + 1) issues.push(`${node.className || node.tagName} overflows`);
+    }
+    if (innerWidth <= 760) {
+      for (const node of document.querySelectorAll(':is(#choice, .model-picker, [role="dialog"]) :is(button, input, select, summary, [role="slider"])')) {
+        const box = node.getBoundingClientRect();
+        if (!box.height || node.closest("[inert]")) continue;
+        if (box.width < 44 || box.height < 44 || box.left < -1 || box.right > innerWidth + 1) {
+          issues.push(`${node.getAttribute("aria-label") || node.tagName}: ${box.width} × ${box.height}`);
+        }
+      }
+    }
+    return issues;
+  });
+  if (problems.length) throw Error(`${name}: ${problems.join(", ")}`);
+  await on.screenshot({ path: join(w.out, `models-${name}.png`) });
+}
+
+// Threads requires a solo install. The ordinary console world also has Sam, so use one
+// real solo console here, with password checks on. Both catalogues come from that server.
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  await journey("console", SCRIPTED, `Models: Single and By step at ${viewport.width} in light and dark`, [], async () => {
+    const { OWNER, startFixture } = await import("./settings-journey/fixture.mjs");
+    const results = [];
+    for (const colorScheme of ["light", "dark"]) {
+      const fixture = await startFixture({ root: w.root, kind: "models" });
+      const context = await w.browser.newContext({ viewport, colorScheme });
+      const on = await context.newPage();
+      const name = `${viewport.width}-${colorScheme}`;
+      const errors = [];
+      on.on("pageerror", error => errors.push(error.message));
+      on.on("console", msg => { if (msg.type() === "error" && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()); });
+      try {
+        await watchHydration(on);
+        await on.goto(`${fixture.base}/login`);
+        await on.fill('[name="name"]', OWNER.name);
+        await on.fill('[name="token"]', OWNER.password);
+        await Promise.all([on.waitForURL(url => !url.pathname.startsWith("/login")), on.press('[name="token"]', "Enter")]);
+        const url = `${fixture.base}/settings/models`;
+        const read = async path => {
+          const response = await on.request.get(fixture.base + path, { headers: { accept: "application/json" } });
+          if (!response.ok()) throw Error(`${path}: HTTP ${response.status()}`);
+          return response.json();
+        };
+        const saved = async () => (await read("/settings/models?format=workspace")).view.view;
+        const threads = (await read("/engine/direct-chats")).models;
+        const multi = threads.filter(item => item.provider === "claude" && item.efforts.length > 1);
+        if (multi.length < 2) throw Error("Threads offered fewer than two Claude models with effort");
+        const [initial, pick] = multi;
+        const editor = on.locator("#models-agent");
+        const mode = label => editor.getByRole("button", { name: label, exact: true });
+        const row = key => editor.locator(`[data-model-step="${key}"]`);
+        const model = key => row(key).locator("button.step-choice");
+        const effort = row("build").locator("button.step-effort");
+        const option = item => on.locator(`.model-option[data-provider="${item.provider}"][data-model="${item.id}"]:enabled`);
+        const dialog = on.getByRole("dialog");
+        const slider = dialog.getByRole("slider");
+        const search = dialog.getByRole("searchbox");
+        const apply = dialog.getByRole("button", { name: "Apply" });
+        const requireMode = async (label, count) => {
+          await mode(label).waitFor();
+          if (await mode(label).getAttribute("aria-pressed") !== "true" || await editor.locator("[data-model-step]").count() !== count) throw Error(`Expected ${label} with ${count} rows`);
+        };
+        let reads = 0;
+        on.on("request", req => { if (new URL(req.url()).pathname === "/settings/models/menus") reads++; });
+        const response = await on.goto(url);
+        const source = await response.text();
+        if (!source.includes('data-model-step="single"') || !source.includes("Choose a model")) throw Error("Missing empty Single row on first paint");
+        await untilHydrated(on);
+        await requireMode("Single", 1);
+        if (reads || await editor.locator('[type="submit"]').count()) throw Error("Eager menus or a clean save bar");
+        await inspectModels(on, name + "-empty");
+        await on.route("**/settings/models/menus?*", route => route.fulfill({ status: 503, body: "Unavailable" }), { times: 1 });
+        await model("single").click();
+        const retry = dialog.getByRole("button", { name: "Try again" });
+        await retry.waitFor();
+        await inspectModels(on, name + "-retry");
+        await retry.click();
+        await option(initial).click();
+        await apply.click();
+        await saveModels(on, OWNER.password);
+        await requireMode("Single", 1);
+        await inspectModels(on, name + "-single");
+        const before = await saved();
+        reads = 0;
+        await mode("By step").click();
+        await requireMode("By step", 4);
+        await inspectModels(on, name + "-steps");
+        await model("build").click();
+        await option(pick).waitFor();
+        if (viewport.width === 390 && await search.evaluate(node => node === document.activeElement)) throw Error("Opening Models raised the keyboard");
+        const shown = await dialog.locator(".model-option[data-model]:enabled").evaluateAll(nodes => nodes.map(node => ({
+          provider: node.dataset.provider === "antigravity" ? "gemini" : node.dataset.provider,
+          id: node.dataset.model, label: node.querySelector("span").textContent,
+        })));
+        const names = items => items.map(item => JSON.stringify([item.provider, item.id, item.label])).sort();
+        if (JSON.stringify(names(shown)) !== JSON.stringify(names(threads))) throw Error(`Build and Threads differ: ${JSON.stringify({ shown, threads: names(threads) })}`);
+        await inspectModels(on, name + "-models");
+        const custom = "team/" + "extended-context-".repeat(6);
+        await search.fill(custom);
+        const pi = dialog.getByRole("button", { name: "Pi", exact: true });
+        await pi.waitFor();
+        await inspectModels(on, name + "-custom");
+        await pi.click();
+        await dialog.waitFor({ state: "hidden" });
+        if ((await editor.locator('[name="build"]').inputValue()) !== `pi|${custom}`) throw Error("Exact id was lost");
+        await inspectModels(on, name + "-long");
+        await model("build").click();
+        await search.fill(pick.id);
+        await option(pick).click();
+        await slider.waitFor();
+        await settle(on);
+        const start = Number(await slider.getAttribute("aria-valuenow"));
+        const end = start === 0 ? pick.efforts.length - 1 : 0;
+        const thumb = await slider.locator(".effort-thumb").boundingBox();
+        const rail = await slider.locator(".effort-rail").boundingBox();
+        const y = thumb.y + thumb.height / 2;
+        await on.mouse.move(thumb.x + thumb.width / 2, y);
+        await on.mouse.down();
+        await on.mouse.move(rail.x + (end ? rail.width : 0), y, { steps: 8 });
+        await on.mouse.up();
+        await dialog.locator(`[role="slider"][aria-valuenow="${end}"]`).waitFor();
+        const word = await slider.getAttribute("aria-valuetext");
+        await inspectModels(on, name + "-effort");
+        await apply.click();
+        await dialog.waitFor({ state: "hidden" });
+        if (reads !== 1 || (await saved()).scope.digest !== before.scope.digest) throw Error("Apply fetched twice or saved early");
+        await inspectModels(on, name + "-draft");
+        await saveModels(on, OWNER.password);
+        await on.reload();
+        await untilHydrated(on);
+        await requireMode("By step", 4);
+        const after = await saved();
+        const build = after.steps.find(item => item.key === "build").own;
+        if (build.model !== pick.id || build.provider !== pick.provider || build.effort !== pick.efforts[end] ||
+          (await model("build").innerText()).trim() !== pick.label || (await effort.innerText()).trim() !== word) throw Error("Build did not survive reload");
+        const openEffort = async () => {
+          await effort.click();
+          await slider.waitFor();
+          if (await slider.getAttribute("aria-valuetext") !== word) throw Error("Effort did not open at the saved level");
+        };
+        await openEffort();
+        await on.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await openEffort();
+        await dialog.getByRole("button", { name: "Models", exact: true }).click();
+        await search.waitFor();
+        await option(pick).click();
+        await slider.waitFor();
+        await on.keyboard.press("Escape");
+        await search.waitFor();
+        await on.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await row("repair").getByRole("button", { name: "More options for Repair" }).click();
+        await dialog.getByRole("button", { name: "Large or risky tasks…" }).click();
+        await option(initial).click();
+        await apply.click();
+        await row("repair").getByText(/Large or risky:/).waitFor();
+        if (await editor.locator('[name="repair-strong"]').inputValue() !== `${initial.provider}|${initial.id}`) throw Error("Missing large repair model");
+        await mode("Single").click();
+        await mode("Cancel").click();
+        await requireMode("By step", 4);
+        await mode("Single").click();
+        await saveModels(on, "wrong-password", true);
+        if ((await saved()).scope.digest !== after.scope.digest) throw Error("A wrong password changed the models");
+        await inspectModels(on, name + "-refused");
+        await requireMode("Single", 1);
+        await saveModels(on, OWNER.password);
+        await requireMode("Single", 1);
+        const final = await saved();
+        for (const step of final.steps) {
+          if (step.sizes.length || (step.key === "repair" ? step.own !== null : step.own?.model !== pick.id || step.own?.effort !== build.effort)) throw Error(`Wrong final ${step.key}`);
+        }
+        // Start with the actual Sized by job rows. A hidden equal plan-strong must move with Plan.
+        const { starterChange, slotKey } = await import("../dist/model-choices.js");
+        const fields = Object.fromEntries(starterChange("claude").map(({ slot, to }) =>
+          [slotKey(slot), to ? `${to.provider}|${to.model}` : "clear"]));
+        const seeded = await on.request.post(url + "/agent", {
+          headers: await keyedHeaders(on, { origin: fixture.base }), maxRedirects: 0,
+          form: { ...fields, csrf: final.csrf, scope: final.scope.value, digest: final.scope.digest, password: OWNER.password },
+        });
+        if (!seeded.headers().location?.includes("said=")) throw Error("Couldn't set up Sized by job");
+        await on.goto(url);
+        await untilHydrated(on);
+        await requireMode("By step", 4);
+        await model("plan").click();
+        // The saved exact id takes its alias's place in the list: one row for the model, not two.
+        const exact = fields.build.split("|")[1];
+        await option({ ...pick, id: exact }).waitFor();
+        const listed = await dialog.locator("button[data-model]").filter({ hasText: pick.label }).evaluateAll(all => all.map(one => one.dataset.model));
+        if (listed.length !== 1 || listed[0] !== exact) throw Error(`${pick.label} is listed as ${listed.join(", ") || "nothing"}, not once as ${exact}`);
+        await option({ ...pick, id: exact }).click();
+        await slider.press("End");
+        await apply.click();
+        await inspectModels(on, name + "-sized");
+        await saveModels(on, OWNER.password);
+        const { resolveRouteCandidates } = await import("../dist/agentconfig.js");
+        const { recommendRoute, legOf } = await import("../dist/phase-routing.js");
+        const resolved = resolveRouteCandidates(fixture.store, fixture.repo);
+        if (!resolved.ok) throw Error(resolved.problem);
+        const route = recommendRoute({ qualityMode: "default", evidence: [], publication: "none", overrides: [],
+          candidates: resolved.candidates, size: { size: "large", risky: false, source: "heuristic", reason: "" } });
+        const planner = legOf(route, "plan");
+        if (planner.model !== exact || planner.effort !== pick.efforts.at(-1)) throw Error("Large tasks still use the old planner");
+        if (errors.length) throw Error(errors.join("\n"));
+        results.push({ colorScheme, models: shown.length, build: pick.label, effort: word, largePlan: planner.model });
+      } finally {
+        await context.close();
+        await fixture.close();
+      }
+    }
+    return results;
+  });
+}
 
 await journey("console", SCRIPTED, "Models: Check now reads the live model lists", [], async () => {
   await page.goto(`${base}/settings/models`);

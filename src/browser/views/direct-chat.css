@@ -303,11 +303,7 @@
   color: var(--so-ink);
   flex: none;
 }
-.dc-face svg { width: 13px; height: 13px; }
-.dc-face-letter { font: 600 11px/1 var(--so-font-sans); }
 .dc-face--lg { width: 40px; height: 40px; }
-.dc-face--lg svg { width: 22px; height: 22px; }
-.dc-face--lg .dc-face-letter { font-size: 16px; }
 
 /* ---- Work steps & fold resets against base.css ---- */
 .dc-turn-work {
@@ -582,6 +578,7 @@
   min-width: 0;
   max-width: 100%;
 }
+.dc-picker-item > svg { flex: none; color: var(--tr-text-primary); }
 .dc-picker-item::after,
 .dc-project-pill::after {
   content: "";

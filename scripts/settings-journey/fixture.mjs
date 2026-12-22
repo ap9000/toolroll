@@ -2,7 +2,8 @@
  * database, the config folder and the projects folder; the console runs in-process on 127.0.0.1 at a random port.
  * No worker, no model call, never :4180, never ~/.config/standing-orders or the real database.
  *
- * Two kinds:
+ * Three kinds:
+ *   - `models`: one signed-in owner with password checks, no chosen models, and access to Threads.
  *   - `fresh`: an empty installation with a setup code (the first-account page, then whatever the step drives).
  *   - `lived-in`: an owner (alex) and a viewer (sam), one project with four finished runs and one plan waiting,
  *     Sized by job applied, a budget near its hard stop, an open approver invite. Every value is labelled synthetic.
@@ -21,7 +22,7 @@ export const LIVE_PORT = 4180;
 export const OWNER = { name: "alex", password: "correct-horse-1" };
 export const VIEWER = { name: "sam", password: "sam-password-1" };
 export const SETUP_CODE = "482913";
-export const FIXTURE_KINDS = ["fresh", "lived-in"];
+export const FIXTURE_KINDS = ["fresh", "lived-in", "models"];
 
 /** The real account's home, from the password database, so a changed HOME can't hide it. */
 export function realHome() {
@@ -95,7 +96,7 @@ function gitRepo(at) {
 async function seedLivedIn(store, repo, now) {
   const { BUILT_IN } = await dist("store.js");
   const { addApprover, propose, hashPassword } = await dist("scope.js");
-  const { applyModelChoices, presetChange, previewModelChange } = await dist("model-choices.js");
+  const { applyModelChoices, starterChange, previewModelChange } = await dist("model-choices.js");
   const alex = addApprover(store, OWNER.name, now, undefined, undefined, {}, OWNER.password);
   if (!alex.ok) throw new Error("fixture: owner");
   store.upsertProject(repo, "shop", now);
@@ -104,7 +105,7 @@ async function seedLivedIn(store, repo, now) {
   seen.run("claude", "claude-opus-5-5", "Claude Opus 5.5", 4, 20, "2026-09-10T00:00:00.000Z", at, at);
   seen.run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 2, 10, "2026-09-10T00:00:00.000Z", at, at);
   seen.run("claude", "claude-haiku-5-5", "Claude Haiku 5.5", 1, 5, "2026-09-10T00:00:00.000Z", at, at);
-  const change = presetChange("sized");
+  const change = starterChange("claude");
   const preview = previewModelChange(store, "installation", change);
   const applied = applyModelChoices(store, { scope: "installation", change, expected: { state: preview.state, change: preview.change }, strict: true, knownProject: () => false },
     { actor: OWNER.name, generation: store.accountOf(OWNER.name).generation, method: "password-now", live: () => true }, now);
@@ -141,12 +142,19 @@ export async function startFixture({ kind, root, liveDb = [] }) {
   const dir = realpathSync(mkdtempSync(join(root, `${kind}-`)));
   const projects = join(dir, "projects");
   const repo = join(projects, "shop");
-  gitRepo(repo);
+  if (kind === "models") mkdirSync(repo, { recursive: true });
+  else gitRepo(repo);
   if (kind === "fresh") mkdirSync(join(projects, "notes-not-git"), { recursive: true });
   const paths = { dir, db: join(dir, "orders.db"), projects, repo, evidence: join(dir, "evidence"), config: dir, telegram: join(dir, "telegram-token"), registry: join(dir, "registry.json") };
   assertFixtureSafe({ root, paths, liveDb });
   const store = openStore(paths.db);
   const now = new Date();
+  if (kind === "models") {
+    const { addApprover } = await dist("scope.js");
+    const { setOwnerMode } = await dist("owner-mode.js");
+    if (!addApprover(store, OWNER.name, now, undefined, undefined, {}, OWNER.password).ok) throw Error("fixture: owner");
+    setOwnerMode(store, "secure", OWNER.name, now);
+  }
   const seeded = kind === "lived-in" ? await seedLivedIn(store, repo, now) : {};
   const updates = { latest: async () => ({ version: "0.0.0-fixture" }), current: "0.0.0-fixture" };
   const server = createDecisionServer({

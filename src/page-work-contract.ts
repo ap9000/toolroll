@@ -6,10 +6,9 @@
  * current from a build's own fragment (chrome.ts regionScript), `/r/<run>?fragment=check|peek`. `result`: reviewing the
  * result the page shows (result-review.ts RESULT_REVIEW_SCRIPT with render-results.ts reviewEvidenceScript).
  * `hub-anchor`: the Settings overview forwarding an old anchor to its page (settings-groups-ui.ts HUB_ANCHOR_SCRIPT).
- * `model-filter`: the models page's search box per role (models-ui.ts modelsScript). No code, selector or address
- * travels here: the app runs only the kinds it knows.
+ * No code, selector or address travels here: the app runs only the kinds it knows.
  */
-export type PageWork = { kind: "answer" } | { kind: "result" } | { kind: "hub-anchor" } | { kind: "model-filter" }
+export type PageWork = { kind: "answer" } | { kind: "result" } | { kind: "hub-anchor" }
   | { kind: "region"; region: "check-progress" | "run-peek"; run: number };
 /** The work the app and the server agree on. A workspace read says it with `x-toolroll-work`; a reader that does not
  * say exactly this version (an older tab) gets the page as a document with its script string, as before. A hint, never

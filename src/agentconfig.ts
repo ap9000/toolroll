@@ -40,7 +40,7 @@ export const INSTALLATION_SCOPE = "installation";
 export type PhaseFlags = { provider?: string | undefined; model?: string | undefined };
 
 export type Resolution =
-  | { ok: true; spec: AgentSpec; source: "pinned" | "flag" | "task" | "project" | "installation" | "default" }
+  | { ok: true; spec: AgentSpec; effort?: EffortLevel; source: "pinned" | "flag" | "task" | "project" | "installation" | "default" }
   | { ok: false; problem: string };
 
 /**
@@ -138,7 +138,7 @@ export function resolvePhaseAgent(
   const ineligible = reviewEligible(phase, spec);
   if (ineligible !== null) return { ok: false, problem: ineligible };
   const valid = validateSpec(spec);
-  return valid.ok ? { ok: true, spec, source: flags.model !== undefined ? "flag" : source } : { ok: false, problem: valid.problem };
+  return valid.ok ? { ok: true, spec, ...(flags.model === undefined && row?.effort != null ? { effort: row.effort } : {}), source: flags.model !== undefined ? "flag" : source } : { ok: false, problem: valid.problem };
 }
 
 /**
@@ -181,6 +181,7 @@ export function resolveScopeProfile(
 
   let repairModel = "inherit";
   let repairFrom = "inherit";
+  let configuredRepairEffort: EffortLevel | null = null;
   if (flags.repairModel !== undefined && flags.repairModel !== "") {
     repairModel = flags.repairModel;
     repairFrom = "flag";
@@ -197,6 +198,7 @@ export function resolveScopeProfile(
       if (repairRow.model !== null && repairRow.model !== "") {
         repairModel = repairRow.model;
         repairFrom = "config";
+        configuredRepairEffort = repairRow.effort;
       }
     }
   }
@@ -283,8 +285,8 @@ export function resolveScopeProfile(
   // sandbox settings (project-sandbox.ts), sealed when it lists any.
   const sandbox = repo === null ? PROJECT_SANDBOX_DEFAULT : store.projectSandbox(repo);
   // Sealed native reasoning/thinking effort: reproducible across replays and bound into the profile digest.
-  const sealedEffort = providerEffort(flags.effort ?? defaultEffortFor("build", "routine"), provider);
-  const sealedRepairEffort = providerEffort(flags.repairEffort ?? defaultEffortFor("repair", "routine"), provider);
+  const sealedEffort = providerEffort(flags.effort ?? build.effort ?? defaultEffortFor("build", "routine"), provider);
+  const sealedRepairEffort = providerEffort(flags.repairEffort ?? configuredRepairEffort ?? defaultEffortFor("repair", "routine"), provider);
   const withEffort = {
     ...(sealedEffort === null ? {} : { effort: sealedEffort }),
     ...(sealedRepairEffort === null ? {} : { repairEffort: sealedRepairEffort }),
@@ -331,6 +333,7 @@ export function resolveRouteCandidates(
   repo: string | null,
   pins: { plan?: ExactSpec | null; build?: ExactSpec | null } = {},
 ): CandidatesResolution {
+  const configuredEffort = (row: { effort?: EffortLevel | null }) => row.effort == null ? {} : { effort: row.effort };
   // The LIGHT tier (v2): the operator's named fast builder, project over
   // installation, never inherited and never inferred. Only the build phase
   // has one: a small change makes no plan, and repairs resume the builder.
@@ -344,7 +347,7 @@ export function resolveRouteCandidates(
     }
     const valid = validateSpec({ provider: row.provider, model: row.model });
     if (!valid.ok) return { ok: false, problem: `the ${source} ${PHASE_NOUN[phase]}: ${valid.problem}` };
-    return { ok: true, light: { provider: row.provider, model: row.model, source } };
+    return { ok: true, light: { provider: row.provider, model: row.model, ...configuredEffort(row), source } };
   };
   // Alternates (v2): one more candidate per provider on a tier, project over installation. Each row is read on its own:
   // a misconfigured row is set aside with the words to fix it, and never takes a valid row on the same tier with it.
@@ -385,7 +388,7 @@ export function resolveRouteCandidates(
     }
     const valid = validateSpec({ provider: row.provider, model: row.model });
     if (!valid.ok) return { ok: false, problem: `the ${source} ${PHASE_NOUN[phase]}: ${valid.problem}` };
-    return { ok: true, strong: { provider: row.provider, model: row.model, source } };
+    return { ok: true, strong: { provider: row.provider, model: row.model, ...configuredEffort(row), source } };
   };
 
   const exact = (phase: "plan" | "build" | "review"): { ok: true; routine: RouteCandidate } | { ok: false; problem: string } => {
@@ -403,7 +406,7 @@ export function resolveRouteCandidates(
         problem: `approvals bind exact routing — the ${PHASE_NOUN[phase]} (${routine.spec.provider}) has no exact model: set one once with \`config set ${phase} --provider ${routine.spec.provider} --model <model>\``,
       };
     }
-    return { ok: true, routine: { provider: routine.spec.provider, model: routine.spec.model, source: routine.source === "default" ? "the built-in default" : routine.source } };
+    return { ok: true, routine: { provider: routine.spec.provider, model: routine.spec.model, ...configuredEffort(routine), source: routine.source === "default" ? "the built-in default" : routine.source } };
   };
 
   const out: Partial<RouteCandidates> = {};
@@ -511,7 +514,7 @@ export function resolveRouteCandidates(
     }
     const valid = validateSpec({ provider: repairRow.provider, model: repairRow.model });
     if (!valid.ok) return { ok: false, phase: "repair", problem: `the ${repairSource} repair configuration: ${valid.problem}` };
-    repairRoutine = { provider: repairRow.provider, model: repairRow.model, source: repairSource };
+    repairRoutine = { provider: repairRow.provider, model: repairRow.model, ...configuredEffort(repairRow), source: repairSource };
   }
   const repairStrong = strongOf("repair");
   if (!repairStrong.ok) return { ok: false, phase: "repair", problem: repairStrong.problem };

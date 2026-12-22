@@ -185,7 +185,9 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // ---------------------------------------------------------------------------
 const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
-const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const, PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DirectChatModelOption = { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 
 export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatProvider): DirectChatEffort | null {
@@ -198,7 +200,7 @@ export function normalizeDirectChatEffort(raw: string | null | undefined, provid
   return (provider === "claude" || provider === "gemini") && lower === "ultra" ? "max" : lower as DirectChatEffort;
 }
 const prettyCodexLabel = (slug: string, displayName?: string) => typeof displayName === "string" && displayName.trim() !== "" && /[A-Z]/.test(displayName.trim()) ? displayName.trim().slice(0, 80) : slug.split("-").map(p => p.toLowerCase() === "gpt" ? "GPT" : /^[0-9]/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)).join(" ").replace(/^GPT /, "GPT-");
-const prettyClaudeLabel = (id: string) => ({ opus: "Claude Opus 5.5", sonnet: "Claude Sonnet 5.5", haiku: "Claude Haiku 5.5", fable: "Claude Fable" } as Record<string, string>)[id] ?? id.replace(/^claude-/, "Claude ").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2").replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
+export const prettyClaudeLabel = (id: string) => ({ opus: "Claude Opus 5.5", sonnet: "Claude Sonnet 5.5", haiku: "Claude Haiku 5.5", fable: "Claude Fable" } as Record<string, string>)[id] ?? id.replace(/^claude-/, "Claude ").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2").replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
 
 type CodexCacheEntry = { slug: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 export function readCodexSubscriptionModels(homeDir = homedir()): CodexCacheEntry[] {
@@ -344,6 +346,16 @@ export function acpChatModelOptions(models: (provider: AcpProviderId) => readonl
   return ACP_PROVIDER_IDS.flatMap(provider => (models(provider) ?? []).map(id => ({ provider, id, label: id, efforts: [], defaultEffort: null, contextWindow: null })));
 }
 
+export function codexSubscriptionModels(homeDir = homedir()): DirectChatModelOption[] {
+  const codexCache = readCodexSubscriptionModels(homeDir);
+  return codexCache.length > 0
+    ? codexCache.map(o => ({ provider: "codex", id: o.slug, label: o.label, efforts: o.efforts, defaultEffort: o.defaultEffort, contextWindow: o.contextWindow }))
+    : [
+      ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
+      ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
+    ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
+}
+
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
   const claudeModels: DirectChatModelOption[] = [
     { provider: "claude", id: "opus", label: "Claude Opus 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
@@ -361,13 +373,7 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
       }
     } catch { /* ignore */ }
   }
-  const codexCache = readCodexSubscriptionModels(homeDir);
-  const codexModels: DirectChatModelOption[] = codexCache.length > 0
-    ? codexCache.map(o => ({ provider: "codex", id: o.slug, label: o.label, efforts: o.efforts, defaultEffort: o.defaultEffort, contextWindow: o.contextWindow }))
-    : [
-      ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
-      ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
-    ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
+  const codexModels = codexSubscriptionModels(homeDir);
   const piModels = readPiConfiguredModels(homeDir);
   return [...claudeModels, ...codexModels, ...geminiAgyModels(store), ...piModels];
 }

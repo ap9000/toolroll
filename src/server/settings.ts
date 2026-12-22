@@ -162,7 +162,9 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
+import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { isEffortLevel } from "../contracts/provider.js";
+import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
 import { RISKY_MEANS,SIZE_MEANS,SIZING_CLAUDE_MODEL } from "../task-sizing.js";
 import { CHAT_APPROVE_ALL,CHECK_REPAIR_LIMIT,MODE_MAX_DAYS,modeDigestOf,modeTermsJson,modeWords,presetTerms,type ModeName,type ModeTerms } from "../modes.js";
@@ -371,7 +373,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : configured && !live.some(one => one.value === configured) ? [{ value: configured, label: `${configured} — current choice` }, ...live] : live;
     const instructions = previewProjectInstructions(project);
     const installationBuild = store.phaseConfig(INSTALLATION_SCOPE, "build");
-    const routineDefault = PRESETS[DEFAULT_PRESET].rows["build"]?.model ?? "";
+    const routineDefault = STARTER_ROUTES.claude.rows["build"] ?? "";
     const preselected = installationBuild?.provider === asked && installationBuild.model !== null && models.some(one => one.value === installationBuild.model) ? installationBuild.model
       : asked === "claude" && models.some(one => one.value === routineDefault) ? routineDefault : models[0]?.value ?? "";
     const inputs: SetupInputs = { provider: asked, model: saved?.provider === asked ? saved.model ?? "" : preselected, command: setup?.command ?? (saved === null ? preparation?.command ?? "" : ""), seconds: String((setup?.timeoutMs ?? 300_000) / 1000) };
@@ -2265,7 +2267,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const nonceKey = `project-setup:${project}`;
     if (step === "preview") {
       const nonce = mintApprovalNonce(who.name, nonceKey, preview.fingerprint);
-      const models = preview.models === null ? null : { label: PRESETS[DEFAULT_PRESET].label, rows: preview.models.rows.map(row => ({ role: slotWords(row.slot), model: row.after?.model ?? (row.slot.phase === "repair" ? "same as the builder" : "not set") })) };
+      const models = preview.models === null ? null : { label: STARTER_ROUTES.claude.label, rows: preview.models.rows.map(row => ({ role: slotWords(row.slot), model: row.after?.model ?? (row.slot.phase === "repair" ? "same as the builder" : "not set") })) };
       return sendScreen(response, 200, settingsViewScreen("Approve project setup", {
         kind: "settings-control",
         sub: "setup-preview",
@@ -2896,7 +2898,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return redirect(response, switched === null ? back ?? "/chat" : chatReturnWithSaid(back ?? "/chat", switched));
   }
 
-  /** The role menus shared by the page, its on-demand endpoint and paired phones. */
+  function modelScope(query: URLSearchParams) {
+    const projects = consoleProjects();
+    const asked = query.get("scope") ?? INSTALLATION_SCOPE;
+    const scope = asked !== INSTALLATION_SCOPE && projects.includes(asked) ? asked : INSTALLATION_SCOPE;
+    return { projects, scope, repo: scope === INSTALLATION_SCOPE ? null : scope };
+  }
+
+  /** Legacy role menus for the engine and paired phones. */
   function roleMenus(now: Date, query: URLSearchParams) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
@@ -2916,37 +2925,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         on: provider === "openrouter" ? openrouter : true,
       };
     });
-    const projects = consoleProjects();
-    const asked = query.get("scope") ?? INSTALLATION_SCOPE;
-    const scope = asked !== INSTALLATION_SCOPE && projects.includes(asked) ? asked : INSTALLATION_SCOPE;
-    const repo = scope === INSTALLATION_SCOPE ? null : scope;
+    const { scope, repo } = modelScope(query);
     const said_ = (pair: { provider: string; model: string | null }) => `${ASSISTANTS[pair.provider as ProviderId]?.name ?? pair.provider} · ${modelWords(store, pair.provider, pair.model)}`;
     const build = resolvePhaseAgent(store, "build", repo, {});
-    // The menus offer the agents this computer has (the console's detection, else the CLI check), OpenRouter with a key,
-    // and every agent a role here already uses (its own row or the installation's, and the builder repair follows); the
-    // rest wait behind "More agents" (?agents=all). Saving still accepts every agent: only the menus are shorter.
-    const used = new Set<string>(SLOTS.flatMap(slot => [rowAt(store, scope, slot)?.provider, repo === null ? undefined : rowAt(store, INSTALLATION_SCOPE, slot)?.provider]
-      .filter((one): one is string => one !== undefined)));
-    if (build.ok) used.add(build.spec.provider);
-    const has = (id: ProviderId): boolean => detected !== null
-      ? detected.some(one => one.id === id && one.state !== "not-installed")
-      : (installed as ReadonlySet<string>).has(id);
-    // Nothing known to go by (no detection, no check, nothing chosen): the recommended preset's agents stand in.
-    const known = (id: ProviderId): boolean => id !== "openrouter" && (has(id) || used.has(id));
-    const fallback = PROVIDER_IDS.some(known) ? new Set<string>()
-      : new Set<string>(Object.values(PRESETS[DEFAULT_PRESET].rows).flatMap(row => row === null ? [] : [row.provider]));
-    const shortList = makers.filter(one => one.on && (one.provider === "openrouter" || known(one.provider) || fallback.has(one.provider)));
-    const hiddenAgents = makers.filter(one => one.on).length - shortList.length;
-    const allAgents = query.get("agents") === "all" || hiddenAgents === 0;
-    const offered = new Set((allAgents ? makers : shortList).map(one => one.provider));
-    // The page draws each role's menu with its current choice only (the page goes out uncompressed, and every option is
-    // drawn twice: for the app and for no script); the page's script fetches the full menus (GET /settings/models/menus)
-    // when they are opened. ?agents=all and ?menus=1 draw them in full, for a browser without the script.
-    const lazyMenus = query.get("agents") !== "all" && query.get("menus") !== "1";
-    const currentOnly = (groups: RoleView["groups"], current: string): RoleView["groups"] => groups.flatMap(group => {
-      const options = group.options.filter(option => `${group.provider}|${option.value}` === current);
-      return options.length === 0 ? [] : [{ ...group, options }];
-    });
     // One provider's options, read once for every role that offers it (and the agent check below).
     const optionsRead = new Map<ProviderId, ReturnType<typeof modelOptions>>();
     const optionsOf = (provider: ProviderId) => {
@@ -2964,28 +2945,26 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";
       const words = own !== null ? said_(own) : inherited !== null ? `Inherits the installation's: ${said_(inherited)}`
         : slot.phase === "repair" ? "Follows the builder" : slot.phase === "review" ? "Follows the planner" : slot.tier !== "routine" ? "Uses the routine one" : "Not set";
-      const groups = makers.filter(one => one.on && offered.has(one.provider)
+      const groups = makers.filter(one => one.on
         && !(slot.phase === "review" && one.provider === "gemini")
         && !((slot.phase === "plan" || slot.phase === "review") && buildsOnly(one.provider))
         && !(slot.phase === "repair" && build.ok && one.provider !== build.spec.provider))
         .map(one => ({ label: one.label, provider: one.provider, options: optionsOf(one.provider) }));
       const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
-      return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups: lazyMenus ? currentOnly(groups, current) : groups, tier: slot.tier !== "routine" };
+      return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups, tier: slot.tier !== "routine" };
     });
-    return { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf };
+    return { roles, scope };
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
    * or one project and what it inherits). */
   function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
-    const { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf } = roleMenus(now, query);
-    const inUse = presetInUse(store, scope);
-    const unchosen = repo === null && ALL_SLOTS.every(slot => rowAt(store, INSTALLATION_SCOPE, slot) === null);
+    const { scope, repo, projects } = modelScope(query);
+    const { steps, marks, savedEfforts } = stepRows(store, scope);
     const checked = checkScope(store, repo);
-    // A preset or a switch, previewed: the exact rows it moves, with what a change of provider brings along.
-    const pairWords = (pair: { provider: string; model: string | null } | null, slot: (typeof SLOTS)[number]) => pair === null ? (repo !== null ? "same as the installation" : slot.phase === "repair" ? "same as the builder" : slot.phase === "review" ? "same as the planner" : slot.tier === "light" ? "routine builder" : slot.tier === "strong" ? "routine one" : "not set") : (pair.model ?? `${pair.provider} default`);
+    // A switch, previewed: the exact rows it moves, with what a change of provider brings along.
+    const pairWords = (pair: { provider: string; model: string | null; effort?: string | null } | null, slot: (typeof SLOTS)[number]) => pair === null ? (repo !== null ? "same as the installation" : slot.phase === "repair" ? "same as the builder" : slot.phase === "review" ? "same as the planner" : slot.tier === "light" ? "routine builder" : slot.tier === "strong" ? "routine one" : "not set") : `${pair.model ?? `${pair.provider} default`} · ${pair.effort ?? "automatic"} effort`;
     const switchFrom = query.get("switch"), switchTo = query.get("to");
-    const presetAsked = query.get("preset");
     // The rows, what they inherit, and both digests come from one snapshot (model-choices.ts previewModelChange).
     const previewOf = (title: string, change: ModelChange[], hidden: Record<string, string>) => {
       const snapshot = previewModelChange(store, scope, change);
@@ -3003,10 +2982,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return { title, rows, hidden: { scope, digest: snapshot.state, change: snapshot.change, ...hidden } };
     };
     const preview = !canManage ? null
-      : isPresetName(presetAsked) ? previewOf(`Use ${PRESETS[presetAsked].label}`, presetChange(presetAsked, { store, scope }), { preset: presetAsked })
       : switchFrom !== null && switchTo !== null && exactModelId(switchFrom) && exactModelId(switchTo) ? previewOf(`Switch to ${switchTo}`, switchChange(store, scope, switchFrom, switchTo), { switch: switchFrom, to: switchTo })
-      // A new installation with nothing chosen yet opens on the default, ready to apply.
-      : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET, { store, scope }), { preset: DEFAULT_PRESET })
       : null;
     const chat = leadConfigFor(store, repo);
     const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
@@ -3023,15 +2999,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }
       : undefined;
     return {
-      runtimes, watch: watchState(store), roles, agents: { all: allAgents, hidden: hiddenAgents }, ...(lazyMenus ? { menusLater: true as const } : {}), csrf, canManage, said, problem,
+      runtimes: runtimeStates(store), watch: watchState(store), steps, marks, savedEfforts, csrf, canManage, said, problem,
+      singleProviders: customStepAgents().filter(agent => agent.steps.includes("review")).map(agent => agent.provider),
       chat: chat === null ? null : { words: `Leads and chat use ${chatName} · ${modelWords(store, chat.provider, chat.model)}` },
       fresh: (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(store, source)).filter(model => isNewModel(model, now)).slice(0, 12),
       scope: { value: scope, label: repo === null ? "All projects" : projectName(repo), digest: stateDigest(store, scope),
         options: [{ value: INSTALLATION_SCOPE, label: "All projects" }, ...projects.map(one => ({ value: one, label: projectName(one) }))] },
-      inUse: unchosen ? "nothing chosen yet" : inUse === null ? null : PRESETS[inUse].label,
-      presets: (["sized", "opus", "team"] as const).map(name => ({ name, label: PRESETS[name].label, words: PRESETS[name].words, inUse: inUse === name, recommended: name === DEFAULT_PRESET })),
       newer: newerModels(store, scope).map(one => ({ from: one.from, to: one.to.id, name: one.to.name, roles: one.slots.map(slotWords).join(", ").toLowerCase() })),
-      preview, unresolved: checked.kind === "ok" ? null : checked.kind === "incomplete" ? `some roles have no model yet. Choose them above, or use ${PRESETS[DEFAULT_PRESET].label}.` : browserWords(checked.problem),
+      preview, unresolved: checked.kind === "ok" ? null : checked.kind === "incomplete" ? "Choose a model for each missing step." : browserWords(checked.problem),
       sizing: { small: capital(SIZE_MEANS.small), routine: capital(SIZE_MEANS.medium), large: SIZE_MEANS.large, risky: RISKY_MEANS,
         classifier: readProviderKey("openrouter", providerHome) !== null ? "A quick AI check (Jev, through your OpenRouter key) reads its title and description." : `A quick AI check (${SIZING_CLAUDE_MODEL}, on this computer's Claude sign-in) reads its title and description.` },
       routing: `When a task is filed and Claude has used over ${HEADROOM_FIVE_HOUR_LIMIT}% of its 5-hour window or ${HEADROOM_WEEKLY_LIMIT}% of its week, ${alsoSet ? "the other provider you set for that size is preferred if it has more room" : "an alternate provider with more room would be preferred, but none is set"}; with no room anywhere, the first choice is kept. This is a preference at filing time, not a limit.`,
@@ -3045,7 +3020,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         const activeRunners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
         const defaultRunner = runtime.options.localRunner ?? activeRunners[0] ?? "";
         const agents = ACP_PROVIDER_IDS.map(id => {
-          const models = optionsOf(id).map(o => o.value);
+          const models = modelOptions(store, id, now, providerHome).map(o => o.value);
           const defaultModel = models[0] ?? (id === "antigravity" ? GEMINI_NEON : "");
           const billing: "subscription" | "metered" =
             defaultRunner !== "" && defaultModel !== "" && store.agentFor(id, defaultModel, defaultRunner).billing === "subscription"
@@ -3462,16 +3437,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const done = count === 0 ? "Nothing changed." : `${what}: ${count} change${count === 1 ? "" : "s"} saved for tasks filed from now on.`;
     return { key: "said", words: result.unresolved === null ? done : `${done} Some roles have no model yet, so new tasks can't be filed here.` };
   }
-  /** GET /engine/models (the terminal workbench's Agents screen): the installation's planner, builder and reviewer as
-   * Settings → Models shows them (modelsView: the same words, choices and digest), and each default agent's preset as
-   * the fields a save posts. Changing them is POST /settings/models/agent, proved there as from the page. */
+  /** Keep the native /engine/models wire format. Native clients post starter routes to the same guarded save. */
   async function modelsRead(ctx: HandlerContext): Promise<void> {
     const { who, response, now } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || ownerMode(store, now) === "fast");
-    // Every agent's choices, as before: the page's shorter menus are the page's own.
-    const view = modelsView(canChange, who.session.csrf, now, null, null, new URLSearchParams({ agents: "all" }));
+    const view = roleMenus(now, new URLSearchParams());
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {
@@ -3481,8 +3453,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     });
     const build = rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" });
     const presets = (["claude", "codex"] as const).map(agent => ({
-      agent, name: agent === "claude" ? "Claude Code" : "Codex", words: AGENT_PRESETS[agent].words,
-      fields: Object.fromEntries(SLOTS.map(slot => { const model = AGENT_PRESETS[agent].rows[slotKey(slot)]; return [slotKey(slot), model === null || model === undefined ? "clear" : `${agent}|${model}`]; })),
+      agent, name: agent === "claude" ? "Claude Code" : "Codex", words: STARTER_ROUTES[agent].words,
+      fields: Object.fromEntries(SLOTS.map(slot => { const model = STARTER_ROUTES[agent].rows[slotKey(slot)]; return [slotKey(slot), model === null || model === undefined ? "clear" : `${agent}|${model}`]; })),
     }));
     const checked = checkScope(store, null);
     response.setHeader("cache-control", "no-store");
@@ -3498,19 +3470,24 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const body = readForm(posted, CONSOLE_FORMS.modelsChange);
     const scope = body.get("scope") ?? INSTALLATION_SCOPE;
     const back = modelsBack(response, scope);
-    if (["scope", "password", "digest", ...SLOTS.map(slotKey)].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    if (["scope", "password", "digest", ...ALL_SLOTS.flatMap(slot => [slotKey(slot), `${slotKey(slot)}-effort`])].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
     const change: ModelChange[] = [];
-    for (const slot of SLOTS) {
+    for (const slot of ALL_SLOTS) {
       const value = body.sent.get(slotKey(slot));
-      if (value === null) continue;
-      if (value === "clear") { change.push({ slot, to: null }); continue; }
+      const effort = body.sent.get(`${slotKey(slot)}-effort`);
+      if (effort !== null && effort !== "auto" && !isEffortLevel(effort)) return back("problem", "Choose an effort from the list or Automatic.");
+      if (value === null || value === "clear") {
+        if (effort !== null && (value === null || effort !== "auto")) return back("problem", "Choose a model before setting effort.");
+        if (value === "clear") change.push({ slot, to: null });
+        continue;
+      }
       const split = value.indexOf("|");
       if (split < 1) return back("problem", "Choose a model from the list. Nothing changed.");
       const model = value.slice(split + 1).trim();
       if (model === "" || model === "__custom__") return back("problem", "Enter a model id, or choose one from the list. Nothing changed.");
-      change.push({ slot, to: { provider: value.slice(0, split), model } });
+      change.push({ slot, to: { provider: value.slice(0, split), model, ...(effort === null ? {} : { effort: effort === "auto" ? null : effort }) } });
     }
     // Repairs resume the builder's session: moving routine or strong build to another provider brings routine repair
     // and repair-strong along in the same transaction.
@@ -3530,14 +3507,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     return back(said.key, parts.join(" "));
   }
-  /** A preset or a switch, applied exactly as previewed: the change's own digest rides the form. */
+  /** A switch, applied exactly as previewed: the change's own digest rides the form. */
   async function modelsApply(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
     const who = browserCaller(ctx.who);
     const body = readForm(posted, CONSOLE_FORMS.modelsChange);
     const scope = body.get("scope") ?? INSTALLATION_SCOPE;
     const back = modelsBack(response, scope);
-    if (["scope", "password", "digest", "preset", "switch", "to", "change", "reroute"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    if (["scope", "password", "digest", "switch", "to", "change", "reroute"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
     if (body.get("reroute") === "1") {
@@ -3550,12 +3527,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (rerouted === "unknown-project") return back("problem", "That isn't a project here.");
       return back("said", rerouteReplyWords(rerouted) ?? "No waiting tasks needed re-routing.");
     }
-    const preset = body.get("preset"), from = body.get("switch"), to = body.get("to");
-    const change = isPresetName(preset) ? presetChange(preset, { store, scope })
-      : from !== null && to !== null && exactModelId(from) && exactModelId(to) ? switchChange(store, scope, from, to) : null;
-    if (change === null) return back("problem", "Choose a preset or a newer model. Nothing changed.");
+    const from = body.get("switch"), to = body.get("to");
+    const change = from !== null && to !== null && exactModelId(from) && exactModelId(to) ? switchChange(store, scope, from, to) : null;
+    if (change === null) return back("problem", "Choose a newer model. Nothing changed.");
     const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "", change: body.get("change") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo) }, modelsAuthority(who, proved.method), now);
-    const said = modelsSaid(result, isPresetName(preset) ? PRESETS[preset].label : `Switched to ${to}`);
+    const said = modelsSaid(result, `Switched to ${to}`);
     const parts = [said.words];
     if (result.ok && result.diff.length > 0) {
       const changedSlots = result.diff.map(one => one.slot);
@@ -4457,27 +4433,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     );
   }
 
-  /** GET /settings/models/menus?scope=…&agents=all|short: Settings → Models' role menus in full, fetched by the page when
-   * they are opened (its first paint carries each role's current choice only). Each agent's options once, and per role
-   * the agents its menu offers, in order: the same menus ?agents=all (or ?menus=1) draws. */
+  /** GET /settings/models/menus reads the picker catalogue only when opened. */
   async function modelsMenus(ctx: HandlerContext): Promise<void> {
-    const { who, response, now, url } = ctx;
+    const { who, response, url } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
-    const query = new URLSearchParams({ menus: "1" });
-    const scope = url.searchParams.get("scope");
-    if (scope !== null) query.set("scope", scope);
-    if (url.searchParams.get("agents") === "all") query.set("agents", "all");
-    const view = roleMenus(now, query);
-    const providers: Record<string, { label: string; options: RoleView["groups"][number]["options"] }> = {};
-    const roles: Record<string, string[]> = {};
-    for (const role of view.roles) {
-      roles[role.key] = role.groups.map(group => {
-        providers[group.provider] ??= { label: group.label, options: group.options };
-        return group.provider;
-      });
-    }
+    const { scope } = modelScope(url.searchParams);
+    const models = stepModels(store, scope, runtime.localAgents?.agents ?? null);
     response.setHeader("cache-control", "no-store");
-    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope, agents: { all: view.allAgents, hidden: view.hiddenAgents }, providers, roles }));
+    return respond(response, 200, "application/json", JSON.stringify({ scope, models, custom: customStepAgents() }));
   }
 
   async function computerUseSave(ctx: HandlerContext): Promise<void> {
