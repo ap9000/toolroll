@@ -264,14 +264,14 @@ function Page({source,summary,initial,context,back}: {
       let data = detail && option ? detail : await read(slug,project);
       if (!mounted.current) return;
       if (!data.canEdit) { setDetail(data); say("You can no longer apply this page."); return; }
-      const fresh = data.options.find(o => o.key === key) ?? null;
+      const latest = data.options.find(o => o.key === key) ?? null;
       // Only the exact version on screen is applied.
       if (data.page.digest !== card.digest || (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
         setDetail(data);
         say(changed);
         return;
       }
-      if (fresh && data.page.frontmatter.chosen_option !== key) {
+      if (latest && data.page.frontmatter.chosen_option !== key) {
         const response = await fetch(api + encodeURIComponent(slug), {
           method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
           body:JSON.stringify({project,chosenOption:key,status:"decided",expectedDigest:data.page.digest,rationale:"Chose option " + key + " in Canvas."}),
@@ -287,7 +287,7 @@ function Page({source,summary,initial,context,back}: {
         setDetail(data);
       }
       if (!mounted.current) return;
-      const line = applyLine(data.page,fresh);
+      const line = applyLine(data.page,latest);
       if (place) deliver(line);
       else if (target) {
         const destination = data.returns.find(r => r.visible && r.kind === target.kind && r.id === target.id);

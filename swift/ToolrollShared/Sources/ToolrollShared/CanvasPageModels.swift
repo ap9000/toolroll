@@ -207,6 +207,14 @@ public struct CanvasPageParts: Sendable, Hashable {
         return context + section + tail
     }
 
+    /// Enough of a Page to fill the tallest image; the rest is never drawn.
+    public static func forImage(_ text: String) -> (text: String, cut: Bool) {
+        let start = text.prefix(40_000)
+        var lines = 0
+        let end = start.firstIndex { if $0.isNewline { lines += 1 }; return lines > 2_000 } ?? start.endIndex
+        return (String(start[..<end]), end < text.endIndex)
+    }
+
     private static let option = try! NSRegularExpression(
         pattern: #"^##[ \t]+(?:Option[ \t]+([A-Z])(?![A-Za-z0-9_])|([A-Z])[ \t]*[:.)—-])"#
     )

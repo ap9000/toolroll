@@ -16,7 +16,7 @@ struct CanvasPageDocument: View {
     var renderingImage = false
 
     var body: some View {
-        let text = detail.preview(option?.key)
+        let text = renderingImage ? CanvasPageParts.forImage(detail.preview(option?.key)).text : detail.preview(option?.key)
         VStack(alignment: .leading, spacing: 16) {
             if renderingImage {
                 Text(verbatim: detail.page.frontmatter.title).font(.title.bold())
@@ -34,10 +34,11 @@ struct CanvasPageDocument: View {
         let preview = CanvasPageDocument(detail: detail, option: option, renderingImage: true)
             .padding(24).frame(width: 720).fixedSize(horizontal: false, vertical: true)
         let measure = ImageRenderer(content: preview)
-        var shortened = false
-        measure.render { size, _ in shortened = size.height > 4000 }
+        var tall = false
+        measure.render { size, _ in tall = size.height > 4000 }
+        let shortened = tall || CanvasPageParts.forImage(detail.preview(option?.key)).cut
         let renderer = ImageRenderer(content: VStack(spacing: 0) {
-            preview.frame(height: shortened ? 3952 : nil, alignment: .top).clipped()
+            preview.frame(height: tall ? 3952 : nil, alignment: .top).clipped()
             if shortened { Text("Shortened").font(.callout).frame(height: 48) }
         }
         .background(DesignTokens.surfaceContent)
@@ -53,24 +54,18 @@ struct CanvasPageDocument: View {
 struct CanvasPageChanges: View {
     let detail: CanvasPageDetail
     let key: String?
+    @State private var rows: [CanvasPageDiff.Line]?
+
+    private struct Version: Hashable { let digest: String, commit: String?, key: String? }
 
     var body: some View {
-        let preview = detail.preview(key)
         switch detail.base?.state {
-        case "ok":
-            if let body = detail.base?.body {
-                let old = CanvasPageParts.split(body.replacingOccurrences(of: "\r\n", with: "\n")).body(for: key, earlier: true)
-                if old == preview {
-                    Text("No changes since the last commit.")
-                } else {
-                    lines(old: old, new: preview)
-                }
-            } else {
-                Text("Couldn’t read the last saved version.")
-            }
+        case "ok" where detail.base?.body != nil:
+            if rows?.isEmpty == true { Text("No changes since the last commit.") }
+            else { changed }
         case "none":
             Text("Nothing saved in git yet, so everything here is new.")
-            lines(old: "", new: preview)
+            changed
         case nil:
             ProgressView("Loading changes")
         default:
@@ -78,20 +73,28 @@ struct CanvasPageChanges: View {
         }
     }
 
-    private func lines(old: String, new: String) -> some View {
-        let rows = CanvasPageDiff.lines(old: old, new: new)
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(rows.indices, id: \.self) { index in
-                switch rows[index] {
-                case .added(let text): line(text, sign: "+", label: "Added", fill: DesignTokens.diffAddedFill)
-                case .removed(let text): line(text, sign: "−", label: "Removed", fill: DesignTokens.diffRemovedFill)
-                case .unchanged(let text): line(text, sign: " ", label: "", fill: .clear)
-                case .folded(let count):
-                    Text("\(count) unchanged lines").foregroundStyle(.secondary).padding(8)
+    private var changed: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if let rows {
+                ForEach(rows.indices, id: \.self) { index in
+                    switch rows[index] {
+                    case .added(let text): line(text, sign: "+", label: "Added", fill: DesignTokens.diffAddedFill)
+                    case .removed(let text): line(text, sign: "−", label: "Removed", fill: DesignTokens.diffRemovedFill)
+                    case .unchanged(let text): line(text, sign: " ", label: "", fill: .clear)
+                    case .folded(let count):
+                        Text("\(count) unchanged lines").foregroundStyle(.secondary).padding(8)
+                    }
                 }
-            }
+            } else { ProgressView() }
         }
         .textSelection(.enabled)
+        .task(id: Version(digest: detail.page.digest, commit: detail.base?.commit, key: key)) {
+            let result = await Task.detached(priority: .userInitiated) { [detail, key] in
+                let base = (detail.base?.body ?? "").replacingOccurrences(of: "\r\n", with: "\n")
+                return CanvasPageDiff.lines(old: CanvasPageParts.split(base).body(for: key, earlier: true), new: detail.preview(key))
+            }.value
+            if !Task.isCancelled { rows = result }
+        }
     }
 
     private func line(_ text: String, sign: String, label: String, fill: Color) -> some View {

@@ -589,6 +589,9 @@ private struct PagePreview: View {
         }
     }
 
+    private static let pageLink = try! NSRegularExpression(
+        pattern: #"\[\[\s*([a-z0-9][a-z0-9-]{0,79})\s*(?:\|([^\]\n]{1,200}))?\]\]"#)
+
     private static func prose(_ text: String) -> AttributedString {
         let safe = CompanionText.inlineMarkdown(text)
         var result = safe
@@ -603,9 +606,7 @@ private struct PagePreview: View {
             }
         }
         let plain = String(result.characters)
-        let pattern = #"\[\[\s*([a-z0-9][a-z0-9-]{0,79})\s*(?:\|([^\]\n]{1,200}))?\]\]"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return result }
-        for match in regex.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).reversed() {
+        for match in pageLink.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).reversed() {
             guard let target = Range(match.range(at: 1), in: plain),
                   let range = Range(match.range, in: result),
                   result[range].inlinePresentationIntent?.contains(.code) != true else { continue }
@@ -630,7 +631,7 @@ private struct PageImage: Transferable {
 
     @MainActor func render() throws -> Data {
         let heading = "# " + title
-        let content = markdown.hasPrefix(heading + "\n") ? String(markdown.dropFirst(heading.count + 1)) : markdown
+        let (content, cut) = CanvasPageParts.forImage(markdown.hasPrefix(heading + "\n") ? String(markdown.dropFirst(heading.count + 1)) : markdown)
         let preview = VStack(alignment: .leading, spacing: 16) {
             Text(verbatim: title).font(.title.bold())
             if !content.isEmpty { PagePreview(markdown: content) }
@@ -640,10 +641,11 @@ private struct PageImage: Transferable {
         .fixedSize(horizontal: false, vertical: true)
         .environment(\.colorScheme, .light)
         let measure = ImageRenderer(content: preview)
-        var shortened = false
-        measure.render { size, _ in shortened = size.height > 4000 }
+        var tall = false
+        measure.render { size, _ in tall = size.height > 4000 }
+        let shortened = tall || cut
         let image = preview
-            .frame(height: shortened ? 4000 : nil, alignment: .top)
+            .frame(height: tall ? 4000 : nil, alignment: .top)
             .clipped()
             .overlay(alignment: .bottom) {
                 if shortened {

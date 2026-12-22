@@ -66,7 +66,7 @@ struct CanvasPagePane: View {
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
         }
-        .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load() } }
+        .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load(again: true) } }
     }
 
     private var toolbar: some View {

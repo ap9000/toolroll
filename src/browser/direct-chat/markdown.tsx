@@ -118,11 +118,18 @@ function splitBarePaths(text: string, paths: Map<string, number> | undefined): I
   return out;
 }
 
+// Bounds, so no text an agent wrote can freeze or crash the page. Real answers and Pages stay far below them; past one,
+// the rest reads as plain text.
+const MAX_LINE = 5_000, MAX_QUOTES = 16, MAX_COLUMNS = 100, MAX_CELLS = 20_000, MAX_SCAN = 3_000_000;
+/** Characters looked at for closing marks in this document. */
+let scanned = 0;
+
 /** Find matching closing delimiter for markdown link `[...]` or `(...)` on the same line. */
 function findLinkEnd(text: string, startBracket: number): { label: string; url: string; end: number } | null {
   let depth = 0;
   let closeBracket = -1;
   for (let i = startBracket; i < text.length; i += 1) {
+    if (++scanned > MAX_SCAN) return null;
     const ch = text[i]!;
     if (ch === "\n") return null;
     if (ch === "\\" && i + 1 < text.length) { i += 1; continue; }
@@ -136,6 +143,7 @@ function findLinkEnd(text: string, startBracket: number): { label: string; url: 
   let pDepth = 0;
   let closeParen = -1;
   for (let i = closeBracket + 1; i < text.length; i += 1) {
+    if (++scanned > MAX_SCAN) return null;
     const ch = text[i]!;
     if (ch === "\n") return null;
     if (ch === "\\" && i + 1 < text.length) { i += 1; continue; }
@@ -277,8 +285,8 @@ function parseInlines(text: string, paths: Map<string, number> | undefined, dept
     }
 
     // Bare external URL (`https://...` or `http://...`).
-    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(text.slice(i))) {
-      const m = /^https?:\/\/[^\s<>"'`]+/i.exec(text.slice(i));
+    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(text.slice(i, i + 8))) {
+      const m = /^https?:\/\/[^\s<>"'`]+/i.exec(text.slice(i, i + MAX_LINE));
       if (m) {
         const { url, tail } = splitBareUrl(m[0]);
         const safe = safeExternalUrl(url);
@@ -303,6 +311,7 @@ function parseInlines(text: string, paths: Map<string, number> | undefined, dept
 function findClosingDelim(text: string, delim: string, from: number): number {
   let inCode = false;
   for (let i = from; i <= text.length - delim.length; i += 1) {
+    if (++scanned > MAX_SCAN) return -1;
     if (text[i] === "`") { inCode = !inCode; continue; }
     if (inCode) continue;
     if (text.startsWith(delim, i) && text[i - 1] !== " ") return i;
@@ -313,6 +322,7 @@ function findClosingDelim(text: string, delim: string, from: number): number {
 function findSingleDelim(text: string, ch: string, from: number): number {
   let inCode = false;
   for (let i = from; i < text.length; i += 1) {
+    if (++scanned > MAX_SCAN) return -1;
     if (text[i] === "`") { inCode = !inCode; continue; }
     if (inCode) continue;
     if (text[i] === ch && text[i - 1] !== " " && text[i - 1] !== "\\" && text[i + 1] !== ch) {
@@ -362,14 +372,14 @@ function parseTableSeparator(line: string): TableAlign[] | null {
   return aligns;
 }
 
-function parseBlocks(raw: string, paths: Map<string, number> | undefined): MarkdownBlock[] {
+function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes = 0): MarkdownBlock[] {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
   let i = 0;
 
   const isBlockStart = (idx: number): boolean => {
     const line = lines[idx] ?? "";
-    if (line.trim() === "") return true;
+    if (line.trim() === "" || line.length > MAX_LINE) return true;
     if (/^\s{0,3}(?:```|~~~)/.test(line)) return true;
     if (/^\s{0,3}#{1,6}\s+\S/.test(line)) return true;
     if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(line)) return true;
@@ -383,6 +393,11 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined): Markd
   while (i < lines.length) {
     const line = lines[i]!;
     if (line.trim() === "") { i += 1; continue; }
+    if (line.length > MAX_LINE) {
+      blocks.push({ kind: "paragraph", lines: [parseInlines(line, paths)] });
+      i += 1;
+      continue;
+    }
 
     // Fenced code block (` ``` ` or `~~~`).
     const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]{0,24})\s*$/.exec(line);
@@ -419,14 +434,14 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined): Markd
     // GFM Table.
     if (line.includes("|") && i + 1 < lines.length) {
       const aligns = parseTableSeparator(lines[i + 1]!);
-      if (aligns !== null) {
+      if (aligns !== null && aligns.length <= MAX_COLUMNS) {
         const headerCells = splitTableRow(line);
-        const colCount = Math.max(headerCells.length, aligns.length);
+        const colCount = Math.min(MAX_COLUMNS, Math.max(headerCells.length, aligns.length));
         const headers = Array.from({ length: colCount }, (_, col) => parseInlines(headerCells[col] ?? "", paths));
         const normalizedAligns = Array.from({ length: colCount }, (_, col) => aligns[col] ?? null);
         i += 2;
         const rows: InlineNode[][][] = [];
-        while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
+        while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|") && rows.length * colCount < MAX_CELLS) {
           const rowCells = splitTableRow(lines[i]!);
           rows.push(Array.from({ length: colCount }, (_, col) => parseInlines(rowCells[col] ?? "", paths)));
           i += 1;
@@ -437,13 +452,13 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined): Markd
     }
 
     // Blockquote.
-    if (/^\s{0,3}>\s?/.test(line)) {
+    if (quotes < MAX_QUOTES && /^\s{0,3}>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i]!)) {
         quoteLines.push(lines[i]!.replace(/^\s{0,3}>\s?/, ""));
         i += 1;
       }
-      blocks.push({ kind: "blockquote", blocks: parseBlocks(quoteLines.join("\n"), paths) });
+      blocks.push({ kind: "blockquote", blocks: parseBlocks(quoteLines.join("\n"), paths, quotes + 1) });
       continue;
     }
 
@@ -669,6 +684,7 @@ export const DirectChatMarkdown = memo(function DirectChatMarkdown({
   onOpenFile?: (path: string, offset: number) => void;
 }) {
   if (text.trim() === "") return null;
+  scanned = 0;
   const blocks = parseBlocks(text, paths);
   return <div className="dc-md">{renderBlocks(blocks, onOpenFile)}</div>;
 });

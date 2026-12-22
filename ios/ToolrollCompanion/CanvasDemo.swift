@@ -99,7 +99,7 @@ private actor DemoPage {
         page.frontmatter.updatedAt = updated
         return CanvasPageDetail(project: project, page: page, canEdit: true, options: options, returns: [
             .init(kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Check the discount helper", visible: true),
-            .init(kind: "task", id: task, href: "/tasks/" + task, title: "Refresh auth tokens", visible: true)
+            .init(kind: "task", id: task, href: "/t/" + task, title: "Refresh auth tokens", visible: true)
         ], base: head ? base : nil)
     }
 

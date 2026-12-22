@@ -148,12 +148,12 @@ describe("Pages HTTP API", () => {
       const byThread = JSON.parse((await w.send(base + q + "&thread=" + thread, { cookie: w.cookie })).body);
       expect(byThread.pages.map((p: { slug: string }) => p.slug), base).toEqual(["ux"]);
       const byTask = JSON.parse((await w.send(base + q + "&task=t-3", { cookie: w.cookie })).body);
-      expect(byTask.pages.map((p: { slug: string }) => p.slug), base).toEqual(["other", "ux"]);
+      expect(byTask.pages.map((p: { slug: string }) => p.slug), base).toEqual(["ux", "other"]);
       const read = JSON.parse((await w.send(base + "/ux" + q, { cookie: w.cookie })).body);
       expect(read.options, base).toEqual([{ key: "A", title: "Drawer" }, { key: "B", title: "Sheet" }, { key: "C", title: "Focus" }]);
       expect(read.returns, base).toEqual([
         { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Canvas thread", visible: true },
-        { kind: "task", id: "t-3", href: "/tasks/t-3", title: "Drawer task", visible: true },
+        { kind: "task", id: "t-3", href: "/t/t-3", title: "Drawer task", visible: true },
       ]);
     }
     expect((await w.send("/api/canvas/pages" + q + "&thread=zz", { cookie: w.cookie })).status).toBe(400);

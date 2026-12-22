@@ -219,9 +219,9 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
     expect(pageReturns(store, repo, made.page, "alex", false)).toEqual([
       { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Plan the canvas", visible: true },
       { kind: "thread", id: otherThread, href: "/direct-chats/" + otherThread, title: null, visible: false },
-      { kind: "task", id: "t-7", href: "/tasks/t-7", title: "Build the drawer", visible: true },
-      { kind: "task", id: "t-8", href: "/tasks/t-8", title: null, visible: false },
-      { kind: "task", id: "t-missing", href: "/tasks/t-missing", title: null, visible: false },
+      { kind: "task", id: "t-7", href: "/t/t-7", title: "Build the drawer", visible: true },
+      { kind: "task", id: "t-8", href: "/t/t-8", title: null, visible: false },
+      { kind: "task", id: "t-missing", href: "/t/t-missing", title: null, visible: false },
     ]);
     expect(pageReturns(store, repo, made.page, "alex", true)[3]).toMatchObject({ id: "t-8", title: "No project yet", visible: true });
   });

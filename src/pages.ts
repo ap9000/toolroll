@@ -417,7 +417,7 @@ export function pageReturns(store: Store, project: string, page: PageRecord, per
   for (const id of page.frontmatter.task_ids) {
     const row = pageTask(store, id);
     const visible = row !== undefined && (row.repo === project || (row.repo === null && includeUnscoped));
-    out.push({ kind: "task", id, href: "/tasks/" + encodeURIComponent(id), title: visible ? row.title : null, visible });
+    out.push({ kind: "task", id, href: "/t/" + encodeURIComponent(id), title: visible ? row.title : null, visible });
   }
   return out;
 }

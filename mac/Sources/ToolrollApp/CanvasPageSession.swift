@@ -128,9 +128,9 @@ final class CanvasPageSession {
         if !keepMessage { message = nil }
     }
 
-    func load() async {
+    func load(again: Bool = false) async {
         guard let name, let client = source?.client, let project = list?.project.id,
-              !applying, detail == nil || (changes && detail?.base == nil) else { return }
+              !applying, again || detail == nil || (changes && detail?.base == nil) else { return }
         let id = UUID()
         loadID = id
         failure = nil

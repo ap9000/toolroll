@@ -5584,6 +5584,14 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
         await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the shared option after sign-in");
         await waitFor(library.getByText("each saving", { exact: true }), "the shared preview");
         await screen(reader, prefix + "library");
+        const from = reader.url();
+        await library.getByRole("link", { name: /^Open task/ }).click();
+        await waitFor(reader.locator('[data-canvas-card="checkout"]'), "the task a Library page names");
+        if (new URL(reader.url()).pathname !== "/t/" + encodeURIComponent(task)) throw new Error("Open task left the task");
+        await reader.goto(from);
+        await library.getByRole("button", { name: /^Apply/ }).click();
+        await button(reader, /^Task ·/).click();
+        await until("the line in the task's message box", async () => (await reader.locator("#task-message").inputValue().catch(() => "")) === expected.slice(draft.length + 1));
       } finally { await guest.close(); }
 
       write(edited);
