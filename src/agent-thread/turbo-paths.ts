@@ -3,7 +3,7 @@ import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync }
 import { insideClone, secretName, type Context } from "../turbo-guardrails.js";
 
 // Never treat a dangling symlink or an unreadable ancestor as a new file.
-export function resolveTurboPath(absolute: string): string | null {
+function resolveTurboPath(absolute: string): string | null {
   let dir = absolute;
   const suffix: string[] = [];
   while (true) {
@@ -16,7 +16,7 @@ export function resolveTurboPath(absolute: string): string | null {
   }
 }
 
-export function isNewTurboFile(absolute: string) {
+function isNewTurboFile(absolute: string) {
   return !lstatSync(absolute, { throwIfNoEntry: false });
 }
 
@@ -28,7 +28,7 @@ function* entries(root: string) {
   } finally { directory.closeSync(); }
 }
 
-export function hasSecretFile(clone: string, root: string) {
+function hasSecretFile(clone: string, root: string) {
   try {
     const dirs = [realpathSync.native(root)];
     let left = 20_000;

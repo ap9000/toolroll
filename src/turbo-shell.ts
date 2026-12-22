@@ -216,5 +216,4 @@ export function commandScope([name = "", ...args]: string[], paths: Paths): Scop
   if (name === "sed" && a === "-n" && /^\d+(?:,\d+)?p$/.test(b) && args.slice(2).every(file)) return "read";
   if ((name === "rg" || name === "grep") && searchCommand(name,args,paths)) return "read";
   if (name === "find" && findCommand(args,paths)) return "read";
-  return;
 }
