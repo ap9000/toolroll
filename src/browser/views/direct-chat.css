@@ -1098,5 +1098,6 @@
   color: var(--so-muted, inherit);
 }
 .dc .dc-context-meter[data-high="1"] {
-  color: var(--tr-tint-warning, var(--so-warning, inherit));
+  color: var(--so-ink);
+  font-weight: 600;
 }
