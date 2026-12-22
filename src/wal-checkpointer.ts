@@ -352,6 +352,11 @@ export class WalCheckpointer {
     throw new WalBackpressureError(this.lastCommittedLog, this.walBytes());
   }
 
+  /** Lift backpressure if the readers have gone. Never refuses: a savepoint may only read, and its writes are checked. */
+  clearIfBlocked(): void {
+    try { this.assertWriteAllowed(); } catch (error) { if (!(error instanceof WalBackpressureError)) throw error; }
+  }
+
   onCommit(): void {
     recordWalCommit();
     if (this.disabled || this.closed || this.handleClosed()) return;

@@ -2976,6 +2976,8 @@ export class Store {
   // Recovery eligibility uses a savepoint for a consistent read; settlement nests
   // its exact recheck/write here so an outer failure still rolls back both records.
   savepoint<T>(body: () => T): T {
+    // Once the savepoint is open, a full WAL can no longer be cleared before the first write.
+    if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
     try {
