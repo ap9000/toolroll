@@ -122,7 +122,8 @@ function LeadLiveReply({ live, leadName }: { live: LiveReply | null; leadName: s
       : live === null ? "Thinking"
         : live.work === undefined ? liveStatusLabel(live.status, "Thinking")
           : live.work.now === null ? "Writing" : liveStatusLabel(live.work.now, "Thinking");
-  return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={live?.disconnected === true ? "" : undefined} aria-label={`${leadName} is replying`}>
+  return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-done={live?.done === true ? "1" : undefined}
+    data-live-lost={live?.disconnected === true ? "" : undefined} aria-label={`${leadName} is replying`}>
     <WorkParts parts={writing === null ? parts : parts.slice(0, -1)} />
     {words !== "" && <div className="lc-body"><LiveText text={words} writing={false} /></div>}
     {live?.done === true && live.stopped === true && <p className="lc-stopped" data-stopped-answer>You stopped this answer.</p>}

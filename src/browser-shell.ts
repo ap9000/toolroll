@@ -390,15 +390,16 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   const ahead = drawn !== null && !workspace.sensitive;
   const head = workspace.sensitive ? null : scriptElement(scripted + settleFades + (ahead ? scriptFetcher([entry, ...preloads]) : ''), { nonce });
   const fetchAhead = ahead ? scriptElement(FETCH_NOW, { nonce }) : null;
+  const scrollChat = drawn !== null && workspace.conversation != null ? SCROLL_CHAT : '';
+  // The pin runs right after the drawn conversation, just outside the React root. The parser can yield mid-conversation,
+  // so the first paint waits for the empty element after the pin: WebKit counts a script as there before it has run.
+  const pinned = scrollChat !== '' && head !== null;
+  const expectPin = pinned ? html`<link rel="expect" href="#so-chat-pinned" blocking="render">` : null;
+  const pin = pinned ? html`${scriptElement(scrollChat, { nonce })}<template id="so-chat-pinned"></template>` : null;
   let early = false;
   let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
-  out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${extraStyles.map(path => html`<link rel="stylesheet" href="${path}">`)}${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
-  // Any other page fetches them at once, beside the bundle.
-  const scrollChat = drawn !== null && workspace.conversation != null ? SCROLL_CHAT : '';
-  // The head shows a drawn page (html.k-js) before the body is read, so the pin runs right after the drawn conversation,
-  // before the native copy and the page's data, which a slow phone can still be reading when it paints its first frame.
+  out = replaceMarkup(out, /<\/head>/, () => html`${expectPin}<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${extraStyles.map(path => html`<link rel="stylesheet" href="${path}">`)}${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
   // A sensitive page keeps its one body script, which shows the page and then pins it.
-  const pin = scrollChat !== '' && head !== null ? scriptElement(scrollChat, { nonce }) : html``;
   const own = drawn === null ? initialize : initialize + (head === null ? scrollChat : '') + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
   const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;

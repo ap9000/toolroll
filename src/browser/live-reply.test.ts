@@ -137,10 +137,12 @@ test("the lead chat's running answer: its rows, the words being written, and alw
   const parts = [say, group, { kind: "say", id: "s2", text: "" }];
   await emit([], false, { turn: 3, status: "Writing…", text: "It is **ready**.", work: { v: 1, parts, now: null } });
   expect(status()).toBe("Writing");
+  expect(article().hasAttribute("data-live-done")).toBe(false);
   expect(document.querySelector("[data-live-text]")!.textContent).toBe("It is ready.");
   oneLast();
   // Answered: the same rows and words stay until the saved message takes their place, with nothing still running.
   await emit([], true, { turn: 3, text: "", work: { v: 1, parts, now: null } });
+  expect(article().getAttribute("data-live-done")).toBe("1");
   expect(document.querySelector("[data-live-text]")!.textContent).toBe("It is ready.");
   expect(article().querySelector(".lc-work")!.textContent).toBe("Read “Fix login”");
   expect(document.querySelector("[data-live-row]")).toBeNull();

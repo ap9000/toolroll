@@ -567,7 +567,8 @@ export class StorageSizes {
     return {
       inspect: entry.inspect,
       ...(recreatable === undefined ? {} : { recreatable }),
-      upToDate: withinWindow && (headsKey === undefined || recreatable !== undefined),
+      // Only clean checkouts need a separate check that their commits can be recreated.
+      upToDate: withinWindow && (entry.inspect !== "clean" || headsKey === undefined || recreatable !== undefined),
     };
   }
 
