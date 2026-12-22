@@ -96,7 +96,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   // ci.yml area lanes (static tests treat base proof as unproven, as UNPROVEN does for main-push.yml).
   [LANE_CI]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run,
   [MACOS_CI]: event => event.kind !== "pull_request" || (areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run
-    && !releaseFilesOnly({ event: "pull_request", entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).only),
+    && !releaseFilesOnly({ event: "pull_request", entries: event.paths.map(path => ({ status: "M", paths: [path] })), contents: VERSION_ONLY_CONTENTS }).only),
   // upgrade-path.yml: the release check's own rule over the event's paths; it runs unless the rule said skip.
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
@@ -1390,17 +1390,66 @@ describe("bare-scope scripts", () => {
   });
 });
 
+/** Contents standing for a version-only change, for checks that know only which paths changed. */
+const VERSION_ONLY_CONTENTS = { "package.json": { before: "{}", after: "{}" }, "package-lock.json": { before: "{}", after: "{}" } };
+
 describe("ci-scope.mjs: release_files, the version/changelog-only pull requests whose macOS engine build and shards ci.yml leaves out", () => {
   const m = (...paths: string[]) => paths.map(path => ({ status: "M", paths: [path] }));
+  const contents = VERSION_ONLY_CONTENTS;
   test("only in-place modifications of package.json, package-lock.json and CHANGELOG.md count, on any pull request branch", () => {
-    expect(releaseFilesOnly({ event: "pull_request", entries: m("package.json", "package-lock.json", "CHANGELOG.md") }).only).toBe(true);
+    expect(releaseFilesOnly({ event: "pull_request", entries: m("package.json", "package-lock.json", "CHANGELOG.md"), contents }).only).toBe(true);
     expect(releaseFilesOnly({ event: "pull_request", entries: m("CHANGELOG.md") }).only).toBe(true);
+    // Without contents, a modified package.json or package-lock.json can't be shown version-only, so it fails closed.
+    expect(releaseFilesOnly({ event: "pull_request", entries: m("package.json", "package-lock.json", "CHANGELOG.md") }).only).toBe(false);
     expect(releaseFilesOnly({ event: "pull_request", entries: m("package.json", "src/release.ts") }).only).toBe(false);
     expect(releaseFilesOnly({ event: "pull_request", entries: [{ status: "A", paths: ["CHANGELOG.md"] }] }).only).toBe(false);
     expect(releaseFilesOnly({ event: "pull_request", entries: [{ status: "D", paths: ["package.json"] }] }).only).toBe(false);
     expect(releaseFilesOnly({ event: "pull_request", entries: [] }).only).toBe(false);
     expect(releaseFilesOnly({ event: "pull_request", entries: null }).only).toBe(false);
     expect(releaseFilesOnly({ event: "schedule", entries: m("package.json") }).only).toBe(false);
+  });
+
+  test("package.json and package-lock.json count only when nothing but their version fields changed", () => {
+    const pkg = (version: string, script = "vitest run") => JSON.stringify({ name: "toolroll", version, scripts: { test: script } }, null, 2);
+    const lock = (version: string, dep = "1.0.0") => JSON.stringify({ name: "toolroll", version, lockfileVersion: 3, packages: { "": { name: "toolroll", version }, "node_modules/x": { version: dep } } }, null, 2);
+    const only = (paths: string[], files: Record<string, { before: string; after: string } | null>) =>
+      releaseFilesOnly({ event: "pull_request", entries: m(...paths), contents: files }).only;
+    const bumped = { "package.json": { before: pkg("0.9.1"), after: pkg("0.9.2") }, "package-lock.json": { before: lock("0.9.1"), after: lock("0.9.2") } };
+    expect(only(["package.json", "package-lock.json", "CHANGELOG.md"], bumped)).toBe(true);
+    expect(only(["package.json"], bumped)).toBe(true);
+    // Key order and formatting aren't content.
+    expect(only(["package.json"], { "package.json": { before: '{"name":"toolroll","version":"0.9.1"}', after: `{ "version": "0.9.2", "name": "toolroll" }` } })).toBe(true);
+    // A script edit in package.json, even beside a version bump, runs macOS.
+    expect(only(["package.json", "CHANGELOG.md"], { ...bumped, "package.json": { before: pkg("0.9.1"), after: pkg("0.9.1", "vitest run --shard") } })).toBe(false);
+    expect(only(["package.json"], { ...bumped, "package.json": { before: pkg("0.9.1"), after: pkg("0.9.2", "vitest run --shard") } })).toBe(false);
+    // A dependency change in the lock file runs macOS.
+    expect(only(["package-lock.json"], { ...bumped, "package-lock.json": { before: lock("0.9.1"), after: lock("0.9.2", "1.0.1") } })).toBe(false);
+    // Unreadable or unparsable contents fail closed.
+    expect(only(["package.json"], { "package.json": null })).toBe(false);
+    expect(only(["package.json"], { "package.json": { before: "not json", after: pkg("0.9.2") } })).toBe(false);
+    expect(only(["package-lock.json"], {})).toBe(false);
+  });
+
+  test("the command reads the diff's contents: a version bump is release_files, a script edit in package.json is not", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-scope-release-"));
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).stdout.trim();
+      git("init", "-q", "-b", "main");
+      const write = (name: string, text: string) => writeFileSync(join(dir, name), text);
+      const pkg = (version: string, script = "vitest run") => JSON.stringify({ name: "toolroll", version, scripts: { test: script } }) + "\n";
+      const lock = (version: string) => JSON.stringify({ name: "toolroll", version, lockfileVersion: 3, packages: { "": { name: "toolroll", version } } }) + "\n";
+      write("package.json", pkg("0.9.1")); write("package-lock.json", lock("0.9.1")); write("CHANGELOG.md", "# Changelog\n");
+      git("add", "."); git("commit", "-qm", "base");
+      const base = git("rev-parse", "HEAD");
+      const decide = (head: string) => spawnSync(process.execPath, [join(process.cwd(), "scripts/ci-scope.mjs"), "decide", "--event", "pull_request", "--head-ref", "release-1", "--base", base, "--head", head, "--root", dir], { encoding: "utf8" }).stdout.trim().split(String.fromCharCode(10));
+      write("package.json", pkg("0.9.2")); write("package-lock.json", lock("0.9.2")); write("CHANGELOG.md", "# Changelog\n\n## 0.9.2\n");
+      git("commit", "-qam", "bump");
+      expect(decide(git("rev-parse", "HEAD"))).toContain("release_files=true");
+      git("checkout", "-q", "-b", "script", base);
+      write("package.json", pkg("0.9.1", "vitest run --shard"));
+      git("commit", "-qam", "script");
+      expect(decide(git("rev-parse", "HEAD"))).toContain("release_files=false");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("the command prints release_files beside areas, and reads a release-* branch's diff too", () => {
