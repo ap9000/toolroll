@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "bf0e029e3004889ad0106afd94b1c7b5e64d6eb2e5714cfc415b6c7875e62b35";
+    "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1778,6 +1778,19 @@ pub struct DirectChatQueuedFollowUp {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatSlashCommand {
+    pub name: String,
+    pub usage: String,
+    pub description: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1790,6 +1803,20 @@ pub struct DirectChatDetail {
     pub session_view: Option<SessionView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatSlashReceipt {
+    pub command: String,
+    pub kind: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1805,6 +1832,8 @@ pub enum DirectChatStarted {
         queued: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queued_follow_up: Option<DirectChatQueuedFollowUp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_command: Option<Box<DirectChatSlashReceipt>>,
     },
     Refused {
         ok: FalseOnly,

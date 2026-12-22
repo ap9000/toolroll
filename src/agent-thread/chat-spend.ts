@@ -24,6 +24,7 @@ import { chatMicrousd } from "../reported-usage.js";
 import { budgetLabel, countsToward, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
 import { forgetSpendCache, type Store } from "../store.js";
 import { parseUsageJson, type DirectChatUsage } from "./providers.js";
+import { predecessorUnchangedByLaterTurns } from "./slash-commands.js";
 import { piCredentialSnapshot, type PiCredentialSnapshot } from "../pi-build.js";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -168,8 +169,8 @@ export function admitDirectChatTurn(store: Store, input: { turnId: string; threa
     // Check after asynchronous preparation, under the same write lock as the turn and any charge.
     if (input.stillAllowed?.() === false) return { ok: false, reason: "turn-changed", message: "Your access changed. Nothing was sent." };
     if (input.expectedPredecessor !== undefined) {
-      const last = store.handle.prepare("SELECT id, status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(input.threadId);
-      if (last?.["id"] !== input.expectedPredecessor || last["status"] !== "completed") {
+      const last = predecessorUnchangedByLaterTurns(store.handle, input.threadId, input.expectedPredecessor);
+      if (!last.found || !last.unchanged || last.status !== "completed") {
         return { ok: false, reason: "turn-changed", message: "The conversation changed. Review and edit your message before sending." };
       }
     }

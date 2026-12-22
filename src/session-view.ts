@@ -34,6 +34,7 @@ import {
 } from "./agent-thread/direct-host.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./agent-thread/fence.js";
 import { assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity } from "./agent-thread/git-workspace.js";
+import { predecessorUnchangedByLaterTurns } from "./agent-thread/slash-commands.js";
 import { buildSanitizedChildEnv, locateDirectChatBinary, sanitizeDisplay, sanitizeLine } from "./agent-thread/providers.js";
 import type { SessionViewPendingPrompt, SessionViewState } from "./contracts/session-view.js";
 import { confined } from "./exec.js";
@@ -938,10 +939,8 @@ export class SessionViewCoordinator {
     }
 
     if (input.expectedPredecessor !== undefined) {
-      const last = this.store.handle
-        .prepare("SELECT id FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1")
-        .get(thread.id) as { id?: string } | undefined;
-      if (last?.id !== input.expectedPredecessor) {
+      const last = predecessorUnchangedByLaterTurns(this.store.handle, thread.id, input.expectedPredecessor);
+      if (!last.found || !last.unchanged) {
         return { ok: false, status: 409, error: "A newer reply arrived before your message was sent." };
       }
     }
