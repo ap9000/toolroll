@@ -9,7 +9,7 @@ import { addRoadmapComment, createRoadmapItem, type RoadmapWriteContext } from "
 import { readRoadmapItemDetail } from "./roadmap-reads.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import type { LiveChange } from "./live-bus.js";
+import type { LiveBus } from "./live-bus.js";
 
 const published = vi.hoisted(() => [] as string[]);
 vi.mock("./live-bus.js", async importOriginal => {
@@ -18,7 +18,7 @@ vi.mock("./live-bus.js", async importOriginal => {
     ...actual,
     createLiveBus: () => {
       const bus = actual.createLiveBus();
-      bus.subscribe((change: LiveChange) => { published.push(change.revision); });
+      bus.subscribe((change: Parameters<Parameters<LiveBus["subscribe"]>[0]>[0]) => { published.push(change.revision); });
       return bus;
     },
   };
