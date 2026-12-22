@@ -348,7 +348,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         const queued = replyStatus(id, request);
         const turn = store.handle.prepare(`SELECT id, status, length(assistant_text)>0 AS has_reply,
           (SELECT switched_from_provider FROM direct_chat_turn n WHERE n.thread_id=t.thread_id AND n.seq>t.seq
-            AND switched_from_provider IS NOT NULL ORDER BY seq LIMIT 1) AS provider
+            AND switched_from_provider IS NOT NULL AND switched_from_provider <> 'local-slash-receipt' ORDER BY seq LIMIT 1) AS provider
           FROM direct_chat_turn t WHERE thread_id=? AND (request_id=? OR id=?) ORDER BY seq DESC LIMIT 1`)
           .get(id, request, host.carriedTurn(id, request) ?? "");
         const provider = turn?.["provider"] ?? host.switchedFrom(id);

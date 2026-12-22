@@ -18,7 +18,7 @@ import { identityEnv } from "../git-identity.js";
 import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { formatSkillsBrief } from "../skill-library.js";
-import { DIRECT_CHAT_TERMINAL_URL, formatSlashSkillPrompt, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
+import { DIRECT_CHAT_TERMINAL_URL, LOCAL_SLASH_RECEIPT_MARK, formatSlashSkillPrompt, predecessorUnchangedByLaterTurns, isTerminalOnlySlashCommand, parseDirectChatSlashCommand, type DirectChatSlashCommandKind, type ParsedDirectChatSlashCommand } from "./slash-commands.js";
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
@@ -423,8 +423,8 @@ export class DirectChatHost {
   /** Whether the thread has no running turn, only an open custody row waiting for its process to leave. */
   isOnlyCustodyOpen(threadId: string): boolean {
     const last = this.qGet(
-      "SELECT status, EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL) AS open_custody FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
-      threadId,
+      "SELECT status, EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL) AS open_custody FROM direct_chat_turn WHERE thread_id = ? AND (switched_from_provider IS NULL OR switched_from_provider <> ?) ORDER BY seq DESC LIMIT 1",
+      threadId, LOCAL_SLASH_RECEIPT_MARK,
     );
     if (!last || last["status"] === "running" || last["open_custody"] !== 1) return false;
     return this.qGet("SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND status = 'running' LIMIT 1", threadId) === undefined;
@@ -736,8 +736,8 @@ export class DirectChatHost {
     const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`);
     const stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
     this.qRun(
-      "INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 0, NULL, NULL, NULL, ?, 'completed', NULL, ?, NULL, ?, ?)",
-      turnId, thread.id, nextSeq, requestId, userPrompt, logPath, stderrPath, this.bootId(), assistantText, stamp, stamp,
+      "INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'completed', NULL, ?, NULL, ?, ?)",
+      turnId, thread.id, nextSeq, requestId, userPrompt, LOCAL_SLASH_RECEIPT_MARK, logPath, stderrPath, this.bootId(), assistantText, stamp, stamp,
     );
     this.touchAndNotify(thread.id, turnId, "turn");
     return this.reloadTurn(turnId)!;
@@ -1785,8 +1785,8 @@ export class DirectChatHost {
               const current = this.queuedFollowUp(thread.id);
               if (current === null || current.held) return false;
               if (afterStop) {
-                const last = this.qGet("SELECT id, status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", thread.id);
-                if (last?.["id"] !== turn.id || (last["status"] !== "stopped" && last["status"] !== "completed")) return false;
+                const last = predecessorUnchangedByLaterTurns(this.store.handle, thread.id, turn.id);
+                if (!last.found || !last.unchanged || (last.status !== "stopped" && last.status !== "completed")) return false;
               }
               return parts.every(part => !part.requiresAdmission || this.queuedAdmissions.get(part)?.("queued") === true);
             },

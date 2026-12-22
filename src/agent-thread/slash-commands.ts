@@ -32,6 +32,28 @@ export type DirectChatContextMeter = {
   label: string;
 };
 
+
+/**
+ * Marks a turn that only records a local slash-command receipt (/model, /effort, /compact, or a terminal-only
+ * command). It is kept in `switched_from_provider`, which forks copy and which every reader maps to null unless it
+ * names a provider. A receipt can land after a running turn, so predecessor checks look past trailing receipts.
+ */
+export const LOCAL_SLASH_RECEIPT_MARK = "local-slash-receipt";
+
+type TurnReader = { prepare(sql: string): { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown[] } };
+
+/**
+ * Whether `expectedId` is still the newest turn of the chat that is not a local slash-command receipt, and every turn
+ * after it is such a receipt. A receipt typed while the agent worked must not make a queued follow-up look stale.
+ */
+export function predecessorUnchangedByLaterTurns(db: TurnReader, threadId: string, expectedId: string): { found: boolean; unchanged: boolean; status: string | null } {
+  const expected = db.prepare("SELECT seq, status FROM direct_chat_turn WHERE thread_id = ? AND id = ?").get(threadId, expectedId) as { seq?: number; status?: string } | undefined;
+  if (expected === undefined) return { found: false, unchanged: false, status: null };
+  const later = db.prepare("SELECT switched_from_provider FROM direct_chat_turn WHERE thread_id = ? AND seq > ?").all(threadId, expected.seq) as Array<{ switched_from_provider?: unknown }>;
+  const unchanged = later.every(row => row.switched_from_provider === LOCAL_SLASH_RECEIPT_MARK);
+  return { found: true, unchanged, status: expected.status ?? null };
+}
+
 export const DIRECT_CHAT_TERMINAL_URL = "/term";
 
 const SLASH_COMMAND_RE = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})(?:[ \t]+([\s\S]*))?$/;

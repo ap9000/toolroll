@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { importLibrarySkill } from "../skill-library.js";
@@ -145,6 +146,59 @@ describe("DirectChatHost universal slash commands", () => {
       expect(lastArgs).toContain('Invoke skill "audit-auth"');
       expect(lastArgs).toContain("check direct-chat routes");
       host.stopThread("alex", created.thread.id);
+    } finally {
+      host.close();
+      store.close();
+    }
+  });
+
+  test("a follow-up queued while the agent works still goes out after a local slash command lands mid-turn", async () => {
+    const root = tempDir();
+    const repo = makeGitRepo(root);
+    const store = openStore(join(root, "state.db"));
+    if (!addApprover(store, "alex", new Date()).ok) throw new Error("fixture");
+    const custody = new FakeCustody();
+    let pidSeq = 700;
+    const spawned: Array<{ logPath: string; pid: number }> = [];
+    const host = new DirectChatHost(store, {
+      testOnlyInProcessLaunch: true,
+      stateRoot: join(root, "state"),
+      custody,
+      bootId: () => "boot-slash",
+      locateBinary: () => "/fake/claude",
+      spawnTurn: i => {
+        mkdirSync(dirname(i.logPath), { recursive: true });
+        writeFileSync(i.logPath, "", { mode: 0o600 });
+        const pid = fakePid(pidSeq++);
+        custody.add(pid);
+        spawned.push({ logPath: i.logPath, pid });
+        return { pid, pgid: pid, startIdentity: `s-${pid}` };
+      },
+    });
+    try {
+      for (const [n, slash] of ["/usage", "/model sonnet"].entries()) {
+        const created = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: String(n + 1).repeat(32), repo, provider: "claude", modelId: "opus", prompt: "First" });
+        expect(created.ok).toBe(true);
+        if (!created.ok) return;
+        const id = created.thread.id;
+        const queued = await host.sendMessage({ owner: "alex", threadId: id, requestId: String(n + 3).repeat(32), prompt: "follow up please", queueIfRunning: true });
+        expect(queued).toMatchObject({ ok: true, queued: true });
+        const receipt = await host.sendMessage({ owner: "alex", threadId: id, requestId: String(n + 5).repeat(32), prompt: slash, queueIfRunning: true });
+        expect(receipt.ok).toBe(true);
+        const first = spawned.at(-1)!;
+        writeFileSync(first.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
+        custody.kill(first.pid);
+        host.reconcileRunningTurns();
+        await host.drainPendingCleanups();
+        const after = host.getThread("alex", id)!;
+        expect(after.queuedFollowUp).toBeNull();
+        expect(after.turns.map(t => t.userPrompt)).toEqual(["First", slash, "follow up please"]);
+        const followUp = spawned.at(-1)!;
+        writeFileSync(followUp.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
+        custody.kill(followUp.pid);
+        host.reconcileRunningTurns();
+        await host.drainPendingCleanups();
+      }
     } finally {
       host.close();
       store.close();
