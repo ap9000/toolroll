@@ -142,13 +142,20 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     const seedStart = Date.now();
     const realProviderAt = rest.indexOf("--real-provider");
     const realModelAt = rest.indexOf("--real-model");
-    const { agentProvider, agentModel } = await resolveWorldAgent({
-      journeys,
-      realProvider: realProviderAt === -1 ? "codex" : rest[realProviderAt + 1],
-      realModel: realModelAt === -1 ? null : rest[realModelAt + 1],
-    });
-    template = await createSeededWorld({ agentProvider, agentModel, keep });
-    console.log(`Seeded template world in ${((Date.now() - seedStart) / 1000).toFixed(1)} s (${template.root})`);
+    // The template only saves setup time: if it can't be built, each group sets up its own world as before, and a
+    // real problem (a missing model, say) is reported by the groups themselves.
+    try {
+      const { agentProvider, agentModel } = await resolveWorldAgent({
+        journeys,
+        realProvider: realProviderAt === -1 ? "codex" : rest[realProviderAt + 1],
+        realModel: realModelAt === -1 ? null : rest[realModelAt + 1],
+      });
+      template = await createSeededWorld({ agentProvider, agentModel, keep });
+      console.log(`Seeded template world in ${((Date.now() - seedStart) / 1000).toFixed(1)} s (${template.root})`);
+    } catch (error) {
+      template = null;
+      console.log(`No seeded template world (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); each group sets up its own world`);
+    }
   }
 
   const report = folder => { try { return JSON.parse(readFileSync(join(out, folder, "report.json"), "utf8")); } catch { return null; } };

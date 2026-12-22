@@ -496,7 +496,11 @@ async function seedWorldState({ bin, repo, state, db, agentProvider, agentModel,
   return { passwords, auth, runnerToken: runner.token };
 }
 
-/** Resolve the coding agent provider and model for a world run. */
+/**
+ * Resolve the coding agent provider and model for a world run.
+ * @param {{ journeys?: string, realProvider?: string, realModel?: string | null }} [options]
+ * @returns {Promise<{ agentProvider: string, agentModel: string }>}
+ */
 export async function resolveWorldAgent({ journeys = "all", realProvider = "codex", realModel = null } = {}) {
   if (realProvider !== "codex" && realProvider !== "claude") throw new Error("--real-provider takes codex or claude");
   const mode = journeys === "scripted" ? "scripted" : "real";
@@ -556,6 +560,11 @@ export async function createSeededWorld({ agentProvider = "claude", agentModel =
  * Copy a seeded template world into a group's own isolated root and rewrite every template path embedded in SQLite
  * (runner.repos and verify_command.{repo, digest}) so zero stale template paths leak into the copy.
  * Returns null if the template is missing or incompatible with the requested agent config.
+ */
+/**
+ * @param {string | null | undefined} templateDir
+ * @param {{ root: string, repo: string, state: string, db: string, seed?: ((repo: string) => void) | null | undefined, agentProvider: string, agentModel: string, env: NodeJS.ProcessEnv }} copy
+ * @returns {{ passwords: Record<string, string>, auth: string[] } | null}
  */
 export function copySeededWorld(templateDir, { root, repo, state, db, seed = null, agentProvider, agentModel, env }) {
   if (!templateDir || !existsSync(templateDir)) return null;
