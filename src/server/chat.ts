@@ -1799,11 +1799,14 @@ export function createChatHandlers(
     // v140: what the provider's response body itself reported (absent: unreported, kept NULL).
     const reported = { modelReported: result.answer.modelReported ?? null, reportedCostUsd: result.answer.reportedCostUsd ?? null };
     const over = settled > reserved;
-    const refused = result.answer.stopReason === "refusal";
-    if (over || refused || result.answer.stopReason === "max_tokens") {
-      finish({ state: "failed", failureReason: over ? "over-budget" : refused ? "provider-error" : "over-cap",
+    const stop = result.answer.stopReason;
+    const problem = stop === "refusal" ? LEAD_FAILURE_COPY.declined
+      : stop === "schema_enforcement_failed" ? LEAD_FAILURE_COPY.invalidFormat
+      : stop === "max_tokens" ? LEAD_FAILURE_COPY.cutOff : null;
+    if (over || problem !== null) {
+      finish({ state: "failed", failureReason: over ? "over-budget" : stop === "max_tokens" ? "over-cap" : "provider-error",
         tokensIn: result.answer.tokensIn, tokensOut: result.answer.tokensOut, settledMicrousd: settled, ...reported });
-      tell(null, over ? LEAD_FAILURE_COPY.overReserved : refused ? LEAD_FAILURE_COPY.declined : LEAD_FAILURE_COPY.cutOff);
+      tell(null, over ? LEAD_FAILURE_COPY.overReserved : problem);
       return;
     }
     const envelope = parseAssistantEnvelope(result.answer.text);

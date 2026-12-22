@@ -6,6 +6,16 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### Changed
+- Settings → Models presets now use Claude Opus and Sonnet 5.6 and GPT-6.3 Astra. Saved choices stay as they are.
+- New Direct Chats default to Opus 5.6 or GPT-6.3 Astra. Claude short names follow the installed CLI.
+
+### Fixed
+- Lead and fleet chat discard replies that fail Claude’s format check. No tool calls from those replies run.
+
+### Action needed
+- Opus 5.6 requires 30-day data retention. For zero data retention, choose Opus 5.5 in Settings → Models and Direct Chat.
+
 ## 0.9.208 — 2026-12-21
 
 Your Lead can look things up, and a Claude Direct Chat is one session in chat and terminal.

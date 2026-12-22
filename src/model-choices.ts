@@ -99,13 +99,13 @@ function diffOf(store: Store, scope: string, change: readonly ModelChange[]): Di
 
 // ---- presets (owner decision D5, 2026-10-31; plan-v2 §Slice B #7) -----------
 
-export const OPUS = "claude-opus-5-5";
-export const SONNET = "claude-sonnet-5-5";
+export const OPUS = "claude-opus-5-6";
+export const SONNET = "claude-sonnet-5-6";
 export const HAIKU = "claude-haiku-5-5";
 export const GEMINI_NEON = "gemini-4-neon";
 /** Codex's exact ids for its presets: the frontier model plans, reviews and builds large or risky work, the workhorse
- * builds routine work, the small model builds small work (the ids Codex lists as of 2026-11). */
-export const CODEX_FRONTIER = "gpt-6-astra";
+ * builds routine work, the small model builds small work. */
+export const CODEX_FRONTIER = "gpt-6.3-astra";
 export const CODEX_WORKHORSE = "gpt-6-sol";
 export const CODEX_SMALL = "gpt-6-luna";
 export type PresetName = "sized" | "opus" | "team";
@@ -114,7 +114,7 @@ const claudeRow = (model: string): { provider: string; model: string } => ({ pro
 export const PRESETS: Record<PresetName, { label: string; words: string; rows: Record<string, PresetRow> }> = {
   sized: {
     label: "Sized by job",
-    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.5, large or risky tasks on Opus 5.5. Planning and review always use Opus 5.5.",
+    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.6, large or risky tasks on Opus 5.6. Planning and review always use Opus 5.6.",
     rows: {
       plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
       "build-light": claudeRow(HAIKU), build: claudeRow(SONNET), "build-strong": claudeRow(OPUS),
@@ -124,7 +124,7 @@ export const PRESETS: Record<PresetName, { label: string; words: string; rows: R
   },
   opus: {
     label: "Opus for everything",
-    words: "Every task plans, builds and is reviewed on Opus 5.5, whatever its size.",
+    words: "Every task plans, builds and is reviewed on Opus 5.6, whatever its size.",
     rows: {
       plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
       "build-light": claudeRow(OPUS), build: claudeRow(OPUS), "build-strong": claudeRow(OPUS),
@@ -134,7 +134,7 @@ export const PRESETS: Record<PresetName, { label: string; words: string; rows: R
   },
   team: {
     label: "Team",
-    words: "Opus plans → Gemini Neon builds → Codex reviews. Claude Opus 5.5 plans, Gemini 4 Neon builds every size, repairs follow each builder, and Codex reviews.",
+    words: "Opus plans → Gemini Neon builds → Codex reviews. Claude Opus 5.6 plans, Gemini 4 Neon builds every size, repairs follow each builder, and Codex reviews.",
     rows: {
       plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
       "build-light": { provider: "antigravity", model: GEMINI_NEON },

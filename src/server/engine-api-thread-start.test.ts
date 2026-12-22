@@ -86,7 +86,7 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     expect(card.key).toMatch(/^[0-9a-f]{32}$/);
     expect(card.terms.map(row => row.label)).toEqual(["Project", "Level", "Agent", "Works in", "Network", "Limits", "Ship", "Terms"]);
     expect(card.terms.find(row => row.label === "Level")?.words).toBe("Full access: no permission prompts inside the sandbox");
-    expect(card.terms.find(row => row.label === "Agent")?.words).toBe("Claude Sonnet 5.5, signed in through Toolroll's relay");
+    expect(card.terms.find(row => row.label === "Agent")?.words).toBe("Claude Sonnet 5.6, signed in through Toolroll's relay");
     expect(card.lines.join("\n")).toContain("merges only when the project's required check passes on that exact commit");
     expect(card.notes.join(" ")).toContain("whole history");
     expect(held.starts).toEqual([]);
@@ -98,7 +98,7 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     const done = await start({ terms: card.key, password: patToken });
     expect(done).toEqual({ status: 200, body: { outcome: "done", words: "The thread started.", thread: "e".repeat(32) } });
     expect(held.starts).toHaveLength(1);
-    expect(held.starts[0]).toMatchObject({ repo: world.project, digest, model: "claude-sonnet-5-5", message: "Fix the README", freshProof: true, expectNetwork: expect.stringMatching(/^[0-9a-f]{32}$/),
+    expect(held.starts[0]).toMatchObject({ repo: world.project, digest, model: "claude-sonnet-5-6", message: "Fix the README", freshProof: true, expectNetwork: expect.stringMatching(/^[0-9a-f]{32}$/),
       billing: "subscription", startKey: card.key });
     expect(held.starts[0]!["launcher"]).not.toBeNull();
     expect((held.starts[0]!["by"] as { name: string }).name).toBe("pat");
