@@ -75,6 +75,24 @@ xcrun simctl status_bar "$udid" override   --time "9:41"   --batteryState charge
 
 xcrun simctl install "$udid" "$app_path"
 
+app_running() {
+  xcrun simctl spawn "$udid" launchctl list 2>/dev/null | grep -q "$bundle_id"
+}
+
+wait_for_app() {
+  local want="$1" deadline=$((SECONDS + 20))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if app_running; then
+      [ "$want" = running ] && return 0
+    else
+      [ "$want" = stopped ] && return 0
+    fi
+    sleep 0.2
+  done
+  echo "warning: app did not become $want; continuing to screenshot wait" >&2
+  return 0
+}
+
 # Screen definitions: "<id>|<optional --screen value>"
 # Values must match ToolrollCompanion DEBUG `--screen` routes; unknown values silently stay on the inbox.
 screens=(
@@ -193,9 +211,10 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
         before = None
     prev = None
     appeared = False
-    stable = 0
+    frames = 0
     tmp = out_file.with_suffix(".poll.png")
     last_error = "no screenshot yet"
+    last_ratio = None
     while time.monotonic() < deadline:
         try:
             capture(udid, tmp)
@@ -203,30 +222,32 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
             bpp = 4 if len(pixels) == width * height * 4 else 3
         except Exception as exc:
             last_error = str(exc)
-            time.sleep(0.35)
             continue
+        frames += 1
+        last_error = f"{frames} frame(s) captured"
         if not appeared:
             if before is None:
                 appeared = True
             else:
                 bw, bh, bp = before
-                if (bw, bh) != (width, height) or changed_ratio(bp, pixels, 4 if len(bp) == bw * bh * 4 else 3) > 0.04:
+                last_ratio = changed_ratio(bp, pixels, 4 if len(bp) == bw * bh * 4 else 3)
+                if (bw, bh) != (width, height) or last_ratio > 0.04:
                     appeared = True
         if appeared and prev is not None:
             pw, ph, pp = prev
             pbpp = 4 if len(pp) == pw * ph * 4 else 3
+            last_ratio = changed_ratio(pp, pixels, bpp if bpp == pbpp else bpp)
+            # One matching follow-up frame is enough: each simctl screenshot can take many seconds on CI.
             # Allow a small moving region (terminal caret) while still requiring a settled layout.
-            if (pw, ph) == (width, height) and changed_ratio(pp, pixels, bpp if bpp == pbpp else bpp) <= 0.004:
-                stable += 1
-                if stable >= 2:
-                    tmp.replace(out_file)
-                    return
-            else:
-                stable = 0
+            if (pw, ph) == (width, height) and last_ratio <= 0.004:
+                tmp.replace(out_file)
+                return
         prev = (width, height, pixels)
-        time.sleep(0.35)
     tmp.unlink(missing_ok=True)
-    raise SystemExit(f"error: screenshot did not settle for {out_file.name} within {timeout_s:.0f}s ({last_error})")
+    raise SystemExit(
+        f"error: screenshot did not settle for {out_file.name} within {timeout_s:.0f}s "
+        f"({last_error}; appeared={appeared}; last_change={last_ratio})"
+    )
 
 
 def verify_dir(out_dir: Path, screen_ids: list[str]) -> None:
@@ -279,6 +300,9 @@ PY
 screen_ids=()
 for mode in light dark; do
   xcrun simctl ui "$udid" appearance "$mode"
+  xcrun simctl terminate "$udid" "$bundle_id" >/dev/null 2>&1 || true # guard: allow app may not be running yet
+  wait_for_app stopped
+  xcrun simctl io "$udid" screenshot --type=png "$before_shot" >/dev/null
   for entry in "${screens[@]}"; do
     screen_id="${entry%%|*}"
     screen_arg="${entry#*|}"
@@ -293,14 +317,15 @@ for mode in light dark; do
       screen_ids+=("$screen_id")
     fi
     xcrun simctl terminate "$udid" "$bundle_id" >/dev/null 2>&1 || true # guard: allow app may not be running yet
-    xcrun simctl io "$udid" screenshot --type=png "$before_shot" >/dev/null
+    wait_for_app stopped
     if [ -n "$screen_arg" ]; then
       xcrun simctl launch "$udid" "$bundle_id" --demo --screen "$screen_arg" >/dev/null
     else
       xcrun simctl launch "$udid" "$bundle_id" --demo >/dev/null
     fi
+    wait_for_app running
     out_file="$out_dir/${screen_id}-${mode}.png"
-    python3 "$wait_helper" wait "$udid" "$out_file" "$before_shot" 20
+    python3 "$wait_helper" wait "$udid" "$out_file" "$before_shot" 75
     echo "Captured ${screen_id}-${mode}.png"
   done
 done
