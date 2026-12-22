@@ -120,6 +120,8 @@ from operator import ne
 from pathlib import Path
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
+# How long a drawn screen must hold still. Screens arrive in steps, so two quick matching frames aren't enough.
+STILL_S = 2.0
 
 
 def read_bmp(path: Path) -> tuple[int, int, bytes]:
@@ -150,6 +152,12 @@ def changed_ratio(a: bytes, b: bytes) -> float:
     return sum(map(ne, memoryview(a).cast("I"), memoryview(b).cast("I"))) / (len(a) // 4)
 
 
+def is_blank(width: int, height: int, pixels: bytes) -> bool:
+    """The launch screen: one color between the status bar and the home indicator."""
+    middle = pixels[width * 4 * (height // 10) : width * 4 * (height * 19 // 20)]
+    return middle == middle[:4] * (len(middle) // 4)
+
+
 def capture(udid: str, path: Path) -> None:
     subprocess.check_call(
         ["xcrun", "simctl", "io", udid, "screenshot", "--type=bmp", str(path)],
@@ -177,8 +185,13 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
         except Exception as exc:
             last_error = str(exc)
             continue
+        taken = time.monotonic()
         frames += 1
         last_error = f"{frames} frame(s) captured"
+        if is_blank(width, height, pixels):
+            last_error = f"{frames} frame(s) captured, the last one blank"
+            prev = None
+            continue
         if not appeared:
             if before is None:
                 appeared = True
@@ -188,15 +201,16 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
                 if (bw, bh) != (width, height) or last_ratio > 0.04:
                     appeared = True
         if appeared and prev is not None:
-            pw, ph, pp = prev
+            pw, ph, pp, since = prev
             last_ratio = changed_ratio(pp, pixels)
-            # One matching follow-up frame is enough: each simctl screenshot can take many seconds on CI.
             # Allow a small moving region (terminal caret) while still requiring a settled layout.
             if (pw, ph) == (width, height) and last_ratio <= 0.004:
-                convert("png", tmp, out_file)
-                tmp.unlink()
-                return
-        prev = (width, height, pixels)
+                if taken - since >= STILL_S:
+                    convert("png", tmp, out_file)
+                    tmp.unlink()
+                    return
+                continue
+        prev = (width, height, pixels, taken)
     tmp.unlink(missing_ok=True)
     raise SystemExit(
         f"error: screenshot did not settle for {out_file.name} within {timeout_s:.0f}s "
@@ -218,6 +232,8 @@ def verify_dir(out_dir: Path, screen_ids: list[str]) -> None:
             raw = Path(scratch) / f"{name}.bmp"
             convert("bmp", path, raw)
             decoded[name] = read_bmp(raw)
+            if is_blank(*decoded[name]):
+                raise SystemExit(f"error: {name} is blank")
     sizes = {(w, h) for w, h, _ in decoded.values()}
     if len(sizes) != 1:
         raise SystemExit(f"error: screenshot sizes differ: {sorted(sizes)}")
