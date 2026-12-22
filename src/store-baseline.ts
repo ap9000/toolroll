@@ -19,6 +19,7 @@ import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V229_TABLES } from "./terminal-schema.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "./query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "./lead-thread-summary-schema.js";
+import { V236_EFFORT_COLUMN } from "./phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "./lead-work-schema.js";
 import { V233_ALL_ADDED_DDL, V233_SESSION_COLUMN } from "./web-login-passkey-schema.js";
 import { V228_LIST_DDL } from "./list-preference-schema.js";
@@ -39,10 +40,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 234;
+export const BASELINE_SCHEMA_VERSION = 236;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "1ae4f606689ea5bcd1936769b87dd0b07e2d0978a14e85bc3270e59052d3afe5";
+export const BASELINE_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -2349,7 +2350,7 @@ CREATE TABLE "phase_tier_config" (
   provider   TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
-  updated_by TEXT NOT NULL,
+  updated_by TEXT NOT NULL, ${V236_EFFORT_COLUMN},
   PRIMARY KEY (scope, phase, tier)
 );
 CREATE TABLE phase_tier_alternate (
@@ -4500,7 +4501,7 @@ CREATE TABLE "phase_config" (
   provider   TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
-  updated_by TEXT NOT NULL,
+  updated_by TEXT NOT NULL, ${V236_EFFORT_COLUMN},
   PRIMARY KEY (scope, phase)
 );
 CREATE TABLE "provider_readiness" (

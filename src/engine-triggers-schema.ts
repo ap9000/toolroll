@@ -176,7 +176,8 @@ export const V206_ENGINE_DIRTY_TRIGGERS: readonly string[] = [
   ...gateTriggers("acp_attestation", "acp_attestation", ["revoked_at", "launch_json"]),
 
   // 28. phase_config
-  ...gateTriggers("phase_config", "phase_config", ["provider", "model"]),
+  ...gateTriggers("phase_config", "phase_config", ["provider", "model", "effort"]),
+  ...gateTriggers("phase_tier_config", "phase_config", ["provider", "model", "effort"]),
 
   // 29. route_rule
   ...gateTriggers("route_rule", "route_rule", ["state", "ended_at"]),

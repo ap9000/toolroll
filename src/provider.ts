@@ -519,7 +519,8 @@ const inheritedSettings = (invocation: Invocation): NonNullable<Invocation["inhe
  * falling back to valid operator-home effort on non-review phases regardless of whether model is sealed. */
 export function resolvedEffort(invocation: Pick<Invocation, "phase" | "effort" | "inherited">, provider: ProviderId): EffortLevel | null {
   const fromHome = inheritedSettings(invocation as Invocation).effort;
-  const raw: EffortLevel | undefined = invocation.effort ?? (isEffortLevel(fromHome) ? fromHome : undefined);
+  // Automatic keeps the historical home fallback. Ultra requires an explicit choice.
+  const raw: EffortLevel | undefined = invocation.effort ?? (fromHome !== "ultra" && isEffortLevel(fromHome) ? fromHome : undefined);
   return providerEffort(raw, provider);
 }
 

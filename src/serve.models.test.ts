@@ -1,14 +1,21 @@
 /**
- * Settings → Models over real HTTP (docs/plans/spend-dashboard.md slice 3): changing a model is an instance
+ * Settings → Models through the HTTP handler (docs/plans/spend-dashboard.md slice 3): changing a model is an instance
  * operator's browser step-up. The shared guard refuses a missing or doubled form token and a foreign origin; bearers
  * (an API token, a password used as a token) never reach it; an ended session and a project approver are refused; a
- * stale form writes nothing; a Passwordless session passes with no password; a preset applies exactly the diff it
+ * stale form writes nothing; a Passwordless session passes with no password; a switch applies exactly the diff it
  * showed. An identity-provider re-check is proved the same way, through the shared prover, and reaches the same write.
  */
-import { listenLocal } from "../test/test-world.js";
+import { serverRequest } from "../test/server-request.js";
+import type { ModelsMenus, ModelsView } from "./settings-data.js";
+import { chatModels } from "./agent-thread/chat-models.js";
+import { editStep, isSingle, singleSteps, stepFields } from "./step-draft.js";
+import { stepModels, stepRows } from "./server/step-models.js";
+import { pickerModels } from "./browser/models/model-options.js";
+import { launchOf } from "./acp-attest.js";
+import { register } from "./runner.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
@@ -16,23 +23,23 @@ import { addApprover, approve, approvalOf, authenticateApprover, freshFacts, pro
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
 import { INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
-import { applyModelChoices, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
+import { applyModelChoices, HAIKU, OPUS, starterChange, previewModelChange, SONNET } from "./model-choices.js";
 import { legOf, recommendRoute, routeFromJson, routeProblems } from "./phase-routing.js";
 import { approveSetup, previewSetup } from "./control-setup.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { runOperate } from "./operate.js";
 
-let dir: string, repo: string, store: Store, server: Server, base: string, password: string;
+let dir: string, repo: string, store: Store, server: Server, password: string;
+const host = "127.0.0.1:49211";
 
-beforeEach(async () => {
+beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-models-http-")));
   repo = realpathSync(mkdtempSync(join(tmpdir(), "so-models-repo-")));
   store = openStore(join(dir, "orders.db"));
   const added = addApprover(store, "alex", new Date());
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
-  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
-  base = await listenLocal(server);
+  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, allowedHosts: [host], terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -40,12 +47,17 @@ afterEach(async () => {
   for (const one of [dir, repo]) rmSync(one, { recursive: true, force: true });
 });
 
-const login = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
+const send = (path: string, headers: Record<string, string>, body: URLSearchParams) => serverRequest(server, path,
+  { host, origin: `http://${host}`, "content-type": "application/x-www-form-urlencoded", ...headers }, { method: "POST", body: body.toString() });
+const login = async (name: string, token: string) => (await send("/login", {}, new URLSearchParams({ name, token })))
   .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const page = async (cookie: string, path = "/settings/models") => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-const field = (html: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "";
+const page = async (cookie: string, path = "/settings/models") => {
+  const response = await serverRequest(server, path + (path.includes("?") ? "&" : "?") + "format=workspace", { host, cookie });
+  expect(response.status).toBe(200);
+  return (JSON.parse(response.body) as { view: { view: ModelsView } }).view.view;
+};
 const post = async (headers: Record<string, string>, path: string, body: URLSearchParams) => {
-  const response = await fetch(`${base}${path}`, { method: "POST", headers: { origin: base, ...headers }, body, redirect: "manual" });
+  const response = await send(path, headers, body);
   return { status: response.status, location: decodeURIComponent(response.headers.get("location") ?? "") };
 };
 const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.phase}:${one.model}`);
@@ -53,7 +65,7 @@ const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.p
 test("the editor's save: forged, foreign, bearer, ended and limited callers change nothing; the operator's password saves", async () => {
   const cookie = await login("alex", password);
   const html = await page(cookie);
-  const csrf = field(html, "csrf"), digest = field(html, "digest");
+  const csrf = html.csrf, digest = html.scope.digest;
   expect(csrf).not.toBe("");
   expect(digest).toMatch(/^[0-9a-f]{64}$/);
   const form = (over: Record<string, string> = {}) => new URLSearchParams({ csrf, digest, scope: INSTALLATION_SCOPE, build: `claude|${SONNET}`, plan: `claude|${OPUS}`, review: `claude|${OPUS}`, password, ...over });
@@ -67,6 +79,11 @@ test("the editor's save: forged, foreign, bearer, ended and limited callers chan
   // A doubled digest is refused by the same guard.
   const twoDigests = form(); twoDigests.append("digest", digest);
   expect((await post({ cookie }, "/settings/models/agent", twoDigests)).status).toBe(400);
+  for (const key of ["build-effort", "repair-strong", "repair-strong-effort"]) {
+    const doubled = form({ [key]: "low" });
+    doubled.append(key, "high");
+    expect((await post({ cookie }, "/settings/models/agent", doubled)).location).toMatch(/problem=That form was sent twice over/);
+  }
   // Bearers never reach a step-up: the password as a token, and a full-access API token.
   const minted = mintApiToken();
   store.createApiToken({ id: minted.id, account: "alex", name: "act", secretHash: minted.hash, access: "act", projects: null, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, new Date());
@@ -79,9 +96,10 @@ test("the editor's save: forged, foreign, bearer, ended and limited callers chan
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", [repo], "alex", new Date())).toEqual({ ok: true });
   const samCookie = await login("sam", sam.token);
-  const samPage = await page(samCookie);
-  expect(samPage).not.toContain('action="/settings/models/agent"');
-  expect((await post({ cookie: samCookie }, "/settings/models/agent", new URLSearchParams({ csrf: field(samPage, "csrf"), digest, scope: INSTALLATION_SCOPE, build: `claude|${SONNET}`, password: sam.token }))).status).toBe(403);
+  expect((await serverRequest(server, "/settings/models?format=workspace", { host, cookie: samCookie })).status).toBe(403);
+  const samPage = JSON.parse((await serverRequest(server, "/?format=workspace", { host, cookie: samCookie })).body) as { csrf: string };
+  expect(samPage.csrf).toBeTruthy();
+  expect((await post({ cookie: samCookie }, "/settings/models/agent", new URLSearchParams({ csrf: samPage.csrf, digest, scope: INSTALLATION_SCOPE, build: `claude|${SONNET}`, password: sam.token }))).status).toBe(403);
   expect(rows()).toEqual([]);
 
   // The operator, with the password: one save, every role.
@@ -91,32 +109,46 @@ test("the editor's save: forged, foreign, bearer, ended and limited callers chan
   // An ended session changes nothing, even with the right password and form.
   const ended = await login("alex", password);
   const endedPage = await page(ended);
-  await post({ cookie: ended }, "/logout", new URLSearchParams({ csrf: field(endedPage, "csrf") }));
-  expect((await post({ cookie: ended }, "/settings/models/agent", new URLSearchParams({ csrf: field(endedPage, "csrf"), digest: field(endedPage, "digest"), scope: INSTALLATION_SCOPE, build: `claude|${OPUS}`, password }))).location).not.toMatch(/said=/);
+  await post({ cookie: ended }, "/logout", new URLSearchParams({ csrf: endedPage.csrf }));
+  expect((await post({ cookie: ended }, "/settings/models/agent", new URLSearchParams({ csrf: endedPage.csrf, digest: endedPage.scope.digest, scope: INSTALLATION_SCOPE, build: `claude|${OPUS}`, password }))).location).not.toMatch(/said=/);
   expect(rows()).toEqual([`build:${SONNET}`, `plan:${OPUS}`, `review:${OPUS}`]);
 });
 
-test("a preset shows its exact diff first; applying it carries that diff's digest; Passwordless needs no password", async () => {
+test("a previewed switch binds its exact diff and becomes stale after applying without a password in Passwordless", async () => {
   const cookie = await login("alex", password);
-  const csrf = field(await page(cookie), "csrf");
+  const { csrf } = await page(cookie);
   expect((await post({ cookie }, "/settings/passwordless", new URLSearchParams({ csrf, action: "on", password }))).location).toMatch(/Passwordless is on/);
-  const preview = await page(cookie, "/settings/models?preset=sized");
-  expect(preview).toContain('action="/settings/models/apply"');
-  expect(preview).not.toMatch(/type="password" name="password"/);
-  expect(preview).toContain("claude-haiku-5-5");
-  expect(preview).toContain("claude-opus-5-6");
-  expect(preview).toContain("claude-sonnet-5-6");
-  const hidden = (name: string) => field(preview.slice(preview.indexOf('action="/settings/models/apply"')), name);
-  const apply = (over: Record<string, string> = {}) => new URLSearchParams({ csrf, scope: hidden("scope"), preset: hidden("preset"), digest: hidden("digest"), change: hidden("change"), ...over });
-  // A different preset under this preview's digest is not what was reviewed.
-  expect((await post({ cookie }, "/settings/models/apply", apply({ preset: "opus" }))).location).toMatch(/problem=This change is not the one you reviewed/);
-  expect(rows()).toEqual([]);
-  expect((await post({ cookie }, "/settings/models/apply", apply())).location).toMatch(/said=Sized by job: 7 changes saved/);
-  expect(store.phaseTierConfig(INSTALLATION_SCOPE, "build", "light")?.model).toBe("claude-haiku-5-5");
-  expect(store.phaseConfig(INSTALLATION_SCOPE, "plan")?.model).toBe("claude-opus-5-6");
-  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe("claude-sonnet-5-6");
-  // The same preview, applied again, is stale: the rows it was computed from moved.
+  const initial = await page(cookie);
+  const form = new URLSearchParams({ csrf, scope: INSTALLATION_SCOPE, digest: initial.scope.digest, build: `claude|${SONNET}`, "build-effort": "high" });
+  expect((await post({ cookie }, "/settings/models/agent", form)).location).toMatch(/said=/);
+  const { preview } = await page(cookie, `/settings/models?switch=${SONNET}&to=${OPUS}`);
+  expect(preview?.rows).toMatchObject([{ before: expect.stringContaining("high"), after: expect.stringContaining("automatic") }]);
+  const apply = (over: Record<string, string> = {}) => new URLSearchParams({ csrf, ...preview!.hidden, ...over });
+  expect((await post({ cookie }, "/settings/models/apply", apply({ to: HAIKU }))).location).toMatch(/problem=This change is not the one you reviewed/);
+  expect(rows()).toEqual([`build:${SONNET}`]);
+  expect((await post({ cookie }, "/settings/models/apply", apply())).location).toMatch(/said=/);
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ model: OPUS, effort: null });
   expect((await post({ cookie }, "/settings/models/apply", apply())).location).toMatch(/problem=Models changed since this page loaded/);
+});
+
+test("effort submits once, auto clears, and an old client keeps it only with an unchanged pair", async () => {
+  const cookie = await login("alex", password);
+  const save = async (model: string, effort?: string) => {
+    const { csrf, scope } = await page(cookie);
+    const form = new URLSearchParams({ csrf, digest: scope.digest, scope: scope.value, password, build: `codex|${model}` });
+    if (effort !== undefined) form.set("build-effort", effort);
+    return post({ cookie }, "/settings/models/agent", form);
+  };
+  const model = "gpt-6-astra";
+  expect((await save(model, "persistent")).location).toMatch(/problem=.*effort/);
+  expect((await save(model, "ultra")).location).toMatch(/said=/);
+  await save(model);
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.effort).toBe("ultra");
+  await save(model, "auto");
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.effort).toBeNull();
+  await save(model, "high");
+  await save("gpt-6-sol");
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ model: "gpt-6-sol", effort: null });
 });
 
 test("an identity-provider re-check stands in for the password, through the shared prover, and reaches the same write", () => {
@@ -125,7 +157,7 @@ test("an identity-provider re-check stands in for the password, through the shar
     ssoNow: () => (spent ? null : Date.now()), consumeSsoNow: () => { spent = true; return () => {}; }, floor: () => 0, stamp: () => {} };
   const proved = freshFacts.run(facts, () => authenticateApprover(store, "alex", ""));
   expect(proved).toMatchObject({ ok: true, method: "sso-now" });
-  const change = presetChange("opus");
+  const change = starterChange("claude");
   const preview = previewModelChange(store, INSTALLATION_SCOPE, change);
   const result = applyModelChoices(store, { scope: INSTALLATION_SCOPE, change, expected: { state: preview.state, change: preview.change }, strict: true, knownProject: () => false },
     { actor: "alex", generation: store.accountOf("alex")!.generation, method: proved.ok ? proved.method : "", live: facts.live }, new Date());
@@ -134,74 +166,157 @@ test("an identity-provider re-check stands in for the password, through the shar
   expect(freshFacts.run(facts, () => authenticateApprover(store, "alex", ""))).toMatchObject({ ok: false });
 });
 
-test("a fresh installation: the page opens on Sized by job, ready to apply, with no terminal command; setup applies it", async () => {
+test("a fresh installation: the page starts empty and setup applies starter routes", async () => {
   const cookie = await login("alex", password);
   const html = await page(cookie);
-  expect(html).toContain("Start with Sized by job");
-  expect(html).not.toMatch(/config set|toolroll config/);
+  expect(html.steps.map(one => one.key)).toEqual(["plan", "build", "repair", "review"]);
+  expect(html.steps.every(one => one.own === null && one.effective === null)).toBe(true);
+  expect(isSingle(html.steps)).toBe(true);
+  expect(html.preview).toBeNull();
+  expect(html.unresolved).not.toMatch(/config set|toolroll config/);
+  expect(html).not.toHaveProperty("presets");
   // Project setup on a fresh installation previews and applies the whole default, through the same write path.
   const inputs = { provider: "claude", model: SONNET, command: "", seconds: "300" };
   const preview = previewSetup(store, repo, inputs);
   if (!preview.ok) throw new Error(preview.message);
   expect(preview.models?.rows.length).toBe(7);
   expect(approveSetup(store, repo, inputs, preview.fingerprint, "alex", password, new Date())).toEqual({ ok: true });
-  expect(presetInUse(store, INSTALLATION_SCOPE)).toBe("sized");
-  expect(presetInUse(store, repo)).toBe("sized");
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")?.model).toBe(SONNET);
+  const project = await page(cookie, `/settings/models?scope=${encodeURIComponent(repo)}`);
+  // Before the first catalogue check, the menu must keep the starter's exact ids and first-paint names.
+  const build = project.steps.find(row => row.key === "build")!;
+  const menu = pickerModels(stepModels(store, repo), build.effective);
+  for (const item of [build.effective!, ...build.sizes.map(size => size.choice)]) {
+    expect(item.label).not.toBe(item.model);
+    expect(menu.filter(model => model.provider === "claude" && model.label === item.label).map(model => model.id)).toEqual([item.model]);
+  }
+  expect(project.steps.find(one => one.key === "build")).toMatchObject({ follows: "installation", effective: { model: SONNET },
+    sizes: [{ key: "build-light", choice: { model: HAIKU } }, { key: "build-strong", choice: { model: OPUS } }] });
+  expect(project.steps.find(one => one.key === "repair")).toMatchObject({
+    follows: "build", own: null, effective: { model: SONNET, effort: null }, sizes: [],
+  });
   expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.6 is what it inherits: no project row of its own
   // A second project's setup leaves the chosen installation alone.
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
 });
 
-test("nothing detected and nothing chosen: the menus list the recommended preset's agents, the rest behind More agents; a hidden one still saves", async () => {
+async function saveSteps(cookie: string, view: ModelsView, steps: ModelsView["steps"]) {
+  const body = new URLSearchParams({ csrf: view.csrf, scope: view.scope.value, digest: view.scope.digest, password, ...stepFields(steps) });
+  const reply = await post({ cookie }, "/settings/models/agent", body);
+  expect(reply.location).toMatch(/said=/);
+}
+
+test.each(["installation", "project"])("a sized setup's hidden strong planner moves with the edited plan at %s scope", async target => {
+  const cookie = await login("alex", password);
+  const initial = await page(cookie);
+  // The actual startup rows, including equal routine and strong planners.
+  const fields = Object.fromEntries(starterChange("claude").map(({ slot, to }) =>
+    [slot.tier === "routine" ? slot.phase : `${slot.phase}-${slot.tier}`, to ? `${to.provider}|${to.model}` : "clear"]));
+  expect((await post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf: initial.csrf, scope: initial.scope.value, digest: initial.scope.digest, password, ...fields,
+  }))).location).toMatch(/said=/);
+  const path = target === "project" ? `/settings/models?scope=${encodeURIComponent(repo)}` : "/settings/models";
+  const view = await page(cookie, path);
+  const plan = view.steps.find(row => row.key === "plan")!;
+  expect(plan.sizes).toHaveLength(0);
+  expect(plan.slots[0]?.installation ?? plan.slots[0]?.own).toEqual(plan.effective);
+  const choice = { provider: "claude", model: "custom-plan", label: "custom-plan", effort: "max" };
+  await saveSteps(cookie, view, editStep(view.steps, "plan", choice));
+  const candidates = resolveRouteCandidates(store, repo);
+  if (!candidates.ok) throw Error(candidates.problem);
+  const route = recommendRoute({ qualityMode: "default", evidence: [], publication: "none", overrides: [],
+    candidates: candidates.candidates, size: { size: "large", risky: false, source: "heuristic", reason: "" } });
+  expect(legOf(route, "plan")).toMatchObject({ model: choice.model, effort: choice.effort });
+  expect(legOf(route, "build").model).toBe(OPUS);
+});
+
+test.each(["single", "steps"])("%s saves from empty and over a project's incompatible inherited repair, including repair-strong", async mode => {
+  const cookie = await login("alex", password);
+  const empty = await page(cookie);
+  const claude = { provider: "claude", model: SONNET, label: SONNET, effort: "medium" };
+  await saveSteps(cookie, empty, singleSteps(empty.steps, claude));
+  const initial = await page(cookie);
+  expect(isSingle(initial.steps)).toBe(true);
+  const routine = editStep(initial.steps, "repair", claude);
+  await saveSteps(cookie, initial, editStep(routine, "repair", { ...claude, model: OPUS, effort: "max" }, "repair-strong"));
+  expect(store.phaseTierConfig(INSTALLATION_SCOPE, "repair", "strong")).toMatchObject({ model: OPUS, effort: "max" });
+  const path = `/settings/models?scope=${encodeURIComponent(repo)}`;
+  const view = await page(cookie, path);
+  const build = { provider: "codex", model: "gpt-6-sol", label: "Sol", effort: "high" };
+  const draft = mode === "single" ? singleSteps(view.steps, build) : editStep(view.steps, "build", build);
+  await saveSteps(cookie, view, draft);
+  const saved = await page(cookie, path);
+  expect(stepFields(saved.steps)).toEqual(stepFields(draft));
+  expect(isSingle(saved.steps)).toBe(mode === "single");
+  expect(store.phaseConfig(repo, "repair")).toMatchObject({ provider: build.provider, model: build.model, effort: null });
+  expect(store.phaseTierConfig(repo, "repair", "strong")).toMatchObject({ provider: build.provider, model: build.model });
+});
+
+test("menus load separately, share Threads' models and retain a saved id missing from the catalogue", async () => {
   const cookie = await login("alex", password);
   const short = await page(cookie);
-  // The page draws each role's current choice only (nothing is chosen yet): no agent's option list rides along.
-  expect(short).not.toContain(`value="claude|${SONNET}"`);
-  expect(short).not.toContain('value="codex|');
-  expect(short).not.toContain('value="antigravity|__custom__"');
-  expect(short).toContain("agents=all#models-roles");
-  // The menus, read when opened: Sized by job runs on Claude, so the short menus list Claude; every agent with
-  // agents=all. Each agent's options come once, however many roles offer it.
-  type Menus = { agents: { all: boolean; hidden: number }; providers: Record<string, { label: string; options: { value: string }[] }>; roles: Record<string, string[]> };
-  const menus = async (query: string, headers: Record<string, string> = { cookie }) => fetch(`${base}/settings/models/menus${query}`, { headers: { accept: "application/json", ...headers }, redirect: "manual" });
-  const shortMenus = await (await menus("?agents=short")).json() as Menus;
-  expect(shortMenus.agents).toMatchObject({ all: false });
-  expect(shortMenus.agents.hidden).toBeGreaterThan(0);
-  expect(Object.keys(shortMenus.providers)).toContain("claude");
-  expect(Object.keys(shortMenus.providers)).not.toContain("codex");
-  expect(shortMenus.roles["build"]).toEqual(["claude"]);
-  expect(shortMenus.providers["claude"]!.options.map(one => one.value)).toContain(SONNET);
-  const allText = await (await menus(`?agents=all&scope=${INSTALLATION_SCOPE}`)).text();
-  const allMenus = JSON.parse(allText) as Menus;
-  expect(allMenus.agents.all).toBe(true);
-  expect(Object.keys(allMenus.providers)).toEqual(expect.arrayContaining(["claude", "codex", "antigravity"]));
-  expect(allMenus.roles["build"]).toEqual(expect.arrayContaining(["claude", "codex", "antigravity"]));
-  expect(allText.split(`"value":"${SONNET}"`).length - 1).toBe(1);
+  expect(short).not.toHaveProperty("models");
+  const menus = (query: string, headers: Record<string, string> = { cookie }) =>
+    serverRequest(server, `/settings/models/menus${query}`, { host, accept: "application/json", ...headers });
+  const list = JSON.parse((await menus("")).body) as ModelsMenus;
+  expect(list.scope).toBe(INSTALLATION_SCOPE);
+  expect(list.custom).toContainEqual(expect.objectContaining({ provider: "opencode", steps: ["build", "repair"] }));
+  expect(list.custom).toContainEqual(expect.objectContaining({ provider: "gemini", steps: ["plan", "build", "repair"] }));
+  const shared = chatModels(store);
+  expect(list.models.map(one => one.id)).toEqual(shared.map(one => one.id));
+  for (const model of shared.filter(one => one.provider === "codex" || one.provider === "claude")) {
+    expect(list.models).toContainEqual(expect.objectContaining({ provider: model.provider, id: model.id, label: model.label,
+      efforts: model.efforts, defaultEffort: model.defaultEffort, steps: ["plan", "build", "repair", "review"] }));
+  }
   // The menus are the page's own read: a bearer (an API token) and no session are refused.
   const minted = mintApiToken();
   store.createApiToken({ id: minted.id, account: "alex", name: "read", secretHash: minted.hash, access: "act", projects: null, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, new Date());
   expect([401, 403]).toContain((await menus("", { authorization: `Bearer ${minted.token}` })).status);
   expect((await menus("", {})).status).not.toBe(200);
-  // Without the page's script, More agents and ?menus=1 draw the full menus.
-  const all = await page(cookie, "/settings/models?agents=all");
-  expect(all).toContain('value="codex|');
-  expect(all).toContain('value="antigravity|__custom__"');
-  expect(all).toContain("Fewer agents");
-  expect(await page(cookie, "/settings/models?menus=1")).toContain(`value="claude|${SONNET}"`);
-  expect(Buffer.byteLength(short)).toBeLessThan(Buffer.byteLength(all));
-  // Saving an agent the short menus leave out still works, and the page then draws that choice (and only it).
-  const save = new URLSearchParams({ csrf: field(short, "csrf"), digest: field(short, "digest"), scope: INSTALLATION_SCOPE, build: "antigravity|gemini-4-neon", password });
+  const save = new URLSearchParams({ csrf: short.csrf, digest: short.scope.digest, scope: INSTALLATION_SCOPE, build: "codex|archived-model", "build-effort": "high", password });
   expect((await post({ cookie }, "/settings/models/agent", save)).location).toMatch(/said=/);
-  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
-  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", SONNET, "alex", new Date());
-  const after = await page(cookie);
-  expect(after).toContain(`value="claude|${SONNET}"`);
-  expect(after).not.toContain(`value="claude|${OPUS}"`);
+  expect((JSON.parse((await menus("")).body) as ModelsMenus).models).toContainEqual(expect.objectContaining({ provider: "codex", id: "archived-model", efforts: ["high"] }));
+  expect((await page(cookie)).steps.find(one => one.key === "build")?.own).toMatchObject({ model: "archived-model", effort: "high" });
+});
+
+test("saved custom Pi and attested Antigravity efforts agree before and after loading the picker", () => {
+  const now = new Date();
+  register(store, { name: "local", host: hostname(), capacity: 1, repos: [repo], now });
+  const launch = launchOf(realpathSync(process.execPath), "");
+  if ("problem" in launch) throw Error(launch.problem);
+  store.recordAcpAttestation({ provider: "antigravity", runner: "local", launch, agent: { name: "agy", version: "1" },
+    cliVersion: "1", models: ["gemini-4-neon"], checks: ["test"], recordedBy: "alex" }, now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "pi", "team/my-model", "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "antigravity", "gemini-4-neon", "alex", now);
+  const { savedEfforts } = stepRows(store, INSTALLATION_SCOPE);
+  const menu = stepModels(store);
+  for (const [provider, id, levels] of [
+    ["pi", "team/my-model", ["low", "medium", "high", "xhigh"]], ["antigravity", "gemini-4-neon", []],
+  ] as const) {
+    expect.soft(savedEfforts[`${provider}|${id}`]).toEqual(levels);
+    expect.soft(menu.find(model => model.provider === provider && model.id === id)?.efforts).toEqual(levels);
+  }
+});
+
+test("one Gemini heading separates CLI planning and Antigravity builds according to local presence", () => {
+  const choices = (agy: boolean, cli: boolean) => stepModels(store, INSTALLATION_SCOPE, [
+    { id: "antigravity", state: agy ? "signed-in" : "not-installed" },
+    { id: "gemini", state: cli ? "signed-in" : "not-installed" },
+  ]).filter(one => one.agent === "Gemini");
+  const id = chatModels(store).find(one => one.provider === "gemini")!.id;
+  expect(choices(true, true).filter(one => one.id === id)).toMatchObject([
+    { provider: "gemini", efforts: [], steps: ["plan"] }, { provider: "antigravity", steps: ["build", "repair"] },
+  ]);
+  expect(choices(false, true)[0]).toMatchObject({ provider: "gemini", efforts: [], steps: ["plan", "build", "repair"] });
+  expect(choices(true, false)[0]).toMatchObject({ provider: "antigravity", steps: ["build", "repair"] });
+  expect(choices(false, false)[0]).toMatchObject({ provider: "gemini", steps: ["build", "repair"] });
 });
 
 test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
   const cookie = await login("alex", password);
-  const modelsJson = JSON.parse(await (await fetch(`${base}/engine/models`, { headers: { cookie, accept: "application/json" } })).text()) as {
+  const wire = await serverRequest(server, "/engine/models", { host, cookie, accept: "application/json" });
+  expect(Buffer.byteLength(wire.body)).toBeLessThanOrEqual(6510);
+  const modelsJson = JSON.parse(wire.body) as {
     roles: { key: string; choices: { provider: string; label: string; models: { value: string; label: string }[] }[] }[];
   };
   const buildChoices = modelsJson.roles.find(one => one.key === "build")!.choices;
@@ -222,16 +337,9 @@ test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports
   store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", now);
   store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
 
-  // The page's menus list the agents in use (claude, codex) and leave the rest behind "More agents"; ?agents=all lists
-  // every one. Saving one the shorter menus leave out still works (below): only the menus are shorter.
-  const short = await page(cookie);
-  expect(short).toContain('value="codex|gpt-5.4"');
-  expect(short).not.toContain('value="antigravity|__custom__"');
-  expect(short).toContain("agents=all#models-roles");
-  const html = await page(cookie, "/settings/models?agents=all");
-  expect(html).toContain('value="antigravity|__custom__"');
-  expect(html).toContain("Fewer agents");
-  const csrf = field(html, "csrf"), digest = field(html, "digest");
+  const html = await page(cookie);
+  expect(html.steps.find(one => one.key === "review")?.own?.model).toBe("gpt-5.4");
+  const csrf = html.csrf, digest = html.scope.digest;
 
   // Blank custom model is cleanly rejected.
   const blank = new URLSearchParams({ csrf, digest, scope: INSTALLATION_SCOPE, build: "antigravity|", password });
@@ -262,7 +370,7 @@ test("Settings -> Models project save with mixed tiers (build=antigravity, build
   store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
 
   const html = await page(cookie, `/settings/models?scope=${encodeURIComponent(repo)}`);
-  const csrf = field(html, "csrf"), digest = field(html, "digest");
+  const csrf = html.csrf, digest = html.scope.digest;
 
   const save = new URLSearchParams({
     csrf, digest, scope: repo, password,
@@ -317,8 +425,8 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
 
   const secBefore = await page(cookie);
   const secSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
-    csrf: field(secBefore, "csrf"),
-    digest: field(secBefore, "digest"),
+    csrf: secBefore.csrf,
+    digest: secBefore.scope.digest,
     scope: INSTALLATION_SCOPE,
     password,
     plan: `claude|${SONNET}`,
@@ -331,14 +439,12 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
     expect(approvalOf(store.getScope(id)).approved).toBe(true);
     expect(legOf(routeFromJson(store.getScope(id)!.approvedRouteJson!)!, "build").model).toBe(SONNET);
   }
-  // Settings -> Models renders the "Re-route 2 tasks" form button.
   const secAfter = await page(cookie);
-  expect(secAfter).toContain("Re-route 2 tasks");
-  expect(secAfter).toContain('name="reroute" value="1"');
+  expect(secAfter.reroutable?.count).toBe(2);
 
   // Clicking "Re-route 2 tasks" requires step-up auth in Secure mode, then re-routes them and requires re-approval.
   const badReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
-    csrf: field(secAfter, "csrf"),
+    csrf: secAfter.csrf,
     scope: INSTALLATION_SCOPE,
     reroute: "1",
     password: "wrong",
@@ -347,7 +453,7 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
   expect(approvalOf(store.getScope("t-sec-1")).approved).toBe(true);
 
   const okReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
-    csrf: field(secAfter, "csrf"),
+    csrf: secAfter.csrf,
     scope: INSTALLATION_SCOPE,
     reroute: "1",
     password,
@@ -358,8 +464,7 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
     expect(approvalOf(sc).approved).toBe(false);
     expect(legOf(routeFromJson(sc.proposedRouteJson!)!, "build").model).toBe(OPUS);
   }
-  // Once re-routed, the "Re-route N tasks" button disappears.
-  expect(await page(cookie)).not.toContain('name="reroute" value="1"');
+  expect((await page(cookie)).reroutable?.count).toBe(0);
 
   // --- Secure mode CLI `config set`: offers `--reroute`, moves when `--reroute` is passed ---
   const dbPath = join(dir, "orders.db");
@@ -382,8 +487,8 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
   setOwnerMode(store, "fast", "alex", now);
   const fastBefore = await page(cookie);
   const fastSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
-    csrf: field(fastBefore, "csrf"),
-    digest: field(fastBefore, "digest"),
+    csrf: fastBefore.csrf,
+    digest: fastBefore.scope.digest,
     scope: INSTALLATION_SCOPE,
     password,
     plan: `claude|${SONNET}`,

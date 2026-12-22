@@ -3585,7 +3585,7 @@ async function tickCommand(
       }
       store.stampRun(planRunId, { scopeDigest: sourced.source.contract.scope?.digest ?? "" });
       budgetGate = null; // this planner's spend counts toward the next check
-      const planEffort = route === null ? null : legEffort(route.route, "plan");
+      const planEffort = route === null ? resolution.effort ?? null : legEffort(route.route, "plan");
       let outcome: Awaited<ReturnType<typeof planTask>>;
       try {
         outcome = await planTask(store, {
@@ -6087,7 +6087,7 @@ async function configCommand(
       return {
         phase: one,
         ...(answer.ok
-          ? { provider: answer.spec.provider, model: answer.spec.model, source: answer.source }
+          ? { provider: answer.spec.provider, model: answer.spec.model, ...(answer.effort === undefined ? {} : { effort: answer.effort }), source: answer.source }
           : { problem: answer.problem }),
       };
     });

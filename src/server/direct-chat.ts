@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { toolActivity, WEB_SEARCH_TOOL_LABEL } from "../agent-thread/direct-progress.js";
 import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread/artifacts.js";
+import { chatModels } from "../agent-thread/chat-models.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { buildDirectChatSlashCatalog } from "../agent-thread/slash-commands.js";
-import { acpChatModelOptions, listDirectChatSubscriptionModels, readPiConfiguredModels } from "../agent-thread/providers.js";
-import { openRouterChatModels, openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
-import { directChatPickerProvider, geminiChatAllowed, oneGeminiModels } from "../agent-thread/gemini-chat.js";
+import { readPiConfiguredModels } from "../agent-thread/providers.js";
+import { openRouterChatModels } from "../agent-thread/openrouter-chat.js";
+import { directChatPickerProvider, geminiChatAllowed } from "../agent-thread/gemini-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
@@ -75,8 +76,6 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   const { store, liveCeiling, managedRepos } = runtime;
   // An ACP agent chats on a check standing on this computer (agent-thread/acp-chat.ts), read at each request.
   const chatFacts = (repo: string | null = null): AgentUseFacts => ({ ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
-  // One Gemini: its models are the way a new Gemini chat runs (agent-thread/gemini-chat.ts).
-  const chatModels = (repo: string | null = null) => { const acp = acpChatModels(store); return oneGeminiModels([...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acp)], acp, geminiChatAllowed(store, repo)); };
   const dbFile = store.databaseFile();
   const stateRoot = deps.seams?.stateRoot ?? (dbFile && dbFile !== ":memory:" ? dirname(dbFile) : join(tmpdir(), "toolroll-direct-chat"));
   const host = new DirectChatHost(store, {
@@ -245,7 +244,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const projectFilter = ctx.url.searchParams.get("project");
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, available: true, problem: null, backgroundOn: isBackgroundOn(),
-      models: chatModels(projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter)),
+      models: chatModels(store, projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter)),
       threads: host.listThreads(gate.who.name, projectFilter)
         .filter(t => canReachThread(gate.who.name, t))
         .map(t => toSummary(t, deps.sessionViewOf?.(gate.who.name, t.id) ?? null)),
@@ -503,7 +502,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const project = ctx.url.searchParams.get("project");
     const repo = project === null ? projects[0]?.path ?? null : resolveAdmittedRepo(gate.who.name, project);
     projects.sort((a, b) => a.path === repo ? -1 : b.path === repo ? 1 : 0);
-    const models = chatModels(repo).map(m => ({
+    const models = chatModels(store, repo).map(m => ({
       provider: m.provider,
       id: m.id,
       label: m.label,
@@ -568,7 +567,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       const from = turns[i]?.switchedFromProvider ?? null;
       if (from !== null) cursorProvider = from;
     }
-    const models = chatModels(thread.repo).map(m => ({
+    const models = chatModels(store, thread.repo).map(m => ({
       provider: m.provider,
       id: m.id,
       label: m.label,

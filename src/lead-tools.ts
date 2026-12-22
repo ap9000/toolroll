@@ -2031,7 +2031,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: (ctx) => {
       const roles = (["plan", "build", "review", "repair"] as const).map(phase => {
         const row = ctx.store.phaseConfig(INSTALLATION_SCOPE, phase);
-        return { role: phase, provider: row?.provider ?? null, model: row?.model ?? null, runs: row === null ? (phase === "repair" ? "same as the builder" : "not set") : modelWords(ctx.store, row.provider, row.model) };
+        return { role: phase, provider: row?.provider ?? null, model: row?.model ?? null, effort: row?.effort ?? null, runs: row === null ? (phase === "repair" ? "same as the builder" : "not set") : modelWords(ctx.store, row.provider, row.model) };
       });
       const tools = runtimeStates(ctx.store).map(one => ({ name: one.name, installed: one.installed, latest: one.latest, updateAvailable: one.behind }));
       const newModels = (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(ctx.store, source)).filter(model => isNewModel(model, ctx.now)).map(model => ({ name: model.name, id: model.id, price: priceWords(model), released: model.releasedAt }));
