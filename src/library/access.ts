@@ -3,6 +3,7 @@ import type { LibraryKind } from "../contracts/library-types.js";
 import { acceptedIdentities, learningIdentity, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
 import type { Store } from "../store.js";
+import { pageFileStands } from "../pages.js";
 
 /** A request-local personal session. Never constructed from query parameters or project headers. */
 export interface LibraryActor {
@@ -64,7 +65,9 @@ function sourceStands(actor: LibraryActor, item: Item): boolean {
   if (item.adapter === null) return !["file","reference","report","canvas"].includes(item.kind);
   if (actor.store.isDemo() || item.adapter !== item.kind || !item.native_id) return false;
   switch (item.adapter) {
-    case "page": case "deck": case "board": return false;
+    case "page": case "deck": return item.repo !== null && item.native_id !== null && item.policy_ref === item.project_identity
+      && pageFileStands(item.repo, item.native_id, item.digest);
+    case "board": return false;
     case "canvas": return item.repo !== null && item.policy_ref === item.project_identity;
     case "reference": {
       if (!item.repo || !item.policy_ref) return false;
