@@ -191,8 +191,19 @@ export class GiveUp extends Error {}
 /** How long a wait on a real Claude turn may take: a slow turn, plus the worker's own retry of a failed one. */
 export const REAL_TURN_MS = 300_000;
 
+/** The first pause between a wait's tries, in ms: short enough to see a quick scripted change, long enough not to spin. */
+export const POLL_FIRST_MS = 50;
+
+/** The next pause after one of `pause` ms, growing 50, 150, 250 and doubling after that, never past `everyMs`. */
+export function nextPollMs(pause, everyMs) {
+  const grown = pause < 150 ? 150 : pause < 250 ? 250 : pause * 2;
+  return Math.max(pause, Math.min(grown, everyMs));
+}
+
 /**
- * Wait until `test` answers something truthy, trying every `everyMs`. A wait that runs out names what it waited for and
+ * Wait until `test` answers something truthy. The pauses between tries start short (POLL_FIRST_MS) and grow toward
+ * `everyMs`, which stays the longest pause: a scripted change that lands in tens of ms is seen soon after, and a long
+ * wait still settles to one try every `everyMs`. A wait that runs out names what it waited for and
  * for how long, with the last error and, when `seen` is given, what it saw at the end (`seen` is read only then).
  * A release check caps every wait (TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS) unless `capped` is false: a wait whose
  * deadline is a fixed time the product itself sets (a schedule's next firing) can't be shortened.
@@ -205,9 +216,11 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
   }
   const deadline = Date.now() + timeoutMs;
   let last;
+  let pause = Math.min(POLL_FIRST_MS, everyMs);
   while (Date.now() < deadline) {
     try { last = await test(); if (last) return last; } catch (error) { if (error instanceof GiveUp) throw new Error(`Gave up waiting for ${what}: ${error.message}`); last = error; }
-    await sleep(everyMs);
+    await sleep(Math.min(pause, Math.max(0, deadline - Date.now()))); // guard: bound pause between tries of a wait on a fact, capped by everyMs and the deadline
+    pause = nextPollMs(pause, everyMs);
   }
   const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, error => ` — couldn't read what it saw: ${error.message}`);
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${last instanceof Error ? ` (last error: ${last.message})` : ""}${saw}`);
@@ -619,7 +632,7 @@ export function copySeededWorld(templateDir, { root, repo, state, db, seed = nul
   return { passwords, auth: ["--as", "alex", "--token", passwords.alex] };
 }
 
-export async function world(name, { seed, env = {}, groups = null } = {}) {
+export async function world(name, { seed, env = {}, groups = null, flowSpeedup = 1 } = {}) {
   const journeys = option("--journeys", "all");
   if (!JOURNEYS.includes(journeys)) throw new Error(`--journeys is ${JOURNEYS.join(", ")}, not ${journeys}`);
   if (flag("--list")) return listOnly(groups ?? {});
@@ -659,7 +672,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   let isolation = null, residue = null;
   ownRoot(root);
   if (provider.mode === "scripted") {
-    isolation = isolatedEnvironment({ root, first: [provider.bin], tools: group === null || group === "mail" ? ["docker"] : [], set: {
+    isolation = isolatedEnvironment({ root, flowSpeedup, first: [provider.bin], tools: group === null || group === "mail" ? ["docker"] : [], set: {
       XDG_CONFIG_HOME: join(root, "config"),
       // The run's own temp folder (a suite's root: short, so the console's socket paths fit), else this world's.
       ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR, TMP: process.env.TMPDIR, TEMP: process.env.TMPDIR } : {}),
@@ -669,6 +682,8 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
     for (const name of Object.keys(process.env)) delete process.env[name];
     Object.assign(process.env, isolation.env);
   } else {
+    // A real-model world never runs a faster flow clock, whatever the caller's environment held.
+    delete process.env.TOOLROLL_FLOW_CLOCK_SPEEDUP; delete process.env.TOOLROLL_FLOW_CLOCK_WORLD;
     realModelHome = process.env.HOME;
     process.env.PATH = `${provider.bin}${delimiter}${process.env.PATH ?? ""}`;
     // gh keeps its own sign-in in a real-model run (the person's own computer, on purpose).
@@ -770,6 +785,15 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
     "--for", String(120 * 60_000), "--tick-every", journeys === "scripted" ? "500" : "2000", "--reconcile-every", "5000", "--bridge-every", "3600000"]);
   await until("the console to answer", async () => (await fetch(`${base}/login`)).ok, { timeoutMs: 30_000, everyMs: 500 });
   say(`console ${base}, worker running`);
+  // The speed each process actually applies (src/flow-clock.ts writes it beside the world's marker): never assume the
+  // harness's ask took effect; a journey that expects seconds must not run at real speed.
+  const speedNow = flowSpeedup > 1 && provider.mode === "scripted" ? await (async () => {
+    const seen = label => { try { return Number(readFileSync(join(root, `.toolroll-flow-clock-${label}`), "utf8")); } catch { return null; } };
+    await until("the console and worker to report their flow clock", async () => seen("serve") !== null && seen("watch") !== null, { timeoutMs: 30_000, everyMs: 250 });
+    const speeds = [seen("serve"), seen("watch")];
+    if (speeds.some(one => one !== flowSpeedup)) throw new Error(`the harness asked for a flow clock x${flowSpeedup}, but the console runs x${speeds[0]} and the worker x${speeds[1]}`);
+    return flowSpeedup;
+  })() : 1;
 
   const browser = await chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   const problems = [];
@@ -906,7 +930,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   }
 
   return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
-    journeys, scripted: provider.mode === "scripted", provider, agentProvider, agentModel, leadProvider, script, listing: false };
+    journeys, scripted: provider.mode === "scripted", flowSpeedup: speedNow, provider, agentProvider, agentModel, leadProvider, script, listing: false };
 }
 
 /** The journeys to run again from a failed group's report: the failed ones, the ones skipped because of them, and everything

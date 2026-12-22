@@ -28,7 +28,7 @@ export const EXEC_CLASS_OF_REASON: Readonly<Record<string, ExecClass>> = Object.
   timeout: "model", agent: "model", "agent-reported": "model", "no-op": "model", "no-handoff": "model",
   "moved-head": "model", "moved-branch": "model", "commit-failure": "model",
   git: "infrastructure", setup: "infrastructure", "provider-init": "infrastructure", "agent-error": "model", "provider-unattested": "infrastructure",
-  "provider-protocol": "infrastructure", stopped: "infrastructure",
+  "provider-protocol": "infrastructure", "tool-denied": "infrastructure", stopped: "infrastructure",
 });
 /** The gateway's terminal classes that say the provider, not the model, ended the attempt. */
 export const INFRASTRUCTURE_TERMINALS: ReadonlySet<string> = new Set(["auth-expired", "usage-exhausted", "credits-depleted", "transient-throttle"]);

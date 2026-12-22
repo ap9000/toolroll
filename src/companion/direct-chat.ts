@@ -1,7 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
+import type { SessionViewState } from "../contracts/session-view.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, type DeviceRuntime } from "../engine-service.js";
 import { liveInstallOwner } from "../owner-mode.js";
@@ -10,13 +13,39 @@ import { activeRemote } from "../remote-run.js";
 import { parseReviewDiff } from "../result-projection.js";
 import { countsWritesOf, dataVersionThisTurn, writesSoFar } from "../sqlite-telemetry.js";
 import type { LeadProposal } from "../store.js";
+import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
-import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
-import { settleDeviceIdempotency } from "./store.js";
+import { checkPasskeyAction, consumePasskeyAction, renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
+import { listActiveAccountPasskeys, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
+import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
+import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
 import { noSecrets, WORK_LIMITS } from "./work.js";
 
-export const DIRECT_ROUTES = new Set(["chat.direct.list", "chat.direct.read", "chat.direct.diff", "chat.direct.start", "chat.direct.send", "chat.direct.stop"]);
+export const DIRECT_ROUTES = new Set([
+  "chat.direct.list",
+  "chat.direct.read",
+  "chat.direct.diff",
+  "chat.direct.start",
+  "chat.direct.send",
+  "chat.direct.stop",
+  "chat.direct.terminal.challenge",
+  "chat.direct.terminal.commit",
+  "chat.direct.terminal.close",
+]);
 export type CompanionDirectChat = ReturnType<typeof createCompanionDirectChat>;
+export type CompanionDirectChatSessionViews = {
+  describe(owner: string, threadId: string): SessionViewState | null;
+  openTerminal(input: {
+    owner: { name: string; generation: number; localGeneration: null };
+    threadId: string;
+    admit: () => string | null;
+    waitForTurn?: boolean;
+  }): Promise<
+    | { ok: true; terminalId: string; threadId: string; alreadyOpen: boolean; state: SessionViewState }
+    | { ok: false; status: number; error: string; waiting?: boolean; state?: SessionViewState }
+  >;
+  closeTerminal(owner: string, threadId: string): Promise<{ ok: true; closed: boolean } | { ok: false; status: number; error: string }>;
+};
 const unavailable = (): never => refuse("not_found", "This chat is unavailable.");
 const budget = 500 * 1024;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -44,6 +73,46 @@ function holdReason(held: string) {
   if (held.startsWith("The agent hit an error")) return "The agent stopped with an error.";
   return "The agent couldn't take this message.";
 }
+function pendingPromptHeadline(kind: string, agent: string): string {
+  const subject = agent || "Claude";
+  switch (kind) {
+    case "permission": return `${subject} is asking for permission`;
+    case "question": return `${subject} is asking a question`;
+    case "menu": return `${subject} is asking for a choice`;
+    case "trust": return `${subject} is asking to trust this folder`;
+    default: return `${subject} needs your answer`;
+  }
+}
+
+function parseAssertion(value: unknown): WebAuthnAssertionPayload {
+  if (!value || typeof value !== "object" || Array.isArray(value)) refuse("invalid_params", "Invalid passkey proof.");
+  const rec = value as Record<string, unknown>;
+  const keys = ["credentialId", "authenticatorData", "signature", "userHandle", "clientDataJSON"];
+  if (keys.length !== Object.keys(rec).length || !keys.every(k => Object.hasOwn(rec, k) && typeof rec[k] === "string" && /^[A-Za-z0-9_-]{1,8192}$/.test(rec[k] as string))) {
+    refuse("invalid_params", "Invalid passkey proof.");
+  }
+  return rec as unknown as WebAuthnAssertionPayload;
+}
+
+type PendingDirectTerminalReview = {
+  operation: string;
+  deviceId: string;
+  accountName: string;
+  threadId: string;
+  repo: string;
+  projectId: string;
+  projectName: string;
+  principal: string;
+  revision: number;
+  policy: string;
+  route: string | null;
+  challenge: string;
+  scopeDigest: string;
+  scope: Record<string, unknown>;
+  at: number;
+  monotonicExpiry: number;
+};
+
 type DirectCard = { receipt?: string; message?: string; agent?: string; queued?: boolean; held?: boolean; label: string; lines: string[]; reply: boolean; stamp?: string; threadId?: string; problem?: string };
 type Runtime = DeviceRuntime & { clock: () => Date };
 
@@ -71,7 +140,7 @@ function directAccess(runtime: Runtime) {
 }
 
 // No content crosses workspace.events. A change wakes the visible reader, which proves access again.
-export function directThreadRoom(runtime: Runtime, p: Phone) {
+export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (owner: string, threadId: string) => SessionViewState | null) {
   const { admit, standing, visibleRepos } = directAccess(runtime);
   // A change is published from inside whatever made it, often Lead's own turn: the phone is re-proved as itself, never
   // as that actor, or it would lose its updates each time Lead works.
@@ -84,7 +153,12 @@ export function directThreadRoom(runtime: Runtime, p: Phone) {
         c.settled_at FROM direct_chat_thread th LEFT JOIN direct_chat_turn t ON t.id =
         (SELECT id FROM direct_chat_turn WHERE thread_id=th.id ORDER BY seq DESC LIMIT 1)
         LEFT JOIN direct_chat_custody c ON c.turn_id=t.id WHERE th.owner=? AND th.archived_at IS NULL ORDER BY th.id`).all(p.accountName);
-    return sha256(JSON.stringify(rows.filter(row => repos.has(String(row["repo"])))));
+    const visibleRows = rows.filter(row => repos.has(String(row["repo"])));
+    const views = sessionViewOf === undefined ? null : visibleRows.map(row => {
+      const sv = sessionViewOf(p.accountName, String(row["id"]));
+      return sv === null ? null : [sv.open, sv.driver, sv.terminalId, sv.switchingToTerminal ?? false, sv.pendingPrompt?.kind ?? null];
+    });
+    return sha256(JSON.stringify(views === null ? visibleRows : [visibleRows, views]));
   }) };
 }
 
@@ -98,11 +172,22 @@ function failure(status: unknown, error: string) {
   return "The agent stopped before it could finish.";
 }
 
-export function createCompanionDirectChat({ runtime, host, onMutated }: { runtime: Runtime; host: DirectChatHost; onMutated: () => void }) {
+export function createCompanionDirectChat({ runtime, host, onMutated, sessionViews, terminalAccess, workspaceLabel }: {
+  runtime: Runtime;
+  host: DirectChatHost;
+  onMutated: () => void;
+  sessionViews?: CompanionDirectChatSessionViews;
+  terminalAccess?: Pick<TerminalAccess, "read" | "policy">;
+  workspaceLabel?: () => string;
+}) {
   const { store, clock } = runtime;
   const { admit, canSee, visibleRepos } = directAccess(runtime);
   const limits = new ActLimits(WORK_LIMITS);
   const inFlight = new Map<string, Promise<Record<string, unknown>>>();
+  const pendingTerminalReviews = new Map<string, PendingDirectTerminalReview>();
+  const terminalQueued = new Map<string, { requestId: string; prompt: string; queuedAt: string }>();
+  const projectId = (repo: string) => canvasProjectId(repo, canvasIdKey(store));
+  const labelOf = () => workspaceLabel?.() ?? "Mac";
   const receipts = deviceReceipts(store, clock, admit, {
     conflict: "That request was already used.", unknown: "Try this message again.", full: "This iPhone has reached its saved request limit.",
   }, onMutated);
@@ -110,6 +195,71 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
   function thread(p: Phone, id: string) {
     const t = host.getThreadRecord(p.accountName, id);
     return t && visible(p, t) ? t : unavailable();
+  }
+  function lock(deviceId: string) {
+    for (const [k, review] of pendingTerminalReviews) {
+      if (review.deviceId === deviceId) pendingTerminalReviews.delete(k);
+    }
+  }
+  function readTerminalGrant(p: Phone, route: string | null, repo: string) {
+    if (!terminalAccess) return null;
+    try {
+      return terminalAccess.read(p, route, projectId(repo));
+    } catch {
+      return null;
+    }
+  }
+  function phoneSessionView(p: Phone, route: string | null, t: DirectChatThreadRow): SessionViewState | undefined {
+    const raw = sessionViews?.describe(p.accountName, t.id) ?? null;
+    if (raw === null) return undefined;
+    const sanitizeReason = (reason: string | null | undefined) =>
+      reason === null || reason === undefined ? null : phoneChatText(reason, 240);
+    const pendingPrompt = raw.pendingPrompt
+      ? { kind: raw.pendingPrompt.kind, answerIn: raw.pendingPrompt.answerIn, message: phoneChatText(raw.pendingPrompt.message, 160) }
+      : null;
+    const base: SessionViewState = {
+      views: [...raw.views],
+      driver: raw.driver,
+      open: raw.open,
+      terminalId: raw.open ? raw.terminalId : null,
+      terminalUnavailableReason: sanitizeReason(raw.terminalUnavailableReason),
+      ...(raw.switchingToTerminal ? { switchingToTerminal: true, switchingReason: sanitizeReason(raw.switchingReason) } : {}),
+      ...(pendingPrompt ? { pendingPrompt } : {}),
+    };
+    const grant = readTerminalGrant(p, route, t.repo);
+    if (grant === null) {
+      return {
+        ...base,
+        views: ["chat"],
+        open: false,
+        terminalId: null,
+        terminalUnavailableReason: terminalAccess ? "Turn on Terminals in Settings → Phone on your Mac." : base.terminalUnavailableReason ?? "Terminals aren't available on this Mac.",
+      };
+    }
+    if (!raw.open && raw.views.includes("terminal") && (grant.level !== "control" || !grant.mayStart)) {
+      return {
+        ...base,
+        views: ["chat"],
+        terminalUnavailableReason: grant.level !== "control"
+          ? "Allow control in Settings → Phone on your Mac to start a terminal."
+          : "Start this terminal on Mac",
+      };
+    }
+    return base;
+  }
+  function pendingTerminalQueueFor(threadId: string, sv: SessionViewState | undefined) {
+    const queued = terminalQueued.get(threadId);
+    if (!queued) return null;
+    if (sv && !sv.open) {
+      terminalQueued.delete(threadId);
+      return null;
+    }
+    const landed = store.handle.prepare("SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND request_id = ? LIMIT 1").get(threadId, queued.requestId);
+    if (landed) {
+      terminalQueued.delete(threadId);
+      return null;
+    }
+    return { requestId: queued.requestId, requestIds: [queued.requestId], prompt: queued.prompt, queuedAt: queued.queuedAt, held: null as string | null };
   }
   function take(p: Phone) {
     if (limits.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
@@ -128,9 +278,19 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     }
   }
 
-  function live(last: Record<string, unknown> | undefined, held?: string | null) {
+  function live(last: Record<string, unknown> | undefined, held?: string | null, sv?: SessionViewState, agentLabel = "Claude") {
     const progress = last ? host.progressOf(String(last["id"])) : undefined;
     const running = last?.["status"] === "running";
+    if (sv?.pendingPrompt) {
+      return {
+        state: "asking",
+        startedAt: last?.["created_at"],
+        signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
+        activity: pendingPromptHeadline(sv.pendingPrompt.kind, agentLabel),
+        steps: undefined,
+        problem: null,
+      };
+    }
     return {
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
@@ -139,14 +299,21 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     };
   }
 
-  function list(p: Phone) {
+  function list(p: Phone, route: string | null) {
     const repos = visibleRepos(p);
     const threads = host.listThreads(p.accountName).filter(t => t.owner === p.accountName && hex.test(t.id) && repos.has(t.repo));
     const rows = store.handle.prepare(`SELECT id, thread_id, status, created_at, finished_at, stop_requested_at, substr(error_text,1,500) AS error
       FROM direct_chat_turn WHERE id IN (SELECT (SELECT id FROM direct_chat_turn WHERE thread_id=j.value ORDER BY seq DESC LIMIT 1)
         FROM json_each(?) j)`).all(JSON.stringify(threads.map(t => t.id)));
     const latest = new Map(rows.map(row => [row["thread_id"], row]));
-    return threads.map(t => ({ ...summary(t), live: live(latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held) }));
+    return threads.map(t => {
+      const sv = phoneSessionView(p, route, t);
+      return {
+        ...summary(t),
+        live: live(latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv, directChatProviderLabel(t.provider)),
+        ...(sv ? { sessionView: sv } : {}),
+      };
+    });
   }
 
   function replyStatus(id: string, request: string) {
@@ -207,11 +374,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
   // A proposal can settle after its turn is saved. Reuse only the last version, and only
   // when both the in-memory inputs and the database are unchanged. Never cache chat text.
   let previous: { key: string; tag: string } | undefined;
-  function read(t: DirectChatThreadRow, version: string | null) {
+  function read(p: Phone, route: string | null, t: DirectChatThreadRow, version: string | null) {
     const last = store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
-    const queued = host.queuedFollowUpShown(t.id);
-    const now = live(last, queued?.held);
+    const sv = phoneSessionView(p, route, t);
+    const queued = host.queuedFollowUpShown(t.id) ?? pendingTerminalQueueFor(t.id, sv);
+    const now = live(last, queued?.held, sv, directChatProviderLabel(t.provider));
     // The list needs only each step's state. Titles are the agent's own words: one plain line, without paths.
     const plan = now.steps && host.progressOf(String(last!["id"]))?.plan;
     const head = { ...summary(t), live: { ...now, steps: plan ? plan.map(step => ({ state: step.state,
@@ -223,7 +391,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
       carried.set(turn, requests);
     }
     const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
-    const inputs = [head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id)];
+    const inputs = [head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
     const db = store.handle;
     const revision = countsWritesOf(db) ? dataVersionThisTurn(db, true) : null;
     const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
@@ -250,7 +418,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
       activity: running ? head.live.activity ?? null : null,
       waitingOrigin: queued ? originFor(queued.requestIds ?? [queued.requestId]) : null,
       waiting: queued ? phoneChatText(queued.prompt, 16000) : null, held: !!queued?.held,
-      holdReason: queued?.held ? holdReason(queued.held) : null, earlier: false };
+      holdReason: queued?.held ? holdReason(queued.held) : null, earlier: false,
+      ...(sv ? { sessionView: sv } : {}) };
     const rows = store.handle.prepare(`SELECT id, request_id, switched_from_provider, seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
     const turns = [];
@@ -302,19 +471,178 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     return { files, truncated };
   }
 
-  async function call(p: Phone, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  function directTerminalChallenge(p: Phone, route: string | null, params: Record<string, unknown>): Record<string, unknown> {
+    onlyKeys(params, ["threadId"]);
+    if (!sessionViews || !terminalAccess) refuse("not_found", "Terminals aren't available on this Mac.");
+    const id = stringOf(params, "threadId", true)!;
+    const target = thread(p, id);
+    if (target.isLegacy) refuse("refused", "Imported chats are read-only history.");
+    let grant;
+    try { grant = terminalAccess.read(p, route, projectId(target.repo)); }
+    catch (err) { refuse(err instanceof TerminalRefusal ? err.code : "not_found", "Terminal unavailable."); }
+    if (grant.level !== "control") refuse("not_found", "Terminal unavailable.");
+    if (!grant.mayStart) refuse("local_confirmation", "Start this terminal on Mac");
+    const sv = sessionViews.describe(p.accountName, target.id);
+    if (!sv || !sv.views.includes("terminal")) {
+      refuse("refused", phoneChatText(sv?.terminalUnavailableReason ?? "Terminal view isn't available for this chat.", 240));
+    }
+    const allowCredentials = listActiveAccountPasskeys(store.handle, p.workspaceId, p.accountName, p.recoveryGeneration)
+      .map(key => ({ id: key.credentialId, type: "public-key" }));
+    if (allowCredentials.length === 0) refuse("passkey_required", "Set up a passkey to open a terminal.");
+    const operation = randomBytes(16).toString("hex");
+    const nowMs = clock().getTime();
+    const policy = terminalAccess.policy(p, grant.repo);
+    const scope = {
+      action: "start-direct-chat",
+      project: grant.id,
+      name: grant.name,
+      machine: labelOf(),
+      hardSeconds: 300,
+      idleSeconds: 60,
+      terminal: target.id,
+      threadId: target.id,
+      threadTitle: phoneChatText(target.title, 160),
+      program: "claude",
+      branch: phoneChatText(target.branch, 160),
+      source: "direct-chat",
+    };
+    const scopeDigest = digest({
+      scope, principal: grant.principal, device: p.deviceId, route, revision: grant.revision, policy, issued: nowMs,
+    });
+    const binding = { verb: "terminal" as const, action: "start-and-control" as const, operation, terminal: `direct:${target.id}`, scopeDigest };
+    const { challenge, bindingJson } = buildActionChallenge({
+      workspaceId: p.workspaceId, recoveryGeneration: p.recoveryGeneration, accountName: p.accountName, deviceId: p.deviceId, binding,
+    });
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
+    store.transact(() => {
+      const again = terminalAccess.read(p, route, grant.id);
+      if (again.principal !== grant.principal || again.revision !== grant.revision || again.level !== "control" || !again.mayStart) {
+        refuse("control_changed", "Access changed. Try again.");
+      }
+      savePasskeyChallenge(store.handle, {
+        kind: "terminal", workspaceId: p.workspaceId, accountName: p.accountName, deviceId: p.deviceId,
+        recoveryGeneration: p.recoveryGeneration, challenge, bindingJson, expiresAt,
+      });
+    });
+    lock(p.deviceId);
+    pendingTerminalReviews.set(`${p.deviceId}:${operation}`, {
+      operation, deviceId: p.deviceId, accountName: p.accountName, threadId: target.id, repo: target.repo,
+      projectId: grant.id, projectName: grant.name, principal: grant.principal, revision: grant.revision,
+      policy, route, challenge, scopeDigest, scope, at: nowMs, monotonicExpiry: performance.now() + 60_000,
+    });
+    return { challenge, binding, scope, expiresAt, rpId: PASSKEY_RP_ID, allowCredentials, userVerification: "required" };
+  }
+
+  async function directTerminalCommit(p: Phone, route: string | null, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    onlyKeys(params, ["operation", "scopeDigest", "challenge", "assertion", ...("wait" in params ? ["wait"] : [])]);
+    if (!sessionViews || !terminalAccess) refuse("not_found", "Terminals aren't available on this Mac.");
+    const operation = stringOf(params, "operation", true)!;
+    const scopeDigest = stringOf(params, "scopeDigest", true)!;
+    const challenge = stringOf(params, "challenge", true)!;
+    if (!hex.test(operation) || !/^[0-9a-f]{64}$/.test(scopeDigest)) refuse("invalid_params", "Invalid terminal request.");
+    const proof = parseAssertion(params["assertion"]);
+    const wait = params["wait"] === true;
+    const key = `${p.deviceId}:${operation}`;
+    const review = pendingTerminalReviews.get(key);
+    if (!review || review.accountName !== p.accountName || review.route !== route || review.challenge !== challenge || review.scopeDigest !== scopeDigest) {
+      refuse("control_changed", "This confirmation expired. Review it again.");
+    }
+    pendingTerminalReviews.delete(key);
+    const grant = store.transact(() => {
+      admit(p);
+      const liveThread = thread(p, review.threadId);
+      if (liveThread.repo !== review.repo || liveThread.isLegacy) refuse("not_found", "This chat is unavailable.");
+      let current;
+      try { current = terminalAccess.read(p, route, review.projectId); }
+      catch (err) { refuse(err instanceof TerminalRefusal ? err.code : "not_found", "Terminal unavailable."); }
+      const now = clock();
+      if (current.principal !== review.principal || current.revision !== review.revision || current.level !== "control" || !current.mayStart
+        || terminalAccess.policy(p, current.repo) !== review.policy
+        || performance.now() >= review.monotonicExpiry || now.getTime() < review.at || now.getTime() >= review.at + 60_000) {
+        refuse("control_changed", "Access changed. Review it again.");
+      }
+      const expectedDigest = digest({
+        scope: review.scope, principal: current.principal, device: p.deviceId, route, revision: current.revision, policy: review.policy, issued: review.at,
+      });
+      if (expectedDigest !== review.scopeDigest) refuse("control_changed", "Scope changed. Review it again.");
+      const expectedBinding = {
+        verb: "terminal" as const, action: "start-and-control" as const, operation: review.operation, terminal: `direct:${review.threadId}`, scopeDigest: expectedDigest,
+      };
+      const checked = checkPasskeyAction(store, {
+        accountName: p.accountName, repo: current.repo, verb: "terminal", expectedBinding, now,
+        proof: { deviceId: p.deviceId, challenge: review.challenge, assertion: proof },
+      });
+      if (!checked.ok || !consumePasskeyAction(store, checked, { repo: current.repo, now }).ok) {
+        refuse("passkey_failed", "Couldn't verify your passkey.");
+      }
+      store.handle.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,?,?)")
+        .run(p.accountName, p.deviceId, review.threadId, "start-direct-chat", review.operation, now.getTime(), null, "committed");
+      return current;
+    });
+    const stillAllowed = (): string | null => {
+      try {
+        admit(p);
+        const liveThread = thread(p, review.threadId);
+        if (liveThread.repo !== review.repo || liveThread.isLegacy) return "This chat is unavailable.";
+        const current = terminalAccess.read(p, route, review.projectId);
+        if (current.principal !== review.principal || current.revision !== review.revision || current.level !== "control" || !current.mayStart
+          || terminalAccess.policy(p, current.repo) !== review.policy) return "Your access changed.";
+        return null;
+      } catch { return "Your access changed."; }
+    };
+    const opened = await sessionViews.openTerminal({
+      owner: { name: p.accountName, generation: grant.generation, localGeneration: null },
+      threadId: review.threadId,
+      admit: stillAllowed,
+      waitForTurn: wait,
+    });
+    const refreshedThread = host.getThreadRecord(p.accountName, review.threadId);
+    const sv = refreshedThread ? phoneSessionView(p, route, refreshedThread) : undefined;
+    if (!opened.ok) {
+      if (opened.waiting) {
+        return { ok: false, waiting: true, error: phoneChatText(opened.error, 240), ...(sv ? { sessionView: sv } : {}) };
+      }
+      if (/live terminals? running|already have \d+ live/i.test(opened.error)) refuse("running_limit", phoneChatText(opened.error, 240));
+      if (/terminals? kept|remove an ended/i.test(opened.error)) refuse("kept_limit", phoneChatText(opened.error, 240));
+      refuse("refused", phoneChatText(opened.error, 240));
+    }
+    onMutated();
+    return { ok: true, terminalId: opened.terminalId, threadId: opened.threadId, ...(sv ? { sessionView: sv } : {}) };
+  }
+
+  async function directTerminalClose(p: Phone, route: string | null, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    onlyKeys(params, ["threadId"]);
+    if (!sessionViews || !terminalAccess) refuse("not_found", "Terminals aren't available on this Mac.");
+    const id = stringOf(params, "threadId", true)!;
+    const target = thread(p, id);
+    let grant;
+    try { grant = terminalAccess.read(p, route, projectId(target.repo)); }
+    catch (err) { refuse(err instanceof TerminalRefusal ? err.code : "not_found", "Terminal unavailable."); }
+    if (grant.level !== "control") refuse("not_found", "Terminal unavailable.");
+    const closed = await sessionViews.closeTerminal(p.accountName, target.id);
+    if (!closed.ok) refuse("refused", phoneChatText(closed.error, 240));
+    terminalQueued.delete(target.id);
+    onMutated();
+    const sv = phoneSessionView(p, route, target);
+    return { ok: true, closed: closed.closed, ...(sv ? { sessionView: sv } : {}) };
+  }
+
+  async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null): Promise<Record<string, unknown>> {
     const who = admit(p);
     if (!DIRECT_ROUTES.has(method)) return unavailable();
     if (method === "chat.direct.list") {
       onlyKeys(params, []);
-      return { chats: list(p) };
+      return { chats: list(p, route) };
     }
+    if (method === "chat.direct.terminal.challenge") return directTerminalChallenge(p, route, params);
+    if (method === "chat.direct.terminal.commit") return directTerminalCommit(p, route, params);
+    if (method === "chat.direct.terminal.close") return directTerminalClose(p, route, params);
     const start = method === "chat.direct.start", send = method === "chat.direct.send";
     const id = start ? "" : stringOf(params, "threadId", true)!;
     const target = start ? null : thread(p, id);
     if (target && !send) {
       onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version"] : ["threadId"]);
-      if (method === "chat.direct.read") return read(target, stringOf(params, "version", false));
+      if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false));
       if (method === "chat.direct.diff") return diff(target);
       const stopped = host.stopThread(who.name, id);
       if (!stopped.ok) refuse("refused", "Couldn't stop this reply. Try again.");
@@ -366,6 +694,13 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
         ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId }, requestId, null, check)
         : await host.sendMessage({ owner: who.name, threadId: id, requestId, prompt: message, queueIfRunning: true,
           stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
+      if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && host.queuedFollowUpShown(id) === null) {
+        terminalQueued.set(id, {
+          requestId: result.queuedFollowUp.requestId,
+          prompt: result.queuedFollowUp.prompt,
+          queuedAt: result.queuedFollowUp.queuedAt,
+        });
+      }
       // A temporary block at the confirmation door leaves the same card and key usable.
       if (!result.ok && row && store.getLeadProposal(row.id)?.state === "pending") {
         check();
@@ -386,5 +721,5 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     inFlight.set(requestId, work);
     try { const answer = await work; check(); return answer; } finally { inFlight.delete(requestId); }
   }
-  return { call, card, replyStatus };
+  return { call, card, replyStatus, lock };
 }

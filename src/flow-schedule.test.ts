@@ -2,7 +2,11 @@
  * Schedules (flow-owned since v115): the schedule algebra a schedule trigger fires on, and a standing order's digest —
  * the same bytes a routine's was, so an approval moved over from a routine still verifies.
  */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { bindFlowClock, FLOW_CLOCK_MARKER, flowClockSpeedup, scaledMs } from "./flow-clock.js";
 import { firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
 import { parseAcceptanceCriteria, type ExecutionProfile } from "./scope.js";
 import type { PhaseRoute } from "./phase-routing.js";
@@ -59,6 +63,45 @@ const ORDER: StandingOrder = {
 const PROFILE = { provider: "claude", model: "sonnet", permissionArgv: "acceptEdits", maxTurns: 40, repairMaxTurns: 4, timeoutSeconds: 1800, repairTimeoutSeconds: 300, repairModel: "inherit" } as ExecutionProfile;
 const ROUTE = { version: 1, risk: "routine", qualityMode: "default", publication: "none", evidence: ["check"], posture: "routine", demands: [], overrides: [],
   legs: (["plan", "build", "repair", "review"] as const).map(phase => ({ phase, provider: "claude", model: "sonnet", tier: "routine", chosen: "recommended", recommended: { provider: "claude", model: "sonnet" }, reasons: [], problem: null })) } as unknown as PhaseRoute;
+
+describe("a journey world's faster flow clock", () => {
+  test("every speedup gives whole positive ms; honored only with the world's marker and a database inside it", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "so-clock-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "so-clock-out-")));
+    const token = "ab".repeat(24), db = join(root, "state", "orders.db");
+    mkdirSync(join(root, "state"));
+    writeFileSync(join(root, FLOW_CLOCK_MARKER), `${token}\n`, { mode: 0o600 });
+    try {
+      const env = (speed: string, world = `${root}:${token}`) => ({ TOOLROLL_FLOW_CLOCK_SPEEDUP: speed, TOOLROLL_FLOW_CLOCK_WORLD: world });
+      for (let speed = 2; speed <= 60; speed++) {
+        expect(flowClockSpeedup(env(String(speed)), db)).toBe(speed);
+        for (const ms of [15_000, 60_000, 3 * MINUTE, 5 * MINUTE]) {
+          const scaled = Math.max(1, Math.round(ms / speed));
+          expect(Number.isInteger(scaled) && scaled >= 1 && scaled <= ms).toBe(true);
+        }
+      }
+      expect(scaledMs(5 * MINUTE, env("30"))).toBe(5 * MINUTE); // no database bound in this process: real speed
+      expect(flowClockSpeedup(env("7", `${root}:${"cd".repeat(24)}`), db)).toBe(1); // token mismatch
+      expect(flowClockSpeedup(env("7", `${other}:${token}`), join(other, "orders.db"))).toBe(1); // marker missing
+      expect(flowClockSpeedup(env("7"), join(other, "orders.db"))).toBe(1); // database outside the root
+      expect(flowClockSpeedup(env("7"), join(root, "..", "orders.db"))).toBe(1);
+      expect(flowClockSpeedup({ TOOLROLL_FLOW_CLOCK_SPEEDUP: "7" }, db)).toBe(1); // no world named
+      expect(flowClockSpeedup(env("61"), db)).toBe(1);
+      // A database link inside the world pointing at a real install's database: never sped up.
+      const realDb = join(other, "real.db"), linked = join(root, "state", "linked.db");
+      writeFileSync(realDb, ""); symlinkSync(realDb, linked);
+      expect(flowClockSpeedup(env("7"), linked)).toBe(1);
+      // The speed record is written only when the speedup is honored, and never through a link.
+      bindFlowClock(join(other, "orders.db"), "watch", env("7"));
+      expect(existsSync(join(root, `${FLOW_CLOCK_MARKER}-watch`))).toBe(false);
+      symlinkSync(join(other, "elsewhere"), join(root, `${FLOW_CLOCK_MARKER}-serve`));
+      bindFlowClock(db, "serve", env("7"));
+      expect(existsSync(join(other, "elsewhere"))).toBe(false);
+      bindFlowClock(db, "watch", env("7"));
+      expect(readFileSync(join(root, `${FLOW_CLOCK_MARKER}-watch`), "utf8")).toBe("7\n");
+      expect(scaledMs(60_000, {})).toBe(60_000);
+    } finally { rmSync(root, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
+  });
+});
 
 describe("a standing order's digest", () => {
   const acceptance = parseAcceptanceCriteria(ORDER.acceptance).criteria;

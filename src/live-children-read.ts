@@ -163,7 +163,7 @@ function displayOf(one: StreamState, entry: Record<string, unknown> | null, comm
     const local = childStep(one.s).exec(id)?.[1];
     if (local === undefined) continue;
     const keys: KeyState = { inKey: one.inKey || one.unknown > 0, tail: one.tail };
-    const parsed = parseLiveRecord(JSON.stringify({ k: "step", at: at ?? "", id: local, kind, ...(target === undefined ? {} : { target }) }), keys, commands);
+    const parsed = parseLiveRecord(JSON.stringify({ k: "step", at: at ?? "", id: local, kind, ...(target === undefined ? {} : { target }), ...(kind === "lookup" && step?.["webSearch"] === true ? { webSearch: true } : {}) }), keys, commands);
     // Under the run's own "Show commands" answer, like every other record.
     const [shown] = parsed === null ? [] : withholdCommands([parsed], commands);
     if (shown !== undefined && shown.k === "step") views.push({ ...shown, id, s: one.s } as ChildView);

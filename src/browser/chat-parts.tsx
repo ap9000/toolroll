@@ -7,3 +7,4 @@ export { ActionCards } from "./chat-cards.js";
 export { LineSteer } from "./line-steer.js";
 export { FirstRun } from "./first-run.js";
 export { FocusTaskCard } from "./ui/task-parts.js";
+export { carryTyped, typedInto } from "./deferred-typing.js";

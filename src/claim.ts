@@ -1066,6 +1066,9 @@ export type FailureClass =
   /** The agent came up and then stopped with an error of its own (builder.ts). Stops at once (a stall with its words
    * kept on the run), never re-run on its own; a person chooses Retry. */
   | "agent-error"
+  /** The agent's own settings refused it a tool it needed (invoke.ts softDenial). A retry meets the same block, so
+   * it stops at once like agent-error; a person changes the settings or the agent and chooses Retry. */
+  | "tool-denied"
   | "retryable-infra"
   | "no-op"
   /** Run 2085: stopped before its handoff; the work was kept and the retry resumes it. Strikes like no-op. */
@@ -1309,7 +1312,7 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
   // owner's rule, 2026-11-16). What the agent said is on the run; a person reads it and chooses Retry. A machine's or
   // the harness's trouble (retryable-infra and the rest) keeps its automatic retries.
   // Not when the gateway saw the provider end it (throttled, out of credits or plan): that is the provider's, and retries.
-  const agentStopped = failureClass === "agent-error" && !INFRASTRUCTURE_TERMINALS.has(run.terminalClass ?? "");
+  const agentStopped = (failureClass === "agent-error" && !INFRASTRUCTURE_TERMINALS.has(run.terminalClass ?? "")) || failureClass === "tool-denied";
 
   if (strikes >= MAX_STRIKES || agentStopped) {
     // The state first: a task a person already closed keeps its state, and then no incident, hold or page is
@@ -1322,7 +1325,8 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: agentStopped ? "agent-error — the agent stopped with an error; it isn't retried on its own"
+        reason: failureClass === "tool-denied" ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own"
+          : agentStopped ? "agent-error — the agent stopped with an error; it isn't retried on its own"
           : `attempts-exhausted — ${strikes} consecutive failures, last: ${failureClass}`,
         until: null,
       },
@@ -1849,7 +1853,7 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-plan";
   // A known way a planning turn fails is kept as its reason code (needs-you.ts says each in plain words); anything else
   // keeps the attempt's own one line, as before.
-  const code = args.code === "agent" ? "agent-error" : args.code === "timeout" || args.code === "provider-init" ? args.code : null;
+  const code = args.code === "agent" ? "agent-error" : args.code === "timeout" || args.code === "provider-init" || args.code === "tool-denied" ? args.code : null;
   store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : code ?? oneLine(message, 120), now });
   // Why it was refused and what the agent said, kept on the run for the person who opens the task (cleaned at the
   // store; read only through planProblemsOf and agentSaidOf). Every notification below says it in Toolroll's own words.
@@ -1888,14 +1892,16 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
   }
 
   const strikes = store.addPlanStrike(run.taskRef);
-  if (strikes >= MAX_PLAN_STRIKES) {
+  // A tool the agent's settings blocked meets every retry: held for a person at once (claim.ts sealFailure).
+  const planDenied = code === "tool-denied";
+  if (strikes >= MAX_PLAN_STRIKES || planDenied) {
     const incidentId = store.createIncident({ run: runId, kind: "plan-attempts-exhausted" }, now);
     store.holdOwned(
       {
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: `plan-attempts-exhausted — ${strikes} straight planning failures`,
+        reason: planDenied ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own" : `plan-attempts-exhausted — ${strikes} straight planning failures`,
         until: null,
       },
       now,
@@ -2041,7 +2047,8 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
   const used = kind === "failure" ? sealPlanUsedUp(store, run, taskId, now) : null;
   if (used !== null) return { ok: true as const, ...used };
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-report";
-  store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : oneLine(message, 120), now });
+  const scoutDenied = kind !== "malformed" && args.code === "tool-denied";
+  store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : scoutDenied ? "tool-denied" : oneLine(message, 120), now });
 
   if (kind === "malformed") {
     // What failed its checks, field by field, kept on the run for the person who opens the task: the notification below
@@ -2075,7 +2082,7 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
   }
 
   const strikes = store.addStrike(run.taskRef);
-  if (strikes >= MAX_STRIKES) {
+  if (strikes >= MAX_STRIKES || scoutDenied) {
     // Same as the build: a task a person already closed keeps its state, with no incident, hold or page.
     const closedState = exhaustUnlessClosed(store, run, taskId, now);
     if (closedState !== null) return { ok: true as const, disposition: "closed" as const, strikes, state: closedState };
@@ -2085,7 +2092,7 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: `attempts-exhausted — ${strikes} consecutive scouting failures`,
+        reason: scoutDenied ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own" : `attempts-exhausted — ${strikes} consecutive scouting failures`,
         until: null,
       },
       now,
@@ -2139,6 +2146,8 @@ export type ScoutFailureSeal = {
    * `malformed-report` one — the taxonomy says what actually broke. */
   malformed?: "decision" | "report";
   message: string;
+  /** The scout outcome's own reason, when it is one kept as the run's reason ("tool-denied"). */
+  code?: string;
   now: Date;
 };
 

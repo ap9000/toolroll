@@ -53,7 +53,7 @@ describe("chat-take-back unit rules", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("Stop keeps the work already shown, with a short notice; a revocation or a Stop before any work keeps nothing", () => {
+  test("Stop keeps the work already shown, with a short notice; early Stop still leaves the notice; a revocation keeps nothing", () => {
     const shown = JSON.stringify({ v: 1, ms: 900, parts: [{ kind: "say", id: "s1", text: "I'll check the payout task." }] });
     const ended = (reason: string, work: string | null) => {
       const turn = store.openLeadTurn({ approver: "alex", session: sessionId, thread: threadId, credentialKey: "cred-1", provider: "anthropic-api",
@@ -65,8 +65,8 @@ describe("chat-take-back unit rules", () => {
       return store.listLeadMessages(threadId, 20).filter(one => one.turn === turn.id);
     };
     expect(ended("revoked", shown)).toEqual([]);
-    expect(ended("stopped", null)).toEqual([]);
-    expect(ended("stopped", JSON.stringify({ v: 1, ms: 5, parts: [] }))).toEqual([]);
+    expect(ended("stopped", null)).toMatchObject([{ role: "assistant", text: LEAD_STOPPED_NOTICE }]);
+    expect(ended("stopped", JSON.stringify({ v: 1, ms: 5, parts: [] }))).toMatchObject([{ role: "assistant", text: LEAD_STOPPED_NOTICE }]);
     expect(ended("stopped", shown)).toMatchObject([{ role: "assistant", text: LEAD_STOPPED_NOTICE, work: shown }]);
   });
 

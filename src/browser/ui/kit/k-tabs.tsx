@@ -1,7 +1,7 @@
 /** Underline tabs: sections of one object, as addresses or in-page tabs. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from "react";
 
-export type KTabItem = { key: string; label: string; count?: ReactNode; href?: string };
+export type KTabItem = { key: string; label: string; count?: ReactNode; href?: string; disabled?: boolean; title?: string };
 
 /** Sections of one object as addresses (aria-current="page"). */
 export function KLinkTabs({ label, current, items }: { label: string; current: string; items: readonly (KTabItem & { href: string })[] }) {
