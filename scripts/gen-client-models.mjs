@@ -932,7 +932,9 @@ function generateRust(contract, schemas, ir) {
     // Box<SessionView> keeps TermStarted's variants close in size (clippy::large_enum_variant); serde reads and writes a Box as its contents.
     const boxed =
       (parentName === "DirectChatShipped" && f.name === "ship") ||
-      (parentName === "TermStarted" && f.name === "sessionView");
+      (parentName === "TermStarted" && f.name === "sessionView") ||
+      // Box<DirectChatSlashReceipt> keeps DirectChatStarted variants close in size for the same reason.
+      (parentName === "DirectChatStarted" && f.name === "slashCommand");
     const baseType = boxed ? `Box<${f.rustType}>` : f.rustType;
     const isOpt = !f.isRequired || f.nullable;
     const rustType = isOpt ? `Option<${baseType}>` : baseType;

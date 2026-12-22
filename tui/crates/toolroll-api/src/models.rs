@@ -1833,7 +1833,7 @@ pub enum DirectChatStarted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queued_follow_up: Option<DirectChatQueuedFollowUp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        slash_command: Option<DirectChatSlashReceipt>,
+        slash_command: Option<Box<DirectChatSlashReceipt>>,
     },
     Refused {
         ok: FalseOnly,
