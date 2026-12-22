@@ -1049,3 +1049,55 @@
   .dc-term-screen { min-height: 240px; padding: 6px; border-radius: var(--tr-radius-md); }
   .dc-term-keys { display: flex; }
 }
+
+/* ---- Slash-command menu (opens above the composer while the draft starts with "/") ---- */
+.dc .dc-slash-menu {
+  margin: 0 0 6px;
+  border: 1px solid var(--so-overlay-line);
+  border-radius: var(--tr-radius-card, 12px);
+  background: var(--so-paper);
+  box-shadow: var(--tr-shadow-float);
+  max-height: 264px;
+  overflow-y: auto;
+  padding: 4px;
+}
+.dc .dc-slash-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.dc .dc-slash-option[aria-selected="true"] {
+  background: var(--so-soft);
+}
+.dc .dc-slash-option-text { min-width: 0; }
+.dc .dc-slash-option-name { font-weight: 600; }
+.dc .dc-slash-option-hint { margin-left: 6px; }
+.dc .dc-slash-option-desc { display: block; font-size: 0.85em; }
+.dc .dc-slash-option-kind { font-size: 0.78em; white-space: nowrap; }
+
+/* ---- Context meter in the Direct Chat header ---- */
+.dc .dc-context-meter {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+  border: 1px solid var(--so-line, var(--tr-border, currentColor));
+  color: var(--so-muted, inherit);
+}
+.dc .dc-context-meter[data-high="1"] {
+  color: var(--so-ink);
+  font-weight: 600;
+}
