@@ -137,7 +137,7 @@ beforeAll(async () => {
   // This computer's sign-in check (stubbed, no process): Codex signed in, nothing else installed. Builds are already set
   // to Claude Code here, so the first task waits for it.
   const notFound = { code: 127, stdout: "", stderr: "", timedOut: false, notFound: true };
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date(), localRunner: "builder-1", leadByDefault: true,
+  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date(Date.now()), localRunner: "builder-1", leadByDefault: true,
     connectionProbe: (async (file: string) => file === "codex" ? { code: 0, stdout: "Logged in using ChatGPT\n", stderr: "", timedOut: false, notFound: false } : notFound) as never });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
