@@ -195,7 +195,7 @@ test("a fresh installation: the page starts empty and setup applies starter rout
   expect(project.steps.find(one => one.key === "repair")).toMatchObject({
     follows: "build", own: null, effective: { model: SONNET, effort: null }, sizes: [],
   });
-  expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.5 is what it inherits: no project row of its own
+  expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.6 is what it inherits: no project row of its own
   // A second project's setup leaves the chosen installation alone.
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
 });

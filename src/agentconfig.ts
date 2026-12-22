@@ -529,7 +529,7 @@ function parseTaskAgentSpec(raw: string, flag: "--builder" | "--reviewer"): { ok
   const provider = sep > 0 ? trimmed.slice(0, sep).trim() : "";
   const model = sep > 0 ? trimmed.slice(sep + 1).trim() : "";
   if (provider === "" || model === "") {
-    return { ok: false, problem: `${flag} expects <provider>:<model> (for example, codex:gpt-6.2-astra or antigravity:gemini-4-neon-xhigh)` };
+    return { ok: false, problem: `${flag} expects <provider>:<model> (for example, codex:gpt-6.3-astra or antigravity:gemini-4-neon-xhigh)` };
   }
   if (!isProviderId(provider)) {
     return { ok: false, problem: `${flag}: unknown provider \`${provider}\`` };

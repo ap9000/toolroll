@@ -48,12 +48,13 @@ const WATCH_EVERY_MS = 6 * 3_600_000;
 /** A model counts as new for two weeks after its release. */
 const NEW_FOR_MS = 14 * 86_400_000;
 const FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
-const ALIAS_WORDS: Record<string, string> = { opus: "complex tasks", sonnet: "everyday coding", haiku: "smaller tasks" };
 /** The current Claude models by exact id, offered even before the first catalog check has run. */
 export const CLAUDE_EXACT: readonly { value: string; label: string }[] = Object.freeze([
+  { value: "claude-opus-5-6", label: "Claude Opus 5.6" },
+  { value: "claude-sonnet-5-6", label: "Claude Sonnet 5.6" },
+  { value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
   { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
   { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  { value: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
 ]);
 
 const title = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
@@ -152,10 +153,10 @@ export function isNewModel(model: SeenModel, now: Date): boolean {
   return model.releasedAt !== null && now.getTime() - Date.parse(model.releasedAt) < NEW_FOR_MS;
 }
 
-/** What the Claude CLI's short name currently runs: the newest of its family. */
-export function aliasTarget(store: Store, alias: string): SeenModel | null {
-  if (!(FAMILIES as readonly string[]).includes(alias)) return null;
-  return seenModels(store, "claude").find(model => model.id.startsWith(`claude-${alias}-`)) ?? null;
+/** Newest catalog entry in a family. Only the installed CLI knows where a short name points. */
+export function newestClaudeModel(store: Store, family: string): SeenModel | null {
+  if (!(FAMILIES as readonly string[]).includes(family)) return null;
+  return seenModels(store, "claude").find(model => model.id.startsWith(`claude-${family}-`)) ?? null;
 }
 
 export function dollars(amount: number | null): string {
@@ -166,12 +167,11 @@ export function dollars(amount: number | null): string {
 export function priceWords(model: SeenModel): string {
   return model.inputUsd === null && model.outputUsd === null ? "price not listed" : `${dollars(model.inputUsd)} / ${dollars(model.outputUsd)} per 1M tokens`;
 }
-/** The friendly name for a saved provider + model, e.g. "opus" → "Claude Opus 5.5". */
+/** The friendly name for a saved provider + model, with short names left unversioned. */
 export function modelWords(store: Store, provider: string, model: string | null): string {
   if (model === null || model === "" || model === "default") return "its default model";
   if (provider === "claude" || provider === "claude-subscription" || provider === "anthropic-api") {
-    const alias = aliasTarget(store, model);
-    if (alias !== null) return `${title(model)} (now ${alias.name})`;
+    if ((FAMILIES as readonly string[]).includes(model)) return `${title(model)} (CLI default)`;
     return seenModel(store, "claude", model)?.name ?? model;
   }
   if (provider === "antigravity") {
@@ -190,14 +190,12 @@ export type ModelOption = { value: string; label: string; isNew: boolean };
 export function modelOptions(store: Store, provider: ProviderId, now: Date, home = homedir()): ModelOption[] {
   const option = (model: SeenModel): ModelOption => ({ value: model.id, label: `${model.name} · ${priceWords(model)}${isNewModel(model, now) ? " · New" : ""}`, isNew: isNewModel(model, now) });
   if (provider === "claude") {
-    // Exact ids first (Settings → Models presets write only these); the short names float to the newest version.
+    // Exact ids first (Settings → Models presets write only these); the installed CLI resolves short names.
     const seen = seenModels(store, "claude").slice(0, 20);
     const builtIn = CLAUDE_EXACT.filter(one => !seen.some(model => model.id === one.value)).map(one => ({ ...one, isNew: false }));
-    const aliases = ["sonnet", "opus", "haiku"].map(alias => {
-      const target = aliasTarget(store, alias);
-      // Short enough that a phone's select still shows which model it means.
-      return { value: alias, label: target === null ? `${title(alias)} (floating) — ${ALIAS_WORDS[alias]}` : `${title(alias)} (floating) · now ${target.name.replace(/^Claude /, "")}`, isNew: false };
-    });
+    const aliases = ["sonnet", "opus", "haiku"].map(alias => ({
+      value: alias, label: `${title(alias)} (CLI default)`, isNew: false,
+    }));
     return [...seen.map(option), ...builtIn, ...aliases];
   }
   if (provider === "codex") {
@@ -440,11 +438,8 @@ export async function checkModels(store: Store, now: Date, given: CatalogSeams =
     ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at, problem = excluded.problem`).run(now.toISOString(), problem);
   for (const model of added.filter(one => one.source !== "openrouter")) {
     const maker = model.source === "claude" ? "Anthropic" : model.source === "codex" ? "OpenAI" : "Google";
-    const alias = model.source === "claude" ? FAMILIES.find(family => model.id.startsWith(`claude-${family}-`)) : undefined;
-    const using = alias !== undefined && ["opus", "sonnet", "haiku"].includes(alias) && aliasTarget(store, alias)?.id === model.id
-      ? ` Agents set to "${alias}" use it from now on.` : "";
     store.enqueueNotification({ dedupeKey: `model-new:${model.source}:${model.id}`, kind: "model-available",
-      subject: `New model: ${model.name}`, body: `${maker} released ${model.name} (${priceWords(model)}).${using} Choose it in Settings → Models.`,
+      subject: `New model: ${model.name}`, body: `${maker} released ${model.name} (${priceWords(model)}). Choose it in Settings → Models.`,
       link: "/settings/models", source: { installation: true } }, now);
   }
   for (const runtime of runtimes.filter(one => one.behind)) {

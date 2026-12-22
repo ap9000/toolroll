@@ -10,7 +10,7 @@
  * unrun, finishes the quick reply cleanly, and hands off to the main model as a new reply (lead.ts) so no single reply
  * ever switches model or effort mid-flight.
  */
-import { aliasTarget } from "./model-catalog.js";
+import { newestClaudeModel } from "./model-catalog.js";
 import { supportsAnthropicEffort } from "./converse.js";
 import { exactModelId } from "./phase-routing.js";
 import { SONNET } from "./model-choices.js";
@@ -75,10 +75,10 @@ export function quickAdvertises(name: string): boolean {
   return QUICK_READ_TOOLS.has(name) || name === "find_tools";
 }
 
-/** The faster model, as the model catalog names it: the newest Sonnet this computer's Claude has been seen to run, else
+/** The faster model, as the model catalog names it: the newest listed Sonnet, else
  * the compiled current one. Always an exact id, never an alias that could move under a recorded route. */
 export function quickLeadModel(store: Store): string {
-  const seen = aliasTarget(store, "sonnet")?.id ?? null;
+  const seen = newestClaudeModel(store, "sonnet")?.id ?? null;
   return seen !== null && exactModelId(seen) ? seen : SONNET;
 }
 

@@ -105,13 +105,13 @@ function diffOf(store: Store, scope: string, change: readonly ModelChange[]): Di
 
 // ---- starter routes (owner decision D5, 2026-10-31; plan-v2 §Slice B #7) -----------
 
-export const OPUS = "claude-opus-5-5";
-export const SONNET = "claude-sonnet-5-5";
+export const OPUS = "claude-opus-5-6";
+export const SONNET = "claude-sonnet-5-6";
 export const HAIKU = "claude-haiku-5-5";
 export const GEMINI_NEON = "gemini-4-neon";
 /** The Codex starter route uses these exact ids. The frontier model plans, reviews and builds large or risky work, the workhorse
- * builds routine work, the small model builds small work (the ids Codex lists as of 2026-11). */
-export const CODEX_FRONTIER = "gpt-6-astra";
+ * builds routine work, the small model builds small work. */
+export const CODEX_FRONTIER = "gpt-6.3-astra";
 export const CODEX_WORKHORSE = "gpt-6-sol";
 export const CODEX_SMALL = "gpt-6-luna";
 /** The routes a task filed now would get at a scope, for every size and demand that picks a tier (inheritance,
@@ -540,7 +540,7 @@ export type DefaultAgent = "claude" | "codex";
 export const STARTER_ROUTES: Readonly<Record<DefaultAgent, { label: string; words: string; rows: Record<string, string | null> }>> = Object.freeze({
   claude: {
     label: "Sized by job",
-    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.5, large or risky tasks on Opus 5.5. Planning and review always use Opus 5.5.",
+    words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.6, large or risky tasks on Opus 5.6. Planning and review always use Opus 5.6.",
     rows: { plan: OPUS, "plan-strong": OPUS, "build-light": HAIKU, build: SONNET, "build-strong": OPUS, repair: null, "repair-strong": null, review: OPUS, "review-strong": OPUS },
   },
   codex: {
