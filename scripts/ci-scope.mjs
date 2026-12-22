@@ -14,7 +14,8 @@
  * whole runs every lane. The lanes it spares report as skipped, which main's protection accepts for a merge and the
  * release gate never accepts (src/release.ts prChecksVerdict): a release needs every lane executed on its exact head.
  * Also prints release_files=true|false: a pull request (release-* branches included) whose diff from the merge base to
- *   the head only modifies package.json, package-lock.json or CHANGELOG.md. ci.yml leaves the macOS engine build and the
+ *   the head only modifies package.json, package-lock.json or CHANGELOG.md, and package.json and package-lock.json
+ *   changed only their version fields (a dependency or script edit there runs macOS). ci.yml leaves the macOS engine build and the
  *   macOS shards of such a pull request out; its required macOS join still runs and concludes success.
  *
  * Trust: ci.yml runs the trusted base revision's copy of this file, as it does the shard verifier. Git runs with no
@@ -82,22 +83,89 @@ export function areaLanes({ event, headRef, entries }) {
   return { run: false, areas: "web-only", why: `${entries.length} web/browser UI file${entries.length === 1 ? "" : "s"} only` };
 }
 
+/** Stands in for contents when only the file names are being judged: both files read as unchanged. */
+const UNREAD_AS_UNCHANGED = Object.freeze({ "package.json": { before: "{}", after: "{}" }, "package-lock.json": { before: "{}", after: "{}" } });
 /** The files a version/changelog-only release pull request may modify. */
 const RELEASE_FILES = Object.freeze(["package.json", "package-lock.json", "CHANGELOG.md"]);
 
+/** JSON text as a value with `drop` applied to a copy, or null when it isn't a JSON object. */
+function parsedWithout(text, drop) {
+  if (typeof text !== "string") return null;
+  try {
+    const value = JSON.parse(text);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    drop(value);
+    return JSON.stringify(sorted(value));
+  } catch { return null; }
+}
+/** Key order isn't content: compare objects with their keys sorted, at every depth. */
+function sorted(value) {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])]));
+}
+
 /**
- * Whether a pull request only modifies release files (a version bump and its changelog), and why. `entries` is
- * parseNameStatus's answer (null: the diff couldn't be read). Fails closed: only in-place modifications of those files.
+ * Whether one modified release file changed nothing but version fields. `contents` maps a path to its
+ * { before, after } text at the merge base and the head. CHANGELOG.md may change freely. package.json may change
+ * only its top-level "version"; package-lock.json only its top-level "version" and its root package's
+ * (packages[""].version). Anything unreadable, unparsable, or changed elsewhere is not version-only.
  */
-export function releaseFilesOnly({ event, entries }) {
+function versionOnly(path, contents) {
+  if (path === "CHANGELOG.md") return { ok: true };
+  const pair = contents !== null && typeof contents === "object" ? contents[path] : undefined;
+  if (pair === undefined || pair === null) return { ok: false, why: `${path}'s contents couldn't be read` };
+  const dropPackage = value => { delete value.version; };
+  const dropLock = value => {
+    delete value.version;
+    const root = value.packages?.[""];
+    if (root !== null && typeof root === "object" && !Array.isArray(root)) delete root.version;
+  };
+  const drop = path === "package.json" ? dropPackage : dropLock;
+  const before = parsedWithout(pair.before, drop), after = parsedWithout(pair.after, drop);
+  if (before === null || after === null) return { ok: false, why: `${path} couldn't be parsed as a JSON object` };
+  return before === after ? { ok: true } : { ok: false, why: `${path} changed more than its version` };
+}
+
+/**
+ * Whether a pull request only modifies release files, and only their version fields (a version bump and its
+ * changelog), and why. `entries` is parseNameStatus's answer (null: the diff couldn't be read). `contents` maps
+ * package.json and package-lock.json to their { before, after } text. Fails closed: only in-place modifications of
+ * those files, and only version-only changes inside package.json and package-lock.json, count.
+ */
+/** @param {{ event: string, entries: { status: string, paths: string[] }[] | null, contents?: Record<string, { before: string, after: string } | null> | null }} input */
+export function releaseFilesOnly({ event, entries, contents = null }) {
   if (event !== "pull_request") return { only: false, why: `a ${String(event)} run tests everything` };
   if (!Array.isArray(entries)) return { only: false, why: "the diff couldn't be read whole" };
   if (entries.length === 0) return { only: false, why: "the diff is empty" };
   for (const entry of entries) {
     if (entry.status !== "M") return { only: false, why: `${entry.paths.join(" -> ")} was not modified in place` };
-    for (const path of entry.paths) if (!RELEASE_FILES.includes(path)) return { only: false, why: `${path} isn't a release file` };
+    for (const path of entry.paths) {
+      if (!RELEASE_FILES.includes(path)) return { only: false, why: `${path} isn't a release file` };
+      const version = versionOnly(path, contents);
+      if (!version.ok) return { only: false, why: version.why };
+    }
   }
-  return { only: true, why: `${entries.length} release file(s) modified only` };
+  return { only: true, why: `${entries.length} release file(s) modified only, and only their version fields` };
+}
+
+/**
+ * The before/after text of package.json and package-lock.json between the merge base of `base` and `head`, and the
+ * head, or null when git can't give them. Only meaningful for paths the diff modified in place.
+ */
+function releaseContents(root, base, head) {
+  if (!SHA.test(base ?? "") || !SHA.test(head ?? "")) return null;
+  try {
+    const git = args => readGit(["-C", root], args, { PATH: process.env.PATH ?? "/usr/bin:/bin" });
+    const from = git(["merge-base", base, head]).trim();
+    if (!SHA.test(from)) return null;
+    const contents = {};
+    for (const path of ["package.json", "package-lock.json"]) {
+      try { contents[path] = { before: git(["show", `${from}:${path}`]), after: git(["show", `${head}:${path}`]) }; }
+      catch { contents[path] = null; }
+    }
+    return contents;
+  } catch { return null; }
 }
 
 /** The pull request's changes from its merge base to its head, or null when git can't give them whole. */
@@ -125,7 +193,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   console.log(`areas=${verdict.areas}`);
   // Release branches count here, so their diff is read even though the area lanes always run for them.
   const releaseEntries = event === "pull_request" ? (headRef.startsWith("release-") ? diffEntries(root, base, head) : entries) : [];
-  const release = releaseFilesOnly({ event, entries: releaseEntries });
+  // Contents are read only when the file names already qualify, so an ordinary pull request costs no extra git reads.
+  const named = releaseFilesOnly({ event, entries: releaseEntries, contents: UNREAD_AS_UNCHANGED });
+  const release = named.only ? releaseFilesOnly({ event, entries: releaseEntries, contents: releaseContents(root, base, head) }) : named;
   console.error(`ci-scope: release_files=${release.only} (${release.why})`);
   console.log(`release_files=${release.only}`);
 }
