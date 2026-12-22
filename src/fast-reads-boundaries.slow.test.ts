@@ -73,7 +73,7 @@ async function serve(store: Store, root: string, options: Pick<ServeOptions, "ev
   const { createDecisionServer } = await import("./serve.js");
   const refuse = async (): Promise<never> => { throw Error("these reads never call a model or the network"); };
   const server = createDecisionServer({
-    store, connectionHome: root, toolHome: root, fenceAvailable: () => false, clock: () => new Date(WIRE_NOW),
+    store, connectionHome: root, toolHome: root, fenceAvailable: () => false, clock: () => new Date(Date.now()),
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: refuse as typeof fetch, chatFetcher: refuse as typeof fetch, subscriptionChatRunner: refuse,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),
