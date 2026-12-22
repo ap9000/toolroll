@@ -114,90 +114,45 @@ from __future__ import annotations
 import struct
 import subprocess
 import sys
+import tempfile
 import time
-import zlib
+from operator import ne
 from pathlib import Path
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 
-def read_png(path: Path) -> tuple[int, int, bytes]:
+def read_bmp(path: Path) -> tuple[int, int, bytes]:
+    """Read an uncompressed 32-bit BMP. Decoding PNGs in Python took up to a minute a frame on CI."""
     data = path.read_bytes()
-    if len(data) < 1024 or not data.startswith(PNG_SIG):
-        raise ValueError(f"invalid PNG {path} ({len(data)} bytes)")
-    pos = 8
-    width = height = None
-    bit_depth = color_type = interlace = None
-    idat = bytearray()
-    while pos + 8 <= len(data):
-        length = struct.unpack(">I", data[pos : pos + 4])[0]
-        kind = data[pos + 4 : pos + 8]
-        chunk = data[pos + 8 : pos + 8 + length]
-        pos += 12 + length
-        if kind == b"IHDR":
-            width, height, bit_depth, color_type, _comp, _filter, interlace = struct.unpack(">IIBBBBB", chunk)
-        elif kind == b"IDAT":
-            idat.extend(chunk)
-        elif kind == b"IEND":
-            break
-    if width is None or height is None or bit_depth != 8 or interlace != 0 or color_type not in (2, 6):
-        raise ValueError(f"unsupported PNG layout in {path}")
-    raw = zlib.decompress(bytes(idat))
-    bpp = 3 if color_type == 2 else 4
-    stride = width * bpp
-    expected = (stride + 1) * height
-    if len(raw) < expected:
-        raise ValueError(f"truncated PNG pixels in {path}")
-    out = bytearray(height * stride)
-    prev = bytearray(stride)
-    src = 0
-    for row in range(height):
-        filter_type = raw[src]
-        src += 1
-        scan = bytearray(raw[src : src + stride])
-        src += stride
-        if filter_type == 1:
-            for i in range(stride):
-                left = scan[i - bpp] if i >= bpp else 0
-                scan[i] = (scan[i] + left) & 255
-        elif filter_type == 2:
-            for i in range(stride):
-                scan[i] = (scan[i] + prev[i]) & 255
-        elif filter_type == 3:
-            for i in range(stride):
-                left = scan[i - bpp] if i >= bpp else 0
-                scan[i] = (scan[i] + ((left + prev[i]) // 2)) & 255
-        elif filter_type == 4:
-            for i in range(stride):
-                a = scan[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
-                scan[i] = (scan[i] + pr) & 255
-        elif filter_type != 0:
-            raise ValueError(f"unsupported PNG filter {filter_type} in {path}")
-        out[row * stride : (row + 1) * stride] = scan
-        prev = scan
-    return width, height, bytes(out)
+    if len(data) < 1024 or data[:2] != b"BM":
+        raise ValueError(f"invalid BMP {path} ({len(data)} bytes)")
+    offset = struct.unpack_from("<I", data, 10)[0]
+    width, height, _planes, depth, compression = struct.unpack_from("<iiHHI", data, 18)
+    size = width * abs(height) * 4
+    if width <= 0 or height == 0 or depth != 32 or compression not in (0, 3):
+        raise ValueError(f"unsupported BMP layout in {path}")
+    if len(data) < offset + size:
+        raise ValueError(f"truncated BMP pixels in {path}")
+    return width, abs(height), data[offset : offset + size]
 
 
-def changed_ratio(a: bytes, b: bytes, bpp: int) -> float:
+def convert(kind: str, source: Path, target: Path) -> None:
+    subprocess.check_call(["sips", "-s", "format", kind, str(source), "--out", str(target)], stdout=subprocess.DEVNULL)
+
+
+def changed_ratio(a: bytes, b: bytes) -> float:
+    """The share of pixels that differ, whole pixels compared at a time."""
     if len(a) != len(b) or not a:
         return 1.0
-    changed = 0
-    pixels = len(a) // bpp
-    step = bpp
-    for i in range(0, len(a), step):
-        if a[i : i + 3] != b[i : i + 3]:
-            changed += 1
-    return changed / pixels
+    if a == b:
+        return 0.0
+    return sum(map(ne, memoryview(a).cast("I"), memoryview(b).cast("I"))) / (len(a) // 4)
 
 
 def capture(udid: str, path: Path) -> None:
     subprocess.check_call(
-        ["xcrun", "simctl", "io", udid, "screenshot", "--type=png", str(path)],
+        ["xcrun", "simctl", "io", udid, "screenshot", "--type=bmp", str(path)],
         stdout=subprocess.DEVNULL,
     )
 
@@ -206,20 +161,19 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
     deadline = time.monotonic() + timeout_s
     before = None
     try:
-        before = read_png(before_file)
+        before = read_bmp(before_file)
     except Exception:
         before = None
     prev = None
     appeared = False
     frames = 0
-    tmp = out_file.with_suffix(".poll.png")
+    tmp = out_file.with_suffix(".poll.bmp")
     last_error = "no screenshot yet"
     last_ratio = None
     while time.monotonic() < deadline:
         try:
             capture(udid, tmp)
-            width, height, pixels = read_png(tmp)
-            bpp = 4 if len(pixels) == width * height * 4 else 3
+            width, height, pixels = read_bmp(tmp)
         except Exception as exc:
             last_error = str(exc)
             continue
@@ -230,17 +184,17 @@ def wait_settled(udid: str, out_file: Path, before_file: Path, timeout_s: float)
                 appeared = True
             else:
                 bw, bh, bp = before
-                last_ratio = changed_ratio(bp, pixels, 4 if len(bp) == bw * bh * 4 else 3)
+                last_ratio = changed_ratio(bp, pixels)
                 if (bw, bh) != (width, height) or last_ratio > 0.04:
                     appeared = True
         if appeared and prev is not None:
             pw, ph, pp = prev
-            pbpp = 4 if len(pp) == pw * ph * 4 else 3
-            last_ratio = changed_ratio(pp, pixels, bpp if bpp == pbpp else bpp)
+            last_ratio = changed_ratio(pp, pixels)
             # One matching follow-up frame is enough: each simctl screenshot can take many seconds on CI.
             # Allow a small moving region (terminal caret) while still requiring a settled layout.
             if (pw, ph) == (width, height) and last_ratio <= 0.004:
-                tmp.replace(out_file)
+                convert("png", tmp, out_file)
+                tmp.unlink()
                 return
         prev = (width, height, pixels)
     tmp.unlink(missing_ok=True)
@@ -256,11 +210,14 @@ def verify_dir(out_dir: Path, screen_ids: list[str]) -> None:
     if missing:
         raise SystemExit(f"error: missing screenshots: {', '.join(missing)}")
     decoded = {}
-    for name in expected:
-        path = out_dir / name
-        decoded[name] = read_png(path)
-        if path.stat().st_size < 1024:
-            raise SystemExit(f"error: invalid PNG {path} ({path.stat().st_size} bytes)")
+    with tempfile.TemporaryDirectory() as scratch:
+        for name in expected:
+            path = out_dir / name
+            if path.stat().st_size < 1024 or not path.read_bytes().startswith(PNG_SIG):
+                raise SystemExit(f"error: invalid PNG {path} ({path.stat().st_size} bytes)")
+            raw = Path(scratch) / f"{name}.bmp"
+            convert("bmp", path, raw)
+            decoded[name] = read_bmp(raw)
     sizes = {(w, h) for w, h, _ in decoded.values()}
     if len(sizes) != 1:
         raise SystemExit(f"error: screenshot sizes differ: {sorted(sizes)}")
@@ -302,7 +259,7 @@ for mode in light dark; do
   xcrun simctl ui "$udid" appearance "$mode"
   xcrun simctl terminate "$udid" "$bundle_id" >/dev/null 2>&1 || true # guard: allow app may not be running yet
   wait_for_app stopped
-  xcrun simctl io "$udid" screenshot --type=png "$before_shot" >/dev/null
+  xcrun simctl io "$udid" screenshot --type=bmp "$before_shot" >/dev/null
   for entry in "${screens[@]}"; do
     screen_id="${entry%%|*}"
     screen_arg="${entry#*|}"
