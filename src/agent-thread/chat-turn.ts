@@ -456,7 +456,7 @@ export async function runChatTurn(
     };
     if (turbo) {
       spawned.stdout?.on("data", onStdoutChunk);
-      spawned.stderr?.on("data", resetIdleTimer);
+      spawned.stderr?.on("data", (chunk: Buffer) => { resetIdleTimer(); if (!tools?.computerUse) { try { writeSync(2, chunk); } catch {} } });
     } else if (tools?.computerUse) {
       const writeLog = logWriter(turn.provider, line => { writeSync(1, line); });
       spawned.stdout?.on("data", (chunk: Buffer) => { onStdoutChunk(chunk); writeLog(chunk); });
@@ -528,7 +528,8 @@ export async function runChatTurn(
       if (spawned.pid !== undefined) { try { process.kill(-spawned.pid, "SIGKILL"); } catch {} }
     }
   });
-  if (started.error !== null) return end({ kind: "failed", message: `Couldn't start ${name}: ${started.error}` }, 1);
+  const failed = started.error === null ? null : { kind: "failed" as const, message: `Couldn't start ${name}: ${started.error}` };
+  if (failed !== null && started.pgid === null) return end(failed, 1);
   // Keep resources and custody until the whole agent group is gone, even if its leader already closed its output.
   const io = defaultCustodyIO();
   const gone = () => {
@@ -538,6 +539,7 @@ export async function runChatTurn(
   if (!gone()) await new Promise<void>(done => {
     const timer = setInterval(() => { if (gone()) { clearInterval(timer); done(); } }, 50);
   });
+  if (failed !== null) return end(failed, 1);
   const provenGone = gone();
   // A person's stop ends the turn with no words of its own: the host settles it as stopped.
   return end(null, stopping ? 0 : (started.code ?? 1), provenGone);

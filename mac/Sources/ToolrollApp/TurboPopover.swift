@@ -44,7 +44,7 @@ struct TurboPopover: View {
                     HStack(spacing: 4) {
                         Text("Steps approved automatically")
                         Spacer(minLength: 0)
-                        Text("\(rules.autoCount)").monospacedDigit()
+                        Text(rules.autoCount < 1000 ? "\(rules.autoCount)" : "1,000+").monospacedDigit()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                     .frame(minHeight: 28)

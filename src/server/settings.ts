@@ -4407,15 +4407,15 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const repo = body.get("repo") ?? "", action = body.get("action"), version = body.get("version") ?? "";
     if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
     const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`, "#turbo");
-    if ((action !== "on" && action !== "off" && action !== "scopes") || !/^\d+$/.test(version) ||
+    if ((action !== "on" && action !== "off" && action !== "scopes" && action !== "resume") || !/^\d+$/.test(version) ||
         (["repo","action","version","password"] as const).some(k => body.getAll(k).length > 1))
       return back("problem", "Check your Turbo mode settings and try again.");
     const password = body.get("password") ?? "";
-    const proved = !!password && authenticateCredential(who, password, repo).ok;
+    const proved = action !== "resume" && authenticateCredential(who, password, repo).ok;
     const result = store.transact(() => {
       const current = ctx.who.via === "cookie" ? rereadBrowser(runtime, ctx.request, ctx.who) : null;
       if (current?.role !== "approver" || current.name !== who.name || store.isDemo() || !store.accountCanAccess(current.name,repo)) return null;
-      return changeTurbo(store,repo,current.name,clock(),{ action,version:Number(version),selected:body.getAll("scope"),proved });
+      return changeTurbo(store,repo,current.name,clock(),action === "resume" ? { action } : { action,version:Number(version),selected:body.getAll("scope"),proved });
     });
     if (!result) return back("problem", "An approver for this project changes Turbo mode.");
     return result.ok ? back("said",result.said) : back("problem",result.error);

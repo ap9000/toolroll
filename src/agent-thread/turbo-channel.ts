@@ -46,6 +46,12 @@ export function turboChannel(store: Store, turn: NonNullable<ChatTurnSpec["tools
       prompt();
       return;
     }
+    if (ready && frame["type"] === "control_cancel_request" && typeof id === "string") {
+      // Claude no longer wants this answer, so nobody should be asked for it.
+      for (const [use,step] of waiting) if (step.request === id) { settleStep(store,step.id,"withdrawn",clock()); waiting.delete(use); }
+      idle();
+      return;
+    }
     if (!ready || !record(request) || typeof id !== "string" || !id) return fail(ready ? channelError : initError);
     const hook = request["subtype"] === "hook_callback";
     const body = hook ? request["input"] : request;
@@ -86,17 +92,25 @@ export function turboChannel(store: Store, turn: NonNullable<ChatTurnSpec["tools
       timer ??= setInterval(poll,500);
     }
   }
-  function receive(frame: Frame, retries = 3) {
-    if (closed) return;
-    try {
-      // Initialization failures close the store synchronously. Only enter the
-      // short SQLite budget after the handshake has succeeded.
-      if (!ready) handle(frame);
-      else briefly(store,() => handle(frame),25);
-    }
-    catch (error) {
-      if (isDatabaseBusy(error) && retries > 0) setImmediate(() => receive(frame,retries - 1));
-      else fail(channelError);
+  // Frames wait in order while another process holds the database, for about three seconds.
+  const queue: Frame[] = [];
+  let retry: NodeJS.Timeout | undefined, tries = 0;
+  function drain() {
+    retry = undefined;
+    while (queue.length && !closed) {
+      try {
+        // Initialization failures close the store synchronously. Only enter the
+        // short SQLite budget after the handshake has succeeded.
+        if (!ready) handle(queue[0]!);
+        else briefly(store,() => handle(queue[0]!),25);
+        queue.shift();
+        tries = 0;
+      } catch (error) {
+        if (!isDatabaseBusy(error) || ++tries > 40) return fail(channelError);
+        // guard: space out retries of a busy database without holding a lock between them
+        retry = setTimeout(drain,50);
+        return;
+      }
     }
   }
   return {
@@ -108,11 +122,11 @@ export function turboChannel(store: Store, turn: NonNullable<ChatTurnSpec["tools
       send({ type:"control_request",request_id:"init1",request:{ subtype:"initialize",
         hooks:{ PreToolUse:[{ matcher:"*",hookCallbackIds:["g1"],timeout:20 }] } } });
     },
-    handle: (frame: Frame) => receive(frame),
+    handle(frame: Frame) { queue.push(frame); if (!retry) drain(); },
     close() {
       if (closed) return;
       closed = true;
-      clearTimeout(timeout); clearInterval(timer);
+      clearTimeout(timeout); clearTimeout(retry); clearInterval(timer);
       try { withdrawSteps(store,turn.turnId,clock()); } finally { store.close(); }
     },
   };

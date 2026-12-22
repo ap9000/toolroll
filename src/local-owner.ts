@@ -183,7 +183,7 @@ export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
  * local owner's own act; nothing it proves stamps a remembered password, stands in for a later step-up, or upgrades the
  * session (its authority stays local-owner).
  */
-export const LOCAL_PASSWORD_ACTS: ReadonlySet<LocalOwnerAct> = new Set<LocalOwnerAct>(["flexible-switch", "flexible-sign-in-save", "flexible-sign-in-check", "project-flexible", "project-network", "project-live-view"]);
+export const LOCAL_PASSWORD_ACTS: ReadonlySet<LocalOwnerAct> = new Set<LocalOwnerAct>(["flexible-switch", "flexible-sign-in-save", "flexible-sign-in-check", "project-flexible", "project-network", "project-live-view", "project-turbo"]);
 /**
  * Local-owner acts added for fast mode (plan-v2 §Slice B #2). In secure mode, the route boundary refuses them with
  * `x-toolroll-refused: local-owner` before the handler even runs; in fast mode, handlers also check `fastOwnerMay`.

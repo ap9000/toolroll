@@ -9,7 +9,7 @@ const request = (id: number, detail: string, hidden = false): RequestStep => ({
   reason: "Check this step.", askedAt: "2026-12-20T12:00:02.000Z",
 });
 const render = (...pending: RequestStep[]) => renderToStaticMarkup(createElement(TurboCard, {
-  thread: "a".repeat(32), pending, refresh: () => {},
+  thread: "a".repeat(32), pending, refresh: () => {}, change: async () => null,
 }));
 
 test("only the oldest request is actionable and incomplete input never offers permission", () => {

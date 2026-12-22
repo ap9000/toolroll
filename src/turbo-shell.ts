@@ -79,14 +79,16 @@ type Paths = {
   treePath: (value: string) => boolean;
   glob: (value: string) => boolean;
   search: (value: string) => boolean;
-  fresh: (value: string) => boolean;
+  unused: (value: string) => boolean;
   /** An existing regular file: a folder can hold protected names its own name doesn't show. */
   regular: (value: string) => boolean;
   localBin: (name: string) => boolean;
+  /** Whether adding every file at once is safe. */
+  stageAll: () => boolean;
 };
 const plain = (value: string) => !!value && !value.startsWith("-") && !value.includes(star);
 
-function gitScope([sub, ...args]: string[], { path, treePath }: Paths): boolean {
+function gitScope([sub, ...args]: string[], { path, treePath, regular, stageAll }: Paths): boolean {
   const [a = "", b = ""] = args;
   if (sub === "status") return args.every(v => /^(?:-s|-b|-sb|--short|--branch|--porcelain)$/.test(v));
   if (sub === "branch") return args.every(v => /^(?:-a|-v|-vv|--list|--show-current|--all)$/.test(v));
@@ -107,7 +109,7 @@ function gitScope([sub, ...args]: string[], { path, treePath }: Paths): boolean 
       return entry ? sub === "show" && treePath(entry[1]!) : path(v);
     });
   }
-  if (sub === "add") return args.some(v => v !== "--") && args.every(v => /^(?:-A|-u|--)$/.test(v) || path(v,true));
+  if (sub === "add") return args.some(v => v !== "--") && args.every(v => /^(?:-u|--)$/.test(v) || (v === "-A" ? stageAll() : path(v,true) && (regular(v) || stageAll())));
   if (sub !== "commit" || !args.length) return false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
@@ -194,7 +196,7 @@ export function commandScope([name = "", ...args]: string[], paths: Paths): Scop
   if (checkCommand(name,args,paths)) return "checks";
   if ((name === "mkdir" && a === "-p" && args.length === 2 && paths.path(b,true)) ||
       (name === "touch" && args.length === 1 && paths.path(a,true)) ||
-      ((name === "cp" || name === "mv") && args.length === 2 && paths.path(a,name === "mv") && paths.regular(a) && paths.path(b,true) && paths.fresh(b))) return "edit";
+      ((name === "cp" || name === "mv") && args.length === 2 && paths.path(a,name === "mv") && paths.regular(a) && paths.path(b,true) && paths.unused(b))) return "edit";
   if ((name === "pwd" || name === "true") && !args.length) return "read";
   if (name === "echo" && args.every(v => !v.includes(star))) return "read";
   if (name === "which" && args.length === 1 && /^\w[\w.-]*$/.test(a)) return "read";

@@ -52,7 +52,7 @@ struct TurboModeSheet: View {
                 TurboActivity(load: load)
             } label: {
                 LabeledContent("Steps approved automatically") {
-                    Text("\(rails.autoCount)").monospacedDigit()
+                    Text(rails.autoCount < 1000 ? "\(rails.autoCount)" : "1,000+").monospacedDigit()
                 }
             }
             .accessibilityIdentifier("turbo.activity")

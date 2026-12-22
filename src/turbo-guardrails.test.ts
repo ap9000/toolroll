@@ -11,6 +11,7 @@ const clone = join(root,"chat");
 mkdirSync(join(clone,"src"),{ recursive:true });
 mkdirSync(join(clone,".ssh"));
 mkdirSync(join(clone,"src","clean"));
+writeFileSync(join(clone,"src","clean","kept.ts"),"x");
 symlinkSync(root,join(clone,"outside"));
 symlinkSync(root,join(clone,"src","escape"));
 symlinkSync(join(clone,".ssh"),join(clone,"alias"));
@@ -93,7 +94,7 @@ const auto = [
   "npm test","npm run test:unit","pnpm run build","yarn run lint","bun run check","npm run typecheck","npm run format:check",
   "vitest run","tsc --noEmit","eslint .","cargo test","cargo build","cargo check","cargo clippy","go test ./...","go build","go vet",
   "pytest","swift build","swift test","make test","make build","make check","git status -sb","git diff --stat","git log --oneline -5",
-  "git show HEAD","git branch --list","git add .","git add -A","git add -u","git commit -am 'Fix rounding'","git commit --message 'Test'",
+  "git show HEAD","git branch --list","git add src/clean/kept.ts","git add -u","git commit -am 'Fix rounding'","git commit --message 'Test'",
   "ls -la","pwd","cat 'src/app.ts'","sed -n '1,20p' src/a","find . -type f","tail -f app.log","rg -n 'unit test' src/clean",
   "cd src && cat a | sort -u", "pwd ; wc -l b","npm test 2>&1 | head -n 10","npm test >/dev/null",
 ];
@@ -101,6 +102,8 @@ const ask = [
   // Some shells end a heredoc at a line that only starts with its delimiter.
   "git commit -m \"$(cat <<'EOF'\nx\nEOF)\"; rm x; echo \"\nEOF\n)\"","git commit -m \"$(cat <<'EOF'\nx\n  EOFX\nEOF\n)\"",
   "npx vitest run","npx playwright test","npx eslint --fix src","npx prettier --write src",
+  // The chat's copy holds a secret folder, so staging everything needs consent.
+  "git add .","git add -A","git add -A && git diff --cached","git add src",
   "touch b && cp a b","mv a b && mv c b","true || cd src && cat escape/a","mkdir -p .github/workflows","cp a src","mv a src","touch .env","git switch main","git switch -C name","git checkout -B name",
   "git show HEAD:.env","git show HEAD:../x","git add .github/workflows/a","git commit -m x --amend",
   'git commit -m "$(cat <<EOF\nx\nEOF\n)"',"git commit -m \"$(cat <<'EOF'\nx\nEOF\nrm x\nEOF\n)\"",
@@ -129,7 +132,7 @@ test.each([
   ["Write",{file_path:"broken/new",content:"hi"},"ask"],["Read",{file_path:".env"},"ask"],["Edit",{file_path:"x"},"ask"],
   ["Glob",{pattern:"**/*.ts"},"auto"],["Glob",{pattern:"**/.env*"},"ask"],["Grep",{pattern:"foo",path:".."},"ask"],
   ["Glob",{path:"src",pattern:"escape/app.ts"},"ask"],["Grep",{pattern:"--pre=cmd"},"ask"],
-  ["Write",{file_path:"src",content:"hi"},"ask"],["Grep",{pattern:"foo"},"ask"],["Grep",{pattern:"foo",glob:"**/*.ts"},"auto"],["WebFetch",{},"ask"],["mcp__project__tool",{},"ask"],
+  ["Write",{file_path:"src",content:"hi"},"ask"],["Grep",{pattern:"foo"},"ask"],["Grep",{pattern:"foo",glob:"**/*.ts"},"ask"],["Grep",{pattern:"foo",path:"src/clean",glob:"**/*.ts"},"auto"],["WebFetch",{},"ask"],["mcp__project__tool",{},"ask"],
 ] as const)("%s %j → %s",(tool,input,expected) => expect(classifyStep(tool,input,ctx).verdict).toBe(expected));
 test("checks every scope in a chain and withholds secrets",() => {
   expect(classifyStep("Bash",{command:"cat a && npm test"},{...ctx,scopes:["checks"]}).verdict).toBe("ask");
@@ -150,7 +153,7 @@ test.each(["src/hooks/usePrice.ts","src/tokens.ts","design/tokens.json","passwor
   expect(classifyStep("Read",{file_path},ctx).verdict).toBe("auto");
   expect(classifyStep("Write",{file_path,content:"const token = useToken()"},ctx).verdict).toBe("auto");
 });
-test.each([".gitignore",".github/workflows/test.yml",".vscode/settings.json","AGENTS.md","CLAUDE.md",".gitattributes",".mcp.json"])(
+test.each([".gitignore",".github/workflows/test.yml",".vscode/settings.json","AGENTS.md","CLAUDE.md","CLAUDE.local.md","AGENTS.override.md",".gitattributes",".mcp.json"])(
   "reads but protects instructions – %s",file_path => {
     expect(classifyStep("Read",{file_path},ctx).verdict).toBe("auto");
     expect(classifyStep("Edit",{file_path,old_string:"x",new_string:"y"},ctx).verdict).toBe("ask");
@@ -174,7 +177,8 @@ test.each(["none","root","nested","symlink","error"])("folder searches check hid
   for (const command of ["rg foo file.ts","rg foo src/secrets","rg --files .","find . -name '*.ts'"]) {
     expect(classifyStep("Bash",{command},context).verdict).toBe("auto");
   }
-  expect(classifyStep("Grep",{pattern:"foo",glob:"*.ts"},context).verdict).toBe("auto");
+  // A file filter doesn't lift the check: a key can be called id_rsa.md.
+  expect(classifyStep("Grep",{pattern:"foo",glob:"*.ts"},context).verdict).toBe(kind === "none" ? "auto" : "ask");
 });
 test.each([
   ["Agent",{prompt:"Read the diff",description:"Review"},"auto"],["Task",{prompt:"Read the diff"},"auto"],
@@ -220,4 +224,13 @@ test("a move can't hide a protected folder or change what a later path means",()
   expect(verdict("mv a new && git add -A && git commit -m 'Move'")).toBe("auto");
   expect(verdict("diff a b")).toBe("auto");
   expect(verdict("diff src .github")).toBe("ask");
+});
+
+test.each([["\b"],["\f"],["\r"],["\x7f"],["\x9b2K"],["\u202e"],["\0"]])("can't allow a step with the hidden character %j",hidden => {
+  expect(stepDetail("Bash",{command:"rm a" + hidden}).hidden).toBe(true);
+  expect(stepDetail("Write",{["file" + hidden]:"a"}).hidden).toBe(true);
+});
+test("shows ordinary tabs, line endings and escapes in source",() => {
+  expect(stepDetail("Edit",{new_string:"a\tb\r\nc\n"}).hidden).toBe(false);
+  expect(stepDetail("Edit",{new_string:"const bell = '\\u0007\\b'"}).hidden).toBe(false);
 });

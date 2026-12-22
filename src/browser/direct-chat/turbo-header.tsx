@@ -140,7 +140,7 @@ function Details({ rails, thread, button }: DetailsProps) {
       <p className="dc-turbo-note">{paused ? "Every step asks until you resume." : alwaysAsks}</p>
     </div>
     <button type="button" className="dc-activity-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      Steps approved automatically <span className="tabular-nums">{rails.autoCount}</span><KIcon name="chevron" small />
+      Steps approved automatically <span className="tabular-nums">{rails.autoCount < 1000 ? rails.autoCount : "1,000+"}</span><KIcon name="chevron" small />
     </button>
     {expanded && <Activity key={JSON.stringify([thread, rails.autoCount, rails.pending.map(p => p.id)])} thread={thread} />}
     {button}

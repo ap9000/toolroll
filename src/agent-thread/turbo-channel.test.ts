@@ -122,13 +122,13 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
 });
 
 // Exercise the real SQLite writer, hook protocol and clock without a child process.
-test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question"])("permission follow-up – %s",scenario => {
+test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question","cancelled"])("permission follow-up – %s",scenario => {
   const repo = mkTempDir(dirs), db = join(repo,"db"), store = openStore(db);
   const turn = {...makeTurnSpec({store,repo,stateRoot:join(repo,"state"),binary:"/fake/claude",prompt:"Review"}),repo,person:"alex"};
   let now = new Date("2026-12-20T12:00:00Z");
   changeTurbo(store,repo,"alex",now,{action:"on",version:0,selected:scopes,proved:true});
   const frames:unknown[] = [], failures:string[] = [];
-  vi.useFakeTimers({toFake:["setInterval","clearInterval","setImmediate"]});
+  vi.useFakeTimers({toFake:["setInterval","clearInterval","setTimeout","clearTimeout"]});
   const channel = turboChannel(store,turn,repo,()=>now,f=>frames.push(f),()=>{},()=>{},s=>failures.push(s));
   const folder = join(repo,"sub");
   mkdirSync(folder);
@@ -147,6 +147,14 @@ test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question"
       check("one","app.ts","AskUserQuestion");
       expect(frames.at(-1)).toMatchObject({response:{response:{behavior:"deny"}}});
       expect(rows()).toHaveLength(0);
+    } else if (scenario === "cancelled") {
+      hook("one",undefined);
+      check("one");
+      channel.handle({type:"control_cancel_request",request_id:"other"});
+      expect(rows()[0]?.["state"]).toBe("pending");
+      channel.handle({type:"control_cancel_request",request_id:"oneAsk"});
+      expect(rows()[0]?.["state"]).toBe("withdrawn");
+      expect(channel.pending()).toBe(false);
     } else if (scenario === "cwd") {
       hook("one",folder);
       hook("two",undefined);
@@ -165,6 +173,8 @@ test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question"
       try {
         writer.transact(() => {
           hook("one",undefined);
+          // A later request waits its turn behind the blocked one.
+          hook("later",folder);
           expect(rows()).toHaveLength(0);
           if (scenario === "blocked") vi.runAllTimers();
         });
@@ -173,8 +183,8 @@ test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question"
           expect(rows()).toHaveLength(0);
           return;
         }
-        vi.advanceTimersByTime(0);
-        expect(rows()[0]?.["state"]).toBe("pending");
+        vi.advanceTimersByTime(50);
+        expect(rows().map(row=>row["state"])).toEqual(["pending","auto"]);
         check("one");
         now = new Date(now.getTime() + 4 * 3600_000);
         writer.transact(() => vi.advanceTimersByTime(500));

@@ -1,7 +1,7 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
-import { changeChat, type RequestStep } from "./turbo-api.js";
+import type { changeChat, RequestStep } from "./turbo-api.js";
 
 // Render the entire input as inert text, including optional arguments and nested tool inputs.
 function readable(value: unknown, indent = ""): string {
@@ -37,9 +37,10 @@ export function stepText(step: RequestStep) {
   }
 }
 
-type Props = { thread: string; pending: RequestStep[]; refresh: () => void };
+// The page passes `change` in: importing it here would give every chat one more file to download.
+type Props = { thread: string; pending: RequestStep[]; refresh: () => void; change: typeof changeChat };
 
-function Step({ thread, step, count, refresh, leaving, report }: Omit<Props, "pending"> & {
+function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Props, "pending"> & {
   step: RequestStep; count: number; leaving: boolean; report: (error: string) => void;
 }) {
   const csrf = useContext(FormToken);
@@ -64,7 +65,7 @@ function Step({ thread, step, count, refresh, leaving, report }: Omit<Props, "pe
     if (busy || stale || leaving || (hidden && decision === "allow")) return;
     setBusy(decision);
     report("");
-    const result = await changeChat(thread, csrf, { step, decision });
+    const result = await change(thread, csrf, { step, decision });
     if (result) {
       report(result.message);
       setStale(result.conflict);
@@ -89,7 +90,7 @@ function Step({ thread, step, count, refresh, leaving, report }: Omit<Props, "pe
   </>;
 }
 
-export function TurboCard({ thread, pending, refresh }: Props) {
+export function TurboCard({ thread, pending, refresh, change }: Props) {
   const [shown, setShown] = useState(pending);
   const [error, setError] = useState<{ id: number; message: string }>();
   const card = useRef<HTMLDivElement>(null);
@@ -110,7 +111,7 @@ export function TurboCard({ thread, pending, refresh }: Props) {
   return <div aria-live="polite">
     {error && error.id !== step?.id && problem}
     {step && <div ref={card} className="dc-ask" data-step={step.id}>
-      <Step key={step.id + step.digest} thread={thread} step={step} count={shown.length} refresh={refresh}
+      <Step key={step.id + step.digest} thread={thread} change={change} step={step} count={shown.length} refresh={refresh}
         leaving={leaving} report={message => setError(message ? { id: step.id, message } : undefined)} />
       {error?.id === step.id && problem}
     </div>}

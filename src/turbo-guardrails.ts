@@ -30,19 +30,22 @@ export function secretName(name: string, directory = false) {
   return secretFolder.test(name) || (!directory && secretFile.test(name) && !/^\.env\.(example|sample|template)$/i.test(name));
 }
 const settings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
-const editSettings = /^(?:\.vscode|(?:agents|claude|gemini)\.md|\.mcp\.json|\.gitattributes|\.gitmodules|\.gitconfig|\.gitignore)$/i;
+const editSettings = /^(?:\.vscode|(?:agents|claude|gemini)(?:\.[\w-]+)*\.md|\.mcp\.json|\.gitattributes|\.gitmodules|\.gitconfig|\.gitignore)$/i;
 const safeExtension = /^(?:\*\*\/)?\*\.(?:tsx?|jsx?|css|rs|go|swift|py|md|html)$/;
 export const searchRisk = "This search could show a file that may contain secrets.";
 export function insideClone(clone: string, value: string) {
   const rel = relative(clone, value);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
 }
-const unsafeText = /[\p{Cf}\p{Cs}\u2028\u2029]/u;
+// Characters that change or hide what a person reads. Tabs, line breaks and Windows line endings are ordinary text.
+const unsafeText = /[\p{Cf}\p{Cs}\u2028\u2029\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)/u;
 
 export function stepDetail(tool: string, input: unknown) {
   const detail = JSON.stringify({ tool, input });
   if (detail.length > 4000) return { hidden: true, detail: "The input is too long to show in full." };
-  if (unsafeText.test(detail) || /\\u(?:00[01]|d[89a-f])/i.test(detail))
+  let unsafe = unsafeText.test(tool);
+  JSON.stringify(input,(key,value) => { unsafe ||= unsafeText.test(key) || (typeof value === "string" && unsafeText.test(value)); return value; });
+  if (unsafe)
     return { hidden: true, detail: "The input contains hidden characters." };
   const credentialArgument = tool === "Bash" && /(?:--(?:password|token|api[-_]?key|secret)(?:\s+|=)|(?:-H|--header)\s+["'\\]*Authorization:\s*)\S/i.test(detail);
   if (scanForSecrets(detail).length || credentialArgument || /:\/\/[^/ ]+:[^/ ]+@/i.test(detail))
@@ -89,7 +92,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
   };
   const path = (v: string, edit = false) => !v.startsWith("-") && /^[\w./+@ $\\-]+$/.test(v) && !!resolved(v,edit);
   const treePath = (v: string) => !isAbsolute(v) && !v.startsWith("-") && /^[\w./+@ -]+$/.test(v) && !!resolved(ctx.clone + "/" + v);
-  const fresh = (v: string) => {
+  const unused = (v: string) => {
     if (ctx.isNewFile?.(resolve(cwd,v))) return true;
     reason = "This could overwrite an existing file.";
     return false;
@@ -102,6 +105,12 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
       if (ctx.isFile?.(root) || ctx.hasSecretFile?.(root) === false) return true;
     } catch { /* An unreadable search root needs the same warning. */ }
     reason = searchRisk;
+    return false;
+  };
+  // Adding everything at once must not put a secret file into a commit or a later diff.
+  const stageAll = () => {
+    if (ctx.hasSecretFile?.(ctx.clone) === false) return true;
+    reason = "This could include a file that may contain secrets.";
     return false;
   };
   const glob = (v: string) => {
@@ -149,7 +158,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     const commands = tokenize(command);
     if (!commands) return ask();
     let strictest: Scope = "read";
-    let paths = { path, treePath, search, fresh, glob, localBin, regular };
+    let paths = { path, treePath, search, unused, glob, localBin, regular, stageAll };
     const no = () => false, nothing = { ...paths, path:no, treePath:no, search:no, glob:no, regular:no };
     let mayHaveWritten = false, moved = false;
     for (const words of commands) {
@@ -189,7 +198,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     const root = data["path"] ?? ".";
     if (typeof root !== "string" || !path(root)) return ask(reason);
     const restricted = typeof glob === "string" && safeExtension.test(glob);
-    if (tool === "Grep" && !restricted && !search(root)) return ask(reason);
+    if (tool === "Grep" && !search(root)) return ask(reason);
     cwd = resolve(cwd,root);
     if (glob !== undefined && !restricted && (typeof glob !== "string" || !path(glob))) return ask(reason);
     return ctx.paused ? ask(paused) : allows("read");
@@ -208,7 +217,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     if (["offset","limit"].some(k => k in data && !Number.isSafeInteger(data[k])) ||
         ("pages" in data && typeof data["pages"] !== "string") ||
         ("replace_all" in data && typeof data["replace_all"] !== "boolean")) return ask();
-    if (!resolved(file,!read) || (tool === "Write" && !fresh(file))) return ask(reason);
+    if (!resolved(file,!read) || (tool === "Write" && !unused(file))) return ask(reason);
     return ctx.paused ? ask(paused) : allows(read ? "read" : "edit");
   }
   return ask();

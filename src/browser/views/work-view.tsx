@@ -9,7 +9,6 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
-import { chatThreads } from "../direct-chat/turbo-api.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
@@ -21,6 +20,7 @@ import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
 import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
+import type { DirectChatsList } from "../../contracts/engine-api.js";
 import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, kindOf, WorkCards, type Item } from "./work-cards.js";
@@ -344,8 +344,9 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   useEffect(() => {
     if (!requests) return;
     const controller = new AbortController();
-    chatThreads(undefined, controller.signal).then(threads => {
-      if (!controller.signal.aborted) setTitles(new Map(threads.map(t => ["/direct-chats/" + t.id, t.title])));
+    fetch("/engine/direct-chats", { cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal }).then(async response => {
+      const list = response.ok ? await response.json() as DirectChatsList : { threads: [] };
+      if (!controller.signal.aborted) setTitles(new Map(list.threads.map(t => ["/direct-chats/" + t.id, t.title])));
     }).catch(() => { /* The server's Claude Direct Chat label and link still work. */ });
     return () => controller.abort();
   }, [requests]);

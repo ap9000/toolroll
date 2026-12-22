@@ -1,11 +1,10 @@
-import type { DirectChatDetail, DirectChatsList } from "../../contracts/engine-api.js";
+import type { DirectChatDetail } from "../../contracts/engine-api.js";
 import { keyed } from "../mutation-key.js";
 
 export type Guardrails = NonNullable<DirectChatDetail["guardrails"]>;
 export type RequestStep = Guardrails["pending"][number];
 
 export const alwaysAsks = "Deleting work, sending anything off this computer, installs, secrets, and files outside this chat.";
-export const alwaysAsksInline = "deleting work, sending anything off this computer, installs, and touching secrets or files outside this chat.";
 export const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
 export async function readChat<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -15,12 +14,6 @@ export async function readChat<T>(path: string, signal?: AbortSignal): Promise<T
   const data = await response.json();
   if (!response.ok) throw Error(data.error || "Couldn’t load the chat.");
   return data as T;
-}
-
-export async function chatThreads(repo?: string, signal?: AbortSignal) {
-  const path = repo ? "?project=" + encodeURIComponent(repo) : "";
-  const list = await readChat<DirectChatsList>(path, signal);
-  return list.threads;
 }
 
 type Change = { action: "pause" | "resume" } | { step: RequestStep; decision: "allow" | "deny" };

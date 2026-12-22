@@ -69,6 +69,7 @@ import {
   type DirectChatTurnItem,
   type UploadedDirectAttachment,
 } from "./helpers.js";
+import { changeChat } from "./turbo-api.js";
 import { HeaderPopover, TurboHeader, useTurboControl } from "./turbo-header.js";
 import { TurnWork } from "./turn-work.js";
 
@@ -1554,7 +1555,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <a className="k-link" href={DIRECT_CHAT_TERMINAL_URL}>Open Terminal</a>
               </p>
             )}
-            {rails && Card && <Card key={state.id} thread={state.id} pending={rails.pending} refresh={() => void refreshDetail()} />}
+            {rails && Card && <Card key={state.id} thread={state.id} pending={rails.pending} change={changeChat} refresh={() => void refreshDetail()} />}
             {waiting && !Card && (cardFailed
               ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
               : <p role="status">Loading request…</p>)}
