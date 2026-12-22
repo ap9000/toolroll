@@ -2489,6 +2489,11 @@ class WalCheckpointer {
     throw new WalBackpressureError(this.lastCommittedLog, this.walBytes());
   }
 
+  /** Lift backpressure if the readers have gone. Never refuses: a savepoint may only read, and its writes are checked. */
+  clearIfBlocked(): void {
+    try { this.assertWriteAllowed(); } catch (error) { if (!(error instanceof WalBackpressureError)) throw error; }
+  }
+
   onCommit(): void {
     recordWalCommit();
     if (this.disabled || this.closed || this.handleClosed()) return;
@@ -3676,8 +3681,8 @@ export class Store {
   // Recovery eligibility uses a savepoint for a consistent read; settlement nests
   // its exact recheck/write here so an outer failure still rolls back both records.
   savepoint<T>(body: () => T): T {
-    // As transact() does: once the savepoint is open, a full WAL can no longer be cleared before the first write.
-    if (!this.transacting) this.walCheckpointer?.assertWriteAllowed();
+    // Once the savepoint is open, a full WAL can no longer be cleared before the first write.
+    if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
     try {

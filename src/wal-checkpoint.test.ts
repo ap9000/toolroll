@@ -649,6 +649,13 @@ describe("batched WAL checkpointing", () => {
 
       // Additional writes while reader remains pinned fail fast without growing the WAL by even 1 byte.
       expect(() => store.transact(() => { insert.run("bp-blocked", payload); })).toThrow(WalBackpressureError);
+      expect(() => store.savepoint(() => { insert.run("bp-blocked", payload); })).toThrow(WalBackpressureError);
+      // A savepoint that only reads is not refused, alone or inside a transaction opened on the handle.
+      const read = () => store.savepoint(() => store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"]);
+      expect(read()).toBe(written);
+      store.handle.exec("BEGIN");
+      expect(read()).toBe(written);
+      store.handle.exec("ROLLBACK");
       expect(statSync(`${file}-wal`).size).toBe(boundedWalBytes);
 
       // Once the reader finishes, the very next write's zero-wait TRUNCATE probe reclaims the WAL and succeeds.
