@@ -23,6 +23,7 @@ export const FIXES = Object.freeze({
   10: "name the behaviour under test, not a version or review finding; add one case to the rule's table test — see docs/TESTING.md Unit tests",
   11: "assert what the page shows or does, not mock calls — see docs/TESTING.md implementation checks",
   12: "move synchronous subprocess or git I/O out of the SQLite write transaction (BEGIN IMMEDIATE, transact, savepoint): run it before the transaction begins, so the write lock isn't held across it",
+  13: "keep screenshots and other check evidence out of the branch: put them in the run's evidence/ folder (ignored by git) and share them from there; product images belong under docs/media/, test/fixtures/ or an app's assets",
 });
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
@@ -696,8 +697,16 @@ function subprocessesInTransactions(ts, pairs) {
  * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
  * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null }} input
  */
-export function checkFiles({ files, messages = [], all = false, mainSchemaVersion = null, mainStore = null, mainFiles = {} }) {
+// Rule 13: image files a branch adds outside the folders that hold product images are committed check evidence.
+const IMAGE_FILE = /\.(?:png|jpe?g|webp|gif)$/i;
+const PRODUCT_IMAGE_DIRS = ["docs/media/", "test/fixtures/", "assets/", "mac/Assets/", "ios/"];
+const committedEvidence = path => IMAGE_FILE.test(path) && !PRODUCT_IMAGE_DIRS.some(dir => path.startsWith(dir));
+
+export function checkFiles({ files, messages = [], all = false, mainSchemaVersion = null, mainStore = null, mainFiles = {}, addedPaths = [] }) {
   const findings = [], trailers = [];
+  for (const path of addedPaths) {
+    if (committedEvidence(path)) findings.push({ rule: 13, path, line: 0, severity: all ? "report" : "error", message: FIXES[13] });
+  }
   for (const message of messages) {
     if (message.split("\n").some(line => Buffer.byteLength(line) > LINE_MAX)) continue;
     for (const trailer of parseTrailers(message).trailers) if (trailers.length < TRAILERS_MAX) trailers.push(trailer);
@@ -912,6 +921,8 @@ export function readGuardInput(root, base, head, all = false, git = args => read
   const changes = parseChanges(git(["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--name-status", "-z", from, head, "--"]));
   if (!changes) throw Error("fetch the complete diff so guard checks can inspect every changed file");
   const paths = all ? git(["ls-tree", "-r", "-z", "--name-only", head]).split("\0").filter(Boolean) : changes.filter(one => one.status !== "D").map(one => one.path);
+  // Rule 13 looks at paths only, so it also sees added images, which the source-file filter below skips.
+  const addedPaths = all ? paths : changes.filter(one => one.status === "A").map(one => one.path);
   const exists = (rev, path) => git(["--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path]) !== "";
   const files = [];
   for (const path of paths) {
@@ -941,7 +952,7 @@ export function readGuardInput(root, base, head, all = false, git = args => read
     }
   }
   const log = git(["log", "-z", "--no-merges", "--no-notes", "--no-show-signature", "--format=%B", `${base}..${head}`]);
-  return { files, messages: log.split("\0").filter(Boolean), all, mainSchemaVersion, mainStore, mainFiles };
+  return { files, messages: log.split("\0").filter(Boolean), all, mainSchemaVersion, mainStore, mainFiles, addedPaths };
 }
 
 /** All candidate-controlled paths and details are inside the command suppression block. */
