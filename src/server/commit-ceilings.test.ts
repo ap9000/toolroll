@@ -68,8 +68,11 @@ test("console requests stay within their commit, read worker and write limits", 
     const count = { commits, jobs, writes: sql.length };
     for (const key of ["commits", "jobs", "writes"] as const) {
       const limit = limits[request]?.[key];
-      if (!Number.isSafeInteger(limit) || limit === undefined || count[key] < 0 || count[key] > limit) {
-        throw Error(`${request} ${key}: limit ${limit}, counted ${count[key]}\nWrite SQL: ${sql.join("\n") || "(none)"}\nRemove the extra work or disclose a justified limit change with Gate-change.`);
+      // Exact, so a counter that stopped counting fails too.
+      if (count[key] !== limit) {
+        throw Error(`${request} ${key}: limit ${limit}, counted ${count[key]}\nWrite SQL: ${sql.join("\n") || "(none)"}\n${count[key] > (limit ?? 0)
+          ? "Remove the extra work, or disclose a justified limit change with Gate-change."
+          : "If this request really does less now, lower its limit. Otherwise the counter is broken."}`);
       }
     }
     return answer;

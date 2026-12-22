@@ -589,7 +589,7 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
-  test("H3: bounded backpressure stops unbounded WAL growth when repeated escalation fails, and unblocks immediately once reader leaves", () => {
+  test.each(["transact", "savepoint"] as const)("H3: bounded backpressure stops unbounded WAL growth when repeated escalation fails, and unblocks immediately once reader leaves (%s)", write => {
     vi.useFakeTimers();
     let nowMs = 1_000;
     const events: WalCheckpointInfo[] = [];
@@ -653,7 +653,7 @@ describe("batched WAL checkpointing", () => {
 
       // Once the reader finishes, the very next write's zero-wait TRUNCATE probe reclaims the WAL and succeeds.
       reader.exec("ROLLBACK");
-      expect(() => store.transact(() => { insert.run("bp-recovered", payload); })).not.toThrow();
+      expect(() => store[write](() => { insert.run("bp-recovered", payload); })).not.toThrow();
       expect(events.some(e => e.reason === "backpressure-probe" && e.mode === "TRUNCATE" && e.busy === 0)).toBe(true);
       expect(statSync(`${file}-wal`).size).toBeLessThan(boundedWalBytes);
     } finally {

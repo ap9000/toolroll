@@ -13,7 +13,9 @@ type State = { telemetry: ServerTelemetry; measuringWait: boolean };
  * end of a transaction in which nothing at all was counted since it opened (it has nothing to take back). */
 let writes = 0;
 export const writesSoFar = (): number => writes;
-/** Main database write commits seen by this thread's WAL trackers, including an outermost RELEASE. */
+/** Main database write commits seen by this thread's WAL trackers, including an outermost RELEASE. Only databases with a
+ * WAL are tracked (never `:memory:`). A script run by one exec() counts once, and a rolled-back savepoint or a RETURNING
+ * write that matched no row still counts. */
 let commits = 0;
 export const commitsSoFar = (): number => commits;
 export function recordWalCommit(): void { commits++; }
