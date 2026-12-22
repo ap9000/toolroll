@@ -24,14 +24,15 @@
  * counts them: scripted, and real turns.
  */
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { countingProvider, scriptedProvider, turnsOf } from "./fixtures/scripted-provider.mjs";
-import { makeTempRoot } from "./suite-lifecycle.mjs";
+import { makeTempRoot, removeRoot } from "./suite-lifecycle.mjs";
 import { acceptedLine, assertIsolated, BUILT_NAMES, CREDENTIAL_NAME, isolatedEnvironment, JOURNEY_NAMES, openedLines, PASS_NAMES, personHomes, residueCheck, startupHook, validOverrides } from "./isolated-env.mjs";
 import { result as checkResult } from "./check-results.mjs";
 import { chromiumLaunchOptions } from "./chrome-launch.mjs";
@@ -424,6 +425,222 @@ export function insideFence() {
   try { execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(deny default)(allow process-exec)(allow process-fork)(allow file-read*)(allow sysctl-read)(allow mach-lookup)", "/usr/bin/true"], { stdio: "ignore", timeout: 10_000 }); return false; } catch { return true; }
 }
 
+const SEEDED_WORLD_MANIFEST = "seeded-world.json";
+
+/** Matches src/store.ts setVerifyCommand digest calculation so rewritten verify_command rows stay valid. */
+function verifyCommandDigest(repo, command, timeoutMs, recoverySetupDigest = null) {
+  const legacyDigest = createHash("sha256")
+    .update(`${repo}\0${command}\0${timeoutMs}`, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+  return recoverySetupDigest === null || recoverySetupDigest === undefined
+    ? legacyDigest
+    : createHash("sha256")
+        .update(`${legacyDigest}:recovery-setup:${recoverySetupDigest}`, "utf8")
+        .digest("hex")
+        .slice(0, 16);
+}
+
+/** Initialize the throwaway git repository shared by E2E worlds. */
+function initBaseRepo(repo, { seed = null, env }) {
+  execFileSync("git", ["init", "-q", "-b", "main", repo], { env });
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, "test"), { recursive: true });
+  writeFileSync(join(repo, "src/math.js"), "export const add = (a, b) => a + b;\n");
+  writeFileSync(join(repo, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\n\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
+  seed?.(repo);
+  // The project's own commit identity, as a person's git has one: a build's commit (builder.ts) needs one, and a fresh
+  // Linux machine (a hosted CI runner) has none of its own to fall back on, where macOS makes one up from the host name.
+  execFileSync("git", ["-C", repo, "config", "user.name", "E2E"], { env });
+  execFileSync("git", ["-C", repo, "config", "user.email", "e2e@example.invalid"], { env });
+  execFileSync("git", ["-C", repo, "add", "."], { env });
+  execFileSync("git", ["-C", repo, "commit", "-qm", "seed"], { env });
+}
+
+/** Seed approvers, phase configs, runner registration, and verify command into a fresh SQLite DB. */
+async function seedWorldState({ bin, repo, state, db, agentProvider, agentModel, env }) {
+  const passwords = { alex: `alex-${randomBytes(8).toString("hex")}`, sam: `sam-${randomBytes(8).toString("hex")}` };
+  const auth = ["--as", "alex", "--token", passwords.alex];
+  const cliSync = argv => {
+    try {
+      const stdout = execFileSync(process.execPath, refusePort4180([bin, ...argv, "--db", db, "--json"]), {
+        encoding: "utf8", env: { ...env, NODE_OPTIONS: "" }, stdio: ["ignore", "pipe", "pipe"], timeout: 180_000,
+      });
+      return JSON.parse(stdout);
+    } catch (error) {
+      throw new Error(`standing-orders ${argv.join(" ")}: ${(error.stdout ?? "") + (error.stderr ?? "")}`.slice(0, 2000));
+    }
+  };
+  const setup = argv => new Promise((done, fail) => execFile(process.execPath, refusePort4180([bin, ...argv, "--db", db, "--json"]), {
+    encoding: "utf8", env: { ...env, NODE_OPTIONS: "" }, timeout: 180_000,
+  }, (error, stdout, stderr) => error ? fail(new Error(`standing-orders ${argv.join(" ")}: ${(stdout ?? "") + (stderr ?? "")}`.slice(0, 2000))) : done(JSON.parse(stdout))));
+  // The first command makes the database; the rest of the setup is independent, so it runs at once (each command is a
+  // node start of about half a second; SQLite's busy wait orders their writes).
+  cliSync(["approver", "add", "alex", "--password", passwords.alex]);
+  // Inside the plane's macOS check fence nothing can create a sandbox, so this throwaway plane lets its agents run
+  // unconfined there: they stay inside the check's own sandbox. Never outside that fence.
+  if (insideFence()) cliSync(["config", "unconfined-agents", "allow", ...auth]);
+  // Repair is bound to the builder's provider. Change the builder first, before parallel independent phase setup.
+  const phases = async () => {
+    await setup(["config", "set", "build", "--provider", agentProvider, "--model", agentModel, ...auth]);
+    return Promise.all(["plan", "repair", "review"].map(phase => setup(["config", "set", phase, "--provider", agentProvider, "--model", agentModel, ...auth])));
+  };
+  const [runner] = await Promise.all([
+    setup(["runner", "register", "worker", "--repo", repo, ...auth]),
+    setup(["approver", "add", "sam", "--password", passwords.sam, ...auth]),
+    phases(),
+    setup(["verify", "set", "--repo", repo, "--command", "npm test", "--timeout-seconds", "120", "--yes", ...auth]),
+  ]);
+  writeFileSync(join(state, "runner-token"), runner.token, { mode: 0o600 });
+  return { passwords, auth, runnerToken: runner.token };
+}
+
+/**
+ * Resolve the coding agent provider and model for a world run.
+ * @param {{ journeys?: string, realProvider?: string, realModel?: string | null }} [options]
+ * @returns {Promise<{ agentProvider: string, agentModel: string }>}
+ */
+export async function resolveWorldAgent({ journeys = "all", realProvider = "codex", realModel = null } = {}) {
+  if (realProvider !== "codex" && realProvider !== "claude") throw new Error("--real-provider takes codex or claude");
+  const mode = journeys === "scripted" ? "scripted" : "real";
+  const agentProvider = mode === "scripted" ? "claude" : realProvider;
+  let agentModel = "sonnet";
+  if (mode === "real") {
+    if (agentProvider === "codex") {
+      // Read only the existing model preference on the intentional real-provider road. The helper returns
+      // model/effort, never credentials; scripted worlds do not inspect the person's configuration.
+      const { codexDefaults, codexHomeDir } = await import("../dist/provider-home.js");
+      agentModel = codexJourneyModel(realModel, realModel === null ? codexDefaults(codexHomeDir(process.env, homedir())).model : undefined);
+    } else agentModel = realModel ?? "sonnet";
+  }
+  return { agentProvider, agentModel };
+}
+
+/**
+ * Build one seeded template world (repo, config, signed-in scripted provider, SQLite DB) once per parallel run so
+ * each group can copy it into its own isolated root instead of repeating CLI/DB setup. Never mutates process.env.
+ */
+export async function createSeededWorld({ agentProvider = "claude", agentModel = "sonnet", keep = false, bin = join(here, "dist/bin.js") } = {}) {
+  if (!existsSync(bin)) throw new Error("Build first: npm run build");
+  const root = realpathSync(makeTempRoot("so-e2e-template-", { keep }));
+  const repo = join(root, "shop"), state = join(root, "state"), db = join(state, "orders.db"), config = join(root, "config");
+  mkdirSync(repo); mkdirSync(state); mkdirSync(config);
+  const provider = scriptedProvider(join(root, "provider"));
+  const isolation = isolatedEnvironment({
+    root,
+    first: [provider.bin],
+    set: { XDG_CONFIG_HOME: config },
+  });
+  assertIsolated(isolation.env, { root, homes: PERSON_HOMES });
+  initBaseRepo(repo, { env: isolation.env });
+  const { passwords } = await seedWorldState({ bin, repo, state, db, agentProvider, agentModel, env: isolation.env });
+  // Flush WAL into the main DB file so each group copies a single self-contained SQLite file.
+  const conn = new DatabaseSync(db);
+  try {
+    conn.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } finally {
+    conn.close();
+  }
+  for (const suffix of ["-wal", "-shm"]) rmSync(`${db}${suffix}`, { force: true });
+  const manifestPath = join(root, SEEDED_WORLD_MANIFEST);
+  writeFileSync(manifestPath, JSON.stringify({
+    version: 1,
+    root,
+    repo,
+    agentProvider,
+    agentModel,
+    insideFence: insideFence(),
+    passwords,
+  }, null, 2) + "\n", { mode: 0o600 });
+  return { root, repo, state, db, manifestPath, agentProvider, agentModel, cleanup: () => removeRoot(root) };
+}
+
+/**
+ * Copy a seeded template world into a group's own isolated root and rewrite every template path embedded in SQLite
+ * (runner.repos and verify_command.{repo, digest}) so zero stale template paths leak into the copy.
+ * Returns null if the template is missing or incompatible with the requested agent config.
+ */
+/**
+ * @param {string | null | undefined} templateDir
+ * @param {{ root: string, repo: string, state: string, db: string, seed?: ((repo: string) => void) | null | undefined, agentProvider: string, agentModel: string, env: NodeJS.ProcessEnv }} copy
+ * @returns {{ passwords: Record<string, string>, auth: string[] } | null}
+ */
+export function copySeededWorld(templateDir, { root, repo, state, db, seed = null, agentProvider, agentModel, env }) {
+  if (!templateDir || !existsSync(templateDir)) return null;
+  const templateRoot = realpathSync(templateDir);
+  const manifestPath = join(templateRoot, SEEDED_WORLD_MANIFEST);
+  if (!existsSync(manifestPath)) return null;
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(manifestPath, "utf8")); } catch { return null; }
+  if (
+    manifest?.version !== 1 ||
+    manifest.agentProvider !== agentProvider ||
+    manifest.agentModel !== agentModel ||
+    manifest.insideFence !== insideFence() ||
+    !manifest.passwords?.alex ||
+    !manifest.passwords?.sam
+  ) return null;
+
+  cpSync(join(templateRoot, "shop"), repo, { recursive: true });
+  if (seed) {
+    seed(repo);
+    execFileSync("git", ["-C", repo, "add", "."], { env });
+    const status = execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8", env }).trim();
+    if (status !== "") execFileSync("git", ["-C", repo, "commit", "-q", "--amend", "--no-edit"], { env });
+  }
+  const templateConfig = join(templateRoot, "config");
+  if (existsSync(templateConfig)) {
+    const destConfig = join(root, "config");
+    mkdirSync(destConfig, { recursive: true });
+    cpSync(templateConfig, destConfig, { recursive: true });
+  }
+  copyFileSync(join(templateRoot, "state", "orders.db"), db);
+  const destToken = join(state, "runner-token");
+  copyFileSync(join(templateRoot, "state", "runner-token"), destToken);
+  chmodSync(destToken, 0o600);
+
+  const conn = new DatabaseSync(db);
+  try {
+    conn.exec("BEGIN IMMEDIATE;");
+    const runners = conn.prepare("SELECT name, repos FROM runner").all();
+    const updateRunner = conn.prepare("UPDATE runner SET repos = ? WHERE name = ?");
+    for (const row of runners) {
+      const parsed = JSON.parse(String(row.repos));
+      const rewritten = parsed.map(p => (p === manifest.repo ? repo : p));
+      updateRunner.run(JSON.stringify(rewritten), row.name);
+    }
+    const verifyRows = conn.prepare("SELECT id, repo, command, timeout_ms, recovery_setup_digest FROM verify_command").all();
+    const updateVerify = conn.prepare("UPDATE verify_command SET repo = ?, digest = ? WHERE id = ?");
+    for (const row of verifyRows) {
+      const oldRepo = String(row.repo);
+      const nextRepo = oldRepo === manifest.repo
+        ? repo
+        : oldRepo === `quick:${manifest.repo}`
+          ? `quick:${repo}`
+          : oldRepo;
+      if (nextRepo !== oldRepo) {
+        const digest = verifyCommandDigest(nextRepo, String(row.command), Number(row.timeout_ms), row.recovery_setup_digest ?? null);
+        updateVerify.run(nextRepo, digest, row.id);
+      }
+    }
+    conn.exec("COMMIT;");
+    // Guard against any future schema addition leaking the template root into a copied world.
+    const leakedRunners = conn.prepare("SELECT name FROM runner WHERE repos LIKE ?").all(`%${manifest.root}%`);
+    const leakedVerify = conn.prepare("SELECT id FROM verify_command WHERE repo LIKE ?").all(`%${manifest.root}%`);
+    if (leakedRunners.length > 0 || leakedVerify.length > 0) {
+      throw new Error(`copySeededWorld: stale template root ${manifest.root} remained in ${db}`);
+    }
+  } catch (error) {
+    try { conn.exec("ROLLBACK;"); } catch { /* ignore */ }
+    throw error;
+  } finally {
+    conn.close();
+  }
+  const passwords = { ...manifest.passwords };
+  return { passwords, auth: ["--as", "alex", "--token", passwords.alex] };
+}
+
 export async function world(name, { seed, env = {}, groups = null, flowSpeedup = 1 } = {}) {
   const journeys = option("--journeys", "all");
   if (!JOURNEYS.includes(journeys)) throw new Error(`--journeys is ${JOURNEYS.join(", ")}, not ${journeys}`);
@@ -445,21 +662,15 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   // The models: a scripted run answers from the journeys' scripts; any other run uses the real CLIs, each call counted.
   // First on the PATH of everything this run starts: the CLI, the console, the worker, a demo, a fresh install.
   const provider = journeys === "scripted" ? scriptedProvider(join(root, "provider")) : countingProvider(join(root, "provider"));
+  // Read before isolatedEnvironment replaces process.env.
+  const seededWorldDir = option("--seeded-world", process.env.TOOLROLL_E2E_SEEDED_WORLD ?? null);
   // Live verification uses the owner's available coding agent. Scripted worlds keep their existing Claude
   // fixtures; an explicit --real-provider claude retains the Claude integration path when it is available.
-  const realProvider = option("--real-provider", "codex");
-  if (realProvider !== "codex" && realProvider !== "claude") throw new Error("--real-provider takes codex or claude");
-  const agentProvider = provider.mode === "scripted" ? "claude" : realProvider;
-  let agentModel = "sonnet";
-  if (provider.mode === "real") {
-    const requested = option("--real-model", null);
-    if (agentProvider === "codex") {
-      // Read only the existing model preference on the intentional real-provider road. The helper returns
-      // model/effort, never credentials; scripted worlds do not inspect the person's configuration.
-      const { codexDefaults, codexHomeDir } = await import("../dist/provider-home.js");
-      agentModel = codexJourneyModel(requested, requested === null ? codexDefaults(codexHomeDir(process.env, homedir())).model : undefined);
-    } else agentModel = requested ?? "sonnet";
-  }
+  const { agentProvider, agentModel } = await resolveWorldAgent({
+    journeys,
+    realProvider: option("--real-provider", "codex"),
+    realModel: option("--real-model", null),
+  });
   const leadProvider = `${agentProvider}-subscription`;
   // A scripted run is a throwaway computer (isolated-env.mjs): this process's environment is replaced by one built from
   // nothing, so everything it starts — the CLI, the console, the worker, a demo, a fresh install, and the agents those
@@ -553,42 +764,16 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
 
   say(`workspace ${root}`);
   const git = (...rest) => execFileSync("git", ["-C", repo, ...rest], { encoding: "utf8", env: checkedEnv() }).trim();
-  execFileSync("git", ["init", "-q", "-b", "main", repo], { env: checkedEnv() });
-  writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
-  mkdirSync(join(repo, "src")); mkdirSync(join(repo, "test"));
-  writeFileSync(join(repo, "src/math.js"), "export const add = (a, b) => a + b;\n");
-  writeFileSync(join(repo, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\n\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
-  seed?.(repo);
-  // The project's own commit identity, as a person's git has one: a build's commit (builder.ts) needs one, and a fresh
-  // Linux machine (a hosted CI runner) has none of its own to fall back on, where macOS makes one up from the host name.
-  git("config", "user.name", "E2E"); git("config", "user.email", "e2e@example.invalid");
-  git("add", "."); git("commit", "-qm", "seed");
-
-  const passwords = { alex: `alex-${randomBytes(8).toString("hex")}`, sam: `sam-${randomBytes(8).toString("hex")}` };
-  const auth = ["--as", "alex", "--token", passwords.alex];
-  // The first command makes the database; the rest of the setup is independent, so it runs at once (each command is a
-  // node start of about half a second; SQLite's busy wait orders their writes).
-  cli(["approver", "add", "alex", "--password", passwords.alex]);
-  // Inside the plane's macOS check fence nothing can create a sandbox, so this throwaway plane lets its agents run
-  // unconfined there: they stay inside the check's own sandbox. Never outside that fence.
-  if (insideFence()) {
-    cli(["config", "unconfined-agents", "allow", ...auth]);
-    say("inside the check's macOS sandbox: this world's agents run without a sandbox of their own (the check's still holds)");
+  let passwords, auth;
+  const copied = seededWorldDir ? copySeededWorld(seededWorldDir, { root, repo, state, db, seed, agentProvider, agentModel, env: checkedEnv() }) : null;
+  if (copied !== null) {
+    ({ passwords, auth } = copied);
+    say(`seeded from template ${seededWorldDir}`);
+  } else {
+    initBaseRepo(repo, { seed, env: checkedEnv() });
+    if (insideFence()) say("inside the check's macOS sandbox: this world's agents run without a sandbox of their own (the check's still holds)");
+    ({ passwords, auth } = await seedWorldState({ bin: BIN, repo, state, db, agentProvider, agentModel, env: checkedEnv() }));
   }
-  const setup = argv => new Promise((done, fail) => execFile(process.execPath, refusePort4180([BIN, ...argv, "--db", db, "--json"]), { encoding: "utf8", env: checkedEnv(process.env, { NODE_OPTIONS: "" }), timeout: 180_000 },
-    (error, stdout, stderr) => error ? fail(new Error(`standing-orders ${argv.join(" ")}: ${(stdout ?? "") + (stderr ?? "")}`.slice(0, 2000))) : done(JSON.parse(stdout))));
-  // Repair is bound to the builder's provider. Change the builder first, before parallel independent phase setup.
-  const phases = async () => {
-    await setup(["config", "set", "build", "--provider", agentProvider, "--model", agentModel, ...auth]);
-    return Promise.all(["plan", "repair", "review"].map(phase => setup(["config", "set", phase, "--provider", agentProvider, "--model", agentModel, ...auth])));
-  };
-  const [runner] = await Promise.all([
-    setup(["runner", "register", "worker", "--repo", repo, ...auth]),
-    setup(["approver", "add", "sam", "--password", passwords.sam, ...auth]),
-    phases(),
-    setup(["verify", "set", "--repo", repo, "--command", "npm test", "--timeout-seconds", "120", "--yes", ...auth]),
-  ]);
-  writeFileSync(join(state, "runner-token"), runner.token, { mode: 0o600 });
 
   // --console-port: this world's console port (a range of the caller's own), else any free one. (--port is a script's
   // own: first-result-e2e.mjs gives it to the newcomer's Toolroll.)
