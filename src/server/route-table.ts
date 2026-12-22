@@ -166,6 +166,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.chat.thread-read": "mark-seen",
   "engine.chat.take-back": "lead-send",
   "engine.chat.reorder": "lead-send",
+  "engine.chat.queued-remove": "lead-send",
   "chat.queued-remove": "lead-send",
   "chat.mate-mint": "lead-send",
   "chat.mate-follow": "lead-send",
@@ -232,6 +233,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "run.act.comment": "request-revision",
   // Solo-workbench T4: a live terminal of one's own (terminals.ts admits a local owner only while the install is solo).
   "term.start": "take-over",
+  "term.cancel-switch": "take-over",
   "term.close": "take-over",
   "term.remove": "take-over",
   "direct-chat.start": "direct-chat-start",
@@ -251,6 +253,10 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "direct-chat.ship-cancel": "direct-chat-manage",
   "api.direct-chats.handoff": "direct-chat-manage",
   "engine.direct-chats.handoff": "direct-chat-manage",
+  "api.direct-chats.rewind": "direct-chat-manage",
+  "api.direct-chats.fork": "direct-chat-manage",
+  "engine.direct-chats.rewind": "direct-chat-manage",
+  "engine.direct-chats.fork": "direct-chat-manage",
   // Agent-to-agent task handoff: transfer a live task's worktree/branch to another agent.
   "api.tasks.handoff": "change-task-agents",
   "engine.tasks.handoff": "change-task-agents",
@@ -612,6 +618,9 @@ const ROADMAP_ACT = { callers: ["cookie", "bearer"] as Caller[], project: "none"
 get("tasks", "roadmap.page", "/roadmap", ROADMAP_READ);
 get("tasks", "roadmap.item", `^\\/roadmap\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/roadmap/rm-1" });
 get("tasks", "engine.roadmap.board", "/engine/roadmap", ROADMAP_READ);
+get("tasks", "engine.roadmap.ranked", "/engine/roadmap/ranked", ROADMAP_READ);
+post("tasks", "engine.roadmap.propose-reorder", "/engine/roadmap/proposals/reorder", ROADMAP_ACT);
+post("tasks", "engine.roadmap.batch", "/engine/roadmap/batch", ROADMAP_ACT);
 get("tasks", "engine.roadmap.column", `^\\/engine\\/roadmap\\/column\\/${RM_COL}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/column/inbox" });
 get("tasks", "engine.roadmap.item", `^\\/engine\\/roadmap\\/items\\/${RM_ID}$`, { ...ROADMAP_READ, sample: "/engine/roadmap/items/rm-1" });
 get("tasks", "engine.roadmap.events", "/engine/roadmap/events", ROADMAP_READ);
@@ -900,6 +909,7 @@ post("settings", "settings.advanced", "/settings/advanced", { ...free, limited: 
 const CODING_ACT = { scope: "step-up", project: "coding", limited: "self" } as const;
 post("tasks", "code.start", "/code/start", CODING_ACT);
 post("tasks", "term.start", "/term/start", { ...TERM, scope: "step-up" });
+post("tasks", "term.cancel-switch", "/term/cancel-switch", TERM);
 // An agent's own sign-in or install in a pane (the Agents screen): the same admission as a terminal, no project.
 for (const one of ["sign-in", "install"]) post("tasks", `term.agent-${one}`, `/term/agent/${one}`, { ...TERM, scope: "step-up" });
 for (const one of ["close", "remove"]) post("tasks", `term.${one}`, `^\\/term\\/${TERMINAL}\\/${one}$`, { ...TERM, sample: `/term/${"a".repeat(32)}/${one}` });
@@ -921,6 +931,10 @@ post("tasks", "direct-chat.page-reply", `^\\/direct-chats\\/${TERMINAL}\\/reply$
 post("tasks", "direct-chat.ship-cancel", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/ship-cancel$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/ship-cancel` });
 post("tasks", "api.direct-chats.handoff", `^\\/api\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/handoff` });
 post("tasks", "engine.direct-chats.handoff", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/handoff` });
+post("tasks", "api.direct-chats.rewind", `^\\/api\\/direct-chats\\/${TERMINAL}\\/rewind$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/rewind` });
+post("tasks", "api.direct-chats.fork", `^\\/api\\/direct-chats\\/${TERMINAL}\\/fork$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/fork` });
+post("tasks", "engine.direct-chats.rewind", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/rewind$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/rewind` });
+post("tasks", "engine.direct-chats.fork", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/fork$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/fork` });
 for (const one of ["send", "stop", "resume", "recover", "continue", "ship", "answer"]) post("tasks", `code.${one}-send`, `^\\/code\\/${SESSION}\\/${one}$`, { ...CODING_ACT, sample: `/code/${"a".repeat(32)}/${one}` });
 // Reading a coding checkout runs git in a folder an agent writes, so it is a POST with the form token, never a page
 // visit (docs/plans/get-side-effects.md): the session's changes, and the review-for-shipping preview.
@@ -1218,6 +1232,7 @@ post("chat", "engine.chat.thread-read", "^\\/engine\\/chat\\/thread\\/[A-Za-z0-9
 post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+post("chat", "engine.chat.queued-remove", "/engine/chat/queued-remove", { callers: ["cookie", "bearer"], jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });
 post("flows", "recipes.launch-send", "/recipes/launch", { limited: "collection" });

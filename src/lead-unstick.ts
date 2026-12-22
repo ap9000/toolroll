@@ -20,6 +20,7 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
     if (incident === undefined || (!planning && incident["kind"] !== "attempts-exhausted")) return no("Only work that stopped after failing several times can be tried again here. Tell the person what it needs.");
     // An agent that stopped with an error of its own is never run again without a person (claim.ts sealFailure).
     if (incident["reason"] === "agent-error") return no("The agent stopped with an error of its own, so a person decides. Say what it reported.");
+    if (incident["reason"] === "tool-denied") return no("The agent's own settings blocked a tool it needed, so a person changes them or picks another agent. Say which tool.");
     if (store.applicableStopFor(Number(incident["run"])) !== null) return no("A person stopped this work, so a person resumes it.");
     const scope = store.getScope(taskId);
     if (!planning && (scope === null || scope.approvedDigest !== scope.digest || !store.modeApprovalLive(ref.id, now))) return no("Its approval no longer stands, so a person approves it first.");

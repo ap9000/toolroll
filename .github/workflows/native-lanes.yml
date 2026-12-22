@@ -18,8 +18,8 @@ permissions:
 
 # As ci.yml: a newer push cancels a pull request's older run, never a release-* branch's or a dispatched run.
 concurrency:
-  group: native-${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-')) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: true
+  group: native-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Whether the area lanes below apply (docs/plans/test-matrix.md): every pull request runs them except a narrow
@@ -110,7 +110,7 @@ jobs:
     name: native · linux cgroup
     needs: scope
     # Skipped only on a documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -179,7 +179,7 @@ jobs:
     name: native · linux fence shard 1/3
     needs: scope
     # Skipped only on a documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -309,7 +309,7 @@ jobs:
   linux-fence-2:
     name: native · linux fence shard 2/3
     needs: scope
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -320,7 +320,7 @@ jobs:
   linux-fence-3:
     name: native · linux fence shard 3/3
     needs: scope
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -333,7 +333,7 @@ jobs:
   linux-fence:
     name: native · linux fence
     needs: [scope, linux-fence-1, linux-fence-2, linux-fence-3]
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -359,7 +359,7 @@ jobs:
     name: native · windows job object
     needs: scope
     # Skipped only on a documentation-only pull request, by a scope job that succeeded; otherwise it runs.
-    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:

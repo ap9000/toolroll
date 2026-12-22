@@ -216,6 +216,7 @@
     "roadmap.page": {"kind":"page","path":"/roadmap"},
     "roadmap.item": {"kind":"page","path":"/roadmap/rm-1"},
     "engine.roadmap.board": {"kind":"data","path":"/engine/roadmap","what":"the Roadmap board's columns, items, and projects (JSON, the engine API)"},
+    "engine.roadmap.ranked": {"kind":"data","path":"/engine/roadmap/ranked","what":"the Roadmap board's live ranked queue with computed ranks and PR/CI pills (JSON, the engine API)"},
     "engine.roadmap.column": {"kind":"data","path":"/engine/roadmap/column/inbox","what":"one Roadmap column's cursor-paginated items (JSON, the engine API)"},
     "engine.roadmap.item": {"kind":"data","path":"/engine/roadmap/items/rm-1","what":"one Roadmap item's full detail, comments, dependencies, and activity (JSON, the engine API)"},
     "engine.roadmap.events": {"kind":"data","path":"/engine/roadmap/events","what":"ordered Roadmap board events after a sequence number (JSON, the engine API)"},

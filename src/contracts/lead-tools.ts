@@ -380,6 +380,20 @@ export const LEAD_TOOL_INPUTS = {
     checks: z.enum(["full", "quick", "off"]).optional(), builder: z.string().max(120).optional(),
     reviewer: z.string().max(120).optional(), allow_additional: z.boolean().optional(),
   }),
+  propose_roadmap_reorder: z.strictObject({
+    item: z.string().regex(/^rm-[1-9][0-9]{0,9}$/),
+    to_column: z.string().max(64).optional(),
+    position: z.number().finite().optional(),
+    tier: z.enum(["now", "p0", "p1", "p2"]).optional(),
+    approval: z.enum(["draft", "proposed", "approved", "deferred"]).optional(),
+    rationale: z.string().min(1).max(500),
+  }),
+  propose_roadmap_batch: z.strictObject({
+    board: z.string().max(80).optional(),
+    items: z.array(z.string().regex(/^rm-[1-9][0-9]{0,9}$/)).min(1).max(20),
+    release_branch: z.string().max(120).optional(),
+    rationale: z.string().min(1).max(500),
+  }),
   report_harness_problem: z.strictObject({
     kind: z.enum(HARNESS_PROBLEM_KINDS),
     summary: z.string().min(1).max(240),
@@ -388,6 +402,25 @@ export const LEAD_TOOL_INPUTS = {
     task: z.string().max(64).optional(),
     repo: repoId.optional(),
   }),
+  // Web
+  search_web: z.strictObject({
+    question: z.string().min(1).max(600),
+  }),
+  read_web_page: z.strictObject({
+    url: z.string().min(8).max(2_000),
+  }),
+  read_github: z.strictObject({
+    repo: z.string().min(3).max(201),
+    what: z.enum(["commits", "releases", "pulls", "issues", "readme", "file", "search"]),
+    query: z.string().min(1).max(256).optional(),
+    path: z.string().min(1).max(500).optional(),
+    ref: z.string().min(1).max(120).optional(),
+    page: z.int().min(1).max(10).optional(),
+  }),
+  // Code
+  list_files: z.strictObject({ repo: repoId, folder: z.string().max(512).optional(), page: z.int().min(1).max(10_000).optional() }),
+  search_code: z.strictObject({ repo: repoId, text: z.string().min(1).max(200), folder: z.string().max(512).optional(), regex: z.boolean().optional(), page: z.int().min(1).max(10_000).optional() }),
+  read_code: z.strictObject({ repo: repoId, path: z.string().min(1).max(512), from: z.int().min(1).max(1_000_000).optional(), lines: z.int().min(1).max(400).optional() }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -569,7 +602,17 @@ export const LEAD_TOOL_OUTPUTS = {
     cardDrafted,
   ]),
   propose_roadmap_task: cardDrafted,
+  propose_roadmap_reorder: z.looseObject({ itemId: str, rationale: str, awaiting: str }),
+  propose_roadmap_batch: z.looseObject({ boardId: str, itemIds: list, unapprovedIds: list, rationale: str, awaiting: str }),
   report_harness_problem: z.looseObject({ recorded: z.boolean(), deduplicated: z.boolean(), hint: str, key: str }),
+  // Web
+  search_web: z.looseObject({ enabled: z.boolean(), notice: str }),
+  read_web_page: z.looseObject({ enabled: z.boolean(), notice: str }),
+  read_github: z.looseObject({ enabled: z.boolean(), notice: str }),
+  // Code
+  list_files: z.looseObject({ repo: str, commit: str, ref: str, folder: str, page: int, total: int, hasMore: z.boolean(), nextPage: nullable(int), files: rows({ path: str, kind: str, bytes: int }), omitted: int, untrusted: str }),
+  search_code: z.looseObject({ repo: str, commit: str, ref: str, query: str, folder: str, regex: z.boolean(), page: int, total: int, hasMore: z.boolean(), nextPage: nullable(int), truncated: z.boolean(), redacted: z.boolean(), matches: rows({ path: str, line: int, text: str }), untrusted: str }),
+  read_code: z.looseObject({ repo: str, commit: str, ref: str, path: str, kind: z.enum(["file", "binary", "symlink"]), binary: z.boolean(), untrusted: str }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

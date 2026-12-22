@@ -162,7 +162,8 @@ export const CONSOLE_FORMS = {
   threadSave: formContract("POST /agents/live/thread/<id>/save", []),
   threadClose: formContract("POST /agents/live/thread/<id>/stop, /agents/live/thread/<id>/end, /agents/live/thread/<id>/ship/cancel", []),
   // T4: a take-over names its task and build (task, run) instead of a project (repo).
-  term: formContract("POST /term/start, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run"]),
+  // One session, two views: opening a Direct Chat as a terminal names `thread` (and optionally `wait`).
+  term: formContract("POST /term/start, /term/cancel-switch, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run", "thread", "wait"]),
   // The Agents screen: an agent's own sign-in, or its install with the exact command the person confirmed.
   termAgent: formContract("POST /term/agent/sign-in, /term/agent/install", ["agent", "password", "confirm"]),
   agentsCheck: formContract("POST /engine/agents/check", []),
@@ -298,6 +299,7 @@ export const CONSOLE_FORMS = {
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
   leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),
+  engineLeadQueuedRemove: formContract("POST /engine/chat/queued-remove", ["message"]),
   leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
@@ -320,6 +322,9 @@ export const CONSOLE_FORMS = {
   // another coding agent. `agent` and `provider` are the older names for the target.
   taskHandoff: formContract("POST /api/tasks/<task>/handoff, /engine/tasks/<task>/handoff", ["toAgent", "agent", "toModel", "model", "note"]),
   directChatHandoff: formContract("POST /api/direct-chats/<id>/handoff, /engine/direct-chats/<id>/handoff", ["toAgent", "provider", "toModel", "model", "effort", "note"]),
+  // Direct Chat rewind and fork: the turn to go back to, and for rewind what to restore (conversation, files, both).
+  directChatRewind: formContract("POST /api/direct-chats/<id>/rewind, /engine/direct-chats/<id>/rewind", ["turnId", "turn", "mode"]),
+  directChatFork: formContract("POST /api/direct-chats/<id>/fork, /engine/direct-chats/<id>/fork", ["turnId", "turn"]),
   // Switching the Lead's coordinator from the terminal UI or the engine API (`agent` is the older name).
   leadProvider: formContract("POST /engine/lead/provider", ["provider", "agent", "model"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),

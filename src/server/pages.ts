@@ -107,11 +107,15 @@ import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
 import { readRunLive } from "./engine-api.js";
+import { searchDirectChats } from "../direct-chat-search.js";
 import { FOUND_PLACES_MAX,FOUND_REPOS_MAX,foundReposCache } from "./found-repos.js";
 /** The common places in the home folder the picker offers as shortcuts (and GET /engine/projects looks in). */
 const PICKER_PLACES = ["Developer", "Documents", "code", "Projects"] as const;
 /** What Work borrows from the tasks handlers (tasks.ts): the queue's order page. */
-export type WorkListDeps = { showOrder: (ctx: HandlerContext) => Promise<void> };
+export type WorkListDeps = { showOrder: (ctx: HandlerContext) => Promise<void>;
+  /** Direct Chat search on "/search" (direct-chat-search.ts): the Direct Chat handlers' own admission for this request
+   * (server/direct-chat.ts searchScope), or null when Direct Chat would refuse it. Absent: no Direct Chat results. */
+  directChatSearchScope?: (ctx: HandlerContext) => { owner: string; reachable: (repo: string) => boolean } | null };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
   const { identities, clock, lastChecks, store, visible, consoleProjects, deferredProjectVisible, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
@@ -278,7 +282,11 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           archived: false,
         })),
     ].slice(0, 60);
-    const view = { kind: "search" as const, q, tasks, truncated: live.nextCursor !== null || archived.nextCursor !== null };
+    // Direct Chat turns and titles, only for a request Direct Chat itself would admit, and only that owner's chats.
+    const scope = words.length === 0 ? null : work.directChatSearchScope?.(ctx) ?? null;
+    const directChats = scope === null ? [] : searchDirectChats(store, { owner: scope.owner, words, reachable: scope.reachable })
+      .map(hit => ({ threadId: hit.threadId, title: hit.title, snippet: hit.snippet, matched: hit.matched, href: hit.href, project: projectName(hit.repo) }));
+    const view = { kind: "search" as const, q, tasks, truncated: live.nextCursor !== null || archived.nextCursor !== null, ...(directChats.length > 0 ? { directChats } : {}) };
     return sendScreen(response, 200, viewScreen("Search", view, { chrome: chromeFor(null, "none") }));
   }
 

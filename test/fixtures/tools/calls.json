@@ -166,9 +166,26 @@
     "roadmap_add": [{ "title": "Tighten webhook TTL", "repo": "r1", "schema": "security-finding@1", "fields": { "severity": "high", "surface": "webhooks" }, "labels": ["area=security"] }],
     "roadmap_update": [{ "item": "rm-1", "title": "Tighten webhook TTL to 5m", "priority": 3 }],
     "propose_roadmap_task": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }],
+    "propose_roadmap_reorder": [{ "item": "rm-1", "rationale": "Unblocks the CI speed work" }, { "item": "rm-2", "to_column": "in-progress", "position": 1, "tier": "p0", "approval": "approved", "rationale": "Move it up and approve it for the next batch" }],
+    "propose_roadmap_batch": [{ "items": ["rm-1", "rm-2"], "rationale": "Start the top two approved items" }, { "board": "global", "items": ["rm-3"], "release_branch": "release-0.9.209", "rationale": "Ship the approved item on the release branch" }],
     "report_harness_problem": [
       { "kind": "credential", "summary": "GitHub token expired during check", "target": "GITHUB_TOKEN", "repo": "r1" },
       { "kind": "missing-file", "summary": "Brief cited scripts/check.sh which does not exist", "target": "scripts/check.sh", "task": "t-42" }
+    ],
+    "search_web": [{ "question": "What is the current Node.js LTS release?" }],
+    "read_web_page": [{ "url": "https://nodejs.org/en/about" }],
+    "read_github": [{ "repo": "nodejs/node", "what": "commits" }, { "repo": "nodejs/node", "what": "file", "path": "README.md", "ref": "main" }, { "repo": "nodejs/node", "what": "search", "query": "http2", "page": 1 }],
+    "list_files": [
+      { "repo": "r1" },
+      { "repo": "r1", "folder": "src", "page": 2 }
+    ],
+    "search_code": [
+      { "repo": "r1", "text": "export function" },
+      { "repo": "r1", "text": "greet\\(", "folder": "src", "regex": true, "page": 1 }
+    ],
+    "read_code": [
+      { "repo": "r1", "path": "src/lead.ts" },
+      { "repo": "r1", "path": "src/lead.ts", "from": 1, "lines": 200 }
     ]
   },
   "gateway": {

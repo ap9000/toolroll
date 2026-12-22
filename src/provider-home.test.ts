@@ -10,7 +10,7 @@ import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { claudeDefaults, codexDefaults, isolatedCodexHome } from "./provider-home.js";
+import { claudeDefaults, codexCertificates, codexDefaults, isolatedCodexHome } from "./provider-home.js";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
@@ -18,6 +18,14 @@ import { invokeAgent } from "./invoke.js";
 import { boundCheckout } from "../test/bound-checkout.js";
 
 const T0 = new Date("2026-10-12T12:00:00.000Z");
+
+test("a sandboxed Codex on a Mac reads the public certificate file, unless the operator named one", () => {
+  const there = () => true;
+  expect(codexCertificates({}, "darwin", there)).toEqual({ CODEX_CA_CERTIFICATE: "/etc/ssl/cert.pem" });
+  expect(codexCertificates({ CODEX_CA_CERTIFICATE: "/mine.pem" }, "darwin", there)).toEqual({});
+  expect(codexCertificates({}, "darwin", () => false)).toEqual({});
+  expect(codexCertificates({}, "linux", there)).toEqual({});
+});
 
 describe("what a build keeps of the provider's own home", () => {
   let dir: string;

@@ -35,7 +35,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { exactly, here, retryCleared, retrySet, stopLeftovers } from "./e2e-kit.mjs";
+import { createSeededWorld, exactly, here, resolveWorldAgent, retryCleared, retrySet, stopLeftovers } from "./e2e-kit.mjs";
 import { gateWords, limiter, openGate } from "./provider-gate.mjs";
 import { runSuite } from "./suite-lifecycle.mjs";
 import { result as checkResult, resultsEnabled } from "./check-results.mjs";
@@ -136,6 +136,28 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const limit = Math.min(groups.length, atOnce);
   console.log(`Running ${groups.length} groups, at most ${limit} at once (${onceAt === -1 ? "the default" : "--at-once"} ${atOnce}${gate === null ? "" : `; real turns capped at ${gate.cap}`}): ${groups.map(one => one.name).join(", ")}`);
 
+  // Seed one template world once per parallel run so each group copies it into its own isolated root.
+  let template = null;
+  if (!rest.includes("--seeded-world") && (groups.length > 1 || retry)) {
+    const seedStart = Date.now();
+    const realProviderAt = rest.indexOf("--real-provider");
+    const realModelAt = rest.indexOf("--real-model");
+    // The template only saves setup time: if it can't be built, each group sets up its own world as before, and a
+    // real problem (a missing model, say) is reported by the groups themselves.
+    try {
+      const { agentProvider, agentModel } = await resolveWorldAgent({
+        journeys,
+        realProvider: realProviderAt === -1 ? "codex" : rest[realProviderAt + 1],
+        realModel: realModelAt === -1 ? null : rest[realModelAt + 1],
+      });
+      template = await createSeededWorld({ agentProvider, agentModel, keep });
+      console.log(`Seeded template world in ${((Date.now() - seedStart) / 1000).toFixed(1)} s (${template.root})`);
+    } catch (error) {
+      template = null;
+      console.log(`No seeded template world (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); each group sets up its own world`);
+    }
+  }
+
   const report = folder => { try { return JSON.parse(readFileSync(join(out, folder, "report.json"), "utf8")); } catch { return null; } };
   /** Each run's result lines (from its fd 3, check-results.mjs), by its folder. */
   const lineOf = new Map();
@@ -172,7 +194,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
             abort.abort();
           }
         },
-        command: process.execPath, args: [script, "--group", group, "--output", join(out, folder), ...extra], prefix: "so-e", keep, onData: print,
+        command: process.execPath, args: [script, "--group", group, "--output", join(out, folder), ...(template === null ? [] : ["--seeded-world", template.root]), ...extra], prefix: "so-e", keep, onData: print,
         beforeRemove: async () => {
           const left = await stopLeftovers(join(out, folder));
           if (left > 0) console.log(`${tag} stopped ${left} process group${left === 1 ? "" : "s"} it left running`);
@@ -185,7 +207,12 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     return gate === null ? start() : gate.hold(`${name} ${folder}`, start, { signal: abort.signal });
   };
 
-  const runs = await runGroups({ groups: groups.map(one => one.name), limit, run, retry, signal: abort.signal });
+  let runs;
+  try {
+    runs = await runGroups({ groups: groups.map(one => one.name), limit, run, retry, signal: abort.signal });
+  } finally {
+    if (!keep) template?.cleanup();
+  }
   const first = runs.map(each => each.one);
   const again = runs.flatMap(each => each.again === null ? [] : [each.again]);
   /** A retry passes only on its report: every journey that failed the first time, and the browser-error check,

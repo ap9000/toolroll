@@ -89,7 +89,8 @@ import { packageVersion, startMonitoring, targetOf } from "./monitoring.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
 import { logEvent } from "./log.js";
 import type { FlowAdvance } from "./flow-engine.js";
-import { FLOW_EVERY_MS, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
+import { bindFlowClock } from "./flow-clock.js";
+import { flowBeatMs, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
 import { NO_YOUIYOUX_PASS, youiyouxOnboardLine } from "./youiyoux-intake.js";
 import { readHooksBase, scheduleFromWords, type TriggerIo } from "./flow-triggers.js";
 import { sendSubagentSummaries } from "./subagent-admin.js";
@@ -1385,6 +1386,7 @@ async function runOperateLocal(
     return fail(write, json, command, "refused", "Set a password, or sign in with your password, to do this.", EXIT.refused);
   }
   const file = text(flags, "db") ?? options.databaseFile ?? databasePath(process.env, homedir());
+  bindFlowClock(file, command, process.env);
   const now = options.clock?.() ?? options.now ?? new Date();
   try { applyProjectProfile(command, positional, flags, file); }
   catch (error) { return fail(write, json, command, "configuration", describe(error), EXIT.refused); }
@@ -3934,6 +3936,7 @@ async function tickCommand(
         failure: scouted.kind,
         ...(scouted.kind === "malformed" ? { malformed: scouted.reason === "malformed-decision" ? ("decision" as const) : ("report" as const) } : {}),
         message: scouted.message,
+        ...(scouted.reason === "tool-denied" ? { code: "tool-denied" } : {}),
         now: clock(),
       });
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
@@ -8395,7 +8398,7 @@ async function runWatchLoop(args: {
   // project, a card whose step finished still moves within one beat. Moves run apart from triggers, replies
   // and steps, so a long check script doesn't hold them either. Neither starts a build: a card entering a
   // build zone files its task, which waits for a free slot like any other.
-  const flowEveryMs = context.flowEveryMs ?? FLOW_EVERY_MS;
+  const flowEveryMs = context.flowEveryMs ?? flowBeatMs();
   const flowPool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
   const flowGit = context.gitRunner ?? run;
   const flowsDid = (moved: number, filed: number, did: string): void => {
@@ -20040,7 +20043,7 @@ export async function adoptStartupRunsForRepo(
           finalize(store, row.lease_id, {
             kind: "plan-failure", runId, taskId: row.task_id,
             failure: outcome.kind === "malformed" ? "malformed" : "failure",
-            message: outcome.message, now: args.clock(),
+            message: outcome.message, code: outcome.reason, now: args.clock(),
           });
         }
       } else if (row.role === "reviewer") {

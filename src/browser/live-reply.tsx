@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import type { LeadLiveTool } from "../lead-progress.js";
 import { readLeadWork, type LeadWorkNow } from "../lead-work-read.js";
-import { LiveRow, pieces, WorkParts } from "./lead-work.js";
+import { LiveRow, liveStatusLabel, pieces, WorkParts } from "./lead-work.js";
 import { VOCABULARY } from "../design/vocabulary.js";
 import { KDisclose, KIcon } from "./ui/kit/index.js";
 import { roomName, useLiveRoom } from "./live.js";
@@ -11,7 +11,7 @@ import { Message, MessageContent } from "./ui/conversation.js";
 type LiveTool = LeadLiveTool | { id: string; label: string; state: "unknown" };
 /** A running reply as the chat room says it (live-reply.ts on the server): its tools per step, one status line, and the
  * partial text, already settled, checked and shaped there. `ok` is the turn's outcome once `done`. */
-export type LiveReply = { turn?: number; stepStartedAt?: number; steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; disconnected?: boolean;
+export type LiveReply = { turn?: number; stepStartedAt?: number; steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; stopped?: boolean; disconnected?: boolean;
   /** The rows the lead chat draws (lead-work.ts), and when the turn began. */
   work?: LeadWorkNow; startedAt?: number };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -37,9 +37,10 @@ function readLiveReply(value: unknown): LiveReply | null {
     return [{ tools }];
   });
   const done = value.done === true;
+  const stopped = done && (value.stopped === true || value.reason === "stopped");
   const saved = record(value.work) ? readLeadWork({ ...value.work, ms: 0 }) : null;
   const work: LeadWorkNow | null = saved === null ? null : { v: 1, parts: saved.parts, now: record(value.work) && typeof value.work.now === "string" ? value.work.now : null };
-  return { steps, done, ...(work === null ? {} : { work }), ...(typeof value.startedAt === "number" ? { startedAt: value.startedAt } : {}), ...(typeof value.turn === "number" ? { turn: value.turn } : {}), ...(typeof value.stepStartedAt === "number" ? { stepStartedAt: value.stepStartedAt } : {}), ok: done && value.ok === true,
+  return { steps, done, ...(stopped ? { stopped: true } : {}), ...(work === null ? {} : { work }), ...(typeof value.startedAt === "number" ? { startedAt: value.startedAt } : {}), ...(typeof value.turn === "number" ? { turn: value.turn } : {}), ...(typeof value.stepStartedAt === "number" ? { stepStartedAt: value.stepStartedAt } : {}), ok: done && value.ok === true,
     status: typeof value.status === "string" ? value.status : "", text: typeof value.text === "string" ? value.text : "" };
 }
 
@@ -85,8 +86,13 @@ export function useLiveReply(chat: BrowserWorkspace["conversation"], watching: b
     }
     setLive(previous => {
       if (previous?.turn !== undefined && reply.turn !== undefined && reply.turn < previous.turn) return previous;
-      return reply.done && reply.ok && reply.text === "" && previous && previous.turn === reply.turn
-        ? { ...reply, text: previous.text, ...(previous.work === undefined ? {} : { work: { ...previous.work, now: null } }) } : reply;
+      if (reply.done && (reply.ok || reply.stopped === true) && previous !== null && previous.turn === reply.turn) {
+        const work = reply.work !== undefined
+          ? { ...reply.work, now: null }
+          : previous.work !== undefined ? { ...previous.work, now: null } : undefined;
+        return { ...reply, text: reply.text === "" ? previous.text : reply.text, ...(work === undefined ? {} : { work }) };
+      }
+      return reply;
     });
     if (reply.done) finished.current();
   });
@@ -109,11 +115,17 @@ function LeadLiveReply({ live, leadName }: { live: LiveReply | null; leadName: s
   const [sent] = useState(Date.now);
   const parts = live?.work?.parts ?? [], last = parts.at(-1);
   const writing = live?.work !== undefined && live.work.now === null && last?.kind === "say" ? last : null;
-  const words = live?.done && !live.ok ? "" : (writing === null ? (live?.work === undefined ? live?.text : "") : writing.text || live?.text) ?? "";
-  const now = live?.disconnected ? "Connection lost — reloading" : live?.done ? null : live === null ? "Thinking" : live.work === undefined ? (live.status.replace(/…$/, "") || "Thinking") : live.work.now ?? "Writing";
+  const failed = live?.done === true && !live.ok && live.stopped !== true;
+  const words = failed ? "" : (writing !== null ? (writing.text || live?.text) : (live?.work === undefined || live.work.now === null ? live?.text : "")) ?? "";
+  const now = live?.disconnected ? "Connection lost — reloading"
+    : live?.done ? null
+      : live === null ? "Thinking"
+        : live.work === undefined ? liveStatusLabel(live.status, "Thinking")
+          : live.work.now === null ? "Writing" : liveStatusLabel(live.work.now, "Thinking");
   return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={live?.disconnected === true ? "" : undefined} aria-label={`${leadName} is replying`}>
     <WorkParts parts={writing === null ? parts : parts.slice(0, -1)} />
     {words !== "" && <div className="lc-body"><LiveText text={words} writing={false} /></div>}
+    {live?.done === true && live.stopped === true && <p className="lc-stopped" data-stopped-answer>You stopped this answer.</p>}
     {now !== null && <LiveRow label={now} since={live?.disconnected ? undefined : live?.startedAt ?? sent} />}
   </article>;
 }

@@ -15,6 +15,7 @@
  * card, and a reply both see is taken once.
  */
 import type { FlowCardRow, Store } from "./store.js";
+import { scaledMs } from "./flow-clock.js";
 import { validateFlowDefinition, type FlowDefinition } from "./flows.js";
 import { mailboxAccess, mailCursorOf, mailCursorText, readThroughImap, type InboundMail, type MailReader } from "./mailbox.js";
 import { cardFollowers, notifyPeople } from "./flow-people.js";
@@ -99,7 +100,7 @@ export async function watchFlowReplies(store: Store, now: Date, io: ReplyWatchIo
   if (!store.flowConversationsOpen()) return quiet;
   const failed = (said: string): ReplyWatch => {
     const failures = watch.failures + 1;
-    store.setFlowMailWatch({ cursor: watch.cursor, nextAt: new Date(now.getTime() + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!).toISOString(), failures, lastOutcome: said }, now);
+    store.setFlowMailWatch({ cursor: watch.cursor, nextAt: new Date(now.getTime() + scaledMs(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!)).toISOString(), failures, lastOutcome: said }, now);
     return { read: 0, taken: 0, problem: said };
   };
   const signed = await mailboxAccess(io.dir, io.fetch);
@@ -117,7 +118,7 @@ export async function watchFlowReplies(store: Store, now: Date, io: ReplyWatchIo
   if (!read.ok) return failed(read.said);
   let taken = 0;
   for (const mail of read.mails) if (takeReply(store, mail, signed.address, now)?.again === false) taken++;
-  store.setFlowMailWatch({ cursor: mailCursorText(read.at), nextAt: new Date(now.getTime() + (read.more ? 0 : WATCH_EVERY_MS)).toISOString(), failures: 0,
+  store.setFlowMailWatch({ cursor: mailCursorText(read.at), nextAt: new Date(now.getTime() + (read.more ? 0 : scaledMs(WATCH_EVERY_MS))).toISOString(), failures: 0,
     lastOutcome: taken === 0 ? "No new replies." : `${taken} ${taken === 1 ? "reply" : "replies"} taken.` }, now);
   return { read: read.mails.length, taken, problem: null };
 }

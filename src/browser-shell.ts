@@ -11,7 +11,7 @@ import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { styleAsset } from './style-asset.js';
-import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
+import { deferredPartsOf, LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
 
 const SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 const STANDALONE_CSS =
@@ -374,7 +374,9 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   // The chunks the bundle imports, and those of a split view this page shows, fetched beside it rather than after it. A
   // password page too: its Settings view is a chunk the bundle would import the moment it ran, a round trip later; the
   // asking rides in its one script, so it gains no script of its own.
-  const parts = lazyPartsOf(workspace);
+  // A drawn page goes without its deferred parts until it is interactive (deferredPartsOf): never asked for ahead.
+  const later = drawn !== null ? deferredPartsOf(workspace) : [];
+  const parts = lazyPartsOf(workspace).filter(part => !later.includes(part));
   const preloads = browserPreloadPaths(parts);
   const extraStyles = browserStylePaths(parts);
   const entry = browserAssetPath('workspace.js');
@@ -393,7 +395,11 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${extraStyles.map(path => html`<link rel="stylesheet" href="${path}">`)}${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
   // Any other page fetches them at once, beside the bundle.
   const scrollChat = drawn !== null && workspace.conversation != null ? SCROLL_CHAT : '';
-  const own = drawn === null ? initialize : initialize + scrollChat + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
+  // The head shows a drawn page (html.k-js) before the body is read, so the pin runs right after the drawn conversation,
+  // before the native copy and the page's data, which a slow phone can still be reading when it paints its first frame.
+  // A sensitive page keeps its one body script, which shows the page and then pins it.
+  const pin = scrollChat !== '' && head !== null ? scriptElement(scrollChat, { nonce }) : html``;
+  const own = drawn === null ? initialize : initialize + (head === null ? scrollChat : '') + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
   const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
@@ -408,7 +414,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
+    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div>${pin}<noscript data-so-native>`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
   out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream">`);

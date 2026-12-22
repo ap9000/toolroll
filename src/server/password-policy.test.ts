@@ -40,7 +40,7 @@ const COOKIE_ONLY_POSTS = [
   'run.act.reveal',
   'session.forget-password',
   // Live terminals: an operator's own, from a browser.
-  'term.start', 'term.close', 'term.remove',
+  'term.start', 'term.cancel-switch', 'term.close', 'term.remove',
   // The Agents screen: the workbench's own session only (the handler re-proves it), never a token.
   'term.agent-sign-in', 'term.agent-install', 'engine.agents-check',
   // Passwordless: an operator's switch, from a browser (on proves a typed password in the handler; off is one click).
@@ -91,7 +91,7 @@ const COOKIE_ONLY_POSTS = [
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
   'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
-  'api.direct-chats.handoff', 'engine.direct-chats.handoff',
+  'api.direct-chats.handoff', 'engine.direct-chats.handoff', 'api.direct-chats.rewind', 'engine.direct-chats.rewind', 'api.direct-chats.fork', 'engine.direct-chats.fork',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.
   'direct-chat.page-ship-review', 'direct-chat.page-ship', 'direct-chat.page-reply',
   // Deferred project permission recovery (0.9.154 part C): operator cookie session only, never a token.
