@@ -274,6 +274,7 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+isDatabaseBusy,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
 localOwnerBinding,
@@ -826,6 +827,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return { ...summary, card: teamProposalCardData(store, actor, proposal, snapshot, decision, clock(), teamChatProvider) };
     }) } };
   };
+  const proofWrites = new Set(["ledger.checkpoint", "settings.data-send", "settings.backups-now-send"]);
   // v112: one request budget per server for person API tokens, shared by every route a token signs in at (request-budget.ts).
   const requestBudget = new RequestBudget({ store, ...(options.requestBudgetClock === undefined ? {} : { clock: options.requestBudgetClock }) });
   // Unproved password attempts share a source budget. Only successful proof spends an account budget.
@@ -936,7 +938,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The engine API's upkeep rides this tick (engine-api.ts: a Flexible thread's answers past their deadlines; nothing
     // while Flexible is off). Its handlers exist before the first tick: they are made while this server is built.
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
-    const flushBudget = () => { try { requestBudget.flush(); } catch { /* the next admit refuses if the database is unwell */ } if (options.rehearsal !== true) engineHandlers.upkeep(); };
+    const flushBudget = () => {
+      try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
+      if (options.rehearsal !== true) engineHandlers.upkeep();
+    };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
     server.once("close", () => { clearInterval(timer); flushBudget(); });
@@ -1074,12 +1079,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (edgeRoute === null && isEdgeAddress(url.pathname)) return refuseEdge(request, response, url.pathname, wrongMethodEdge);
     // Live rooms share the browser identity/context below; their adapter carries token limits into each room.
     if (edgeRoute !== null && edgeRoute.domain !== 'people' && edgeRoute.domain !== 'live') return dispatchEdge(edgeRoute, { url, who: null, request, response, method });
-    // Wait before authentication so a queued save cannot leave us trusting an old session.
-    if (writer && matchedRoute && (method === "GET" || !request.headers.authorization?.startsWith("Bearer "))
-      && (["ledger", "ledger.export", "ledger.checkpoint", "metrics", "settings.monitoring", "settings.data-send",
-        "settings.backups-now-send", "settings.sessions", "task.evidence"].includes(matchedRoute.id)
-        || (matchedRoute.id === "people.page" && url.searchParams.has("person"))
-        || (matchedRoute.id === "task.page" && url.searchParams.get("tab") === "record"))) await writer.drain();
     // Passive polls authenticate without extending the browser session.
     const fragmentName = url.searchParams.get("fragment");
     const workspaceRead = method === "GET" && url.searchParams.get('format') === 'workspace';
@@ -1380,7 +1379,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const audit = (row: Parameters<typeof store.recordAction>[0]) => store.savepoint(() => store.recordAction(row));
       const requested = { ...entry, outcome: "requested" };
       const defer = writer && bearerPolicy && !bearerPolicy.ok && bearerPolicy.reason !== "project";
-      if (!defer) audit(requested);
+      if (!defer) {
+        try { audit(requested); }
+        catch (error) {
+          if (isDatabaseBusy(error) && matchedRoute && proofWrites.has(matchedRoute.id)) {
+            return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+          }
+          throw error;
+        }
+      }
       let result: Parameters<typeof store.recordAction>[0];
       try {
         await projectAuthority.run({ actor: who.name, repo: target.repo }, run);
@@ -1393,7 +1400,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         audit({ ...entry, at: clock().toISOString(), outcome: "error" });
         throw error;
       }
-      if (defer) writer.enqueue({ kind: "refusal", rows: [requested, result] });
+      if (defer) {
+        try { writer.enqueue({ kind: "refusal", rows: [requested, result] }); }
+        catch (error) { console.error("Could not save request refusal", error); }
+      }
     })));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
   }
@@ -1523,9 +1533,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
     if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands" && route.id !== "ledger") return dispatchConsole(route, context);
+    return dispatchConsole(route, { ...context, proveWork: workProof(context) });
+  }
+
+  function workProof({ route, url, who, request, response, project, posted }: HandlerContext): () => boolean {
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
-    const proveWork = (): boolean => {
+    return (): boolean => {
       const deny = () => { respond(response, 403, "application/json", JSON.stringify({ error: "Your access changed. Sign in again." })); return false; };
       const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
       const account = store.accountOf(who.name);
@@ -1554,11 +1568,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         || (project !== null && !visible(project)) || url.href !== address || identities.generation() !== generation) return deny();
       if (route.id === "home" && project !== null && !sidebarProjects().some(one => one.path === project)) return deny();
       const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
-        source => projectRequestAllowed(route, source, url, who, request, response, null));
+        source => projectRequestAllowed(route, source, url, who, request, response, route.method === "GET" ? null : posted));
       if (policy.ok) return true;
       return response.writableEnded ? false : deny();
     };
-    return dispatchConsole(route, { ...context, proveWork });
   }
 
   /**
@@ -2802,7 +2815,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.walCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.localCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
               return;
             }
             for (const repo of managedRepos()) {
@@ -2881,8 +2894,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
       .then(() => new Promise<Error | undefined>(resolve => { closeServer(resolve); server.closeAllConnections?.(); }))
       .then(async error => {
-        await writer?.close();
-        if (writer && store.requestWriter === writer) store.requestWriter = null;
+        try { await writer?.close(); }
+        catch (problem) {
+          error ??= problem instanceof Error ? problem : Error("Could not save pending requests.");
+        } finally {
+          if (writer && store.requestWriter === writer) store.requestWriter = null;
+        }
         callback?.(error ?? terminalClosing.problem ?? undefined);
       }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
@@ -3103,12 +3120,26 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
-  function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
-    const { who, response } = ctx;
+  async function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
+    const { who, response, url } = ctx;
     if (!holdsRole(route, who, name => store.isInstanceOperator(name))) {
       ctx.request.resume();
       const refusal = route.roleRefusal!;
-      return Promise.resolve("message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body));
+      return "message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body);
+    }
+    if (writer?.pending) {
+      const proof = proofWrites.has(route.id) || route.id === "ledger.export" || route.id === "task.evidence"
+        || (route.id === "ledger" && url.searchParams.get("format") === "csv");
+      if (proof || ["ledger", "metrics", "settings.monitoring", "settings.sessions"].includes(route.id)
+        || (route.id === "people.page" && url.searchParams.has("person"))
+        || (route.id === "task.page" && url.searchParams.get("tab") === "record")) {
+        const prove = ctx.proveWork ?? workProof(ctx);
+        const saved = await writer.waitForSave();
+        if (!outsideWorkReads(prove)) return;
+        if (!holdsRole(route, who, name => store.isInstanceOperator(name))) return refuse(response, who, 403, "Your access changed. Sign in again.");
+        if (!saved && proof) return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+        ctx.now = clock();
+      }
     }
     if (who.via === "cookie") markLocalActivity();
     return registry.console(route, ctx);

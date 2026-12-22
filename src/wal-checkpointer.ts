@@ -157,7 +157,7 @@ export class WalCheckpointer {
   private disabled = false;
   private closed = false;
 
-  constructor(db: Database, dbFile: string, pageSize: number, options: WalCheckpointOptions = {}) {
+  constructor(db: Database, dbFile: string, pageSize: number, options: WalCheckpointOptions = {}, private readonly handedOff?: () => boolean) {
     this.db = db;
     this.native = db as Database & { isTransaction?: unknown; isOpen?: unknown };
     this.walPath = `${dbFile}-wal`;
@@ -359,6 +359,11 @@ export class WalCheckpointer {
 
   onCommit(): void {
     recordWalCommit();
+    this.checkWal();
+  }
+
+  // On takeover the other connection may already have filled the log.
+  checkWal(): void {
     if (this.disabled || this.closed || this.handleClosed()) return;
     const now = this.clock();
     if (!this.dirty) {
@@ -418,6 +423,7 @@ export class WalCheckpointer {
     reason: "pressure-restart" | "pressure-truncate" | "backpressure-probe",
     maxBusyMs: number,
   ): { busy: number; log: number; checkpointed: number } | null {
+    if (this.handedOff?.()) return null;
     let prevBusyTimeout: number | null = null;
     let changedTimeout = false;
     try {
@@ -490,7 +496,7 @@ export class WalCheckpointer {
    * past `maxWalFrames`, engages bounded write backpressure (`WalBackpressureError`).
    */
   private runPressureEscalation(cause: WalCheckpointPressureInfo["cause"]): void {
-    if (this.disabled || this.closed || this.handleClosed()) return;
+    if (this.disabled || this.handedOff?.() || this.closed || this.handleClosed()) return;
     if (this.native.isTransaction === true) {
       this.schedulePressureEscalation(cause, 10);
       return;
@@ -595,7 +601,7 @@ export class WalCheckpointer {
     attemptedHeader24: Buffer | null = null,
   ): void {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
-    if (this.disabled) return;
+    if (this.disabled || this.handedOff?.()) return;
     if (this.closed && reason !== "close") return;
     if (this.handleClosed()) return;
     if (this.native.isTransaction === true && reason !== "close") { this.armQuietTimer(); return; }

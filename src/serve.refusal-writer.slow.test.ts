@@ -1,3 +1,5 @@
+import { EventEmitter, once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,13 +14,32 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { evaluateRoutePolicy } from "./server/route-policy.js";
 import { ROUTES } from "./server/route-table.js";
-import { openStore, type WalCheckpointOptions } from "./store.js";
+import { openStore, shortWriterWait, type WalCheckpointOptions } from "./store.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
+
+function replyFrom(worker: Worker, expected: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const exit = () => reject(Error("Writer exited before " + expected));
+    const receive = (reply: unknown) => {
+      if (reply !== expected) return;
+      worker.off("message", receive);
+      worker.off("exit", exit);
+      resolve();
+    };
+    worker.on("message", receive);
+    worker.once("exit", exit);
+  });
+}
 
 function consoleWorld(walCheckpoint: WalCheckpointOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "console-writes-"));
   const file = join(root, "orders.db");
   const store = openStore(file, { walCheckpoint });
+  const timers = new EventEmitter();
+  store.attachRequestWriter({ busyTimeoutMs: 1, setTimer: (run, ms) => {
+    timers.emit("waiting", run);
+    return setTimeout(run, ms);
+  } });
   const at = new Date();
   const alex = addApprover(store, "alex", at);
   if (!alex.ok) throw Error("bootstrap");
@@ -49,7 +70,8 @@ function consoleWorld(walCheckpoint: WalCheckpointOptions = {}) {
   const remote = { "x-toolroll-client": "terminal-remote", "x-toolroll-workspace": identity.id, "x-toolroll-recovery": identity.recoveryGeneration };
   const send = (bearer: string, path = "/settings/advanced", method = "POST") =>
     serverRequest(server, path, { ...(path.startsWith("/api/handoff/") ? remote : {}), authorization: "Bearer " + bearer, "content-type": "application/x-www-form-urlencoded" }, { method, body: "" });
-  return { store, file, server, close, token, send, advance: () => new Date(now += 61_000).toISOString() };
+  const waiting = () => once(timers, "waiting").then(([expire]) => expire as () => void);
+  return { store, file, server, close, token, password, send, waiting, advance: () => new Date(now += 61_000).toISOString() };
 }
 
 test.each(["password", "read", "act", "oauth"] as const)("%s refusals finish with the writer lock held", async kind => {
@@ -84,27 +106,144 @@ test.each(["password", "read", "act", "oauth"] as const)("%s refusals finish wit
   expect(store.ledgerChain({ full: true })).toMatchObject({ ok: true, unsealed: 0 });
 });
 
-test("the ledger reads its own refusal and closing twice saves the last one", async () => {
-  const { store, token, file, send, close } = consoleWorld();
+test("the ledger waits for a locked refusal and reads both rows", async () => {
+  const { store, file, send, token, waiting } = consoleWorld();
   const bearer = token("act");
-  expect((await send(bearer)).status).toBe(403);
-  const page = await send(bearer, "/ledger?format=json&source=request", "GET");
-  expect(page.status).toBe(200);
-  expect(JSON.parse(page.body).entries).toMatchObject([{ outcome: "refused" }, { outcome: "requested" }]);
   const lock = new DatabaseSync(file);
   lock.exec("BEGIN IMMEDIATE");
-  let closing: Promise<void>;
   try {
     expect((await send(bearer)).status).toBe(403);
-    closing = close();
-  } finally { lock.exec("ROLLBACK"); lock.close(); }
-  await closing;
-  await close();
-  store.close();
-  const again = openStore(file);
+    const wait = waiting();
+    const page = send(bearer, "/ledger?format=json&source=request", "GET");
+    expect(await Promise.race([wait, page])).toBeTypeOf("function");
+    expect(store.requestWriter!.pending).toBe(true);
+    lock.exec("ROLLBACK");
+    const result = await page;
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body).entries).toMatchObject([{ outcome: "refused" }, { outcome: "requested" }]);
+  } finally { lock.close(); }
+});
+
+test("server close drains the locked refusal before returning, even when closed twice", async () => {
+  const { store, file, server, close, send, token } = consoleWorld();
+  shortWriterWait(store, 0);
+  const bearer = token("password");
+  const worker = store.requestWriter!.start()!;
+  await replyFrom(worker, "ready");
+  const lock = new DatabaseSync(file);
+  lock.exec("BEGIN IMMEDIATE");
   try {
-    expect(again.actionLedger({ repos: null, source: "request" }).map(row => row.outcome)).toEqual(["refused", "requested", "refused", "requested"]);
-  } finally { again.close(); }
+    expect((await send(bearer)).status).toBe(403);
+    const closed = once(server, "close");
+    const closing = close();
+    await closed;
+    const first = await Promise.race([closing.then(() => "closed"), replyFrom(worker, "busy").then(() => "busy")]);
+    expect(first).toBe("busy");
+    lock.exec("ROLLBACK");
+    await closing;
+    expect(lock.prepare("SELECT outcome FROM action_ledger WHERE source='request' ORDER BY id LIMIT 3").all())
+      .toEqual([{ outcome: "requested" }, { outcome: "refused" }]);
+    expect(store.requestWriter).toBeNull();
+    await close();
+  } finally { lock.close(); }
+});
+
+test("a busy timeout retries on the same thread and saves the refusal once", async () => {
+  const { store, file, token, send } = consoleWorld();
+  store.handle.exec("PRAGMA busy_timeout = 0");
+  const writer = store.requestWriter!;
+  const worker = writer.start()!;
+  await replyFrom(worker, "ready");
+  const lock = new DatabaseSync(file);
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    const busy = replyFrom(worker, "busy");
+    expect((await send(token("password"))).status).toBe(403);
+    await busy;
+    expect(writer.pending).toBe(true);
+    lock.exec("ROLLBACK");
+    await writer.drain();
+    expect(writer.start()).toBe(worker);
+    expect(lock.prepare("SELECT outcome FROM action_ledger WHERE source='request' ORDER BY id LIMIT 3").all())
+      .toEqual([{ outcome: "requested" }, { outcome: "refused" }]);
+  } finally { lock.close(); }
+});
+
+test("signed-out and refused requests never wait behind pending saves", async () => {
+  const { store, file, server, send, token, waiting } = consoleWorld();
+  const bearer = token("read");
+  const lock = new DatabaseSync(file);
+  store.handle.exec("PRAGMA busy_timeout = 0");
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    expect((await send(bearer)).status).toBe(403);
+    const waited = waiting().then(() => "waited");
+    const paths = ["/ledger", "/ledger?format=csv", "/ledger/export", "/metrics", "/settings/monitoring",
+      "/settings/sessions", "/t/one/evidence", "/people?person=alex", "/t/one?tab=record"];
+    for (const path of paths) {
+      expect(await Promise.race([serverRequest(server, path), waited]), path).toMatchObject({ status: 303 });
+      const denied = serverRequest(server, path, { authorization: "Bearer " + bearer, "x-standing-orders-project": "/outside" });
+      expect(await Promise.race([denied, waited]), path).toMatchObject({ status: expect.toBeOneOf([403, 404]) });
+    }
+    for (const path of ["/ledger/checkpoint", "/settings/data", "/settings/backups/now"]) {
+      expect(await Promise.race([serverRequest(server, path, {}, { method: "POST" }), waited]), path).toMatchObject({ status: 401 });
+      expect(await Promise.race([send(bearer, path), waited]), path).toMatchObject({ status: 403 });
+    }
+    expect(store.requestWriter!.pending).toBe(true);
+    expect(lock.isTransaction).toBe(true);
+  } finally { lock.close(); }
+});
+
+test("a stalled save permits the saved ledger page but no partial export", async () => {
+  const { file, token, send, server, waiting } = consoleWorld();
+  const bearer = token("act");
+  const lock = new DatabaseSync(file);
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    expect((await send(bearer)).status).toBe(403);
+    for (const path of ["/ledger?format=json&source=request", "/ledger?format=csv", "/ledger/export", "/api/cli"]) {
+      const wait = waiting();
+      const page = path === "/api/cli" ? serverRequest(server, path, { authorization: "Bearer " + bearer, "content-type": "application/json" },
+        { method: "POST", body: JSON.stringify({ argv: ["audit"] }) }) : send(bearer, path, "GET");
+      const expire = await Promise.race([wait, page]);
+      if (typeof expire !== "function") throw Error(path + " answered before the deadline: " + expire.status);
+      expire();
+      const result = await page;
+      if (path.includes("json")) {
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.body).entries).toEqual([]);
+      } else if (path === "/api/cli") {
+        expect(result.status).toBe(503);
+        expect(JSON.parse(result.body)).toMatchObject({ code: "audit-unavailable" });
+      } else expect(result).toMatchObject({ status: 503, body: "Try again shortly." });
+    }
+  } finally { lock.close(); }
+});
+
+test.each(["GET", "POST"])("a sign-out during the %s wait prevents ledger access", async method => {
+  const { store, server, password, waiting } = consoleWorld();
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  const login = await serverRequest(server, "/login", form, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }).toString() });
+  const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+  const session = store.webSessions("alex")[0]!;
+  const writer = store.requestWriter!;
+  const worker = writer.start()!;
+  await replyFrom(worker, "ready");
+  // Hold the acknowledgement so sign-out and the POST's request audit can still commit.
+  worker.removeAllListeners("message");
+  writer.enqueue({ kind: "prune", cutoff: 0 });
+  try {
+    const wait = waiting();
+    const page = serverRequest(server, method === "GET" ? "/ledger?format=json" : "/ledger/checkpoint",
+      { ...form, cookie }, { method, body: new URLSearchParams({ csrf: session.csrf }).toString() });
+    expect(await Promise.race([wait, page])).toBeTypeOf("function");
+    store.dropWebSession(session.idHash);
+    writer.stop();
+    const result = await page;
+    expect(result.status).toBe(303);
+    expect(result.headers.get("location")).toMatch(/^\/login/);
+    expect(store.ledgerCheckpoints(1)).toEqual([]);
+  } finally { writer.stop(); }
 });
 
 test("an evicted token cannot spend its pending usage again", async () => {
@@ -130,24 +269,35 @@ test("an evicted token cannot spend its pending usage again", async () => {
 });
 
 test.each(["before", "after", "overflow"])("synchronous recovery writes each pair once (%s)", async point => {
-  const { store, send, token } = consoleWorld({ maxFrames: 1 });
+  const { store, send, token, file } = consoleWorld({ maxFrames: 1 });
   const writer = store.requestWriter!;
   const worker = writer.start()!;
   const head = store.ledgerHeadId();
   const entry = { actor: "alex", at: new Date().toISOString(), source: "request" as const, action: "console request",
     repo: null, taskId: null, runId: null, detail: "x\n\t" + "y".repeat(310) };
   const count = point === "overflow" ? 2049 : 2;
-  // Withhold the acknowledgement from the parent, even if the worker committed.
+  await replyFrom(worker, "ready");
+  // Keep the first batch outstanding until recovery examines its exact ledger ids.
   worker.removeAllListeners("message");
-  const saved = new Promise<void>(resolve => worker.on("message", message => { if (message === "saved") resolve(); }));
-  const exiting = point === "before" ? worker.terminate() : null;
-  for (let i = 0; i < count; i++) writer.enqueue({ kind: "refusal", rows: [{ ...entry, outcome: "requested" }, { ...entry, outcome: "refused" }] });
-  if (point === "after") {
-    await saved;
-    expect(store.ledgerHeadId()).toBe(head + 2);
-    await worker.terminate();
-  }
-  await exiting;
+  const lock = new DatabaseSync(file);
+  try {
+    if (point === "before") lock.exec("BEGIN IMMEDIATE");
+    const first = replyFrom(worker, point === "before" ? "busy" : "saved");
+    const enqueue = () => writer.enqueue({ kind: "refusal", rows: [{ ...entry, outcome: "requested" }, { ...entry, outcome: "refused" }] });
+    enqueue();
+    await first;
+    expect(store.ledgerHeadId()).toBe(point === "before" ? head : head + 2);
+    for (let i = 1; i < count; i++) enqueue();
+    if (point === "before") worker.prependOnceListener("exit", () => lock.exec("ROLLBACK"));
+    if (point !== "overflow") {
+      await worker.terminate();
+      expect(writer.running).toBe(true);
+      const replacement = writer.start()!;
+      expect(replacement).not.toBe(worker);
+      await replyFrom(replacement, "ready");
+      await replacement.terminate();
+    }
+  } finally { lock.close(); }
   await writer.drain();
   expect(writer.running).toBe(false);
   expect(store.walCheckpointerActive()).toBe(true);
@@ -156,6 +306,90 @@ test.each(["before", "after", "overflow"])("synchronous recovery writes each pai
   expect(rows[0]?.["detail"]).toBe("x " + "y".repeat(298));
   expect((await send(token("password"))).status).toBe(403);
   expect(store.ledgerHeadId()).toBe(head + 2 * count + 2);
+});
+
+test("a failed overflow retains the usage that filled the queue and rejects more evictions", async () => {
+  const { store, file, token } = consoleWorld();
+  const writer = store.requestWriter!;
+  const id = token("act").split("_")[1]!;
+  const other = token("act").split("_")[1]!;
+  setLimitOverride(store, id, { readPerMinute: null, actPerMinute: 1, perDay: null }, "alex", new Date());
+  const budget = new RequestBudget({ store, tracked: 1 });
+  expect(budget.admit(id, "api").ok).toBe(true);
+  store.handle.exec("PRAGMA busy_timeout = 0");
+  const lock = new DatabaseSync(file);
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    for (let i = 0; i < 2047; i++) writer.enqueue({ kind: "prune", cutoff: 0 });
+    expect(budget.admit(other, "api")).toMatchObject({ status: 503 });
+    const kept = writer.pendingUsage(id);
+    expect(kept).toBeDefined();
+    expect(budget.admit(other, "api")).toMatchObject({ status: 503 });
+    expect(budget.size).toBe(1);
+    expect(writer.pendingUsage(id)).toBe(kept);
+  } finally { lock.close(); }
+  await writer.drain();
+  expect(new RequestBudget({ store }).admit(id, "api")).toMatchObject({ status: 429 });
+});
+
+test("a failed save closes the store and preserves SQLite's rollback reason", async () => {
+  const { store, close } = consoleWorld();
+  await close();
+  store.handle.exec("CREATE TRIGGER fail_usage BEFORE INSERT ON request_budget_usage BEGIN SELECT RAISE(ROLLBACK, 'save refused'); END");
+  const writer = store.attachRequestWriter()!;
+  writer.stop();
+  expect(() => writer.enqueue({ kind: "usage", id: "a", minute: "[]", day: "[]", noted: "{}", at: 1 })).toThrow("save refused");
+  expect(() => store.close()).toThrow("save refused");
+  expect(store.isClosed).toBe(true);
+  expect(store.walCheckpointerActive()).toBe(false);
+  expect(() => store.handle.prepare("SELECT 1").get()).toThrow();
+  store.close();
+});
+
+test("main replaces a stuck thread once, then takes checkpoints back", async () => {
+  const { store } = consoleWorld();
+  const writer = store.requestWriter!;
+  const worker = writer.start()!;
+  await replyFrom(worker, "ready");
+  // Hold commit notices at the port, as if the thread were stuck in SQLite.
+  const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(() => {});
+  const burst = (count: number) => { for (let i = 0; i < count; i++) store.setServiceCursor("burst", i, new Date()); };
+  try {
+    burst(1024);
+    expect(writer.start()).toBe(worker);
+    burst(1);
+    expect(writer.running).toBe(true);
+    expect(writer.start()).not.toBe(worker);
+    burst(1025);
+    expect(writer.running).toBe(false);
+    expect(store.localCheckpointerActive()).toBe(true);
+  } finally { post.mockRestore(); }
+});
+
+test("a pinned WAL still blocks writes after the writer dies", async () => {
+  let pressed!: () => void;
+  const pressure = new Promise<void>(resolve => { pressed = resolve; });
+  const { file, store, send, token } = consoleWorld({ maxFrames: 1, pressureFrames: 2, maxWalFrames: 3, pressureRestartBusyMs: 0,
+    onPressure: event => { if (event.action === "backpressure") pressed(); } });
+  const bearer = token("password");
+  const writer = store.requestWriter!;
+  const worker = writer.start()!;
+  await replyFrom(worker, "ready");
+  const reader = new DatabaseSync(file);
+  try {
+    reader.exec("BEGIN; SELECT id FROM action_ledger LIMIT 1");
+    store.handle.exec("CREATE TABLE burst AS SELECT randomblob(32768) AS payload");
+    await pressure;
+    writer.enqueue({ kind: "prune", cutoff: 0 });
+    expect((await send(bearer, "/ledger/export", "GET")).status).toBe(503);
+    expect((await send(bearer, "/ledger?format=json", "GET")).status).toBe(200);
+    await worker.terminate();
+    expect(store.localCheckpointerActive()).toBe(true);
+    expect(() => store.setServiceCursor("test", 2, new Date())).toThrow(WalBackpressureError);
+  } finally { reader.close(); }
+  await writer.drain();
+  expect(writer.running).toBe(true);
+  store.setServiceCursor("test", 2, new Date());
 });
 
 test("only the writer checkpoints, yields to the engine and clears backpressure when readers leave", async () => {
@@ -171,7 +405,10 @@ test("only the writer checkpoints, yields to the engine and clears backpressure 
   const main = vi.spyOn(WalCheckpointer.prototype, "onCommit");
   onTestFinished(() => { main.mockRestore(); });
   const flush = async () => { writer.enqueue({ kind: "prune", cutoff: 0 }); await writer.drain(); };
+  expect(store.walCheckpointerActive()).toBe(true);
+  expect(store.localCheckpointerActive()).toBe(false);
   disableNodeAutoCheckpoint(store.handle);
+  expect(store.walCheckpointerActive()).toBe(false);
   events.length = 0;
   store.setServiceCursor("test", 1, new Date());
   await flush();
@@ -180,19 +417,21 @@ test("only the writer checkpoints, yields to the engine and clears backpressure 
   try {
     reader.exec("BEGIN; SELECT value FROM service_cursor WHERE key='test'");
     enableNodeBatchedCheckpoint(store.handle);
+    expect(store.walCheckpointerActive()).toBe(true);
     store.handle.exec("CREATE TABLE burst AS SELECT randomblob(32768) AS payload");
     await Promise.all([pressure, restart]);
     expect(events).toContain("PASSIVE");
     expect(main).not.toHaveBeenCalled();
     expect(() => store.setServiceCursor("test", 2, new Date())).toThrow(WalBackpressureError);
     const before = statSync(file + "-wal").size;
-    const cleared = new Promise<void>(resolve => worker.on("message", message => { if (message === "clear") resolve(); }));
+    const cleared = replyFrom(worker, "clear");
     reader.exec("ROLLBACK");
     await cleared;
     expect(statSync(file + "-wal").size).toBeLessThan(before);
     store.setServiceCursor("test", 2, new Date());
     expect(main).not.toHaveBeenCalled();
     await worker.terminate();
+    await writer.start()!.terminate();
     store.setServiceCursor("test", 3, new Date());
     expect(main).toHaveBeenCalled();
   } finally { reader.close(); }

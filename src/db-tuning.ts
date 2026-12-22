@@ -50,6 +50,10 @@ export function tuneConnection(db: Database): void {
   }
 }
 
+/** SQLITE_BUSY in its primary or any extended form (node:sqlite reports
+ * the extended code as `errcode`; the low byte is the primary code). */
+export function isDatabaseBusy(error: unknown): boolean { const code = (error as { errcode?: unknown } | null)?.errcode; return typeof code === "number" && (code & 0xff) === 5; }
+
 const nodeCheckpointerToggle = new WeakMap<object, (disabled: boolean) => void>();
 
 /** Register a Store's batched WAL checkpointer toggle so `disableNodeAutoCheckpoint(store.handle)` disables it too. */

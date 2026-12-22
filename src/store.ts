@@ -78,7 +78,8 @@ import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGR
 import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait, recordWalCommit, throughRequestReads } from "./sqlite-telemetry.js";
-import { registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
+import { isDatabaseBusy, registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
+export { isDatabaseBusy };
 import { WORKSPACE_BUMP, trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
 import { parseStoreColumn, readStoreColumn, readStoreStringifiedList, readStoreTextList, type StoreColumn, type SavedToolAction, type SavedToolRule } from "./contracts/store-json.js";
@@ -1565,10 +1566,6 @@ function waitForConcurrentWriter(db: Database, waitMs: number = CONCURRENT_WRITE
  * brief contention still queues inside SQLite without a round trip. */
 const WRITE_WAIT_SLICE_MS = 100;
 
-/** SQLITE_BUSY in its primary or any extended form (node:sqlite reports
- * the extended code as `errcode`; the low byte is the primary code). */
-export function isDatabaseBusy(error: unknown): boolean { const code = (error as { errcode?: unknown } | null)?.errcode; return typeof code === "number" && (code & 0xff) === 5; }
-
 /**
  * BEGIN IMMEDIATE with its wait charged by the monotonic clock, not by
  * SQLite's busy handler alone.
@@ -2347,14 +2344,17 @@ export class Store {
     else this.walCheckpointer?.assertWriteAllowed();
   }
 
-  attachRequestWriter(): RequestWriter | null {
+  attachRequestWriter(options: { busyTimeoutMs?: number; setTimer?: (run: () => void, ms: number) => NodeJS.Timeout } = {}): RequestWriter | null {
     if (this.cachedDatabaseFile === null || this.walCheckpointer === null) return null;
     return this.requestWriter ??= new RequestWriter(this.walDatabase, this.cachedDatabaseFile, this.openedFileIdentity,
-      this.walCheckpointer, this.walOptions, CONCURRENT_WRITER_WAIT_MS, WORKSPACE_BUMP);
+      this.walCheckpointer, this.walOptions, Math.min(ownWait(this.db), options.busyTimeoutMs ?? CONCURRENT_WRITER_WAIT_MS), WORKSPACE_BUMP, options.setTimer);
   }
 
   /** Whether Node's batched WAL checkpointer is currently active on this Store. */
-  walCheckpointerActive(): boolean { return this.walCheckpointer?.isEnabled() === true; }
+  walCheckpointerActive(): boolean { return this.requestWriter?.checkpointing === true || this.localCheckpointerActive(); }
+
+  /** Child connections leave checkpoints to the engine or the console writer. */
+  localCheckpointerActive(): boolean { return this.walCheckpointer?.isEnabled() === true; }
 
   /** The database's own file (null in memory): where the agent fence begins. */
   databaseFile(): string | null { return this.cachedDatabaseFile; }
@@ -2376,10 +2376,12 @@ export class Store {
   get isClosed(): boolean { return this.closed; }
   close(): void {
     if (this.closed) return;
-    this.requestWriter?.stop();
-    this.closed = true;
-    this.walCheckpointer?.close();
-    this.db.close();
+    try { this.requestWriter?.stop(); }
+    finally {
+      this.closed = true;
+      try { this.walCheckpointer?.close(); }
+      finally { this.db.close(); }
+    }
   }
 
   /** The digest of the sealing key Toolroll made for its tool secrets; null before it made one (or in an older database). */

@@ -245,12 +245,12 @@ export class RequestBudget {
       const kept = noted as { minute: number; day: number };
       usage = { minute: [...minute].sort((a, b) => a - b), day: new Map(day as [number, number][]), noted: { minute: kept.minute, day: kept.day }, dirty: false };
     }
-    this.usage.set(id, usage);
-    while (this.usage.size > this.tracked) {
+    if (this.usage.size >= this.tracked) {
       const [oldest, entry] = this.usage.entries().next().value as [string, Usage];
       if (entry.dirty) this.save(oldest, entry, now);
       this.usage.delete(oldest);
     }
+    this.usage.set(id, usage);
     return usage;
   }
 }

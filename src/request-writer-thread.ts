@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
-import { tuneConnection } from "./db-tuning.js";
+import { isDatabaseBusy, tuneConnection } from "./db-tuning.js";
 import { writeBatch, type RequestWrite, type WriterData, type WriterMessage, type WriterReply } from "./request-writer.js";
 import { WalBackpressureError, WalCheckpointer } from "./wal-checkpointer.js";
 
@@ -30,7 +30,7 @@ const wal = new WalCheckpointer(db, file, Number(db.prepare("PRAGMA page_size").
     reply({ pressure });
     if (pressure.action === "backpressure") { pressured = true; scheduleProbe(); }
   },
-});
+}, disabled);
 wal.markInitialDirty();
 
 // A refused main-thread write cannot run the recovery probe. Keep probing here until readers let go.
@@ -51,15 +51,22 @@ function attempt() {
   }
   if (pressured) { pressured = false; reply("clear"); }
   if (!pending || Atomics.load(state, 0)) return;
-  db.exec("BEGIN IMMEDIATE");
   try {
+    db.exec("BEGIN IMMEDIATE");
     if (Atomics.load(state, 0)) return db.exec("ROLLBACK");
     const first = writeBatch(db, pending, bump);
     Atomics.store(state, 1, BigInt(first));
     db.exec("COMMIT");
     // A batch with no ledger rows has no ids to check on recovery.
     if (!first) Atomics.store(state, 1, -1n);
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    if (!isDatabaseBusy(error)) throw error;
+    // Keep this batch and yield so a handover or stop can run between attempts.
+    reply("busy");
+    scheduleProbe();
+    return;
+  }
   pending = undefined;
   reply("saved");
   if (!disabled()) wal.onCommit();

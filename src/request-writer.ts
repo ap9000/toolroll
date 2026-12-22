@@ -1,5 +1,4 @@
 import { Worker } from "node:worker_threads";
-import { withoutLeadTokenEnv } from "./names.js";
 import type { Database } from "./store.js";
 import type { LedgerEntry } from "./action-ledger.js";
 import { WalBackpressureError, type WalCheckpointer, type WalCheckpointOptions, type WalCheckpointInfo, type WalCheckpointPressureInfo } from "./wal-checkpointer.js";
@@ -63,15 +62,19 @@ export type WriterData = {
   state: BigInt64Array;
 };
 export type WriterMessage = "commit" | "toggle" | "close" | RequestWrite[];
-export type WriterReply = "ready" | "saved" | "clear" | { checkpoint: WalCheckpointInfo } | { pressure: WalCheckpointPressureInfo };
+export type WriterReply = "ready" | "busy" | "saved" | "clear" | { checkpoint: WalCheckpointInfo } | { pressure: WalCheckpointPressureInfo };
 
 // Enough for a full 1,024-token flush plus a burst of requests, including the batch in flight.
 const QUEUE_LIMIT = 2048;
-type Pending = { job: RequestWrite; saved?: Promise<void>; done?: () => void; failed?: (error: unknown) => void };
+const READ_WAIT_MS = 3_000; // guard: bound how long a reader can wait for queued saves
+// Well above a burst made while the thread starts or checkpoints; about 16 MB of WAL at a few pages each.
+const MAX_UNSEEN_COMMITS = 1024n;
+type Pending = { job: RequestWrite; readers?: Set<(saved: boolean) => void>; saved?: Promise<void>; done?: () => void; failed?: (error: unknown) => void };
 
 export class RequestWriter {
   private worker: Worker | null = null;
   private stopped = false;
+  private restart: "available" | "pending" | "used" = "available";
   private disabled = false;
   private pressure: WalBackpressureError | null = null;
   private readonly queue: Pending[] = [];
@@ -83,9 +86,13 @@ export class RequestWriter {
   private closing?: Promise<void>;
 
   constructor(private db: Database, private file: string, private identity: string | null, private local: WalCheckpointer,
-    private options: WalCheckpointOptions, private timeout: number, private bump: string) {}
+    private options: WalCheckpointOptions, private timeout: number, private bump: string,
+    private setTimer: (run: () => void, ms: number) => NodeJS.Timeout = setTimeout) {}
 
   get running(): boolean { return this.worker !== null; }
+
+  get checkpointing(): boolean { return this.running && !this.disabled; }
+  get pending(): boolean { return this.queue.length !== 0; }
 
   start(): Worker | null {
     if (this.worker || this.stopped) return this.worker;
@@ -93,15 +100,17 @@ export class RequestWriter {
     this.disabled = !this.local.isEnabled();
     Atomics.store(this.state, 2, BigInt(this.disabled));
     const workerData: WriterData = { file: this.file, identity: this.identity, state: this.state, timeout: this.timeout, options, bump: this.bump };
-    const config = { workerData, env: withoutLeadTokenEnv(process.env) };
+    const source = import.meta.url.endsWith(".ts");
+    const { PATH, HOME, TMPDIR } = process.env;
+    const config = { workerData, env: source ? { PATH, HOME, TMPDIR } : {} };
     try {
-      const worker = import.meta.url.endsWith(".ts")
+      const worker = source
         ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./request-writer-thread.ts", import.meta.url).href)}); });`, { ...config, eval: true })
         : new Worker(new URL("./request-writer-thread.js", import.meta.url), config);
       this.worker = worker;
       this.local.setDisabled(true);
       worker.on("message", (reply: WriterReply) => {
-        if (!this.running || reply === "ready") return;
+        if (this.worker !== worker || reply === "ready" || reply === "busy") return;
         if (reply === "saved") {
           this.acknowledge(this.sent);
           this.send();
@@ -109,17 +118,17 @@ export class RequestWriter {
         else if ("checkpoint" in reply) this.options.onCheckpoint?.(reply.checkpoint);
         else {
           const info = reply.pressure;
-          if (!this.disabled && info.action === "backpressure") this.pressure = new WalBackpressureError(info.log, info.walBytes);
+          if (!this.disabled && info.action === "backpressure") {
+            this.pressure = new WalBackpressureError(info.log, info.walBytes);
+            this.failReaders();
+          }
           this.options.onPressure?.(info);
         }
       });
       worker.on("error", error => console.error("Request writer failed", error));
       worker.once("exit", () => {
-        if (!this.running) return;
-        this.worker = null;
-        this.local.setDisabled(this.disabled);
-        if (!this.closing || this.queue.length) this.local.markInitialDirty();
-        try { this.stop(); } catch (error) { console.error("Request writes still pending", error); }
+        if (this.worker !== worker) return;
+        this.died();
       });
       worker.unref();
     } catch (error) {
@@ -127,6 +136,17 @@ export class RequestWriter {
       this.stop();
     }
     return this.worker;
+  }
+
+  // Keep the old batch ids until recovery succeeds, even if the WAL is still full.
+  private recover(): void {
+    this.stop();
+    if (this.closing || this.restart !== "pending") return;
+    this.local.assertWriteAllowed();
+    this.restart = "used";
+    this.stopped = false;
+    this.state.fill(0n);
+    this.start();
   }
 
   setDisabled(disabled: boolean): void {
@@ -139,18 +159,32 @@ export class RequestWriter {
   assertWriteAllowed(): void { if (this.pressure) throw this.pressure; }
 
   committed(): void {
-    if (!this.disabled && !Atomics.exchange(this.state, 3, 1n)) this.worker?.postMessage("commit");
+    if (this.disabled) return;
+    const unseen = Atomics.add(this.state, 3, 1n);
+    if (!unseen) this.worker?.postMessage("commit");
+    // A stuck thread cannot keep the main connection from checking the WAL indefinitely.
+    if (unseen >= MAX_UNSEEN_COMMITS) {
+      this.died();
+    }
+  }
+
+  /** The thread is gone or stuck: save what is left here, then start one replacement. */
+  private died(): void {
+    if (!this.closing && this.restart === "available") this.restart = "pending";
+    try { this.recover(); } catch (error) { console.error("Request writer recovery failed", error); }
   }
 
   pendingUsage(id: string): UsageSave | undefined { return this.saves.get(id); }
 
   enqueue(job: RequestWrite): void {
     if (job.kind === "touch" && this.touches.has(job.id)) return;
-    if (this.queue.length >= QUEUE_LIMIT) this.stop();
+    // At capacity a failed retry rejects the next save before changing its budget snapshot.
+    if (this.queue.length === QUEUE_LIMIT) this.stop();
     if (job.kind === "touch") this.touches.add(job.id);
     if (job.kind === "usage") this.saves.set(job.id, job);
     this.queue.push({ job });
-    if (this.stopped) return this.stop();
+    // Keep the job that filled the queue even if synchronous recovery fails.
+    if (this.stopped || this.queue.length === QUEUE_LIMIT) return this.recover();
     this.start();
     this.send();
   }
@@ -165,16 +199,37 @@ export class RequestWriter {
 
   private acknowledge(count: number): void {
     this.sent = 0;
-    for (const { job, done } of this.queue.splice(0, count)) {
+    for (const { job, done, readers } of this.queue.splice(0, count)) {
+      readers?.forEach(finish => finish(true));
       if (job.kind === "touch") this.touches.delete(job.id);
       if (job.kind === "usage" && this.saves.get(job.id) === job) this.saves.delete(job.id);
       done?.();
     }
   }
 
-  // A reader waits only for work already submitted, even under continuous traffic.
+  private failReaders(): void {
+    for (const item of this.queue) item.readers?.forEach(finish => finish(false));
+  }
+
+  // Readers never retry a failed save on the request thread.
+  waitForSave(): Promise<boolean> {
+    const last = this.queue.at(-1);
+    if (!last || !this.running || this.pressure) return Promise.resolve(!last);
+    const readers = last.readers ??= new Set();
+    return new Promise(resolve => {
+      const finish = (saved: boolean) => {
+        clearTimeout(timer);
+        readers.delete(finish);
+        resolve(saved);
+      };
+      const timer = this.setTimer(() => finish(false), READ_WAIT_MS);
+      readers.add(finish);
+    });
+  }
+
+  // Shutdown and tests wait for all jobs already submitted.
   async drain(): Promise<void> {
-    if (this.stopped) this.stop();
+    if (this.stopped) this.recover();
     const last = this.queue.at(-1);
     if (!last) return;
     return last.saved ??= new Promise<void>((resolve, reject) => { last.done = resolve; last.failed = reject; });
@@ -202,7 +257,8 @@ export class RequestWriter {
       void this.worker.terminate();
       this.worker = null;
       this.local.setDisabled(this.disabled);
-      this.local.markInitialDirty();
+      this.pressure = null;
+      if (!this.closing || this.pending) this.local.checkWal();
     }
     if (!this.queue.length) return;
     try {
@@ -212,9 +268,13 @@ export class RequestWriter {
         const remaining = this.queue.slice(this.committedBatch() ? this.sent : 0);
         writeBatch(this.db, remaining.map(item => item.job), this.bump);
         this.db.exec("COMMIT");
-      } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+      } catch (error) {
+        if ((this.db as Database & { isTransaction?: boolean }).isTransaction) this.db.exec("ROLLBACK");
+        throw error;
+      }
       this.acknowledge(this.queue.length);
     } catch (error) {
+      this.failReaders();
       for (const item of this.queue) item.failed?.(error);
       throw error;
     }
