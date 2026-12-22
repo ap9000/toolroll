@@ -15,6 +15,8 @@ type DirectChatSearchHit = {
 };
 
 const DIRECT_CHAT_SEARCH_LIMIT = 20;
+/** At most this many hits from one chat, so one chat with many matching turns can't crowd out the others. */
+const DIRECT_CHAT_SEARCH_PER_THREAD = 3;
 const SNIPPET = 160;
 
 type Row = { id: string; title: string; repo: string; updated_at: string; seq: number | null; user_prompt: string | null; assistant_text: string | null; turn_at: string | null };
@@ -44,13 +46,20 @@ export function searchDirectChats(store: Store, input: { owner: string; words: r
   const words = input.words.map(word => word.toLowerCase()).filter(Boolean);
   if (input.owner === "" || words.length === 0) return [];
   const limit = input.limit ?? DIRECT_CHAT_SEARCH_LIMIT;
+  // Matching happens in SQL, so only rows that can match are read. SQLite's lower() and LIKE fold ASCII case only, so a
+  // word with a non-ASCII character is left to the Unicode-aware check below (the SQL filter only ever narrows ASCII words).
+  const sqlWords = words.filter(word => /^[\x00-\x7f]*$/.test(word));
+  const like = (word: string) => "%" + word.replace(/[\\%_]/g, ch => "\\" + ch) + "%";
+  const every = (column: string) => sqlWords.map(() => `lower(coalesce(${column}, '')) LIKE ? ESCAPE '\\'`).join(" AND ");
+  const patterns = sqlWords.map(like);
+  const matchSql = sqlWords.length === 0 ? "" : ` AND ((${every("th.title")}) OR (${every("t.user_prompt")}) OR (${every("t.assistant_text")}))`;
   const rows = store.handle.prepare(`
     SELECT th.id, th.title, th.repo, th.updated_at, t.seq, t.user_prompt, t.assistant_text, t.created_at AS turn_at
     FROM direct_chat_thread th
     LEFT JOIN direct_chat_turn t ON t.thread_id = th.id
-    WHERE th.owner = ? AND th.archived_at IS NULL
+    WHERE th.owner = ? AND th.archived_at IS NULL${matchSql}
     ORDER BY th.updated_at DESC, th.id, t.seq DESC
-  `).all(input.owner) as Row[];
+  `).all(input.owner, ...(sqlWords.length === 0 ? [] : [...patterns, ...patterns, ...patterns])) as Row[];
   const holds = (text: string) => { const lower = text.toLowerCase(); return words.every(word => lower.includes(word)); };
   const hits: DirectChatSearchHit[] = [];
   const turnMatched = new Set<string>();
@@ -68,5 +77,8 @@ export function searchDirectChats(store: Store, input: { owner: string; words: r
   const order = [...new Set(rows.map(row => row.id))];
   const all = [...hits, ...titleOnly.filter(hit => !turnMatched.has(hit.threadId))];
   const rank = (hit: DirectChatSearchHit) => order.indexOf(hit.threadId);
-  return all.map((hit, i) => ({ hit, i })).sort((a, b) => rank(a.hit) - rank(b.hit) || a.i - b.i).map(one => one.hit).slice(0, limit);
+  const perThread = new Map<string, number>();
+  return all.map((hit, i) => ({ hit, i })).sort((a, b) => rank(a.hit) - rank(b.hit) || a.i - b.i).map(one => one.hit)
+    .filter(hit => { const n = (perThread.get(hit.threadId) ?? 0) + 1; perThread.set(hit.threadId, n); return n <= DIRECT_CHAT_SEARCH_PER_THREAD; })
+    .slice(0, limit);
 }

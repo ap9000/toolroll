@@ -61,4 +61,40 @@ describe("Direct Chat search", () => {
     expect(hit!.snippet.length).toBeLessThanOrEqual(162);
     expect(hit!.snippet.startsWith("…")).toBe(true);
   });
+  test("treats %, _ and \\ in the words as plain characters, not LIKE wildcards", () => {
+    const store = world();
+    const pct = chat(store, "alex", "Disk", [["disk is 100% full", ""]]);
+    chat(store, "alex", "Other", [["disk is 100x full", ""]]);
+    expect(searchDirectChats(store, { owner: "alex", words: ["100%"], reachable: all }).map(hit => hit.threadId)).toEqual([pct]);
+    const under = chat(store, "alex", "Snake", [["call snake_case now", ""]]);
+    chat(store, "alex", "Plain", [["call snakexcase now", ""]]);
+    expect(searchDirectChats(store, { owner: "alex", words: ["snake_case"], reachable: all }).map(hit => hit.threadId)).toEqual([under]);
+    const slash = chat(store, "alex", "Path", [["open c:\\temp", ""]]);
+    expect(searchDirectChats(store, { owner: "alex", words: ["c:\\temp"], reachable: all }).map(hit => hit.threadId)).toEqual([slash]);
+  });
+
+  test("matches words spread over different turns or fields only when one text holds them all", () => {
+    const store = world();
+    const split = chat(store, "alex", "Split", [["alpha only", "beta only"]]);
+    const both = chat(store, "alex", "Both", [["alpha and beta", ""]]);
+    expect(searchDirectChats(store, { owner: "alex", words: ["alpha", "beta"], reachable: all }).map(hit => hit.threadId)).toEqual([both]);
+    expect(split).not.toBe(both);
+  });
+
+  test("still matches a non-ASCII word whatever its case", () => {
+    const store = world();
+    const id = chat(store, "alex", "Cafe", [["Visit the CAF\u00c9 today", ""]]);
+    expect(searchDirectChats(store, { owner: "alex", words: ["caf\u00e9"], reachable: all }).map(hit => hit.threadId)).toEqual([id]);
+  });
+
+  test("shows at most three hits from one chat, so a noisy chat doesn't crowd out the others", () => {
+    const store = world();
+    const quiet = chat(store, "alex", "Quiet", [["otter one", ""]]);
+    const noisy = chat(store, "alex", "Noisy", [["otter a", "otter b"], ["otter c", "otter d"], ["otter e", "otter f"]]);
+    const hits = searchDirectChats(store, { owner: "alex", words: ["otter"], reachable: all });
+    expect(hits.filter(hit => hit.threadId === noisy)).toHaveLength(3);
+    expect(hits.some(hit => hit.threadId === quiet)).toBe(true);
+    // Newest chat first: noisy was made last.
+    expect(hits[0]!.threadId).toBe(noisy);
+  });
 });

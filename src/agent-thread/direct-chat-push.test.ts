@@ -101,6 +101,26 @@ describe("Direct Chat push", () => {
     } finally { w.host.close(); w.store.close(); }
   });
 
+  test("an interrupted turn (ended before any response, not stopped by the person) pages its owner once as a failure, without the error text", async () => {
+    const w = world();
+    try {
+      w.enroll();
+      const s = await w.start(); expect(s.ok).toBe(true); if (!s.ok) return;
+      w.finish(s.turn.pid, []);
+      expect(w.host.getThread("alex", s.thread.id)!.turns[0]!.status).toBe("interrupted");
+      const rows = w.rows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ kind: "direct-chat-failed", push_class: "attention", link: "/direct-chats/" + s.thread.id, recipient: "alex", dedupe_key: "direct-chat:" + s.turn.id });
+      const notification = readNotification(w.store.handle.prepare("SELECT * FROM notification WHERE id = ?").get(rows[0]!.id) as Record<string, unknown>);
+      expect(alertLineOf(notification, null)).toEqual({ body: "a Direct Chat failed", url: "/direct-chats/" + s.thread.id });
+      expect(JSON.stringify([rows, alertLineOf(notification, null)])).not.toMatch(/SECRET|Review|response/);
+      w.host.reconcileRunningTurns();
+      expect(w.rows()).toHaveLength(1);
+      expect(w.store.seedPushPairs(new Date())).toBe(1);
+      expect(w.pairs()).toEqual([{ state: "pending", last_error: null, approver: "alex" }]);
+    } finally { w.host.close(); w.store.close(); }
+  });
+
   test("with push off (no subscription) or unsubscribed (retired), nothing is paired for sending", async () => {
     const w = world();
     try {
