@@ -211,17 +211,19 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
       VALUES (?, 'alex', 1, 'Plan the canvas', ?, '/tmp/clone', 'main', 'abc', 'claude', 'm', ?, ?)`).run(thread, repo, stamp, stamp);
     store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
       VALUES (?, 'sam', 1, 'Someone else', ?, '/tmp/clone2', 'main', 'abc', 'claude', 'm', ?, ?)`).run(otherThread, repo, stamp, stamp);
-    store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-7', 'Build the drawer', 'queued', ?, ?)").run(stamp, stamp);
+    store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-7', 'Build the drawer', 'queued', ?, ?), ('t-8', 'No project yet', 'queued', ?, ?)").run(stamp, stamp, stamp, stamp);
     store.handle.prepare("INSERT INTO task_ref (backend, external_id, repo) VALUES ('local', 't-7', ?)").run(repo);
-    const made = createPage(repo, "ux", { ...who, threadIds: [thread, otherThread], taskIds: ["t-7", "t-missing"] });
+    const made = createPage(repo, "ux", { ...who, threadIds: [thread, otherThread], taskIds: ["t-7", "t-8", "t-missing"] });
     expect(made.ok).toBe(true);
     if (!made.ok) return;
-    expect(pageReturns(store, repo, made.page, "alex")).toEqual([
+    expect(pageReturns(store, repo, made.page, "alex", false)).toEqual([
       { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Plan the canvas", visible: true },
       { kind: "thread", id: otherThread, href: "/direct-chats/" + otherThread, title: null, visible: false },
       { kind: "task", id: "t-7", href: "/tasks/t-7", title: "Build the drawer", visible: true },
+      { kind: "task", id: "t-8", href: "/tasks/t-8", title: null, visible: false },
       { kind: "task", id: "t-missing", href: "/tasks/t-missing", title: null, visible: false },
     ]);
+    expect(pageReturns(store, repo, made.page, "alex", true)[3]).toMatchObject({ id: "t-8", title: "No project yet", visible: true });
   });
 });
 

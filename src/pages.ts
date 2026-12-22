@@ -407,7 +407,7 @@ export function pageTask(store: Store, id: string) {
  * only to its owner, in this project; a task only when it lives in this project (or nowhere yet). Invisible ones keep
  * their id but carry no title.
  */
-export function pageReturns(store: Store, project: string, page: PageRecord, person: string, includeUnscoped = true): PageReturn[] {
+export function pageReturns(store: Store, project: string, page: PageRecord, person: string, includeUnscoped: boolean): PageReturn[] {
   const out: PageReturn[] = [];
   for (const id of page.frontmatter.thread_ids) {
     const row = pageThread(store, id, person);
@@ -490,7 +490,7 @@ export function pageView(store: Store, repo: string, project: PageProject, slug:
   const { page } = read;
   const pages = allPages(repo);
   return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body),
-    returns: pageReturns(store, repo, page, access.person, access.includeUnscoped),
+    returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
     links: resolvePageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
 }
 

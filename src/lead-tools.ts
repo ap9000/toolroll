@@ -946,7 +946,8 @@ function pageFields(args: { title?: string | undefined; genre?: string | undefin
 
 /** A Page's A/B/C options and the threads and tasks the reader returns to from it. */
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
-  return { options: pageOptions(page.body), returns: pageReturns(ctx.store, project, page, ctx.who.name) };
+  const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
+  return { options: pageOptions(page.body), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
