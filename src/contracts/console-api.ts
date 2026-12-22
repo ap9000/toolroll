@@ -318,6 +318,9 @@ export const CONSOLE_FORMS = {
   // another coding agent. `agent` and `provider` are the older names for the target.
   taskHandoff: formContract("POST /api/tasks/<task>/handoff, /engine/tasks/<task>/handoff", ["toAgent", "agent", "toModel", "model", "note"]),
   directChatHandoff: formContract("POST /api/direct-chats/<id>/handoff, /engine/direct-chats/<id>/handoff", ["toAgent", "provider", "toModel", "model", "effort", "note"]),
+  // Direct Chat rewind and fork: the turn to go back to, and for rewind what to restore (conversation, files, both).
+  directChatRewind: formContract("POST /api/direct-chats/<id>/rewind, /engine/direct-chats/<id>/rewind", ["turnId", "turn", "mode"]),
+  directChatFork: formContract("POST /api/direct-chats/<id>/fork, /engine/direct-chats/<id>/fork", ["turnId", "turn"]),
   // Switching the Lead's coordinator from the terminal UI or the engine API (`agent` is the older name).
   leadProvider: formContract("POST /engine/lead/provider", ["provider", "agent", "model"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),

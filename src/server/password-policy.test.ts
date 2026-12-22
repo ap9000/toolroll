@@ -91,7 +91,7 @@ const COOKIE_ONLY_POSTS = [
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
   'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
-  'api.direct-chats.handoff', 'engine.direct-chats.handoff',
+  'api.direct-chats.handoff', 'engine.direct-chats.handoff', 'api.direct-chats.rewind', 'engine.direct-chats.rewind', 'api.direct-chats.fork', 'engine.direct-chats.fork',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.
   'direct-chat.page-ship-review', 'direct-chat.page-ship', 'direct-chat.page-reply',
   // Deferred project permission recovery (0.9.154 part C): operator cookie session only, never a token.

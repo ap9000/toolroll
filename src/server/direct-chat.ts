@@ -30,6 +30,7 @@ import { sessionWithinLifetime, type Who } from "./session.js";
 
 const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|model|delete|attachments|apply-main-edits|repair|ship-preview|ship|ship-cancel|handoff))?$/;
 const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/handoff$/;
+const DIRECT_CHAT_REWIND_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/(rewind|fork)$/;
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -402,6 +403,23 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     }));
   }
 
+  /** POST /api|engine/direct-chats/:id/{rewind,fork}: the handoff route's admission (owner cookie session, admit, thread owner). */
+  async function rewindOrFork(ctx: HandlerContext): Promise<void> {
+    const json = (status: number, body: unknown) => respond(ctx.response, status, "application/json", JSON.stringify(body));
+    const gate = admit(ctx, "direct-chat-manage");
+    if (!gate.ok) return json(gate.status, { ok: false, error: gate.error });
+    const match = DIRECT_CHAT_REWIND_PATH.exec(ctx.url.pathname), threadId = match?.[1] ?? "", action = match?.[2];
+    const thread = host.getThreadRecord(gate.who.name, threadId);
+    if (thread === null || !canReachThread(gate.who.name, thread)) return json(404, { ok: false, error: "Chat thread not found." });
+    const turnId = (ctx.posted.get("turnId") ?? ctx.posted.get("turn") ?? "").trim().toLowerCase();
+    if (action === "fork") {
+      const res = await host.forkThread({ owner: gate.who.name, threadId, turnId });
+      return res.ok ? json(200, { ok: true, threadId: res.thread.id, said: res.said }) : json(res.status, { ok: false, error: res.error });
+    }
+    const res = host.rewindThread({ owner: gate.who.name, threadId, turnId, mode: (ctx.posted.get("mode") ?? "").trim() });
+    return res.ok ? json(200, { ok: true, said: res.said, removedTurns: res.removedTurns, restoredFiles: res.restoredFiles }) : json(res.status, { ok: false, error: res.error });
+  }
+
   async function remove(ctx: HandlerContext): Promise<void> {
     mutateJsonThread(ctx, "direct-chat-manage", a => {
       const res = host.deleteThread({ owner: a.who.name, threadId: a.threadId, discardChanges: ctx.posted.get("discard") === "1" || ctx.posted.get("discard") === "true", keepClone: ctx.posted.get("keepBranch") === "1" || ctx.posted.get("keepBranch") === "true" });
@@ -711,6 +729,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       "direct-chat.artifact": artifact, "direct-chat.attach": attach, "direct-chat.apply-main": applyMain,
       "direct-chat.repair": repair, "direct-chat.ship-preview": shipPreview, "direct-chat.ship": ship, "direct-chat.ship-cancel": shipCancel,
       "api.direct-chats.handoff": ctx => handoff(ctx), "engine.direct-chats.handoff": ctx => handoff(ctx),
+      "api.direct-chats.rewind": ctx => rewindOrFork(ctx), "engine.direct-chats.rewind": ctx => rewindOrFork(ctx),
+      "api.direct-chats.fork": ctx => rewindOrFork(ctx), "engine.direct-chats.fork": ctx => rewindOrFork(ctx),
     }),
     close(): void { host.close(); },
   };
