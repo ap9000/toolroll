@@ -1053,10 +1053,10 @@
 /* ---- Slash-command menu (opens above the composer while the draft starts with "/") ---- */
 .dc .dc-slash-menu {
   margin: 0 0 6px;
-  border: 1px solid var(--so-line, var(--tr-border, #d0d7de));
+  border: 1px solid var(--so-overlay-line);
   border-radius: var(--tr-radius-card, 12px);
-  background: var(--so-paper, var(--tr-surface-paper, #fff));
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+  background: var(--so-paper);
+  box-shadow: var(--tr-shadow-float);
   max-height: 264px;
   overflow-y: auto;
   padding: 4px;
@@ -1078,7 +1078,7 @@
   font: inherit;
 }
 .dc .dc-slash-option[aria-selected="true"] {
-  background: var(--so-selection, rgba(127, 127, 127, 0.14));
+  background: var(--so-soft);
 }
 .dc .dc-slash-option-text { min-width: 0; }
 .dc .dc-slash-option-name { font-weight: 600; }
