@@ -1656,10 +1656,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
     const answer = result.answer;
+    const halted = answer.stopReason === "refusal" || answer.stopReason === "max_tokens" || answer.stopReason === "schema_enforcement_failed";
     // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
     // Final answers (calls.length === 0) are recorded once below after repair/shorten/secret checks so `answer: true`
     // is never emitted twice or recorded for a rejected draft.
-    if (!controller.signal.aborted && answer.calls.length > 0 && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens" && !(isQuick && quickStepEscalates(answer.calls))) {
+    if (!controller.signal.aborted && answer.calls.length > 0 && answer.text !== "" && !halted && !(isQuick && quickStepEscalates(answer.calls))) {
       const said: LeadProgress = scanForSecrets(answer.text).length === 0 ? { kind: "text", turn: turnId, step: steps, text: answer.text, final: true } : { kind: "blocked", turn: turnId };
       if (direct) work.push(said); else if (said.kind === "blocked") blockPreview(); else progress(said);
       if (said.kind !== "blocked") persistWork(true);
@@ -1671,7 +1672,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer, config.model), answer.reportedCostMicrousd ?? 0)
       : 0;
     const over = direct && settled + stepSettled > reserved;
-    if (over || answer.stopReason === "refusal" || answer.stopReason === "max_tokens") {
+    if (over || halted) {
       return store.transact(() => {
         finishStep({
           state: "failed",
@@ -1692,6 +1693,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         tokensOut += answer.tokensOut;
         settled += stepSettled;
         if (over) return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, false);
+        if (answer.stopReason === "schema_enforcement_failed") return fail("provider-error", LEAD_FAILURE_COPY.invalidFormat, false);
         return answer.stopReason === "refusal"
           ? fail("refusal", LEAD_FAILURE_COPY.declined, false)
           : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);

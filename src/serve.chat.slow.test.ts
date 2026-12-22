@@ -188,7 +188,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(store.chatWeeklySpendMicrousd(turn!.credentialKey, new Date(turn!.createdAt))).toBe(1_200_000);
   });
 
-  test("fleet chat handles stop_reason max_tokens and refusal explicitly without showing partial text or losing usage", async () => {
+  test("fleet chat handles halted replies without showing partial text or losing usage", async () => {
     fetcherResult = async () =>
       new Response(
         JSON.stringify({
@@ -228,6 +228,18 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toMatch(/declined/i);
     expect(html).not.toContain("refused partial text");
+
+    fetcherResult = async () => Response.json({
+      type: "message", stop_reason: "schema_enforcement_failed",
+      content: [{ type: "text", text: envelope("invalid answer") }, { type: "tool_use", id: "bad", name: "recap", input: {} }],
+      usage: { input_tokens: 120, output_tokens: 20 },
+    });
+    await w.post("/chat", cookie, { csrf: await csrfFrom(cookie), message: "check again", token: approverToken });
+    await settle();
+    expect(store.recentChatTurns("alex", 1)[0]).toMatchObject({
+      state: "failed", failureReason: "provider-error", unknownSpend: false, settledMicrousd: 440,
+    });
+    expect(await (await fetch(url("/chat"), { headers: { cookie } })).text()).not.toContain("invalid answer");
   });
 
   test("a network failure counts at the reservation and an old review link goes to Chat", async () => {

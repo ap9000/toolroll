@@ -101,8 +101,8 @@ async function seedLivedIn(store, repo, now) {
   store.upsertProject(repo, "shop", now);
   const at = now.toISOString();
   const seen = store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)");
-  seen.run("claude", "claude-opus-5-5", "Claude Opus 5.5", 4, 20, "2026-09-10T00:00:00.000Z", at, at);
-  seen.run("claude", "claude-sonnet-5-5", "Claude Sonnet 5.5", 2, 10, "2026-09-10T00:00:00.000Z", at, at);
+  seen.run("claude", "claude-opus-5-6", "Claude Opus 5.6", 4, 20, "2026-09-10T00:00:00.000Z", at, at);
+  seen.run("claude", "claude-sonnet-5-6", "Claude Sonnet 5.6", 2, 10, "2026-09-10T00:00:00.000Z", at, at);
   seen.run("claude", "claude-haiku-5-5", "Claude Haiku 5.5", 1, 5, "2026-09-10T00:00:00.000Z", at, at);
   const change = presetChange("sized");
   const preview = previewModelChange(store, "installation", change);
@@ -110,7 +110,7 @@ async function seedLivedIn(store, repo, now) {
     { actor: OWNER.name, generation: store.accountOf(OWNER.name).generation, method: "password-now", live: () => true }, now);
   if (!applied.ok) throw new Error(`fixture: models: ${applied.problem}`);
   const legacy = { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" };
-  const runs = [["Fix the checkout total rounding", "claude-sonnet-5-5", 1.84], ["Rework the order export to stream", "claude-opus-5-5", 7.42], ["Change the footer copy", "claude-haiku-5-5", 0.21], ["Add tests for coupon codes", "claude-sonnet-5-5", 3.1]];
+  const runs = [["Fix the checkout total rounding", "claude-sonnet-5-6", 1.84], ["Rework the order export to stream", "claude-opus-5-6", 7.42], ["Change the footer copy", "claude-haiku-5-5", 0.21], ["Add tests for coupon codes", "claude-sonnet-5-6", 3.1]];
   runs.forEach(([title, model, usd], i) => {
     const id = `sample-${i + 1}`;
     store.createTask({ id, title, filedBy: { name: OWNER.name, kind: "person" } }, now);
