@@ -494,3 +494,55 @@ test("live updates stream new steps and words without reloading via the running 
     vi.useRealTimers();
   }
 });
+
+test("typing / opens the slash-command menu, arrows and Enter pick a command, Escape closes it, and the context meter shows real usage", async () => {
+  const view = baseView({
+    slashCommands: [
+      { name: "compact", usage: "/compact [note]", description: "Compact this chat", kind: "builtin", argsHint: "[note]" },
+      { name: "model", usage: "/model [id]", description: "Show or switch the model", kind: "builtin", argsHint: "[model-id]" },
+      { name: "usage", usage: "/usage", description: "Inspect usage in the terminal", kind: "terminal", opensInTerminal: true },
+    ],
+    usage: { inputTokens: 3000, outputTokens: 400, cacheReadTokens: 0, cacheCreationTokens: 0, contextTokens: 50000, contextWindow: 200000, thinkingTokens: 0, costUsd: null },
+  });
+  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+
+  const meter = host.querySelector("[data-direct-chat-context-meter]");
+  expect(meter?.textContent).toBe("25% · 50k / 200k");
+
+  const ta = host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  const type = async (text: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ta, text);
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const key = async (k: string) => {
+    const event = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+    await act(async () => { ta.dispatchEvent(event); });
+    return event;
+  };
+  const options = () => [...host.querySelectorAll("[data-direct-chat-slash-menu] [role=option]")].map(o => o.getAttribute("data-slash-option"));
+
+  expect(host.querySelector("[data-direct-chat-slash-menu]")).toBeNull();
+  await type("/");
+  expect(options()).toEqual(["compact", "model", "usage"]);
+  await type("/mo");
+  expect(options()).toEqual(["model"]);
+
+  await type("/");
+  await key("ArrowDown");
+  expect(host.querySelector('[data-slash-option="model"]')?.getAttribute("aria-selected")).toBe("true");
+  const enter = await key("Enter");
+  expect(enter.defaultPrevented).toBe(true);
+  expect(ta.value).toBe("/model ");
+  expect(host.querySelector("[data-direct-chat-slash-menu]")).toBeNull();
+
+  await type("/");
+  expect(host.querySelector("[data-direct-chat-slash-menu]")).not.toBeNull();
+  await key("Escape");
+  expect(host.querySelector("[data-direct-chat-slash-menu]")).toBeNull();
+
+  // A path is not a command menu query once it has more than the command name.
+  await type("/src/app.ts");
+  expect(host.querySelector("[data-direct-chat-slash-menu]")).toBeNull();
+});

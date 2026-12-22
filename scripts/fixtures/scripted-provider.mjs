@@ -147,12 +147,25 @@ function removeSpoolsOnExit(dir, homes = []) {
 // ------------------------------------------------------------------ for the journeys
 
 const shellWord = text => `'${String(text).replace(/'/g, "'\\''")}'`;
+/** Answer startup probes in the scripted shell so the sign-in check needn't wait for Node to start. */
+function startupReplies(provider) {
+  const version = provider === "claude" ? "2.1.99 (Claude Code)" : "codex-cli 0.99.0";
+  const replies = new Map([["--version", version], ["-v", version]]);
+  if (provider === "claude") replies.set("auth", JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" }));
+  if (provider === "codex") replies.set("login", "Logged in using ChatGPT");
+  return replies;
+}
+
 /** A `claude` or `codex` on the PATH that runs this file with the given settings baked in: nothing depends on the
  * environment a caller passes on (a fresh install's own PATH and home, the agents' fence). */
 function shim(bin, provider, settings) {
   const file = join(bin, provider);
   const env = Object.entries(settings).map(([name, value]) => `${name}=${shellWord(value)}`).join(" ");
-  writeFileSync(file, `#!/bin/sh\n${env} exec ${shellWord(process.execPath)} ${shellWord(SELF)} ${provider} "$@"\n`);
+  const probes = settings[SCRIPTED_ENV] === undefined ? "" : `case "$1" in
+${[...startupReplies(provider)].map(([arg, reply]) => `  ${shellWord(arg)}) printf '%s\\n' ${shellWord(reply)}; exit $? ;;`).join("\n")}
+esac
+`;
+  writeFileSync(file, `#!/bin/sh\n${probes}${env} exec ${shellWord(process.execPath)} ${shellWord(SELF)} ${provider} "$@"\n`);
   chmodSync(file, 0o755);
   return file;
 }
@@ -724,10 +737,9 @@ async function readStdin() {
 
 /** The calls that aren't turns: versions, sign-in status, MCP lists, codex's app server. True when one answered. */
 async function plain(provider, argv) {
-  if (argv[0] === "--version" || argv[0] === "-v") { console.log(provider === "claude" ? "2.1.99 (Claude Code)" : "codex-cli 0.99.0"); return true; }
+  const reply = startupReplies(provider).get(argv[0]);
+  if (reply !== undefined) { console.log(reply); return true; }
   if (argv[0] === "--help") { console.log(`Usage: ${provider} [options] (scripted stand-in)\n  --max-budget-usd <amount>`); return true; }
-  if (provider === "claude" && argv[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" })); return true; }
-  if (provider === "codex" && argv[0] === "login") { console.log("Logged in using ChatGPT"); return true; }
   if (argv[0] === "mcp") { console.log("[]"); return true; }
   if (provider === "codex" && argv[0] === "app-server") {
     for await (const line of createInterface({ input: process.stdin })) {
