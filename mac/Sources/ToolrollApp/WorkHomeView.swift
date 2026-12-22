@@ -74,9 +74,12 @@ struct WorkHomeView: View {
     var waiting: [WorkRow] { store.waitingRows }
     var running: [WorkRow] { store.runningRows.filter { $0.rank != 0 && $0.need == nil } }
     private var queued: [WorkRow] { store.queuedRows.filter { $0.rank != 0 && $0.need == nil } }
-    private var activeChats: [AgentChatThread] { store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) } }
+    private var activeChats: [AgentChatThread] {
+        let waiting = Set(store.turboNeeds.compactMap(\.turboThreadId))
+        return store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) && !waiting.contains($0.id) }
+    }
     private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
-    private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows) }
+    private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } + store.turboNeeds }
     private var needsTotal: Int { waiting.count + asks.count }
     private enum NeedItem: Identifiable {
         case task(WorkRow), ask(NeedRow)
@@ -812,7 +815,17 @@ struct WorkHomeView: View {
         return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
             switch item {
             case .task(let row): decisionCard(row, detailsKey: key)
-            case .ask(let need): askRow(need)
+            case .ask(let need):
+                if let id = need.turboThreadId {
+                    Button { store.openTurboChat(id) } label: {
+                        HomeDecisionLabel(title: "Allow this step?", decision: HomeDecision(kind: .decision, summary: store.turboTitle(need)),
+                                          action: "Open chat", metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                                          tone: .needs, ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    askRow(need)
+                }
             }
         }
         .task(id: key) {

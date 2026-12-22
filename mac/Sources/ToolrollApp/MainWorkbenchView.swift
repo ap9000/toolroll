@@ -434,6 +434,12 @@ public struct MainWorkbenchView: View {
             .help("Ship changes from this chat (⌘⏎)")
 
             Menu {
+                if let rules = thread.guardrails, rules.governed, rules.canPause {
+                    Button("Pause Turbo mode") {
+                        Task { await store.changeTurbo(thread.id, action: .pause) }
+                    }
+                    .disabled(store.turboSending.contains(thread.id))
+                }
                 Button("Open Terminal") { store.setChatThreadViewMode(.terminal) }
                 Button("Open Canvas for \(thread.projectName)") {
                     store.activeProject = thread.projectName

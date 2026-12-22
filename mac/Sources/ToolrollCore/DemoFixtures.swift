@@ -954,3 +954,42 @@ public enum DemoFixtures {
         ]
     )
 }
+
+public extension DemoFixtures {
+    static let turboChats: [AgentChatThread] = {
+        let push = TurboRequest(id: 3, digest: String(repeating: "b", count: 64), title: "git push",
+            reason: "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.",
+            detail: #"{"tool":"Bash","input":{"command":"git push"}}"#, hidden: false, askedAt: "2026-12-20T14:02:00Z")
+        let scopes = [TurboScope(id: "read", label: "Read files"), TurboScope(id: "edit", label: "Edit files"),
+                      TurboScope(id: "checks", label: "Run tests and builds"), TurboScope(id: "git", label: "Local git")]
+        return [
+            AgentChatThread(id: String(repeating: "d", count: 32), title: "Fix discount rounding", projectName: "Shop",
+                branch: "toolroll/chat-discount", provider: .claude,
+                guardrails: DirectChatGuardrails(state: "on", governed: true, scopes: scopes, line: "Turbo mode on",
+                    canPause: true, canResume: false, autoCount: 2, pending: [push]),
+                running: true, messages: AgentChatThread.messagesFromTurns([
+                    DirectChatTurnDTO(id: "demo-discount", seq: 1,
+                        userPrompt: "Fix rounding on discounted orders and push the change if the tests pass.",
+                        status: "running", assistantText: "Discounts now round to the nearest cent. All 12 checkout tests passed.",
+                        createdAt: "2026-12-20T14:00:00Z")
+                ])),
+            AgentChatThread(id: String(repeating: "e", count: 32), title: "Review the sign-in flow", projectName: "Portal",
+                branch: "toolroll/chat-login", provider: .claude,
+                guardrails: DirectChatGuardrails(state: "paused", governed: true, scopes: scopes, line: "Turbo mode paused",
+                    canPause: false, canResume: true, autoCount: 0),
+                messages: [AgentChatMessage(role: .user, text: "Where should we show the expired link message?"),
+                           AgentChatMessage(role: .assistant, text: "Keep it above the email field so people can request a new link.")]),
+            AgentChatThread(id: String(repeating: "f", count: 32), title: "Explain the checkout tests", projectName: "Shop",
+                branch: "toolroll/chat-checkout", provider: .codex,
+                guardrails: DirectChatGuardrails(state: "on", governed: false, scopes: scopes, line: "Codex runs without asking",
+                    note: "Turbo mode covers Claude chats only for now.", canPause: true, canResume: false, autoCount: 0),
+                messages: [AgentChatMessage(role: .user, text: "Which discounts do our tests cover?"),
+                           AgentChatMessage(role: .assistant, text: "They cover fixed amounts, percentages and free shipping.")])
+        ]
+    }()
+
+    static let turboHistory = [
+        TurboStep(id: 2, summary: "Ran npm test", scopeLabel: "Run tests and builds", outcome: "auto", at: "2026-12-20T14:01:00Z"),
+        TurboStep(id: 1, summary: "Edited src/discount.ts", scopeLabel: "Edit files", outcome: "auto", at: "2026-12-20T14:00:00Z")
+    ]
+}

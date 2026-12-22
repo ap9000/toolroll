@@ -137,9 +137,15 @@ public struct InboxSidebarView: View {
                     }
                 }
                 let needsChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer == true }
-                let needsCount = store.needsRows.count + needsChats.count
+                let turbo = store.turboNeeds.filter { need in
+                    store.filteredChatThreads.contains { $0.id == need.turboThreadId }
+                        || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
+                }
+                let turboIDs = Set(turbo.compactMap(\.turboThreadId))
+                let needsCount = store.needsRows.count + needsChats.count + turbo.count
                 if needsCount > 0 {
                     Section {
+                        ForEach(turbo, id: \.id) { need in TurboNeedRow(store: store, need: need) }
                         ForEach(needsChats) { chat in chatThreadRow(chat) }
                         ForEach(store.needsRows) { row in activeRow(row) }
                     } header: {
@@ -152,7 +158,7 @@ public struct InboxSidebarView: View {
                 }
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
-                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true }
+                    let activeChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer != true && !turboIDs.contains($0.id) }
                     let activeTerminals = store.standaloneTerminalRows
                     if store.sidebarGrouping == .project {
                         let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
@@ -195,7 +201,7 @@ public struct InboxSidebarView: View {
 
                     if !store.settledRows.isEmpty {
                         historySection
-                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && store.needsRows.isEmpty && !store.isLoading {
+                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
