@@ -53,7 +53,7 @@ describe("schema v227 (flow passkey challenges)", () => {
     const steps: string[] = [];
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
-      expect(steps.slice(-9)).toEqual(["passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "turbo"]);
+      expect(steps.slice(-10)).toEqual(["passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "phase-effort", "turbo"]);
       expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 237 });
       expect(passkeyFlowVerbShapeProblem(store.handle)).toBeNull();
       // The earlier widenings' checks still read a v227 table as theirs.

@@ -57,7 +57,7 @@ describe("schema v226 (Chat v2 timeline tables)", () => {
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps[0]).toBe("epoch");
-      expect(steps.slice(-10)).toEqual(["chat-timeline", "passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "turbo"]);
+      expect(steps.slice(-11)).toEqual(["chat-timeline", "passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "phase-effort", "turbo"]);
       expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 237 });
       expect(chatTimelineShapeProblem(store.handle)).toBeNull();
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);

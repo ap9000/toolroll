@@ -2,29 +2,8 @@
  * Restored from the pre-M3 console sheet (src/server/console.css and the page CSS beside it, fe1499c3^): the rules for
  * markup this console still draws, in their old order, the old aliases (--border, --muted-foreground, ...) written as
  * the --so-* tokens they named. Tokens only; phones are 760px and narrower. */
-.models { display: grid; gap: 24px; min-width: 0; overflow-wrap: anywhere; }
-.models .k-radios { grid-template-columns: minmax(0,1fr); padding-top: 12px; }
-.models .k-secthead small { font-weight: 400; color: var(--so-muted); font-size: 12.5px; }
-.models-presets { display: grid; gap: 12px; }
-.models-scope { display: flex; gap: 8px; width: 100%; max-width: 300px; margin: 0; }
-.models-scope .k-selw { flex: 1; min-width: 0; }
-.k-frow-c .models-scope .k-selw { max-width: none; }
-.models-presets .k-acts { padding-top: 4px; }
-.models-editor { display: grid; gap: 12px; padding-top: 4px; }
-.models-editor > .k-field { max-width: 300px; }
-.models-role-ctl { display: grid; gap: var(--so-space-sm); width: 100%; max-width: 300px; }
-.k-frow-c .models-role-ctl .k-selw { max-width: none; }
-.models .k-grp { padding: 16px 0 0; }
-.models .k-disclose[open]>summary { margin-bottom: 8px; }
-.models-diff dd .k-mono { overflow-wrap: anywhere; }
-.models-sizing { display: grid; gap: 8px; padding-top: 4px; }
-.models-sizing p { margin: 0; max-width: 66ch; }
 @media (max-width:760px) {
   .k-sbody > header:not(:has(p)) { display: none; }
-  .models-scope { max-width: none; }
-  .models-editor > .k-field { max-width: none; }
-  .models-role-ctl { max-width: none; }
-  .models .k-btn.k-btn-primary.k-docked { display: none; }
 }
 
 /* The settings pieces settings-form.tsx and settings-pages-view.tsx draw since M3, under the names M3 gave them, with

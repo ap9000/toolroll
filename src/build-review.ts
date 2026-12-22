@@ -2508,7 +2508,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     const resolved = resolvePhaseAgent(store, "review", repo, {}, reviewRef);
     if (!resolved.ok) return notReviewed(`no reviewer could run (${resolved.problem})`);
     primarySpec = resolved.spec;
-    primaryEffort = defaultEffortFor("review", "routine");
+    primaryEffort = resolved.effort ?? defaultEffortFor("review", "routine");
   }
   let spec: { provider: string; model: string | null } = primarySpec;
   let effort: EffortLevel = primaryEffort;

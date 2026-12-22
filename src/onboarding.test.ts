@@ -378,9 +378,9 @@ test("a laptop install: choosing the agent starts its models on that agent's def
   expect((await use("claude")).headers.get("location")).toBe("/welcome");
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });
   expect(store.phaseTierConfig("installation", "build", "light")).toMatchObject({ provider: "claude", model: "claude-haiku-5-5" });
-  // In Secure mode, Settings → Models stays an operator's step-up: the local owner can't apply a preset there.
+  // In Secure mode, Settings → Models stays an operator's step-up: the local owner can't switch models there.
   setOwnerMode(store, "secure", "alex", new Date());
-  const models = await fetch(`${base}/settings/models/apply`, { method: "POST", redirect: "manual", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf, preset: "opus" }) });
+  const models = await fetch(`${base}/settings/models/apply`, { method: "POST", redirect: "manual", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf, switch: "claude-sonnet-5-5", to: "claude-opus-5-5" }) });
   expect(models.status).toBe(303);
   expect(decodeURIComponent(models.headers.get("location") ?? "")).toContain("Only an instance operator");
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });

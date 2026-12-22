@@ -475,6 +475,10 @@ describe("argv dialects", () => {
     const openrouterBuild = adapterFor("openrouter").argv({ ...ASK, phase: "build", model: "anthropic/claude-sonnet-5", effort: "high" });
     expect(openrouterBuild.join(" ")).not.toContain("model_reasoning_effort");
 
+    expect(adapterFor("codex").argv({ ...ASK, phase: "plan", effort: "ultra" })).toContain('model_reasoning_effort="ultra"');
+    expect(adapterFor("claude").argv({ ...ASK, phase: "review", effort: "ultra" })).toContain("max");
+    expect(adapterFor("pi").argv({ ...ASK, phase: "build", effort: "ultra" })).toContain("xhigh");
+    expect(adapterFor("codex").argv({ ...ASK, inherited: { effort: "ultra" } }).join(" ")).not.toContain("model_reasoning_effort");
     // Sealed Pi build maps max -> xhigh and passes --thinking.
     const piBuild = adapterFor("pi").argv({ ...ASK, phase: "build", model: "anthropic/claude-sonnet-5", effort: "max" });
     expect(piBuild.slice(piBuild.indexOf("--thinking"), piBuild.indexOf("--thinking") + 2)).toEqual(["--thinking", "xhigh"]);

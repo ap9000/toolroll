@@ -212,9 +212,10 @@ export const CONSOLE_FORMS = {
   appearance: formContract("POST /settings/appearance", ["palette", "accent", "interface", "migrate", "quiet", "return", "scheme", "swipeDecide", "theme"]),
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
-  // preset or switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to", "reroute",
-    "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "review", "review-strong"]),
+  // switch; the digest is what the page showed, and the change digest what the preview showed.
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "switch", "to", "reroute",
+    "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "repair-strong", "review", "review-strong",
+    "plan-effort", "plan-strong-effort", "build-light-effort", "build-effort", "build-strong-effort", "repair-effort", "repair-strong-effort", "review-effort", "review-strong-effort"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
   // password for accepting, keeping and switching suggestions on.
   modelsRules: formContract("POST /settings/models/accept, /settings/models/keep, /settings/models/suggest-on, /settings/models/turn-off, /settings/models/not-now, /settings/models/suggest-off, /settings/models/try, /settings/models/stop",

@@ -382,13 +382,24 @@ export type RoleView = {
   tier: boolean;
 };
 
-/** GET /settings/models/menus: each agent's options once, and per role key the agents its menu offers, in order. */
-export type ModelsMenus = {
-  scope: string;
-  agents: { all: boolean; hidden: number };
-  providers: Record<string, { label: string; options: ModelOption[] }>;
-  roles: Record<string, string[]>;
+export type StepKey = "plan" | "build" | "repair" | "review";
+export type StepModel = {
+  provider: string; id: string; label: string; efforts: string[]; defaultEffort: string | null;
+  agent: string; steps: StepKey[];
 };
+export type StepChoice = { provider: string; model: string; label: string; effort: string | null };
+export type StepSlot = { key: string; own: StepChoice | null; installation: StepChoice | null };
+export type StepRow = {
+  installation: StepChoice | null;
+  slots: StepSlot[];
+  key: StepKey; own: StepChoice | null; effective: StepChoice | null;
+  follows: "build" | "plan" | "installation" | null;
+  sizes: { key: string; label: string; choice: StepChoice }[];
+};
+
+/** GET /settings/models/menus, fetched on first open. */
+export type CustomAgent = Pick<StepModel, "provider" | "agent" | "steps">;
+export type ModelsMenus = { scope: string; models: StepModel[]; custom: CustomAgent[] };
 
 type DiffView = { role: string; before: string; after: string; notes: string[] };
 
@@ -424,11 +435,10 @@ export type AcpCheckSectionView = {
 export type ModelsView = {
   runtimes: RuntimeState[];
   watch: WatchState;
-  roles: RoleView[];
-  /** Whether the menus list every agent, and how many the shorter menus leave out (0: nothing to show or hide). */
-  agents?: { all: boolean; hidden: number };
-  /** The roles' menus carry their current choice only: the page fetches the rest (ModelsMenus) when they are opened. */
-  menusLater?: true;
+  steps: StepRow[];
+  marks: Record<string, string>;
+  savedEfforts: Record<string, string[]>;
+  singleProviders: string[];
   chat: { words: string } | null;
   fresh: SeenModel[];
   csrf: string;
@@ -436,8 +446,6 @@ export type ModelsView = {
   said: string | null;
   problem: string | null;
   scope: { value: string; label: string; options: { value: string; label: string }[]; digest: string };
-  inUse: string | null;
-  presets: { name: string; label: string; words: string; inUse: boolean; recommended: boolean }[];
   newer: { from: string; to: string; name: string; roles: string }[];
   preview: { title: string; rows: DiffView[]; hidden: Record<string, string> } | null;
   unresolved: string | null;

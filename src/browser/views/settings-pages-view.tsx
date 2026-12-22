@@ -46,7 +46,7 @@ import {
 } from "./settings-form.js";
 import { CanvasCaptureSection } from "./canvas-capture-section.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
-import { choiceLabel, CUSTOM_SENTINEL, useModelMenus } from "./models-menus.js";
+import { ModelSteps } from "../models/model-steps.js";
 import { ProjectSkillsSection } from "./project-skills-view.js";
 import type {
   CapsViewData,
@@ -399,114 +399,15 @@ export function ModelsPageView({
   said: string | null;
   problem: string | null;
 }): React.ReactElement {
-  const [query, setQuery] = useState("");
   const [applyPw, setApplyPw] = useState("");
   const [reroutePw, setReroutePw] = useState("");
-  const [rolesPw, setRolesPw] = useState("");
   const [acceptPw, setAcceptPw] = useState("");
   const [suggestPw, setSuggestPw] = useState("");
-  const [roleChoice, setRoleChoice] = useState<Record<string, string>>({});
-  const [customModel, setCustomModel] = useState<Record<string, string>>({});
-  const [selectedPreset, setSelectedPreset] = useState(view.preview?.hidden["preset"] ?? view.presets.find((p) => p.inUse)?.name ?? "");
-  const needle = query.trim().toLowerCase();
   const manage = view.canManage;
   const backUrl = `/settings/models${view.scope.value === "installation" ? "" : `?scope=${encodeURIComponent(view.scope.value)}`}`;
   const scopeQuery = view.scope.value === "installation" ? "" : `&scope=${encodeURIComponent(view.scope.value)}`;
   const preview = view.preview;
   const previewing = manage && preview !== null && preview.rows.length > 0;
-  const inUse = view.inUse === null ? "a custom set" : view.inUse;
-  const mainRoles = view.roles.filter((r) => !r.tier);
-  const tierRoles = view.roles.filter((r) => r.tier);
-  const agents = view.agents ?? { all: true, hidden: 0 };
-  // The menus as drawn carry each role's current choice only (view.menusLater): the full ones are read when the menus
-  // are opened, the filter is used, or More / Fewer agents is pressed. Switching agents changes the menus in place, so
-  // every unsaved choice, model id and the filter stay as they are.
-  const roleMenus = useModelMenus(view, manage);
-  const [scripted, setScripted] = useState(false);
-  useEffect(() => setScripted(true), []);
-  const switchAgents = (event: React.MouseEvent) => {
-    event.preventDefault();
-    roleMenus.toggle();
-  };
-
-  const renderRoleSelect = (role: ModelsView["roles"][number]) => {
-    if (!manage) {
-      return (
-        <KFormRow key={role.key} label={role.label}>
-          {<span>{role.words}</span>}
-        </KFormRow>
-      );
-    }
-    const initial = role.current === "" ? "clear" : role.current;
-    const chosen = roleChoice[role.key] ?? initial;
-    const isCustom = chosen.endsWith(`|${CUSTOM_SENTINEL}`);
-    const customProvider = isCustom ? chosen.slice(0, -(CUSTOM_SENTINEL.length + 1)) : null;
-    const customValue = customModel[role.key] ?? "";
-    const groups = roleMenus.groupsFor(role);
-    const offers = (value: string) => groups.some((g) => `${g.provider}|${CUSTOM_SENTINEL}` === value || g.options.some((o) => `${g.provider}|${o.value}` === value));
-    const known = groups.some((g) => g.options.some((o) => `${g.provider}|${o.value}` === role.current));
-    // An unsaved choice whose agent the menu no longer lists stays chosen, under its own name.
-    const keptChoice = chosen !== "clear" && chosen !== role.current && !offers(chosen);
-    const filteredGroups = groups
-      .map((g) => {
-        const groupMatches = needle !== "" && `${g.label} ${g.provider}`.toLowerCase().includes(needle);
-        const options = g.options.filter((opt) =>
-          needle === "" || groupMatches || `${g.provider}|${opt.value}` === chosen
-            ? true
-            : `${opt.label} ${opt.value} ${g.label} ${g.provider}`.toLowerCase().includes(needle),
-        );
-        const showCustom = needle === "" || groupMatches || chosen === `${g.provider}|${CUSTOM_SENTINEL}`;
-        return { ...g, options, showCustom };
-      })
-      .filter((g) => g.options.length > 0 || g.showCustom);
-    return (
-      <KFormRow key={role.key} label={role.label} hint={role.current === "" ? role.words : null}>
-        <div className="models-role-ctl">
-          <span className="k-selw wide">
-            <select
-              className="k-sel"
-              id={`role-${role.key}`}
-              {...(isCustom ? {} : { name: role.key })}
-              aria-label={role.label}
-              value={chosen}
-              onChange={(e) => setRoleChoice((prev) => ({ ...prev, [role.key]: e.target.value }))}
-            >
-              <option value="clear">{role.unset}</option>
-              {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
-              {keptChoice ? <option value={chosen}>{choiceLabel(chosen, roleMenus.known())}</option> : null}
-              {filteredGroups.map((group) => (
-                <optgroup key={group.provider} label={group.label}>
-                  {group.options.map((opt) => (
-                    <option key={`${group.provider}|${opt.value}`} value={`${group.provider}|${opt.value}`}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  {group.showCustom ? (
-                    <option value={`${group.provider}|${CUSTOM_SENTINEL}`}>
-                      {group.options.length === 0 ? "Enter model id…" : "Other model…"}
-                    </option>
-                  ) : null}
-                </optgroup>
-              ))}
-            </select>
-          </span>
-          {isCustom && customProvider !== null ? (
-            <>
-              <input type="hidden" name={role.key} value={`${customProvider}|${customValue.trim()}`} />
-              <KInput
-                id={`role-${role.key}-custom`}
-                aria-label={`${role.label} model id`}
-                placeholder={customProvider === "antigravity" ? "Model id (e.g. gemini-4-neon)" : "Exact model id"}
-                value={customValue}
-                onChange={(e) => setCustomModel((prev) => ({ ...prev, [role.key]: e.target.value }))}
-              />
-            </>
-          ) : null}
-        </div>
-      </KFormRow>
-    );
-  };
-
   const s = view.suggested;
   const scopedHref = (r: string) => `/settings/models?scope=${encodeURIComponent(r)}`;
   const suggestWaiting = s ? s.offers.length + (s.trialOffers ?? []).length : 0;
@@ -560,7 +461,7 @@ export function ModelsPageView({
         <KSettingsSection
           id="choice"
           title="Models for new tasks"
-          state={`in use: ${inUse}${view.scope.value === "installation" ? "" : ` · ${view.scope.label}`}`}
+          state={view.scope.value === "installation" ? null : view.scope.label}
         >
           {view.scope.options.length >= 2 ? (
             <KFormRow label="Settings for" hint="A project can follow these or choose its own.">
@@ -594,32 +495,7 @@ export function ModelsPageView({
               </HiddenPostForm>
             );
           })() : null}
-          {manage ? (
-            <form method="get" action="/settings/models" className="models-presets" id="models-preset">
-              {view.scope.value !== "installation" ? <input type="hidden" name="scope" value={view.scope.value} /> : null}
-              <KRadios
-                name="preset"
-                legend="Preset"
-                current={selectedPreset}
-                onChange={setSelectedPreset}
-                items={view.presets.map((p) => ({
-                  value: p.name,
-                  label: p.label,
-                  text: `${p.words}${p.recommended ? " Recommended." : ""}${p.inUse ? " In use." : ""}`,
-                }))}
-              />
-              <KActs>
-                <KButton
-                  variant={previewing || selectedPreset === "" ? "tinted" : "primary"}
-                  docked={!previewing && selectedPreset !== ""}
-                  type="submit"
-                  label="Review changes"
-                />
-              </KActs>
-            </form>
-          ) : (
-            <KFacts rows={view.presets.map((p) => [p.label, `${p.words}${p.inUse ? " In use." : ""}`])} />
-          )}
+          <ModelSteps key={view.scope.digest} view={view} />
           {view.newer.length > 0 ? (
             <>
               <div className="k-grp">Newer models</div>
@@ -636,65 +512,6 @@ export function ModelsPageView({
               ))}
             </>
           ) : null}
-
-          <div id="models-roles">
-          <KDisclose summary="Model for each role" open={agents.all && agents.hidden > 0} onToggle={(open) => { if (open) roleMenus.load(); }}>
-            <KField label="Filter models">
-              {(ids) => (
-                <KInput id={ids.id} name="filter" placeholder="Filter by model name or provider…" value={query} onFocus={() => roleMenus.load()} onChange={(e) => setQuery(e.target.value)} />
-              )}
-            </KField>
-            {agents.hidden > 0 ? (
-              <KLinkButton
-                sm
-                variant="ghost"
-                role={manage ? "button" : undefined}
-                href={roleMenus.showAll ? `${backUrl}#models-roles` : `/settings/models?agents=all${scopeQuery}#models-roles`}
-                label={roleMenus.showAll ? "Fewer agents" : "More agents"}
-                onClick={manage ? switchAgents : undefined}
-              />
-            ) : manage && view.menusLater === true && !scripted ? (
-              <KLinkButton sm variant="ghost" href={`/settings/models?menus=1${scopeQuery}#models-roles`} label="All models" />
-            ) : null}
-            {roleMenus.wait === "loading" ? <KNote>Loading models…</KNote> : null}
-            {roleMenus.wait === "failed" ? (
-              <KNotice>
-                {"Models couldn't load. "}
-                <KButton variant="ghost" sm label="Try again" onClick={() => roleMenus.load()} />
-              </KNotice>
-            ) : null}
-            {manage ? (
-              <HiddenPostForm action="/settings/models/agent" className="models-editor" hiddenFields={{ scope: view.scope.value, digest: view.scope.digest }}>
-                {mainRoles.map(renderRoleSelect)}
-                {tierRoles.length > 0 ? (
-                  <>
-                    <div className="k-grp">By task size</div>
-                    {tierRoles.map(renderRoleSelect)}
-                  </>
-                ) : null}
-                <KNote>
-                  {view.reroutable?.fast
-                    ? "Waiting tasks move to these models and need your approval again. Running and claimed tasks keep theirs."
-                    : "Waiting, running and claimed tasks keep the models they were filed with until you re-route them."}
-                </KNote>
-                <StepUpField proof="models-agent" id="models-agent-pw" value={rolesPw} onChange={setRolesPw} />
-                <KActs>
-                  <KButton type="submit" label="Save models" />
-                </KActs>
-              </HiddenPostForm>
-            ) : (
-              <div className="models-editor">
-                {mainRoles.map(renderRoleSelect)}
-                {tierRoles.length > 0 ? (
-                  <>
-                    <div className="k-grp">By task size</div>
-                    {tierRoles.map(renderRoleSelect)}
-                  </>
-                ) : null}
-              </div>
-            )}
-          </KDisclose>
-          </div>
 
           <KDisclose summary="How tasks are sized">
             <div className="models-sizing">
@@ -949,9 +766,7 @@ export function ModelsPageView({
           <KSettingsSection id="openrouter-models" title="OpenRouter models">
             {openrouter.note ? <KNote>{openrouter.note}</KNote> : null}
             <div className="k-srecs">
-              {openrouter.models
-                .filter((m) => (needle === "" ? true : `${m.label} ${m.id}`.toLowerCase().includes(needle)))
-                .map((m) => (
+              {openrouter.models.map((m) => (
                   <KSettingsRecord
                     key={m.id}
                     title={
@@ -969,10 +784,6 @@ export function ModelsPageView({
       {manage && previewing ? (
         <KDock>
           <KButton variant="primary" type="submit" form="models-apply" label={`Apply ${preview!.rows.length} change${preview!.rows.length === 1 ? "" : "s"}`} />
-        </KDock>
-      ) : manage && !previewing ? (
-        <KDock>
-          <KButton variant="primary" type="submit" form="models-preset" label="Review changes" />
         </KDock>
       ) : null}
     </KSettingsShell>

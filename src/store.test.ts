@@ -1495,7 +1495,28 @@ describe("the console read model, bounded by construction", () => {
   });
 });
 
-describe("phase_config admits gemini", () => {
+describe("phase configuration", () => {
+  test("effort alone advances the phase generation and is recorded in both row types", async () => {
+    const { modelsGenerationOf } = await import("./route-store.js");
+    const store = openStore(":memory:");
+    try {
+      const generation = () => modelsGenerationOf(store, "installation", "build");
+      store.setPhaseConfig("installation", "build", "codex", "gpt-6-sol", "alex", T0);
+      store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "alex", T0);
+      const before = generation();
+      store.setPhaseConfig("installation", "build", "codex", "gpt-6-sol", "alex", T0, "high");
+      expect(generation()).toBe(before + 1);
+      store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "alex", T0, "ultra");
+      expect(generation()).toBe(before + 2);
+      expect(store.phaseConfig("installation", "build")?.effort).toBe("high");
+      expect(store.listPhaseConfig("installation")[0]?.effort).toBe("high");
+      expect(store.phaseTierConfig("installation", "build", "strong")?.effort).toBe("ultra");
+      expect(store.listPhaseTierConfig("installation")[0]?.effort).toBe("ultra");
+      expect(store.actionLedger({ repos: null, instance: true, limit: 2 }).map(one => one.detail))
+        .toEqual([expect.stringMatching(/automatic effort.*ultra effort/), expect.stringMatching(/automatic effort.*high effort/)]);
+    } finally { store.close(); }
+  });
+
   const T0 = new Date("2026-08-26T18:00:00.000Z");
 
   test("a fresh database files and reads gemini rows outright", () => {

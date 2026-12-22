@@ -22,7 +22,7 @@ const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolr
 const T0 = "2026-12-02T00:00:00.000Z";
 const NOW = new Date(T0);
 const TABLES = V196_WIDENED.map(([table]) => table);
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers", "task-agents", "lead-step", "review-loop-v1", "roadmap", "storage-policy", "passkey-update-verb", "wait-until-landed", "dispatch-skip", "project-review-check", "grok-credential", "move-to-roadmap", "plan-committee", "library", "appearance", "computer-use", "chat-timeline", "passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "turbo"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers", "task-agents", "lead-step", "review-loop-v1", "roadmap", "storage-policy", "passkey-update-verb", "wait-until-landed", "dispatch-skip", "project-review-check", "grok-credential", "move-to-roadmap", "plan-committee", "library", "appearance", "computer-use", "chat-timeline", "passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary", "web-login-passkeys", "lead-work", "phase-effort", "turbo"];
 const PI = "a".repeat(32), GEMINI = "b".repeat(32), CLAUDE = "c".repeat(32);
 
 /** The exact statements the older build ran when a chat_config CHECK failed (removed from setChatConfig in v196). */
@@ -87,7 +87,14 @@ function held(file: string) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     return {
-      rows: Object.fromEntries([...TABLES, "direct_chat_turn"].map(table => [table, db.prepare(`SELECT rowid AS _rowid, * FROM ${table} ORDER BY rowid`).all()])),
+      rows: Object.fromEntries([...TABLES, "direct_chat_turn"].map(table => [table, db.prepare(`SELECT rowid AS _rowid, * FROM ${table} ORDER BY rowid`).all().map(row => {
+        // Old phase rows must acquire exactly a NULL effort.
+        if ((table === "phase_config" || table === "phase_tier_config") && row["effort"] === null) {
+          const { effort: _effort, ...rest } = row;
+          return rest;
+        }
+        return row;
+      })])),
       sequence: db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name").all(),
       // v206 added engine_dirty_* coexistence triggers on dispatch/gate source tables; every v195 index and trigger stays intact.
       objects: db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND name NOT LIKE 'engine_dirty_%' AND tbl_name IN (${TABLES.map(() => "?").join(",")}) ORDER BY type, name`).all(...TABLES),

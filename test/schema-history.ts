@@ -32,6 +32,7 @@ import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "../src/lead-thread-summary-schema.js";
 import { V237_DDL } from "../src/turbo-schema.js";
+import { V236_EFFORT_COLUMN } from "../src/phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "../src/lead-work-schema.js";
 import { V233_ALL_ADDED_DDL, V233_SESSION_COLUMN } from "../src/web-login-passkey-schema.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
@@ -65,8 +66,17 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+/** Before v237 added Turbo mode's settings and steps. */
+export const V236_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";
+export const v236Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+/** Before per-phase effort and the expanded Models gate triggers. */
 export const V234_SHAPE_SHA256 = "1ae4f606689ea5bcd1936769b87dd0b07e2d0978a14e85bc3270e59052d3afe5";
-export const v234Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+export function v234Schema(): string {
+  let sql = v236Schema().replaceAll(`, ${V236_EFFORT_COLUMN}`, "");
+  for (const ddl of V206_ENGINE_DIRTY_TRIGGERS) if (ddl.includes("engine_dirty_phase_tier_config_")) sql = withoutAdded(sql, ddl);
+  return sql.replace("UPDATE OF provider, model, effort ON phase_config", "UPDATE OF provider, model ON phase_config");
+}
+
 /** The v233 baseline (0.9.204 and 0.9.205), before v234 saved the work behind a lead answer. */
 export const V233_SHAPE_SHA256 = "a5e649968605914f202aa54a304313a77368f69b3035fc23e1e076260af881d6";
 export const v233Schema = (): string => v234Schema().replaceAll(`, ${V234_WORK_COLUMN});`, ");").replace(`, ${V234_LIVE_COLUMN});`, ");");
@@ -193,7 +203,9 @@ export const v206Schema = (): string => {
 /** The v205 baseline, before v206 installed engine_dirty coexistence triggers. */
 export const v205Schema = (): string => {
   let out = v206Schema();
-  for (const trig of V206_ENGINE_DIRTY_TRIGGERS) out = withoutAdded(out, trig);
+  for (const trig of V206_ENGINE_DIRTY_TRIGGERS) {
+    if (!trig.includes("engine_dirty_phase_tier_config_")) out = withoutAdded(out, trig.replace("UPDATE OF provider, model, effort ON phase_config", "UPDATE OF provider, model ON phase_config"));
+  }
   return out;
 };
 

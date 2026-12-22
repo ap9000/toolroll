@@ -58,6 +58,8 @@ import { answeredMessagesInWork, readLeadWork } from "./lead-work-read.js";
 import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
 import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
+import { adoptPhaseEffort, phaseEffortShapeProblem, V236_STEPS } from "./phase-effort-schema.js";
+import type { EffortLevel } from "./contracts/provider.js";
 import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
@@ -324,6 +326,7 @@ const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
 export const SCHEMA_VERSION = 237;
+
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
 
@@ -350,10 +353,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 237]);
-/** v201, v202, v204, v207, v208, v211, v222, v235 and v236 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V237_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V237_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237]);
+/** v201, v202, v204, v207, v208, v211, v222 and v235 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -367,11 +370,7 @@ const V178_SCHEMA = "CREATE INDEX IF NOT EXISTS action_ledger_action ON action_l
 /** Whether a database settled at `version` reaches this build's schema through update-safe migrations alone. */
 export function updateSafeSchema(version: number | null): boolean {
   if (version === null || !Number.isSafeInteger(version) || version <= 0 || version > SCHEMA_VERSION) return false;
-  // v235 and v236 belong to unmerged branches. This branch goes directly from v234 to v237.
-  if (version === 235 || version === 236) return false;
-  for (let next = version + 1; next <= SCHEMA_VERSION; next++) {
-    if (next !== 235 && next !== 236 && !UPDATE_SAFE_MIGRATIONS.includes(next)) return false;
-  }
+  for (let next = version + 1; next <= SCHEMA_VERSION; next++) if (!UPDATE_SAFE_MIGRATIONS.includes(next)) return false;
   return true;
 }
 
@@ -1742,7 +1741,6 @@ const TEAM_TABLES = ["team_lead", "team_lead_project", "team_lead_member", "team
 
 function initializeStore(db: Database, file: string, options: OpenOptions = {}): Store {
   const read = schemaVersionPreflight(db, file);
-  if (read !== null && [235, 236].includes(Math.abs(read))) throw new Error(`${file}: this build cannot migrate schema v${read}`);
   if (read !== null && Math.abs(read) < MIN_COMPAT_SCHEMA_VERSION) throw new Error(olderThanBaseline(file, read));
   if (read !== null) {
     const identityProblem = workspaceIdentityShapeProblem(db);
@@ -1774,7 +1772,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? turboShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1848,6 +1846,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("lead-thread-summary", adoptLeadThreadSummary, leadThreadSummaryShapeProblem);
   runStep("web-login-passkeys", adoptWebLoginPasskeys, webLoginPasskeyShapeProblem);
   runStep("lead-work", adoptLeadWork, leadWorkShapeProblem);
+  runStep("phase-effort", adoptPhaseEffort, phaseEffortShapeProblem);
   runStep("turbo", adoptTurbo, turboShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
@@ -8697,29 +8696,29 @@ export class Store {
   }
 
   /** One phase's configured agent at one scope, or null. */
-  phaseConfig(scope: string, phase: string): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+  phaseConfig(scope: string, phase: string): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
+    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
-  listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
+  listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_config WHERE scope = ? ORDER BY phase", row => ({
                                                                                               phase: String(row["phase"]), provider: String(row["provider"]),
-                                                                                              model: optStr(row["model"]), updatedAt: String(row["updated_at"]),
+                                                                                              model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]),
                                                                                               updatedBy: String(row["updated_by"]),
                                                                                             }), scope);
   }
 
   /** Write one complete pair. Audited: who changed spend routing, and when. */
-  setPhaseConfig(scope: string, phase: string, provider: string, model: string | null, by: string, now: Date): void {
+  setPhaseConfig(scope: string, phase: string, provider: string, model: string | null, by: string, now: Date, effort: EffortLevel | null = null, origin?: string): void {
     // Results routing (v148): a changed row moves its (scope, phase) generation in the same transaction, which pauses
     // any rule that depended on it (route-store.ts bumpModelsGeneration).
     this.transact(() => {
       const was = this.phaseConfig(scope, phase);
-      const words = (agent: { provider: string; model: string | null } | null) => agent === null ? "not set" : `${agent.provider} · ${agent.model ?? "its default model"}`;
-      this.recordPolicy(by, scope === "installation" ? null : scope, `agent for ${phase} changed`, words(was), words({ provider, model }), now);
-      this.runSql(`INSERT INTO phase_config (scope, phase, provider, model, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase) DO UPDATE SET provider = excluded.provider, model =
-                    excluded.model, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, provider, model, now.toISOString(), by);
-      if (was === null || was.provider !== provider || was.model !== model) bumpModelsGeneration(this, scope, phase, now);
+      const showEffort = was?.effort != null || effort !== null;
+      this.recordPolicy(by, scope === "installation" ? null : scope, `agent for ${phase} changed`, phaseWords(was, showEffort), phaseWords({ provider, model, effort }, showEffort, origin), now);
+      this.runSql(`INSERT INTO phase_config (scope, phase, provider, model, effort, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase) DO UPDATE SET provider = excluded.provider, model =
+                    excluded.model, effort = excluded.effort, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, provider, model, effort, now.toISOString(), by);
+      if (was === null || was.provider !== provider || was.model !== model || was.effort !== effort) bumpModelsGeneration(this, scope, phase, now);
     });
   }
 
@@ -8736,28 +8735,30 @@ export class Store {
   /** The operator's named STRONG candidate for a phase at a scope, or null.
    * Read by the routing policy only — a phase_config row stays the routine
    * tier, so every pre-v47 resolution is untouched. */
-  phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
+  phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string } | null {
+    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null, updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
-  listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
+  listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; effort: EffortLevel | null; updatedAt: string; updatedBy: string }[] {
     return this.mapAll("SELECT * FROM phase_tier_config WHERE scope = ? ORDER BY phase, tier", row => ({
                                                                                                          phase: String(row["phase"]),
                                                                                                          tier: row["tier"] === "light" ? ("light" as const) : ("strong" as const),
-                                                                                                         provider: String(row["provider"]), model: optStr(row["model"]),
+                                                                                                         provider: String(row["provider"]), model: optStr(row["model"]), effort: optStr(row["effort"]) as EffortLevel | null,
                                                                                                          updatedAt: String(row["updated_at"]),
                                                                                                          updatedBy: String(row["updated_by"]),
                                                                                                        }), scope);
   }
 
-  setPhaseTierConfig(scope: string, phase: string, tier: "light" | "strong", provider: string, model: string | null, by: string, now: Date): void {
+  setPhaseTierConfig(scope: string, phase: string, tier: "light" | "strong", provider: string, model: string | null, by: string, now: Date, effort: EffortLevel | null = null, origin?: string): void {
     // A small change makes no plan and repairs resume the builder: only the build phase has a light agent.
     if (tier === "light" && phase !== "build") throw new Error(`a light agent is for the build phase only, not ${phase}`);
     this.transact(() => {
       const was = this.phaseTierConfig(scope, phase, tier);
-      this.runSql(`INSERT INTO phase_tier_config (scope, phase, tier, provider, model, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase, tier) DO UPDATE SET provider =
-                    excluded.provider, model = excluded.model, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, tier, provider, model, now.toISOString(), by);
-      if (was === null || was.provider !== provider || was.model !== model) bumpModelsGeneration(this, scope, phase, now);
+      const showEffort = was?.effort != null || effort !== null;
+      this.recordPolicy(by, scope === "installation" ? null : scope, `${tier} agent for ${phase} changed`, phaseWords(was, showEffort), phaseWords({ provider, model, effort }, showEffort, origin), now);
+      this.runSql(`INSERT INTO phase_tier_config (scope, phase, tier, provider, model, effort, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (scope, phase, tier) DO UPDATE SET provider =
+                    excluded.provider, model = excluded.model, effort = excluded.effort, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, scope, phase, tier, provider, model, effort, now.toISOString(), by);
+      if (was === null || was.provider !== provider || was.model !== model || was.effort !== effort) bumpModelsGeneration(this, scope, phase, now);
     });
   }
 
@@ -19549,6 +19550,10 @@ function repoAdmissionSql(repo: string | null, admitted: string[] | null = null,
     params.push(...admitted);
   }
   return { sql: parts.join(" AND "), params };
+}
+
+function phaseWords(agent: { provider: string; model: string | null; effort: EffortLevel | null } | null, showEffort: boolean, origin?: string): string {
+  return agent === null ? "not set" : `${agent.provider} · ${agent.model ?? "its default model"}${showEffort ? ` · ${agent.effort ?? "automatic"} effort` : ""}${origin ? ` (${origin})` : ""}`;
 }
 
 function optStr(v: unknown): string | null { return v == null ? null : String(v); }
