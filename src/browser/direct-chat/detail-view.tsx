@@ -25,6 +25,7 @@ import {
 import { termsOf } from "../../design/kit.js";
 import type { DirectChatTerminalPaneProps } from "../direct-chat-terminal.js";
 import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
+import { DIRECT_CHAT_TERMINAL_URL, filterDirectChatSlashCommands, formatDirectChatContextMeter, type DirectChatSlashCommand } from "../../agent-thread/slash-commands.js";
 import { useLiveRoom } from "../live.js";
 import { keyed } from "../mutation-key.js";
 import { patchIndex } from "../reply-diff.js";
@@ -116,6 +117,7 @@ type EngineDetailPayload = {
     liveActivity?: string | null;
   }>;
   attachments?: BrowserDirectChatArtifact[];
+  slashCommands?: BrowserDirectChatDetailView["slashCommands"];
   ships?: Array<{
     mode: "ship" | "keep-branch";
     branch: string;
@@ -231,6 +233,7 @@ function mergeEngineDetail(
   const nextAttachments = data.attachments ?? prev.attachments;
   const nextQueuedFollowUp = data.queuedFollowUp !== undefined ? data.queuedFollowUp : prev.queuedFollowUp;
   const nextSessionView = "sessionView" in data ? (data.sessionView ?? null) : prev.sessionView;
+  const nextSlashCommands = data.slashCommands ?? prev.slashCommands;
 
   return {
     ...prev,
@@ -248,6 +251,7 @@ function mergeEngineDetail(
     ships: nextShips,
     queuedSwitch: nextQueuedSwitch,
     ...(nextQueuedFollowUp !== undefined ? { queuedFollowUp: nextQueuedFollowUp } : {}),
+    ...(nextSlashCommands !== undefined ? { slashCommands: nextSlashCommands } : {}),
     ...(nextSessionView !== undefined ? { sessionView: nextSessionView } : {}),
   };
 }
@@ -462,6 +466,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Draft with sessionStorage persistence and undo/redo (preserves direct-chat.test.ts and app-e2e.mjs).
   const draftKey = directDraftKey(state.id);
   const [draft, setDraft] = useState<TextDraft>({ text: "" });
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [terminalHint, setTerminalHint] = useState<DirectChatSlashCommand | null>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
   const sizedRef = useRef(false);
 
   useEffect(() => {
@@ -545,7 +553,34 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     try { sessionStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
   }, [draftKey]);
 
-  // Auto-grow composer textarea matching KComposer.
+  // Slash-command menu: opens while the draft is just "/" plus a command name being typed.
+  const slashCatalog = state.slashCommands ?? [];
+  const slashQuery = !slashDismissed && slashCatalog.length > 0 && /^\/[^\s]*$/.test(draft.text) ? draft.text.slice(1) : null;
+  const slashMatches = useMemo(
+    () => slashQuery === null ? [] : filterDirectChatSlashCommands(slashCatalog, slashQuery),
+    [slashCatalog, slashQuery],
+  );
+  const slashMenuOpen = slashQuery !== null && slashMatches.length > 0;
+  const slashSafeIndex = slashMenuOpen ? Math.min(slashIndex, slashMatches.length - 1) : 0;
+  // Keep the keyboard-highlighted option visible when the list is taller than the menu.
+  useEffect(() => {
+    if (!slashMenuOpen) return;
+    slashMenuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [slashMenuOpen, slashSafeIndex]);
+
+  function pickSlashCommand(cmd: DirectChatSlashCommand) {
+    const nextText = cmd.opensInTerminal ? `/${cmd.name}` : `/${cmd.name} `;
+    saveDraft(recordEdit(draft, nextText));
+    setSlashDismissed(true);
+    setSlashIndex(0);
+    setTerminalHint(cmd.opensInTerminal ? cmd : null);
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      requestAnimationFrame(() => el.setSelectionRange(nextText.length, nextText.length));
+    }
+  }
+
   useLayoutEffect(() => {
     const node = textareaRef.current;
     if (!node) return;
@@ -1133,6 +1168,28 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashMenuOpen && !event.nativeEvent.isComposing) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashIndex(i => (i + 1) % slashMatches.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex(i => (i - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        pickSlashCommand(slashMatches[slashSafeIndex]!);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+    }
     undoKey(event, draft, saveDraft);
     if (event.defaultPrevented) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (returnSends() || event.metaKey || event.ctrlKey)) {
@@ -1175,6 +1232,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const activeModelLabel = models.find(m => m.provider === (state.pickerProvider ?? state.provider) && m.id === state.modelId)?.label ?? state.modelId;
   const queued = state.queuedFollowUp ?? null;
   const queuedHeld = queued !== null && queued.held !== null && queued.held !== undefined && queued.held !== "";
+  const contextMeter = formatDirectChatContextMeter(state.usage);
 
   return (
     <div className={cn("lc dc", changesOpen && "dc--panel-open")} data-direct-chat-page="" data-direct-chat-id={state.id}>
@@ -1218,6 +1276,16 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 />
               </div>
             )}
+            {contextMeter && (
+              <span
+                data-direct-chat-context-meter=""
+                className="dc-context-meter tabular-nums"
+                data-high={contextMeter.percent >= 80 ? "1" : undefined}
+                title={`Context window: ${contextMeter.contextTokens.toLocaleString("en-US")} of ${contextMeter.contextWindow.toLocaleString("en-US")} tokens (${contextMeter.percent}%)`}
+              >
+                {contextMeter.label}
+              </span>
+            )}
             {state.usage && (
               <details ref={usageRef} className="dc-usage">
                 <summary className="k-btn k-btn-ghost k-btn-sm dc-usage-btn" aria-label="Token usage">
@@ -1226,6 +1294,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <div className="dc-usage-pop" role="region" aria-label="Token usage details">
                   <p className="dc-usage-title">Token usage</p>
                   <dl className="tabular-nums dc-usage-dl">
+                    {contextMeter ? (
+                      <div><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></div>
+                    ) : state.usage.contextTokens > 0 ? (
+                      <div><dt>Context</dt><dd>{state.usage.contextTokens.toLocaleString("en-US")}</dd></div>
+                    ) : null}
                     <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
                     <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
                     {state.usage.cacheCreationTokens > 0 && (
@@ -1439,6 +1512,50 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
               </div>
             )}
 
+            {slashMenuOpen && (
+              <div
+                ref={slashMenuRef}
+                id="direct-chat-slash-menu"
+                role="listbox"
+                aria-label="Slash commands"
+                data-direct-chat-slash-menu=""
+                className="dc-slash-menu"
+              >
+                {slashMatches.map((cmd, idx) => {
+                  const selected = idx === slashSafeIndex;
+                  return (
+                    <button
+                      key={cmd.name}
+                      type="button"
+                      id={"direct-chat-slash-option-" + cmd.name}
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={selected}
+                      data-slash-option={cmd.name}
+                      className="dc-slash-option"
+                      onMouseDown={e => e.preventDefault()}
+                      onMouseEnter={() => setSlashIndex(idx)}
+                      onClick={() => pickSlashCommand(cmd)}
+                    >
+                      <span className="dc-slash-option-text">
+                        <span className="k-mono dc-slash-option-name">/{cmd.name}</span>
+                        {cmd.argsHint && <span className="k-note dc-slash-option-hint">{cmd.argsHint}</span>}
+                        <span className="k-note dc-slash-option-desc">{cmd.description}</span>
+                      </span>
+                      {(cmd.kind === "skill" || cmd.opensInTerminal) && (
+                        <span className="k-note dc-slash-option-kind">{cmd.opensInTerminal ? "terminal" : "skill"}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {terminalHint && (
+              <p className="k-note dc-status-line" data-direct-chat-terminal-hint="">
+                <code>/{terminalHint.name}</code> runs interactively in the CLI.{" "}
+                <a className="k-link" href={DIRECT_CHAT_TERMINAL_URL}>Open Terminal</a>
+              </p>
+            )}
             <div className="k-composer-field">
               <div
                 className={cn(
@@ -1516,11 +1633,20 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                     data-max="8"
                     required={!hasReadyAttachments}
                     maxLength={20000}
-                    placeholder={state.running ? "Send a follow-up…" : `Message ${state.providerLabel}…`}
+                    placeholder={state.running ? "Send a follow-up…" : `Message ${state.providerLabel}… (/ for commands)`}
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded={slashMenuOpen}
+                    aria-controls={slashMenuOpen ? "direct-chat-slash-menu" : undefined}
+                    aria-activedescendant={slashMenuOpen ? "direct-chat-slash-option-" + slashMatches[slashSafeIndex]!.name : undefined}
                     value={draft.text}
                     onChange={event => {
+                      const val = event.target.value;
                       setSendError(null);
-                      saveDraft(recordEdit(draft, event.target.value));
+                      saveDraft(recordEdit(draft, val));
+                      setSlashDismissed(false);
+                      setSlashIndex(0);
+                      if (!val.startsWith("/")) setTerminalHint(null);
                     }}
                     onKeyDown={onComposerKeyDown}
                     onPaste={onPaste}
