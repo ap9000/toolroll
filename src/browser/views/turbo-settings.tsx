@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import type { ProjectSettingsView } from "../../settings-data.js";
-import { alwaysAsks, changeChat, chatThreads, displayName } from "../direct-chat/turbo-api.js";
+import { alwaysAsksInline, changeChat, chatThreads, displayName } from "../direct-chat/turbo-api.js";
 import { FormToken } from "../ui/index.js";
 import { KButton, KFormRow, KNote, KNotice, KSwitch } from "../ui/kit/index.js";
 import { HiddenPostForm, KSettingsSection, SettingsSectionForm } from "./settings-form.js";
@@ -58,7 +58,7 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
     const labels = selected.map(s => s.label).join(", ");
     const confirm = scope ? `Approve “${label}” automatically from the next step.`
       : enabled ? "Turn off Turbo mode from the next message. Claude will use its usual permissions."
-      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} Always asks: ${alwaysAsks} Other agents are unchanged. Claude asks separately in Terminal.`;
+      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} Always asks before ${alwaysAsksInline} Other agents are unchanged. Claude asks separately in Terminal.`;
     return <SettingsSectionForm key={id} form={{ id, action, hidden, proof: "project-turbo", confirm, save: null, fields: [] }}>
       {row}{hidden.action !== "off" && fields}
     </SettingsSectionForm>;
@@ -69,6 +69,6 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
       {canChange && <Resume repo={repo} />}
     </KFormRow>}
     {enabled && scopes.map(scope => toggle(scope))}
-    {enabled && <KNote>Always asks: {alwaysAsks}</KNote>}
+    {enabled && <KNote>Always asks before {alwaysAsksInline}</KNote>}
   </KSettingsSection>;
 }

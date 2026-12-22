@@ -5,6 +5,7 @@ export type Guardrails = NonNullable<DirectChatDetail["guardrails"]>;
 export type RequestStep = Guardrails["pending"][number];
 
 export const alwaysAsks = "Deleting work, sending anything off this computer, installs, secrets, and files outside this chat.";
+export const alwaysAsksInline = "deleting work, sending anything off this computer, installs, and touching secrets or files outside this chat.";
 export const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
 export async function readChat<T>(path: string, signal?: AbortSignal): Promise<T> {
