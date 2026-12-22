@@ -198,7 +198,7 @@ export function normalizeDirectChatEffort(raw: string | null | undefined, provid
   return (provider === "claude" || provider === "gemini") && lower === "ultra" ? "max" : lower as DirectChatEffort;
 }
 const prettyCodexLabel = (slug: string, displayName?: string) => typeof displayName === "string" && displayName.trim() !== "" && /[A-Z]/.test(displayName.trim()) ? displayName.trim().slice(0, 80) : slug.split("-").map(p => p.toLowerCase() === "gpt" ? "GPT" : /^[0-9]/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)).join(" ").replace(/^GPT /, "GPT-");
-const prettyClaudeLabel = (id: string) => ({ opus: "Claude Opus 5.5", sonnet: "Claude Sonnet 5.5", haiku: "Claude Haiku 5.5", fable: "Claude Fable" } as Record<string, string>)[id] ?? id.replace(/^claude-/, "Claude ").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2").replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
+const prettyClaudeLabel = (id: string) => id.replace(/^claude-/, "Claude ").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2").replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
 
 type CodexCacheEntry = { slug: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 export function readCodexSubscriptionModels(homeDir = homedir()): CodexCacheEntry[] {
@@ -346,14 +346,19 @@ export function acpChatModelOptions(models: (provider: AcpProviderId) => readonl
 
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
   const claudeModels: DirectChatModelOption[] = [
-    { provider: "claude", id: "opus", label: "Claude Opus 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
-    { provider: "claude", id: "sonnet", label: "Claude Sonnet 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
-    { provider: "claude", id: "haiku", label: "Claude Haiku 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 200_000 },
+    { provider: "claude", id: "claude-opus-5-6", label: "Claude Opus 5.6", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "opus", label: "Claude Opus (CLI default)", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "sonnet", label: "Claude Sonnet (CLI default)", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "haiku", label: "Claude Haiku (CLI default)", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 200_000 },
     { provider: "claude", id: "fable", label: "Claude Fable", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    // Opus 5.6 needs 30-day data retention, so the earlier versions stay offered without a catalog check.
+    { provider: "claude", id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
   ];
   if (store) {
     try {
-      const seen = new Set(["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+      const seen = new Set(claudeModels.map(model => model.id));
       for (const r of store.handle.prepare("SELECT id, name, context FROM model_seen WHERE source = 'claude' ORDER BY last_seen_at DESC LIMIT 12").all() as Array<{ id: string; name: string; context: number | null }>) {
         if (!r.id || seen.has(r.id)) continue;
         seen.add(r.id);
@@ -365,6 +370,7 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
   const codexModels: DirectChatModelOption[] = codexCache.length > 0
     ? codexCache.map(o => ({ provider: "codex", id: o.slug, label: o.label, efforts: o.efforts, defaultEffort: o.defaultEffort, contextWindow: o.contextWindow }))
     : [
+      ["gpt-6.3-astra", "GPT-6.3 Astra", 272_000, true],
       ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
       ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
     ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
@@ -424,7 +430,7 @@ export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture =>
   : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, in this chat's isolated clone, without project tools. Check Gemini once to run its new chats inside Toolroll's sandbox with them.", sandboxed: false };
 /** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel); an
  * OpenRouter chat's is one from OpenRouter's catalogue (openrouter-chat.ts). */
-export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
+export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "claude-opus-5-6" : p === "codex" ? "gpt-6.3-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
 
 export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
 type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };

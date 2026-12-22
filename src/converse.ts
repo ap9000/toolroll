@@ -66,10 +66,14 @@ export function maxOutputTokensForModel(model: string): number {
  * Fable 5.1/5.2) rely on live catalog pricing rather than unverified
  * fallback numbers. */
 const PRICES: Record<string, { inMicrousd: number; outMicrousd: number }> = {
+  "claude-opus-5-6": { inMicrousd: 4, outMicrousd: 20 },
+  "claude-sonnet-5-6": { inMicrousd: 2, outMicrousd: 10 },
   "claude-sonnet-5": { inMicrousd: 2, outMicrousd: 10 },
   "claude-opus-5": { inMicrousd: 5, outMicrousd: 25 },
   "claude-haiku-4-5": { inMicrousd: 1, outMicrousd: 5 },
   // OpenRouter routes many models; fallback rows apply only when live pricing has not been fetched.
+  "anthropic/claude-opus-5.6": { inMicrousd: 4, outMicrousd: 20 },
+  "anthropic/claude-sonnet-5.6": { inMicrousd: 2, outMicrousd: 10 },
   "anthropic/claude-sonnet-5": { inMicrousd: 2, outMicrousd: 10 },
 };
 
@@ -459,7 +463,7 @@ export function parseAssistantEnvelope(
 
 // ---------------------------------------------------------------- provider wrapper
 
-type ProviderStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
+type ProviderStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "schema_enforcement_failed" | "other";
 
 function parseAnthropicStopReason(raw: unknown): ProviderStopReason | null {
   if (raw === undefined || raw === null) return "end_turn";
@@ -467,12 +471,14 @@ function parseAnthropicStopReason(raw: unknown): ProviderStopReason | null {
   if (raw === "end_turn" || raw === "stop_sequence" || raw === "pause_turn") return "end_turn";
   if (raw === "tool_use") return "tool_use";
   if (raw === "max_tokens" || raw === "model_context_window_exceeded") return "max_tokens";
-  if (raw === "refusal") return "refusal";
+  if (raw === "refusal" || raw === "schema_enforcement_failed") return raw;
   return "other";
 }
 
-function parseOpenRouterStopReason(rawFinish: unknown, rawRefusal: unknown): ProviderStopReason | null {
+function parseOpenRouterStopReason(rawFinish: unknown, rawRefusal: unknown, rawNative: unknown): ProviderStopReason | null {
   if (rawFinish !== undefined && rawFinish !== null && typeof rawFinish !== "string") return null;
+  // OpenRouter maps the provider's own reason onto a shared set and passes the original beside it.
+  if (rawFinish === "schema_enforcement_failed" || rawNative === "schema_enforcement_failed") return "schema_enforcement_failed";
   if (typeof rawRefusal === "string" && rawRefusal.trim() !== "") return "refusal";
   if (rawFinish === undefined || rawFinish === null || rawFinish === "stop") return "end_turn";
   if (rawFinish === "tool_calls") return "tool_use";
@@ -491,7 +497,7 @@ export type ProviderAnswer = {
   /** v140: the exact model the response body names, and the cost it reported in dollars (absent or null: unreported). */
   modelReported?: string | null;
   reportedCostUsd?: number | null;
-  /** Normalized provider stop/finish reason (`max_tokens` and `refusal` are handled explicitly, never as finished text). */
+  /** Normalized provider stop/finish reason (halted replies never count as finished text). */
   stopReason?: ProviderStopReason;
 };
 
@@ -624,7 +630,7 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   /** v141: how a subscription harness's own events said this request was billed (its init's key source); null or
    * absent when they didn't say (unknown money, never assumed to be the plan). */
   billingReported?: "subscription" | "api-key" | null;
-  /** Normalized provider stop/finish reason (`max_tokens` and `refusal` are handled explicitly, never as finished text). */
+  /** Normalized provider stop/finish reason (halted replies never count as finished text). */
   stopReason?: ProviderStopReason };
 
 /** Anthropic prompt-cache multipliers in thousandths of base input rate (1_000 = 1.0x),
@@ -827,8 +833,10 @@ export function parseLeadProviderWrapper(
     if (body["type"] !== "message") return { ok: false, problem: "wrong-type" };
     const stopReason = parseAnthropicStopReason(body["stop_reason"]);
     if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
-    const halted = stopReason === "refusal" || stopReason === "max_tokens";
-    const content = body["content"];
+    // A schema failure invalidates every block, including tool calls. Keep the reported usage.
+    const discard = stopReason === "schema_enforcement_failed";
+    const halted = discard || stopReason === "refusal" || stopReason === "max_tokens";
+    const content = discard ? [] : body["content"];
     if (!Array.isArray(content) || (!halted && content.length === 0) || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "bad-content" };
     let text = "";
     const calls: LeadToolCall[] = [];
@@ -916,10 +924,11 @@ export function parseLeadProviderWrapper(
   const choice = choices[0] as Record<string, unknown>;
   const message = choice?.["message"] as Record<string, unknown> | undefined;
   if (message === undefined) return { ok: false, problem: "not-text" };
-  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"]);
+  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"], choice["native_finish_reason"]);
   if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
-  const halted = stopReason === "refusal" || stopReason === "max_tokens";
-  const text = typeof message["content"] === "string"
+  const discard = stopReason === "schema_enforcement_failed";
+  const halted = discard || stopReason === "refusal" || stopReason === "max_tokens";
+  const text = discard ? "" : typeof message["content"] === "string"
     ? message["content"]
     : (message["content"] === null || (halted && message["content"] === undefined)) ? "" : null;
   if (text === null) return { ok: false, problem: "not-text" };
@@ -1297,8 +1306,10 @@ export function parseProviderWrapper(
     const stopReason = parseAnthropicStopReason(body["stop_reason"]);
     if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
     if (stopReason === "tool_use") return { ok: false, problem: "tool-call" };
-    const halted = stopReason === "refusal" || stopReason === "max_tokens";
-    const content = body["content"];
+    // A schema failure invalidates every block, including tool calls. Keep the reported usage.
+    const discard = stopReason === "schema_enforcement_failed";
+    const halted = discard || stopReason === "refusal" || stopReason === "max_tokens";
+    const content = discard ? [] : body["content"];
     if (!Array.isArray(content) || (!halted && content.length === 0) || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "not-one-block" };
     const texts: string[] = [];
     for (const raw of content) {
@@ -1331,12 +1342,13 @@ export function parseProviderWrapper(
   const choice = choices[0] as Record<string, unknown>;
   const message = choice?.["message"] as Record<string, unknown> | undefined;
   if (message === undefined) return { ok: false, problem: "not-text" };
-  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"]);
+  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"], choice["native_finish_reason"]);
   if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
-  if (message["tool_calls"] !== undefined || stopReason === "tool_use") {
+  const discard = stopReason === "schema_enforcement_failed";
+  if (!discard && (message["tool_calls"] !== undefined || stopReason === "tool_use")) {
     return { ok: false, problem: "tool-call" };
   }
-  const halted = stopReason === "refusal" || stopReason === "max_tokens";
+  const halted = discard || stopReason === "refusal" || stopReason === "max_tokens";
   if (!halted && typeof message["content"] !== "string") return { ok: false, problem: "not-text" };
   const usage = body["usage"] as Record<string, unknown> | undefined;
   const tokensIn = usage === undefined ? NaN : Number(usage["prompt_tokens"]);
@@ -1346,7 +1358,7 @@ export function parseProviderWrapper(
   return {
     ok: true,
     answer: {
-      text: stopReason === "refusal" ? "" : (typeof message["content"] === "string" ? message["content"] : ""),
+      text: discard || stopReason === "refusal" ? "" : (typeof message["content"] === "string" ? message["content"] : ""),
       tokensIn,
       tokensOut,
       reportedCostMicrousd: chatMicrousd(reportedCostUsd),
