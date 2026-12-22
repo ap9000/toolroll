@@ -1,0 +1,131 @@
+import Foundation
+import Testing
+import ToolrollShared
+@testable import ToolrollCore
+
+@Suite("Canvas pages")
+struct CanvasPageTests {
+    @Test func clientContract() async throws {
+        let server = StubServer { request, index in
+            if request.path == "/engine/canvas/pages" {
+                return .json(200, """
+                {"ok":true,"repo":"/private/work","project":{"id":"p1","name":"Work"},"canEdit":true,
+                 "pages":[{"slug":"layout","title":"Layout","genre":"ab-decision","status":"open","updatedAt":"today",
+                 "path":"docs/pages/layout.md","threadIds":[],"taskIds":["t+1"],"chosenOption":null,
+                 "options":[{"key":"B","title":"Split","preview":"Keep both views."}],"preview":"Pick a layout."}],
+                 "total":1,"invalid":[]}
+                """)
+            }
+            if request.method == "POST" {
+                if index == 2 { return .json(409, #"{"error":"stale","message":"Read again."}"#) }
+                return .json(200, """
+                {"ok":true,"project":{"id":"p1","name":"Work"},
+                 "page":{"slug":"layout","path":"docs/pages/layout.md","frontmatter":{"title":"Layout",
+                 "genre":"ab-decision","status":"decided","chosen_option":"B"},
+                 "digest":"version2","body":"## B: Split"},"options":[{"key":"B","title":"Split"}],"returns":[]}
+                """)
+            }
+            return .json(200, """
+            {"ok":true,"canEdit":true,"project":{"id":"p1","name":"Work"},
+             "page":{"slug":"layout","path":"docs/pages/layout.md","frontmatter":{"title":"Layout",
+             "genre":"ab-decision","status":"decided","chosen_option":"A","task_ids":["t+1"]},
+             "digest":"version1","body":"## B: Split"},
+             "options":[{"key":"B","title":"Split"}],"links":[],"backlinks":[],
+             "returns":[{"kind":"task","id":"t+1","href":"/tasks/t%2B1","title":null,"visible":false}],
+             "base":{"state":"ok","body":"Original","commit":"abc","committedAt":"today"}}
+            """)
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let list = try await client.canvasPages(.task("t+1"))
+        #expect(list.canEdit && list.pages.first?.options.first?.preview == "Keep both views.")
+        let detail = try await client.canvasPage("layout", in: .project(list.project.id), head: true)
+        #expect(detail.page.frontmatter.chosenOption == "A")
+        #expect(detail.returns.first?.visible == false)
+        #expect(detail.base?.body == "Original")
+        await #expect(throws: ToolrollClientError.httpStatus(409, "Read again.")) {
+            try await client.chooseCanvasPage(detail, option: "B")
+        }
+        #expect(server.requests.count == 3)
+        var viewer = detail
+        viewer.canEdit = false
+        let readOnly = viewer
+        await #expect(throws: ToolrollClientError.self) {
+            try await client.chooseCanvasPage(readOnly, option: "B")
+        }
+        #expect(server.requests.count == 3)
+        let saved = try await client.chooseCanvasPage(detail, option: "B")
+        #expect(saved.page.frontmatter.chosenOption == "B" && saved.page.digest == "version2")
+        let requests = server.requests
+        #expect(requests.first?.query == "task=t%2B1")
+        #expect(requests.dropFirst().first?.query == "project=p1&base=head")
+        let post = try #require(requests.last)
+        #expect(post.path == "/engine/canvas/pages/layout" && post.header("x-toolroll-key") == "key-1")
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(post.body.utf8))
+        #expect(fields["project"] == "p1" && fields["expectedDigest"] == "version1")
+        #expect(fields["chosenOption"] == "B" && fields["status"] == "decided" && fields["csrf"] == "csrf-1")
+        #expect(fields["repo"] == nil && fields["rationale"]?.isEmpty == false)
+    }
+
+    @Test func decisionBoundaries() {
+        let context = "# Welcome\n~~~\n## C: Example\n~~~\n"
+        let b = "## B: Split\n### Why\nKeep both\n"
+        let end = "## Decision\nPending\n"
+        let parts = CanvasPageParts.split(context + "## Option A: Full\nHide the thread\n" + b + end)
+        #expect(parts.body(for: "B") == context + b + end)
+        #expect(parts.sections.keys.sorted() == ["A", "B"])
+        #expect(CanvasPageParts.split(context).body(for: nil) == context)
+        let same = (1...16).map(String.init).joined(separator: "\n")
+        let lines = CanvasPageDiff.lines(old: same + "\nOld", new: same + "\nNew")
+        #expect(lines == [.unchanged("1"), .unchanged("2"), .folded(12), .unchanged("15"), .unchanged("16"),
+                          .removed("Old"), .added("New")])
+        #expect(CanvasPageDiff.lines(old: "", new: "First") == [.added("First")])
+        #expect(CanvasPageDiff.lines(old: same, new: same).isEmpty)
+    }
+
+    @Test func appliedChoiceNeedsAnExplicitSend() {
+        let option = CanvasPageOption(key: "B", title: "Split")
+        let line = CanvasPageApply.line(slug: "layout", title: "Layout", option: option)
+        var draft = ComposerDraft(text: "Keep the heading.")
+        _ = draft.begin(running: true, turn: "pending")
+        draft.appendCanvasLine(line)
+        #expect(draft.text == "Keep the heading.\nGo with option B: Split (docs/pages/layout.md).")
+        #expect(draft.turnEnded(running: false, turn: "pending", status: "completed") == nil)
+        #expect(!draft.isQueued && !draft.isSending)
+        #expect(CanvasPageApply.line(slug: "layout", title: "Layout", option: nil) == "Use docs/pages/layout.md: Layout.")
+    }
+
+    @Test func escapeDismissesOneLevel() {
+        var state = CanvasPagePresentation.focus
+        for (menu, handled, next) in [(true, false, CanvasPagePresentation.focus),
+                                      (false, true, .split), (true, false, .split),
+                                      (false, true, .closed), (false, false, .closed)] {
+            let consumed = state.escape(menuOpen: menu)
+            #expect(consumed == handled)
+            #expect(state == next)
+        }
+    }
+
+    @Test func copyLinkUsesOnlyOriginAndPublicIdentifiers() throws {
+        let origin = "https://user:pass@console.example:8888/private?token=secret#extra"
+        let url = try ToolrollClient.canvasPageLink(origin: origin, slug: "layout", project: "p1", option: "B")
+        #expect(url.absoluteString == "https://console.example:8888/canvas/layout?project=p1&option=B")
+        for (page, project) in [("../path", "p1"), ("layout", "/private/work")] {
+            #expect(throws: ToolrollClientError.self) {
+                try ToolrollClient.canvasPageLink(origin: origin, slug: page, project: project, option: nil)
+            }
+        }
+    }
+
+    @Test func markdownUsesOnlyWebAndGeneratedWikiLinks() {
+        let text = CanvasPageMarkdown.inline("""
+        ![diagram](https://images.example/test.png) [local](file:///private/file) [web](https://example.com)
+        [fake](canvas-wiki://page/forged) [[layout|Layout]] [[rm-8]] \u{60}[[literal]]\u{60}
+        """)
+        #expect(String(text.characters).contains("diagram"))
+        #expect(text.runs.allSatisfy { $0.imageURL == nil })
+        #expect(text.runs.compactMap { $0.link?.absoluteString } ==
+                ["https://example.com", "canvas-wiki://page/layout", "canvas-wiki://page/rm-8"])
+    }
+}

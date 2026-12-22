@@ -1,0 +1,262 @@
+import AppKit
+import SwiftUI
+import ToolrollCore
+import ToolrollShared
+import ToolrollSharedUI
+import UniformTypeIdentifiers
+
+struct CanvasPagePane: View {
+    let store: WorkbenchStore
+    @Bindable var pages: CanvasPageSession
+    let hasComposer: Bool
+    var canFocus = true
+    @FocusState private var closeFocused: Bool
+
+    private var targets: [CanvasPageReturn] {
+        pages.detail?.returns.filter { $0.place != nil } ?? []
+    }
+
+    private var title: String {
+        pages.detail?.page.frontmatter.title ?? pages.list?.pages.first { $0.slug == pages.name }?.title ?? "Canvas"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                toolbar
+                if let detail = pages.detail {
+                    controls(detail)
+                    if pages.library && !targets.isEmpty { returnLinks }
+                } else if pages.failure == nil {
+                    Text("Preview     Changes").redacted(reason: .placeholder).frame(height: 24)
+                }
+                if let message = pages.paneMessage { Text(message).font(.callout) }
+            }
+            .padding(12)
+            .background(.bar)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let failure = pages.failure, pages.changes || pages.detail == nil {
+                        Text(failure)
+                        Button("Try again") { Task { await pages.load() } }
+                    } else if let detail = pages.detail {
+                        if pages.changes {
+                            CanvasPageChanges(detail: detail, key: pages.selected?.key)
+                        } else {
+                            CanvasPageDocument(detail: detail, option: pages.selected)
+                                .environment(\.openURL, OpenURLAction(handler: openLink))
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(title).font(.title2)
+                            ForEach(0..<4) { _ in Text("Loading the contents of this page in Canvas") }
+                        }
+                        .redacted(reason: .placeholder)
+                        .accessibilityElement(children: .ignore).accessibilityLabel("Loading page")
+                    }
+                }
+                .frame(maxWidth: 680, alignment: .leading)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+            .id(pages.name)
+        }
+        .background(DesignTokens.surfaceContent)
+        .task(id: pages.name) { closeFocused = true; await pages.load() }
+        .onChange(of: pages.changes) { _, changes in
+            if changes { Task { await pages.load() } }
+        }
+        .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load() } }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            Button { pages.close() } label: {
+                if pages.library {
+                    Label("Back to Library", systemImage: "chevron.left")
+                } else {
+                    Label("Close", systemImage: "xmark").labelStyle(.iconOnly)
+                }
+            }
+            .focused($closeFocused)
+            .help(pages.library ? "Back to Library" : "Close")
+            Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
+                .onDrag {
+                    guard let detail = pages.detail,
+                          let data = try? CanvasPageDocument(detail: detail, option: pages.selected).png()
+                    else { return NSItemProvider() }
+                    let provider = NSItemProvider(item: data as NSData, typeIdentifier: UTType.png.identifier)
+                    provider.suggestedName = detail.page.slug + ".png"
+                    return provider
+                }
+            if pages.detail?.page.frontmatter.status == "archived" {
+                Text("Archived").foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if !pages.library && (canFocus || pages.presentation == .focus) {
+                let focus = pages.presentation == .focus
+                Button { pages.presentation = focus ? .split : .focus } label: {
+                    Label(focus ? "Exit focus" : "Focus",
+                          systemImage: focus ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(.iconOnly)
+                }
+                .help(focus ? "Exit focus" : "Focus")
+            }
+            Menu {
+                if let detail = pages.detail {
+                    Button { Task { await copyLink(detail) } } label: {
+                        Text("Copy link")
+                        Text("Only people who can sign in")
+                    }
+                    .help("Only people who can sign in")
+                    Button("Save image") { image(detail, attach: false) }
+                    if hasComposer {
+                        Button("Send image to chat") { image(detail, attach: true) }
+                    }
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .disabled(pages.detail == nil)
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func controls(_ detail: CanvasPageDetail) -> some View {
+        let options = CanvasPageOptions(pages: pages, name: detail.page.slug,
+                                        options: detail.options, chosen: detail.page.frontmatter.chosenOption)
+        let tabs = Picker("View", selection: $pages.changes) {
+            Text("Preview").tag(false)
+            Text("Changes").tag(true)
+        }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(pages.applying)
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                options
+                Spacer(minLength: 0)
+                tabs
+                action(detail)
+            }.fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                options
+                HStack { tabs; Spacer(); action(detail) }
+            }
+        }
+        .lineLimit(1)
+    }
+
+    @ViewBuilder private func action(_ detail: CanvasPageDetail) -> some View {
+        let option = pages.selected
+        let applied = detail.page.frontmatter.chosenOption
+        if let applied, option?.key == applied {
+            if pages.paneMessage == nil { Label("Applied \(applied)", systemImage: "checkmark") }
+        } else if detail.canEdit == true && pages.list?.canEdit == true && !store.activeProfile.isDemo {
+            if pages.library && targets.count > 1 {
+                Menu("Apply") {
+                    ForEach(targets, id: \.self) { item in
+                        Button(destinationTitle(item)) {
+                            Task { await pages.apply(store: store, to: item.place) }
+                        }
+                    }
+                }.menuStyle(.button).buttonStyle(.borderedProminent).disabled(pages.applying)
+            } else if let destination = pages.library ? targets.first?.place : pages.scope,
+                      let word = destination.destination,
+                      (hasComposer || pages.library), targets.contains(where: { $0.place == destination }) {
+                applyButton("Apply to \(word)", destination)
+            } else if pages.library, let option {
+                applyButton("Choose \(option.key)", nil)
+            }
+        } else if store.isLocalSession, store.passwordSet == false {
+            Button("Set a password to apply") { store.openSetPassword() }.fixedSize()
+        }
+    }
+
+    private func applyButton(_ label: String, _ target: CanvasPageScope?) -> some View {
+        Button(label) { Task { await pages.apply(store: store, to: target) } }
+            .buttonStyle(.borderedProminent).fixedSize().disabled(pages.applying)
+    }
+
+    private func destinationTitle(_ item: CanvasPageReturn) -> String {
+        let word = item.kind == "task" ? "Apply to task" : "Apply to thread"
+        return item.title.map { word + " · " + $0 } ?? word + " " + item.id
+    }
+
+    private var returnLinks: some View {
+        HStack {
+            ForEach(["thread", "task"], id: \.self) { kind in
+                let items = targets.filter { $0.kind == kind }
+                let label = kind == "task" ? "Open task" : "Open thread"
+                if items.count > 1 {
+                    Menu(label) {
+                        ForEach(items, id: \.self) { item in
+                            if let place = item.place {
+                                Button(item.title ?? item.id) { Task { await pages.navigate(place, store: store) } }
+                            }
+                        }
+                    }.fixedSize()
+                } else if let place = items.first?.place {
+                    Button(label) { Task { await pages.navigate(place, store: store) } }.buttonStyle(.link)
+                }
+            }
+        }
+        .disabled(pages.applying)
+    }
+
+    private func openLink(_ url: URL) -> OpenURLAction.Result {
+        if CanvasPageMarkdown.isWebLink(url) { return .systemAction }
+        guard url.scheme == "canvas-wiki", url.host == "page", !pages.applying,
+              ToolrollClient.validPageName(url.lastPathComponent) else { return .discarded }
+        let name = url.lastPathComponent
+        if name.wholeMatch(of: /rm-[1-9][0-9]{0,9}/) != nil {
+            pages.leftLibrary = true
+            store.openRoadmap(itemId: name)
+        } else {
+            pages.show(name)
+        }
+        return .handled
+    }
+
+    private func copyLink(_ detail: CanvasPageDetail) async {
+        guard let client = store.client else { return }
+        let option = pages.selected?.key
+        let origin = await client.transport.origin
+        guard store.client === client, pages.name == detail.page.slug else { return }
+        do {
+            let url = try ToolrollClient.canvasPageLink(origin: origin, slug: detail.page.slug,
+                                                       project: detail.project.id, option: option)
+            NSPasteboard.general.clearContents()
+            let copied = NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            pages.note(copied ? "Link copied." : "Couldn’t copy this link.")
+        } catch { pages.note("Couldn’t copy this link.") }
+    }
+
+    private func image(_ detail: CanvasPageDetail, attach: Bool) {
+        do {
+            let file = detail.page.slug + ".png"
+            if attach {
+                let data = try CanvasPageDocument(detail: detail, option: pages.selected).png()
+                let image = try ComposerAttachmentStore.saveImageData(data, suggestedName: file)
+                switch pages.scope {
+                case .thread(let id):
+                    store.chatReplyDrafts[id, default: ComposerDraft()].cancelQueue()
+                    appendUniqueAttachments([image], to: &store.chatReplyDrafts[id, default: ComposerDraft()].attachments)
+                case .task(let id):
+                    appendUniqueAttachments([image], to: &store.taskSteerDrafts[id, default: ComposerDraft()].attachments)
+                default: return
+                }
+                pages.presentation = .split
+                pages.focusComposer += 1
+                pages.note("Image attached. Send the message when you’re ready.")
+            } else {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.png]
+                panel.nameFieldStringValue = file
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                try CanvasPageDocument(detail: detail, option: pages.selected).png().write(to: url, options: .atomic)
+                pages.note("Image saved.")
+            }
+        } catch {
+            pages.note(attach ? "Couldn’t attach the image." : "Couldn’t save the image.")
+        }
+    }
+}

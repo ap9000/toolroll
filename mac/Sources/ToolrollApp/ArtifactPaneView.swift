@@ -258,6 +258,8 @@ struct NativeMarkdownView: View {
     var compact: Bool = false
     var bodyFontSize: CGFloat = 13
     var blockSpacing: CGFloat?
+    var canvasPage = false
+    var renderingImage = false
 
     private var blocks: [MarkdownBlock] {
         MarkdownBlockParser.parse(markdown)
@@ -302,13 +304,25 @@ struct NativeMarkdownView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .overlay {
+                        if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+                    }
 
                 case .codeBlock(let lang, let code):
-                    MarkdownCodeBlockView(language: lang, code: code)
+                    if renderingImage {
+                        Text(verbatim: code).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        MarkdownCodeBlockView(language: lang, code: code, canvasPage: canvasPage)
+                    }
 
                 case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows)
+                    if renderingImage {
+                        ForEach(Array(([headers] + rows).enumerated()), id: \.offset) { _, row in
+                            inlineText(row.joined(separator: "   |   ")).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage)
+                    }
 
                 case .list(let ordered, let items):
                     VStack(alignment: .leading, spacing: compact ? 4.5 : 6) {
@@ -354,7 +368,7 @@ struct NativeMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
-        if var attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             for run in attr.runs {
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     attr[run.range].font = .system(size: max(11.5, bodyFontSize - 1), design: .monospaced)
@@ -370,6 +384,7 @@ struct NativeMarkdownView: View {
 private struct MarkdownCodeBlockView: View {
     let language: String?
     let code: String
+    let canvasPage: Bool
     @State private var copied = false
 
     var body: some View {
@@ -412,13 +427,16 @@ private struct MarkdownCodeBlockView: View {
             }
         }
         .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .overlay {
+            if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+        }
     }
 }
 
 private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
+    let canvasPage: Bool
 
     var body: some View {
         let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
@@ -457,13 +475,15 @@ private struct MarkdownTableView: View {
             }
             .background(ToolrollPalette.paper)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .overlay {
+                if !canvasPage { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1) }
+            }
         }
     }
 
     private func inlineCell(_ raw: String, bold: Bool) -> some View {
         let base: Text
-        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             base = Text(attr)
         } else {
             base = Text(raw)

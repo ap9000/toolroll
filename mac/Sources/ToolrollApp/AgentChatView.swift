@@ -79,6 +79,9 @@ public struct AgentChatView: View {
     @State private var localAttachmentPreview: ([ParsedMessageAttachment], Int)? = nil
     @State private var isLocalLightboxOpen = false
     @FocusState private var replyFocused: Bool
+    @State private var pages = CanvasPageSession()
+    @Namespace private var pageTransition
+    @State private var atEnd = false
 
     var paneFocused: Bool? = nil
 
@@ -267,6 +270,9 @@ public struct AgentChatView: View {
             }
         }
         .background(ToolrollPalette.ground)
+        .modifier(CanvasPageSplit(store: store, pages: pages, scope: .thread(thread.id), running: isRunning,
+                                  namespace: pageTransition, composer: $replyFocused,
+                                  minWidth: store.chatMode(for: thread.id) == .split ? 621 : 380))
         .onAppear {
             if store.chatMode(for: thread.id) == .chat && paneFocused != false {
                 replyFocused = true
@@ -303,8 +309,14 @@ public struct AgentChatView: View {
                             messageRow(msg)
                                 .id(msg.id)
                         }
+                        CanvasPageCards(store: store, pages: pages, namespace: pageTransition)
                         Color.clear
                             .frame(height: 1)
+                            .onGeometryChange(for: Bool.self) { anchor in
+                                guard let viewport = anchor.bounds(of: .scrollView) else { return false }
+                                return viewport.maxY >= 0 && viewport.minY <= 1
+                            } action: { atEnd = $0 }
+                            .onDisappear { atEnd = false }
                             .id("chat-bottom-anchor")
                     }
                     .padding(.horizontal, 24)
@@ -314,6 +326,9 @@ public struct AgentChatView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .background(ToolrollPalette.codeBg)
+                .onChange(of: pages.list) { _, _ in
+                    if atEnd { proxy.scrollTo("chat-bottom-anchor", anchor: .bottom) }
+                }
                 .onChange(of: thread.messages.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)

@@ -38,6 +38,8 @@ public struct TaskCockpitView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted: Bool = false
     @FocusState private var steerFocused: Bool
+    @State private var pages = CanvasPageSession()
+    @Namespace private var pageTransition
     @State private var approvalAddNote: String = ""
     @State private var sendBackOpen: Bool = false
     @State private var sendBackNote: String = ""
@@ -100,6 +102,11 @@ public struct TaskCockpitView: View {
             }
         }
         .background(ToolrollPalette.ground)
+        .modifier(CanvasPageSplit(store: store, pages: pages, scope: .task(store.selectedTaskId ?? ""),
+                                  running: store.selectedRow?.status == .running,
+                                  namespace: pageTransition, composer: $steerFocused,
+                                  hasComposer: store.stepCards?.movedToRoadmap == nil && store.selectedRow?.movedToRoadmap == nil,
+                                  minWidth: store.taskViewMode == .split ? 641 : 380))
         .onChange(of: store.selectedTaskId) { _, _ in
             approvalAddNote = ""
             sendBackOpen = false
@@ -238,6 +245,11 @@ public struct TaskCockpitView: View {
                                 .id("question-card")
                         } else if let acceptedAnswer {
                             answerReceipt(acceptedAnswer)
+                        }
+
+                        if pages.scope == .task(row.id) {
+                            CanvasPageCards(store: store, pages: pages, namespace: pageTransition,
+                                            hasComposer: store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil)
                         }
 
                         if let overview = store.taskOverview,
