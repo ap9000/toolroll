@@ -4,6 +4,8 @@ import os
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.LeadWorkPart
 
 enum RootTab: String, Hashable {
     case work = "For you"
@@ -152,7 +154,9 @@ final class LeadChatModel {
         ensureBook()
         let ticket = fence.ticket()
         if app.isDemoMode {
-            directAccess.setDemoEmpty()
+            let list = (try? await app.chatFetch(scope: scope) { try await $0.directList() }) ?? []
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            directAccess.setDemoList(list)
             syncDirectAccessState()
             directFailure = nil
             return
@@ -295,8 +299,14 @@ final class LeadChatModel {
         didSet {
             let active = live != nil && live?.done != true
             if isStreaming != active { isStreaming = active }
+            let joined = Self.joinedParts(in: live)
+            if joined != liveJoinedParts {
+                liveJoinedParts = joined
+                rebuildTimeline()
+            }
         }
     }
+    @ObservationIgnored private var liveJoinedParts: [LeadWorkPart] = []
     /// True while a reply is actively streaming (`live != nil && live?.done != true`). Observed by chrome/tabs so
     /// per-token `live` updates don't invalidate views that only care whether streaming is active.
     private(set) var isStreaming = false
@@ -538,8 +548,15 @@ final class LeadChatModel {
     /// The keys this thread answers to (the one asked and, for a task, the Mac's root key).
     private var threadKeys: Set<String> { Set([thread.key, chat?.key].compactMap { $0 }) }
 
+    private static func joinedParts(in live: ChatTurnSnapshot?) -> [LeadWorkPart] {
+        (live?.workParts ?? []).filter {
+            if case .message = $0 { return true }
+            return false
+        }
+    }
+
     private func rebuildTimeline() {
-        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys, live: live)
         if next != timeline { timeline = next }
         var asked: [Int: String] = [:]
         var lastAsked: String?
@@ -568,10 +585,11 @@ final class LeadChatModel {
         guard message.role != .operatorRole else { return [] }
         let key = "\(scope):m\(message.id)"
         let said = (message.work?.parts ?? []).compactMap { part -> (messageId: String, text: String)? in
-            if case .say(let id, let text) = part { return ("\(key):\(id)", text) }
+            if case .say(let id, let text, _) = part { return ("\(key):\(id)", text) }
             return nil
         }
-        return [(key, message.text)] + said
+        let body = ChatReplyWords.splitStoppedNotice(message.text).body
+        return (body.isEmpty ? [] : [(key, body)]) + said
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
@@ -1647,6 +1665,20 @@ final class LeadChatModel {
         }
     }
 
+    /// Takes back a message the lead hasn't read yet.
+    func removeWaiting(_ message: Int) async {
+        guard let app else { return }
+        let scope = bookIdentity, target = thread
+        do {
+            let removed = try await app.chatFetch(scope: scope) { try await $0.chatQueuedRemove(thread: target, message: message) }
+            guard bookIdentity == scope, target == thread else { return }
+            if !removed { notice = "Already sent. The lead read it before it could be removed." }
+            await refresh()
+        } catch {
+            if bookIdentity == scope && target == thread { notice = "Couldn’t remove this message. Check your Mac and try again." }
+        }
+    }
+
     func stopTurn() async {
         guard canStopTurn, let app, let live else { return }
         let scope = bookIdentity, target = thread, turn = live.turn
@@ -1678,7 +1710,6 @@ final class LeadChatModel {
         sentCount += 1
         messageTick += 1
         flushSave()
-        replyTick += 1
         Task { await deliver(entry.key) }
     }
 
@@ -1694,7 +1725,6 @@ final class LeadChatModel {
         sentCount += 1
         messageTick += 1
         flushSave()
-        replyTick += 1
         Task { await deliver(entry.key) }
     }
 

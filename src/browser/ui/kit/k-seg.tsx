@@ -6,7 +6,8 @@ import { type KTabItem } from "./k-tabs.js";
 /** Filters or views of a list: the segmented track (aria-pressed). */
 export function KSeg({ label, current, items, onChange }: { label: string; current: string; items: readonly KTabItem[]; onChange: (key: string) => void }) {
   return <div className="k-seg" role="group" aria-label={label}>{items.map(item =>
-    <button key={item.key} type="button" aria-pressed={item.key === current} onClick={() => onChange(item.key)}>{item.label}{item.count}</button>)}</div>;
+    <button key={item.key} type="button" aria-pressed={item.key === current} disabled={item.disabled} title={item.title}
+      onClick={() => { if (!item.disabled) onChange(item.key); }}>{item.label}{item.count}</button>)}</div>;
 }
 
 /** Filters or views of a list as addresses (aria-current="page"), so Back and bookmarks keep them. `icons`: each item

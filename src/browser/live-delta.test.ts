@@ -18,7 +18,7 @@ import type {
 import { isLiveDelta, type LiveDelta } from "../live-delta.js";
 import { useWorkspace } from "./app.js";
 import { LiveHub, type LiveEventName } from "./live.js";
-import { applyLiveDelta } from "./live-delta.js";
+import { applyLiveDelta, createLiveDeltaController } from "./live-delta.js";
 import { useLiveTask } from "./live-task.js";
 import type { SupervisorDeps } from "./live-supervisor.js";
 
@@ -1118,5 +1118,43 @@ describe("useWorkspace mounted React regressions (H2, H3, H4, M2, M3)", () => {
     // Wrong threadId fails closed to resync.
     expect(applyLiveDelta(get().workspace, { kind: "chat-read", threadId: 99, readMark: null }, { room: "chat", revision: "v1:3" }))
       .toEqual({ patched: false });
+  });
+
+  test("chat-message delta preserves joined work parts and rapid consecutive turns still refresh on replyDone", () => {
+    const initial = makeChatWorkspace(10, { liveRevision: "v1:1" });
+    let current = initial;
+    let refreshes = 0;
+    const controller = createLiveDeltaController({
+      current: () => current,
+      hasPendingDraft: () => false,
+      commit: next => { current = next; },
+      refresh: () => { refreshes += 1; },
+    });
+    const savedWithJoined = {
+      id: 3, role: "assistant" as const, text: "Done.", createdAt: "2026-10-07T12:00:05.000Z", activity: null, cards: [],
+      blocks: [{ kind: "paragraph" as const, lines: [[{ kind: "text" as const, text: "Done." }]] }],
+      work: {
+        v: 1 as const, ms: 4000,
+        parts: [
+          { kind: "work" as const, id: "w1", summary: "Read 1 task", calls: [{ id: "c1", label: "Read task", state: "succeeded" as const }] },
+          { kind: "message" as const, id: "m2", message: 2, text: "Joined mid-turn" },
+        ],
+      },
+    };
+    // Turn 10 finishes with a joined message part.
+    controller.onChatEvent("change", {
+      room: "chat", revision: "v1:2",
+      delta: { kind: "chat-message", sessionId: 7, threadId: 1, messages: [savedWithJoined], messageIds: [1, 3], pendingTurnId: null, version: "v2", failure: null },
+    });
+    expect(current.conversation?.messages.find(m => m.id === 3)?.work?.parts).toEqual(savedWithJoined.work.parts);
+
+    // Immediately (< 1500ms) Turn 11 starts and finishes/stops without a settling delta yet: onReplyDone must still schedule a refresh.
+    controller.onChatEvent("change", {
+      room: "chat", revision: "v1:3",
+      delta: { kind: "chat-message", sessionId: 7, threadId: 1, messages: [], messageIds: [1, 3], pendingTurnId: 11, version: "v3", failure: null },
+    });
+    controller.onReplyDone();
+    vi.advanceTimersByTime(200);
+    expect(refreshes).toBe(1);
   });
 });

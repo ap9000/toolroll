@@ -1498,6 +1498,9 @@ function formHtml(label: string, body: Html): string {
 /** The page's bytes (the public route writes them itself, with its own headers). */
 export type FormAnswer = { status: number; html: string };
 
+/** How long after its page was shown a public form's submission is accepted; a faster one is taken for a bot's. */
+export const FORM_MIN_AGE_MS = 2000;
+
 /** GET a shared form: its questions. */
 export function flowFormPage(store: Store, token: string, now: Date): FormAnswer {
   const trigger = /^[A-Za-z0-9_-]{20,64}$/.test(token) ? store.flowTriggerByHook(hookHash(token)) : null;
@@ -1520,7 +1523,7 @@ export function receiveFlowForm(store: Store, token: string, fields: URLSearchPa
   // A filled trap, or a page posted faster than a person could, gets thanks and makes nothing.
   const form = readFormSubmission(fields, config.questions.length);
   const shown = Number(form.t);
-  if ((form.website ?? "") !== "" || !Number.isFinite(shown) || now.getTime() - shown < 2000 || now.getTime() - shown > 86_400_000) return { status: 200, html: thanks };
+  if ((form.website ?? "") !== "" || !Number.isFinite(shown) || now.getTime() - shown < FORM_MIN_AGE_MS || now.getTime() - shown > 86_400_000) return { status: 200, html: thanks };
   const recent = store.handle.prepare("SELECT COUNT(*) AS n FROM flow_trigger_event WHERE trigger = ? AND key LIKE 'form:%' AND at > ?").get(trigger.id, new Date(now.getTime() - 3_600_000).toISOString());
   if (Number(recent?.["n"] ?? 0) >= FORM_CARDS_PER_HOUR) return { status: 429, html: formHtml(config.label, html`<p>Too many sent in the last hour. Try again later.</p>`) };
   const answers = form.answers.map((answer, index) => (answer ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, index === 0 ? 200 : 3000));

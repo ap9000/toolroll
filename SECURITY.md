@@ -131,7 +131,7 @@ user. What it promises:
   and a service connected by signing in gives each run only a short-lived
   access token, never its refresh token. See the README's "How build
   sessions are protected".
-- **Reviews** run with no tools, confined to their sealed files.
+- **Reviews** run with no tools in a dedicated read-only checkout, inside a mandatory OS fence (macOS sandbox or Linux bubblewrap) that never honors the unconfined-agents setting; a machine that can't provide that fence doesn't start the review.
 
 Known limits:
 

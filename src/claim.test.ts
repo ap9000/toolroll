@@ -1888,6 +1888,21 @@ describe("service-stop hand-back and person stop fence across builder, planner, 
     expect(select(attempt())).toMatchObject({ kind: "cold" });
   });
 
+  test("a tool the agent's settings blocked stops the build at once: its reason kept, held for a person, never retried", () => {
+    store.createTask({ id: "t-denied", title: "build" }, T0);
+    placeAll(store, "t-denied");
+    const ref = store.refFor("built-in", "t-denied").id;
+    approveScopeFor(store, "t-denied");
+    expect(acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: T0, newLeaseId: ids("lease-denied") }).ok).toBe(true);
+    const runId = store.startRun({ taskRef: ref, leaseId: "lease-denied", runner: "runner-a", branch: "toolroll/t-denied/1", worktree: "/pool/t-denied", now: T0, ...presented(store, ref, "builder") });
+    disposeBuildOutcome(
+      { store, policy: "tick", leaseId: "lease-denied", runId, taskId: "t-denied", taskRef: ref, runner: "runner-a", repo: "/repo", branch: "toolroll/t-denied/1", origin: "ours", provider: "gemini", model: "gemini-2.5-pro", worktreePath: "/pool/t-denied", clock: () => later(1_000) },
+      { ok: false, reason: "tool-denied", message: 'The agent\'s own settings blocked "run_shell_command", so the build failed before the work was done.' },
+    );
+    expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "tool-denied" });
+    expect(store.activeHolds(ref, later(60 * 60_000)).map(hold => hold.reason)).toEqual(["tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own"]);
+  });
+
   test("scout service-stop through disposeBuildOutcome hands back with no strike, no hold, and no run_stop", () => {
     store.createTask({ id: "t-scout", title: "research", deliverable: "report" }, T0);
     placeAll(store, "t-scout");

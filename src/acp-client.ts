@@ -39,6 +39,15 @@ const ACP_OFFERED_CAP = 2000;
 export const ACP_LINE_CAP = 1024 * 1024;
 const MESSAGE_CAP = 64 * 1024;
 const TEXT_CAP = 2048;
+/** Refused tools kept per conversation, and each one's name: enough to say what was blocked. */
+const ACP_DENIED_CAP = 8;
+const DENIED_NAME_CAP = 60;
+/** What is kept of a refused call's title: its first word (the tool or program), never its arguments, which can carry
+ * credentials and are written to the run's events. A word that could hold one (":", "@", "=") is kept as unnamed. */
+function deniedProgram(title: string | null): string | null {
+  const word = (title ?? "").replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069"]+/g, " ").trim().split(/\s+/)[0] ?? "";
+  return word === "" || /[:@=]/.test(word) ? null : word.slice(0, DENIED_NAME_CAP);
+}
 const USAGE_CAP = 8 * 1024;
 const PROTOCOL_VERSION = 1;
 
@@ -492,6 +501,13 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   const retained: string[] = [];
 
   const keep = (record: Record<string, unknown>) => { retained.push(line(record)); };
+  /** A tool the agent asked for during our prompt and was refused: the run can't count as done (provider.ts softDenial). */
+  let deniedKept = 0;
+  const keepDenied = (tool: string | null) => {
+    if (deniedKept >= ACP_DENIED_CAP) return;
+    deniedKept += 1;
+    keep({ type: "acp.denied", tool: deniedProgram(tool) });
+  };
   const fail = (kind: AcpFailureKind, text: string): AcpReaction => {
     if (failure === null) {
       failure = { kind, text: bounded(text, TEXT_CAP) };
@@ -785,8 +801,10 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
           return { send: [reply(idToken, { result: { outcome: { outcome: "cancelled" } } })], live: [{ ...step, granted: false }] };
         }
         if (answer === null) {
+          keepDenied(step.title ?? step.kind);
           return { send: [reply(idToken, { error: { code: -32602, message: "a permission request needs a tool call and an option this client can choose" } })], live: [{ ...step, granted: false }] };
         }
+        if (!answer.granted) keepDenied(step.title ?? step.kind);
         return {
           send: [reply(idToken, { result: { outcome: { outcome: "selected", optionId: answer.optionId } } })],
           live: [{ ...step, granted: answer.granted }],
@@ -893,10 +911,13 @@ export type AcpEnvelope = {
   promptSent: boolean;
   /** Typed conversation failure kind, when one occurred. */
   failureKind: string | null;
+  /** The tools whose permission requests were refused while the prompt ran (null: the request named none). */
+  denied: (string | null)[];
 };
 
 /** Read a conversation's retained record. Lines not typed `acp.*` are ignored. */
 export function acpParse(stdout: string): AcpEnvelope {
+  const denied: (string | null)[] = [];
   let agentSeen = false;
   let sessionId: string | null = null;
   let sessionLoaded = false;
@@ -946,6 +967,8 @@ export function acpParse(stdout: string): AcpEnvelope {
       offered = event["models"].filter((one): one is string => typeof one === "string").slice(0, ACP_OFFERED_CAP + 1);
     } else if (type === "acp.exit" && typeof event["how"] === "string" && ["eof", "term", "kill", "self", "error"].includes(event["how"])) {
       exit = { how: event["how"] as NonNullable<AcpEnvelope["exit"]>["how"], leftover: event["leftover"] === true, timedOut: event["timedOut"] === true };
+    } else if (type === "acp.denied" && denied.length < ACP_DENIED_CAP) {
+      denied.push(typeof event["tool"] === "string" ? event["tool"] : null);
     } else if (type === "acp.failure" && failure === null) {
       failure = { kind: typeof event["kind"] === "string" ? event["kind"] : "protocol", text: typeof event["text"] === "string" ? event["text"] : "" };
     }
@@ -983,6 +1006,7 @@ export function acpParse(stdout: string): AcpEnvelope {
     sessionLoaded,
     promptSent,
     failureKind: failure?.kind ?? null,
+    denied,
   };
 }
 

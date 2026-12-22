@@ -26,7 +26,7 @@ type WireRecord =
   | { k: "open"; at: string; detail: "base" | "commands" }
   | { k: "start"; at: string }
   | { k: "say"; at: string; t: string[] }
-  | { k: "step"; at: string; id: string; kind: Kind; target?: string; once?: true }
+  | { k: "step"; at: string; id: string; kind: Kind; target?: string; webSearch?: true; once?: true }
   | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
   | { k: "cut"; at: string }
   | { k: "cap"; at: string };
@@ -38,7 +38,7 @@ export type WindowAnswer = {
 
 type ConversationItem =
   | { key: string; kind: "say"; at: string; lines: string[] }
-  | { key: string; kind: "step"; at: string; step: Kind; target: string | null; once: boolean; done: { at: string; ok: boolean | null; out: string[] } | null }
+  | { key: string; kind: "step"; at: string; step: Kind; target: string | null; webSearch?: true; once: boolean; done: { at: string; ok: boolean | null; out: string[] } | null }
   | { key: string; kind: "marker"; at: string; words: string };
 
 export type Conversation = {
@@ -86,7 +86,7 @@ export function applyWindow(previous: Conversation, answer: WindowAnswer): Conve
       case "say": next.items.push({ key: `t${next.seq++}`, kind: "say", at: record.at, lines: record.t }); break;
       case "step":
         index.set(record.id, next.items.length);
-        next.items.push({ key: record.id, kind: "step", at: record.at, step: record.kind, target: record.target ?? null, once: record.once === true, done: null });
+        next.items.push({ key: record.id, kind: "step", at: record.at, step: record.kind, target: record.target ?? null, ...(record.webSearch === true ? { webSearch: true as const } : {}), once: record.once === true, done: null });
         break;
       case "done": {
         const at = index.get(record.id);
@@ -215,7 +215,7 @@ const lasted = (from: string, to: string): string | null => {
 
 /** One action as one quiet line: the kind's words and its target, how it ended, how long it took. */
 function StepLine({ item, final }: { item: Extract<ConversationItem, { kind: "step" }>; final: boolean }) {
-  const verb = KIND_VERBS[item.step];
+  const verb = item.webSearch ? "Searched the web for" : KIND_VERBS[item.step];
   const command = item.step === "command" && item.target !== null;
   const done = item.done;
   // How it ended: running while it can still answer; an unknown end is never shown as success.
@@ -229,7 +229,7 @@ function StepLine({ item, final }: { item: Extract<ConversationItem, { kind: "st
     <span className="k-work-step-l">
       {status?.tone === "running" && <span className="k-work-dot" aria-hidden="true"><KIcon mark={VOCABULARY.marks.running} /></span>}
       <span className="k-work-step-t">
-        {item.target === null ? KIND_WORDS[item.step]
+        {item.target === null ? item.webSearch ? "Searched the web" : KIND_WORDS[item.step]
           : command ? <code className="k-mono" data-step-target>{item.target}</code>
             : <>{verb ?? KIND_WORDS[item.step]} <code className="k-mono" data-step-target>{item.target}</code></>}
       </span>
@@ -431,6 +431,7 @@ type SubWireRecord = {
   id?: string;
   kind?: string;
   target?: string;
+  webSearch?: true;
   once?: boolean;
   ok?: boolean | null;
   out?: string[];

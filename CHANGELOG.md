@@ -6,6 +6,29 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.208 — 2026-12-21
+
+Your Lead can look things up, and a Claude Direct Chat is one session in chat and terminal.
+
+### New
+- The Lead can search the web, read a page and read public GitHub while it answers. Each search shows as a live row.
+- The Lead can list, search and read your project's code to answer questions about it.
+- A Claude Direct Chat switches between Chat and Terminal on the web, Mac and iPhone, and both show the same session.
+- `toolroll doctor` lists each agent's install, PATH and sign-in, with numbered steps to fix what isn't ready.
+
+### Changed
+- A message you send while the Lead answers joins that answer in order. Messages still waiting can be moved or removed.
+- Stop and Send both show while the Lead works, from the first moment.
+- First run: "Agent signed in" is done once any agent that can build is signed in. Lead chat needs Claude Code or Codex.
+- When a task can't start because an agent is missing or signed out, the message ends with the numbered fix.
+- Web Direct Chat now looks like Lead chat. Task pages show sooner on phones; Lead chat loads right after.
+
+### Fixed
+- A tool blocked by the agent's own settings now fails the build instead of passing silently.
+- On iPhone, a streaming Direct Chat no longer freezes the app, and bold, italics and code show while a reply streams.
+- First run no longer says it couldn't check Claude Code's sign-in on a slow start; it asks again within 30 seconds.
+- A terminal session whose transcript is rewritten in place no longer misses new turns.
+
 ## 0.9.207 — 2026-12-19
 
 The new Lead chat reaches your iPhone.

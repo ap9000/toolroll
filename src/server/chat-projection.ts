@@ -772,7 +772,10 @@ function queuedStateBlock(row: LeadQueueRow, back: string | null): BrowserReplyB
     return { kind: "queued", messageId: row.message, status: "starting", detail: "", removeAction: null, returnTo: null };
   }
   if (row.status === "cancelled" || row.status === "failed") {
-    return { kind: "queued", messageId: row.message, status: row.status, detail: row.error ?? "It was not sent.", removeAction: null, returnTo: null };
+    const fallback = row.status === "failed" && row.turnId !== null
+      ? "Delivered with no answer. Send your message again."
+      : "It was not sent.";
+    return { kind: "queued", messageId: row.message, status: row.status, detail: row.error ?? fallback, removeAction: null, returnTo: null };
   }
   if (row.status === "uncertain") {
     return { kind: "queued", messageId: row.message, status: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again.", removeAction: null, returnTo: null };
@@ -808,7 +811,10 @@ export function leadBrowserMessages(
   const messages: BrowserMessage[] = displayLeadMessages(rows.messages).map(message => {
     const blocks: BrowserReplyBlock[] = message.role === "operator"
       ? (() => {
-          if (!message.pending) questions.set(message.turn, message.text);
+          if (!message.pending) {
+            const prev = questions.get(message.turn);
+            questions.set(message.turn, prev === undefined ? message.text : `${prev}\n${message.text}`);
+          }
           const out: BrowserReplyBlock[] = [];
           if (message.text !== "") {
             out.push(steerCommentBlock(message.text) ?? { kind: "paragraph", lines: [[{ kind: "text", text: message.text }]] });
@@ -833,7 +839,13 @@ export function leadBrowserMessages(
       ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
       ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: message.activity, createdAt: message.createdAt,
-      ...shownWork(message.work, cards.length > 0 || message.role === "operator"),
+      ...shownWork(
+        message.work,
+        cards.length > 0 || message.role === "operator",
+        message.role === "assistant"
+          ? (questions.has(message.turn) ? { asked: questions.get(message.turn)! } : {})
+          : undefined,
+      ),
       cards,
     };
   });

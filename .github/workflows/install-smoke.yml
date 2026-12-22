@@ -67,10 +67,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run on its older head; never a release-* branch's run.
+# A newer push to any pull request (including release-* branches) cancels the run on its older head; main push runs never cancel.
 concurrency:
-  group: install-smoke-${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-')) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: true
+  group: install-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   smoke:

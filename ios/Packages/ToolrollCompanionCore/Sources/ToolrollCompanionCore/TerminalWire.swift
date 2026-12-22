@@ -37,7 +37,7 @@ public struct PhoneTerminalReview: Decodable, Sendable {
     public var approval: ApprovalChallengeResponse {
         .init(challenge: challenge, rpId: rpId, allowCredentials: allowCredentials,
               userVerification: userVerification, verb: "terminal",
-              wording: "\(scope.action == "control" ? "Take control" : "Start shell") · \(scope.name) on \(scope.machine)",
+              wording: "\(scope.action == "control" ? "Take control" : scope.action == "start-direct-chat" ? "Open Claude terminal" : "Start shell") · \(scope.name) on \(scope.machine)",
               expiresAt: expiresAt)
     }
 }

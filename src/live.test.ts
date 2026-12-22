@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIVE_FILE_BOUND, LIVE_FILE_CAP, LIVE_SUB_FILE_CAP, LIVE_TOTAL_BYTES, legacyLiveLogPath, liveDir, liveLogPath, liveSubLogPath, liveWindowLines, openLiveLog, readLiveWindow, sweepLiveLogs } from "./live.js";
+import { LIVE_FILE_BOUND, LIVE_FILE_CAP, LIVE_SUB_FILE_CAP, LIVE_TOTAL_BYTES, legacyLiveLogPath, liveActivityKind, liveDir, liveLogPath, liveSubLogPath, liveWindowLines, openLiveLog, readLiveWindow, sweepLiveLogs } from "./live.js";
 import { advanceTail } from "./peek-cli.js";
 import { parseLiveRecords } from "./live-records.js";
 
@@ -309,5 +309,12 @@ describe("the sweep", () => {
     const swept = sweepLiveLogs({ getRun: id => { if (id === 4) throw new Error("busy"); return { outcome: "built", finishedAt: finishedAt(30) }; } }, root, NOW);
     expect(swept.removed).toEqual(["5.jsonl"]);
     expect(existsSync(liveSubLogPath(root, 4))).toBe(true);
+  });
+
+  test("liveActivityKind maps web searches from Claude server_tool_use, Codex, Gemini CLI, and ACP to lookup", () => {
+    expect(liveActivityKind({ type: "assistant", message: { content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "q" } }] } })).toBe("lookup");
+    expect(liveActivityKind({ type: "item.completed", item: { type: "web_search", query: "q" } })).toBe("lookup");
+    expect(liveActivityKind({ type: "tool_use", tool_name: "google_web_search", parameters: { query: "q" } })).toBe("lookup");
+    expect(liveActivityKind({ acp: { sessionUpdate: "tool_call", toolCallId: "a1", title: "search_web", kind: "search", rawInput: { query: "q" } } })).toBe("lookup");
   });
 });

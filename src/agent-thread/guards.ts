@@ -699,7 +699,8 @@ export type RelayUpstream = {
   origin: string; routes: readonly { path: string; kind: "messages" | "count-tokens"; queries: readonly string[] }[];
   auth: Readonly<Record<RelayCredentialKind, { header: string; prefix: string; betas: readonly string[]; billing: "api-key" | "subscription"; shape: RegExp }>>;
   passHeaders: Readonly<Record<string, RegExp>>; refused: RegExp; betas: readonly string[]; refusedFields: readonly string[];
-  clientToolTypes: readonly string[]; contentBlocks: Readonly<Record<string, readonly string[]>>;
+  clientToolTypes: readonly string[]; serverToolTypes: Readonly<Record<string, string>>;
+  contentBlocks: Readonly<Record<string, readonly string[]>>; serverResultBlocks: readonly string[];
   models: RegExp; helperModels: RegExp; usage: "anthropic-messages"; limits: { maxBodyBytes: number; maxTokens: number; concurrency: number };
 };
 export const FLEXIBLE_RELAY_UPSTREAMS: Readonly<{ claude: RelayUpstream }> = Object.freeze({
@@ -714,7 +715,10 @@ export const FLEXIBLE_RELAY_UPSTREAMS: Readonly<{ claude: RelayUpstream }> = Obj
     refused: /^(?:x-api-key|authorization|proxy-authorization|cookie|anthropic-(?!version$|beta$).+|x-goog-api-key|.*api[-_]?key.*|.*auth[-_]?token.*)$/,
     betas: Object.freeze(["claude-code-20250219", "interleaved-thinking-2025-05-14", "fine-grained-tool-streaming-2025-05-14", "context-management-2025-06-27", "context-1m-2025-08-07", "prompt-caching-2024-07-31", "token-counting-2024-11-01", "effort-2025-11-24", "tool-examples-2025-10-29"]),
     refusedFields: Object.freeze(["mcp_servers", "container"]), clientToolTypes: Object.freeze(["custom"]),
+    // Exact server-side web search only (no container, code execution, web fetch, or dynamic-filter search).
+    serverToolTypes: Object.freeze({ web_search_20250305: "web_search" }),
     contentBlocks: Object.freeze({ text: Object.freeze([]), image: Object.freeze(["base64"]), document: Object.freeze(["base64", "text", "content"]), tool_use: Object.freeze([]), tool_result: Object.freeze([]), thinking: Object.freeze([]), redacted_thinking: Object.freeze([]) }),
+    serverResultBlocks: Object.freeze(["web_search_tool_result"]),
     models: /^claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?$/, helperModels: /^claude-haiku-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?$/,
     usage: "anthropic-messages", limits: Object.freeze({ maxBodyBytes: 32 * 1024 * 1024, maxTokens: 128_000, concurrency: 6 }),
   }),
