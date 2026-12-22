@@ -171,6 +171,7 @@ describe("the provider wrapper — layer one", () => {
     expect(reqFor("openrouter-api", "anthropic/claude-haiku-5.5").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-5.2").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-4-turbo").max_tokens).toBe(4_096);
+    expect(reqFor("openrouter-api", "google/gemini-helium").max_tokens).toBe(16_384);
     expect(maxOutputTokensForModel("unknown-custom-model")).toBe(MAX_OUTPUT_TOKENS);
 
     const parsed = parseLeadProviderWrapper(

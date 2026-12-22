@@ -22,7 +22,7 @@ import { acpChatModels, acpTurnSpecFrom, type AcpTurnSpec } from "./acp-chat.js"
 import { DirectChatHost, directChatPostureOf, directChatProviderLabel } from "./direct-host.js";
 import type { DirectChatAcpFenceFn } from "./fence.js";
 import { directChatPickerProvider, directChatTargetOf, geminiChatAllowed, oneGeminiModels } from "./gemini-chat.js";
-import { geminiAgyModels, listDirectChatSubscriptionModels } from "./providers.js";
+import { geminiAgyModels, listDirectChatSubscriptionModels, resolveAgyModelForEffort } from "./providers.js";
 
 const T0 = new Date("2026-12-02T10:00:00.000Z");
 const FIXTURE = join(import.meta.dirname, "..", "..", "test", "fixtures", "fake-acp-agent.mjs");
@@ -40,6 +40,33 @@ describe("one Gemini in Direct Chat", () => {
       expect(listed.filter(m => m.provider === "gemini")).toMatchObject([{ id: "gemini-example", efforts: ["low"] }]);
       expect(directChatTargetOf(store, "gemini", "").ok).toBe(true);
       expect(geminiAgyModels().some(m => m.id === "gemini-example")).toBe(false);
+    } finally { store.close(); }
+  });
+
+  test("Gemini Helium is offered before agy's list is captured, with four efforts, and each runs as its exact agy id", () => {
+    const store = openStore(":memory:");
+    try {
+      // The known list: Helium replaces Gemini 4 Hydrogen, defaults to high, and offers low through xhigh.
+      const known = geminiAgyModels();
+      expect(known.find(m => m.id === "gemini-helium")).toEqual({ provider: "gemini", id: "gemini-helium", label: "Gemini Helium", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", contextWindow: 1_000_000 });
+      expect(known.some(m => m.id === "gemini-4-hydrogen")).toBe(false);
+      for (const effort of ["low", "medium", "high", "xhigh"] as const) expect(resolveAgyModelForEffort("gemini-helium", effort)).toBe(`gemini-helium-${effort}`);
+      expect(resolveAgyModelForEffort("gemini-helium", null)).toBe("gemini-helium-high");
+      expect(resolveAgyModelForEffort("gemini-helium", "max")).toBe("gemini-helium-xhigh");
+      expect(resolveAgyModelForEffort("gemini-helium-low", "medium")).toBe("gemini-helium-medium");
+      // Unchanged for the others, and a chat saved on Hydrogen still runs.
+      expect(resolveAgyModelForEffort("gemini-4-carbon", "xhigh")).toBe("gemini-4-carbon-high");
+      expect(resolveAgyModelForEffort("gemini-4-hydrogen", "max")).toBe("gemini-4-hydrogen-xhigh");
+      expect(directChatTargetOf(store, "gemini", "gemini-helium")).toEqual({ ok: true, provider: "gemini", modelId: "gemini-helium" });
+      expect(directChatTargetOf(store, "gemini", "gemini-helium-xhigh")).toEqual({ ok: true, provider: "gemini", modelId: "gemini-helium-xhigh" });
+
+      // Once agy lists it: one Gemini Helium entry from its variants, with agy's exact ids per effort.
+      recordAgyCatalog(["low", "medium", "high", "xhigh"].map(e => ({ id: `gemini-helium-${e}`, label: `Gemini Helium (${e === "xhigh" ? "Extra High" : e[0]!.toUpperCase() + e.slice(1)})` })), store);
+      expect(oneGeminiModels(listDirectChatSubscriptionModels(store), () => null).filter(m => m.provider === "gemini")).toEqual([
+        { provider: "gemini", id: "gemini-helium", label: "Gemini Helium", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", contextWindow: 1_000_000 },
+      ]);
+      expect(resolveAgyModelForEffort("gemini-helium", "xhigh", store)).toBe("gemini-helium-xhigh");
+      expect(directChatTargetOf(store, "gemini", "")).toEqual({ ok: true, provider: "gemini", modelId: "gemini-helium" });
     } finally { store.close(); }
   });
 
