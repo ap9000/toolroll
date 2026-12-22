@@ -523,7 +523,9 @@ export async function resolveWorldAgent({ journeys = "all", realProvider = "code
  */
 export async function createSeededWorld({ agentProvider = "claude", agentModel = "sonnet", keep = false, bin = join(here, "dist/bin.js") } = {}) {
   if (!existsSync(bin)) throw new Error("Build first: npm run build");
-  const root = realpathSync(makeTempRoot("so-e2e-template-", { keep }));
+  // Cleanup takes the name makeTempRoot recorded; on macOS the real path differs (/var is a link to /private/var).
+  const made = makeTempRoot("so-e2e-template-", { keep });
+  const root = realpathSync(made);
   const repo = join(root, "shop"), state = join(root, "state"), db = join(state, "orders.db"), config = join(root, "config");
   mkdirSync(repo); mkdirSync(state); mkdirSync(config);
   const provider = scriptedProvider(join(root, "provider"));
@@ -538,6 +540,7 @@ export async function createSeededWorld({ agentProvider = "claude", agentModel =
   // Flush WAL into the main DB file so each group copies a single self-contained SQLite file.
   const conn = new DatabaseSync(db);
   try {
+    conn.exec("PRAGMA busy_timeout = 15000;");
     conn.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   } finally {
     conn.close();
@@ -553,7 +556,7 @@ export async function createSeededWorld({ agentProvider = "claude", agentModel =
     insideFence: insideFence(),
     passwords,
   }, null, 2) + "\n", { mode: 0o600 });
-  return { root, repo, state, db, manifestPath, agentProvider, agentModel, cleanup: () => removeRoot(root) };
+  return { root, repo, state, db, manifestPath, agentProvider, agentModel, cleanup: () => removeRoot(made) };
 }
 
 /**

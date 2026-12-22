@@ -9,7 +9,7 @@
  * queued attempt, or open run.
  * (c) `toolroll storage` uses persisted size cache + budgeted scan and answers promptly.
  */
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -329,21 +329,18 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
 
     // `toolroll storage` reports cleanable plan folders (NOT "nothing to clean up") and keeps builds waiting for review.
     store.close();
-    let outLines: string[] = [];
+    const outLines: string[] = [];
     const textLines: string[] = [];
     try {
-      // A slow machine's report says it is still scanning and counts what it has seen: the count is checked once it ends.
-      await vi.waitFor(async () => {
-        outLines = [];
-        expect(await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
-        expect((JSON.parse(outLines.join("\n")) as { scanning?: boolean }).scanning ?? false).toBe(false);
-      }, { timeout: 60_000, interval: 50 });
+      expect(await runOperate("storage", ["scan", "--json"], () => {}, { databaseFile: db, now: checkAt })).toBe(0);
+      expect(await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
       expect(await runOperate("storage", [], line => { textLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
     } finally {
       store = openStore(db);
       pool = new WorktreePool(store, { root: poolRoot });
     }
-    const report = JSON.parse(outLines.join("\n")) as { checkouts: { cleanCount: number; waitingReview: number; withChanges: number } };
+    const report = JSON.parse(outLines.join("\n")) as { scanning: boolean; checkouts: { cleanCount: number; waitingReview: number; withChanges: number } };
+    expect(report.scanning).toBe(false);
     expect(report.checkouts.cleanCount).toBe(2);
     expect(report.checkouts.waitingReview).toBe(2);
     expect(report.checkouts.withChanges).toBe(1);

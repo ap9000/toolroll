@@ -32,8 +32,8 @@ const opt = name => { const i = argv.indexOf(name); return i === -1 ? null : arg
 const dbPath = opt("--db");
 const db = new DatabaseSync(dbPath);
 db.exec(\`
-  PRAGMA journal_mode = WAL;
   PRAGMA busy_timeout = 15000;
+  PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS approver (name TEXT PRIMARY KEY, token TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS phase_config (phase TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS runner (name TEXT PRIMARY KEY, repos TEXT NOT NULL, token TEXT NOT NULL);
