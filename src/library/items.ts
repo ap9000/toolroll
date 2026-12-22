@@ -39,8 +39,8 @@ function pageDetail(actor: LibraryActor, repo: string, project: PageProject, slu
   if (!repos.includes(repo) || pageProjectId(repo) !== project.id) return null;
   const account = actor.store.accountOf(actor.name);
   const view = pageView(actor.store, repo, project, slug, { person: actor.name, repos,
-    includeUnscoped: account?.projects === null, canEdit: account?.role === "approver" }, now);
-  return view.ok ? { type: "page" as const, ...view } : null;
+    includeUnscoped: account?.projects === null, canEdit: actor.pages?.canEdit === true }, now);
+  return view.ok ? { type: "page" as const, ...view, ...(actor.pages?.signIn ? { signIn: true as const } : {}) } : null;
 }
 
 export function pageAlias(actor: LibraryActor, slug: string, project: string | null): URLSearchParams | null {
@@ -118,10 +118,19 @@ function detailOf(actor: LibraryActor, item: Item, root: string, now: Date, home
   return {type:"unavailable"};
 }
 
+/** A Page changed since it was indexed: its own file answers until the index catches up, under the same checks as a link
+ * to it by name (libraryPage). */
+function changedPage(actor: LibraryActor, id: string, now: Date): LibraryItemView | null {
+  const row = actor.store.handle.prepare(`SELECT i.project_identity,o.native_id FROM library_item i JOIN library_origin o ON o.item_id=i.id
+    WHERE i.id=? AND i.audience='project' AND o.adapter IN ('page','deck')`).get(id);
+  const view = row ? libraryPage(actor,String(row["project_identity"]),String(row["native_id"]),now) : null;
+  return view && { ...view, item: { ...view.item, id } };
+}
+
 export function libraryDetail(actor: LibraryActor, id: string, root: string, now: Date, home?: () => string): LibraryItemView | null {
   const { items, projects } = admitted(actor,id);
   const item = items[0];
-  if (!item) return null;
+  if (!item) return changedPage(actor,id,now);
   let detail: LibraryDetail;
   try { detail = detailOf(actor,item,root,now,home); } catch { detail = {type:"unavailable"}; }
   if (!authorizeItem(actor,id,"read")) return null;

@@ -38,7 +38,9 @@ export type PageBase =
   | { state: "none" }
   | { state: "unreadable" };
 export type PageFailure = { ok: false; status: number; error: string; message: string };
-type PageResponse = { ok: true; repo: string; project: PageProject; canEdit: boolean };
+/** `signIn`: this person may change Pages, once they sign in with their password. */
+export type PageRights = { canEdit: boolean; signIn?: true };
+type PageResponse = PageRights & { ok: true; repo: string; project: PageProject };
 export type PageList = PageResponse & {
   pages: PageSummary[];
   total: number;

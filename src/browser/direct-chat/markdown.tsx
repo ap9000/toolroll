@@ -26,27 +26,14 @@ export function safeExternalUrl(raw: string): string | null {
 
 /** Split trailing sentence punctuation and unmatched closing parens off a bare URL. */
 function splitBareUrl(raw: string): { url: string; tail: string } {
-  let url = raw;
-  let tail = "";
-  while (url.length > 0) {
-    const last = url[url.length - 1]!;
-    if (/[.,;:!?'"\]]/.test(last)) {
-      url = url.slice(0, -1);
-      tail = last + tail;
-    } else if (last === ")") {
-      const opens = (url.match(/\(/g) ?? []).length;
-      const closes = (url.match(/\)/g) ?? []).length;
-      if (closes > opens) {
-        url = url.slice(0, -1);
-        tail = last + tail;
-      } else {
-        break;
-      }
-    } else {
-      break;
-    }
+  let end = raw.length, open = 0;
+  for (const ch of raw) open += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+  for (; end > 0; end -= 1) {
+    const last = raw[end - 1]!;
+    if (last === ")" && open < 0) open += 1;
+    else if (!/[.,;:!?'"\]]/.test(last)) break;
   }
-  return { url, tail };
+  return { url: raw.slice(0, end), tail: raw.slice(end) };
 }
 
 type InlineNode =
@@ -121,8 +108,8 @@ function splitBarePaths(text: string, paths: Map<string, number> | undefined): I
 // Bounds, so no text an agent wrote can freeze or crash the page. Real answers and Pages stay far below them; past one,
 // the rest reads as plain text.
 const MAX_LINE = 5_000, MAX_QUOTES = 16, MAX_COLUMNS = 100, MAX_CELLS = 20_000, MAX_SCAN = 3_000_000;
-/** Characters looked at for closing marks in this document. */
-let scanned = 0;
+/** Spent so far in this document: characters looked at for closing marks, and table cells. */
+let scanned = 0, cells = 0;
 
 /** Find matching closing delimiter for markdown link `[...]` or `(...)` on the same line. */
 function findLinkEnd(text: string, startBracket: number): { label: string; url: string; end: number } | null {
@@ -289,14 +276,14 @@ function parseInlines(text: string, paths: Map<string, number> | undefined, dept
       const m = /^https?:\/\/[^\s<>"'`]+/i.exec(text.slice(i, i + MAX_LINE));
       if (m) {
         const { url, tail } = splitBareUrl(m[0]);
-        const safe = safeExternalUrl(url);
+        const safe = m[0].length < MAX_LINE ? safeExternalUrl(url) : null;
         if (safe !== null) {
           flushPlain();
           out.push({ kind: "link", label: url, url: safe });
           plain += tail;
-          i += m[0].length;
-          continue;
-        }
+        } else plain += m[0];
+        i += m[0].length;
+        continue;
       }
     }
 
@@ -373,7 +360,7 @@ function parseTableSeparator(line: string): TableAlign[] | null {
 }
 
 function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes = 0): MarkdownBlock[] {
-  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const lines = raw.replace(/\r\n?|[\u2028\u2029]/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
   let i = 0;
 
@@ -400,7 +387,7 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes
     }
 
     // Fenced code block (` ``` ` or `~~~`).
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]{0,24})\s*$/.exec(line);
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]{0,24})$/.exec(line.trimEnd());
     if (fenceMatch) {
       const marker = fenceMatch[1]!;
       const fenceChar = marker[0]!;
@@ -417,9 +404,12 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes
     }
 
     // Heading.
-    const headingMatch = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
+    const headingMatch = /^\s{0,3}(#{1,6})\s+(?=\S)/.exec(line);
     if (headingMatch) {
-      blocks.push({ kind: "heading", level: headingMatch[1]!.length, inlines: parseInlines(headingMatch[2]!, paths) });
+      let title = line.slice(headingMatch[0].length).trimEnd(), end = title.length;
+      while (title[end - 1] === "#") end -= 1;
+      if (/\s/.test(title[end - 1] ?? "")) title = title.slice(0, end).trimEnd();
+      blocks.push({ kind: "heading", level: headingMatch[1]!.length, inlines: parseInlines(title, paths) });
       i += 1;
       continue;
     }
@@ -434,14 +424,16 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes
     // GFM Table.
     if (line.includes("|") && i + 1 < lines.length) {
       const aligns = parseTableSeparator(lines[i + 1]!);
-      if (aligns !== null && aligns.length <= MAX_COLUMNS) {
+      if (aligns !== null && aligns.length <= MAX_COLUMNS && cells < MAX_CELLS) {
         const headerCells = splitTableRow(line);
         const colCount = Math.min(MAX_COLUMNS, Math.max(headerCells.length, aligns.length));
+        cells += colCount;
         const headers = Array.from({ length: colCount }, (_, col) => parseInlines(headerCells[col] ?? "", paths));
         const normalizedAligns = Array.from({ length: colCount }, (_, col) => aligns[col] ?? null);
         i += 2;
         const rows: InlineNode[][][] = [];
-        while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|") && rows.length * colCount < MAX_CELLS) {
+        while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|") && cells < MAX_CELLS) {
+          cells += colCount;
           const rowCells = splitTableRow(lines[i]!);
           rows.push(Array.from({ length: colCount }, (_, col) => parseInlines(rowCells[col] ?? "", paths)));
           i += 1;
@@ -684,7 +676,7 @@ export const DirectChatMarkdown = memo(function DirectChatMarkdown({
   onOpenFile?: (path: string, offset: number) => void;
 }) {
   if (text.trim() === "") return null;
-  scanned = 0;
+  scanned = cells = 0;
   const blocks = parseBlocks(text, paths);
   return <div className="dc-md">{renderBlocks(blocks, onOpenFile)}</div>;
 });

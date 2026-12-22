@@ -15,14 +15,15 @@ import {
   pageBase, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
-import type { PageProject } from "../contracts/canvas-page.js";
+import type { PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
+import type { Who } from "./session.js";
 
-type Reader = { person: string; projects: { path: string; name: string }[]; repos: string[]; includeUnscoped: boolean; canEdit: boolean };
+type Reader = { person: string; projects: { path: string; name: string }[]; repos: string[]; includeUnscoped: boolean } & PageRights;
 
 const PREFIXES = ["/api/canvas/pages", "/engine/canvas/pages", "/api/pages"];
 const ACTIONS = ["list", "create", "data", "roadmap-backlinks", "read", "update", "backlinks", "embeds", "link", "attach"] as const;
@@ -40,6 +41,15 @@ function tailOf(pathname: string): string[] {
 }
 
 const strings = (value: unknown): string[] | undefined => Array.isArray(value) && value.every(one => typeof one === "string") ? value as string[] : undefined;
+
+/** Who may change a Page, for every view that shows one. A session begun without the password can't (route-table.ts), so
+ * no one is offered an act it refuses. */
+export function pageRights(account: ReturnType<ServerRuntime["store"]["accountOf"]>, who: Who): PageRights {
+  const approver = account?.role === "approver" && who.role === "approver";
+  if (who.via === "bearer") return { canEdit: approver && who.principal?.scope !== "read" };
+  return { canEdit: approver && who.authority === "full",
+    ...(approver && who.authority === "local-owner" && account.passwordSet ? { signIn: true as const } : {}) };
+}
 
 export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
@@ -62,8 +72,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const projects = store.listProjects().filter(({ path: repo }) =>
       (ceiling === null || ceiling.includes(repo)) && runtime.visible(repo) && store.accountCanAccess(who.name, repo));
     return { person: who.name, projects, repos: projects.map(p => p.path), includeUnscoped: !runtime.restricted(),
-      // A laptop owner who has set no password can't change Pages (route-table.ts), so no one is offered an act it refuses.
-      canEdit: account.role === "approver" && who.role === "approver" && (who.via === "bearer" ? who.principal?.scope !== "read" : who.authority === "full") };
+      ...pageRights(account, who) };
   }
 
   function locate(who: Reader, fields: Record<string, unknown>, filter: PageListFilter): { repo: string; project: PageProject } | null {
@@ -122,8 +131,8 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const found = locate(who, fields, filter);
     if (!found) return missing();
     const project = found.repo;
-    const canEdit = who.canEdit && !store.isDemo();
-    const detail = (page: PageRecord) => ({ ...found, canEdit, options: pageOptions(page.body),
+    const rights: PageRights = store.isDemo() ? { canEdit: false } : { canEdit: who.canEdit, ...(who.signIn ? { signIn: true } : {}) };
+    const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body),
       returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
     const writeInput = (): PageWrite | { bad: string } => {
       const threadIds = body["threadIds"], taskIds = body["taskIds"], chosen = body["chosenOption"];
@@ -151,7 +160,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
 
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
-      if (!write) return json(200, { ok: true, ...found, canEdit, ...listPages(project, filter) });
+      if (!write) return json(200, { ok: true, ...found, ...rights, ...listPages(project, filter) });
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
       const made = createPage(project, body["slug"], got.input);
@@ -179,7 +188,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         const checked = base ? locate(current, fields, filter) : found;
         if (checked?.repo !== project || checked.project.id !== found.project.id) return missing();
         const view = pageView(store, project, checked.project, slug, current, ctx.now);
-        return view.ok ? json(200, { ...view, base }) : json(view.status, view);
+        return view.ok ? json(200, { ...view, ...rights, base }) : json(view.status, view);
       }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });

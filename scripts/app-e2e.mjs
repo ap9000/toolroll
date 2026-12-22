@@ -5589,8 +5589,19 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
         await waitFor(reader.locator('[data-canvas-card="checkout"]'), "the task a Library page names");
         if (new URL(reader.url()).pathname !== "/t/" + encodeURIComponent(task)) throw new Error("Open task left the task");
         await reader.goto(from);
+        // The laptop's link signs in without the password, so applying asks for it first.
+        const unlock = library.getByRole("link", { name: "Sign in to apply" });
+        await waitFor(unlock, "the way to apply");
+        if (await library.getByRole("button", { name: /^Apply/ }).count()) throw new Error("Apply offered before the password");
+        await screen(reader, prefix + "library-sign-in");
+        await unlock.click();
+        await reader.locator("#login-name").fill(freshRows(install.db, "SELECT owner FROM direct_chat_thread")[0].owner);
+        await reader.locator("#login-password").fill(password);
+        await reader.keyboard.press("Enter");
+        await waitFor(library, "the same page once signed in", { seen: () => saysNow(reader) });
+        await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the same option once signed in");
         await library.getByRole("button", { name: /^Apply/ }).click();
-        await button(reader, /^Task ·/).click();
+        await reader.getByRole("button", { name: /^Task ·/ }).click();
         await until("the line in the task's message box", async () => (await reader.locator("#task-message").inputValue().catch(() => "")) === expected.slice(draft.length + 1));
       } finally { await guest.close(); }
 

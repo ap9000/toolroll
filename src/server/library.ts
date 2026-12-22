@@ -4,6 +4,7 @@ import { LIBRARY_LABEL, type LibraryQuery, type LibraryView } from "../contracts
 import { admitted, libraryActor } from "../library/access.js";
 import { canvasAlias, libraryBlob, libraryDetail, libraryImage, libraryPage, pageAlias } from "../library/items.js";
 import { libraryList } from "../library/search.js";
+import { pageRights } from "./canvas-pages.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { SAFETY, respond } from "./http.js";
@@ -14,8 +15,9 @@ import type { Who } from "./session.js";
 
 export function libraryReader(runtime: ServerRuntime, who: Who, request: IncomingMessage) {
   if (who.via !== "cookie") return null;
-  return libraryActor(runtime.store, who.name, who.session.generation, runtime.visible,
+  const actor = libraryActor(runtime.store, who.name, who.session.generation, runtime.visible,
     runtime.leadPrincipal(who)?.history, () => rereadBrowser(runtime, request, who) !== null);
+  return actor && { ...actor, pages: pageRights(runtime.store.accountOf(who.name), who) };
 }
 
 /** Only an admitted General item resolves to null. Hidden and missing resolve to undefined. */

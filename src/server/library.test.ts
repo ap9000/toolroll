@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld, png, writePin } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { indexLibrary } from "../library/indexer.js";
-import { createPage } from "../pages.js";
+import { createPage, updatePage } from "../pages.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore } from "../store.js";
@@ -161,6 +161,15 @@ test("Canvas resolves a saved Canvas first, then a visible Page or Deck even bef
       const read = await get("/api/pages/" + slug + "?project=" + project, viewer);
       expect(read.status).toBe(200);
       expect(JSON.parse(opened.body).view.detail).toEqual({ type: "page", option: "B", ...JSON.parse(read.body) });
+    }
+    // Changed since it was indexed: the file itself answers, only to who may see its project.
+    const hidden = JSON.parse((await get("/engine/library/items?kind=page&q=design-review")).body).items
+      .find((one: { id: string }) => one.id !== item).id;
+    for (const repo of [w.repo, other]) expect(updatePage(repo, "design-review", { ...input, body: "Changed\n" }).ok).toBe(true);
+    for (const [id, cookie, status] of [[item, viewer, 200], [hidden, alex, 200], [hidden, viewer, 404]] as const) {
+      const changed = await get("/library?item=" + id + "&format=workspace", cookie);
+      expect(changed.status, id).toBe(status);
+      if (status === 200) expect(JSON.parse(changed.body).view).toMatchObject({ item: { id }, detail: { page: { body: "Changed\n" } } });
     }
     const signedOut = await serverRequest(server, link);
     const signIn = new URL(signedOut.headers.get("location")!, "http://localhost");

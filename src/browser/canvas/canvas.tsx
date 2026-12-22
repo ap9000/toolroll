@@ -16,7 +16,7 @@ import { snapshot } from "./snapshot.js";
 declare const __SO_CANVAS_CSS__: string | undefined;
 export const ensureStyles = createLazyStyleLoader(() => typeof __SO_CANVAS_CSS__ === "string" ? __SO_CANVAS_CSS__ : "", 3000);
 
-type Access = Pick<Detail, "project" | "canEdit">;
+type Access = Pick<Detail, "project" | "canEdit" | "signIn">;
 export type Place = {
   id:string;
   kind:"thread" | "task";
@@ -193,7 +193,7 @@ function Page({source,summary,initial,context,back}: {
   const {slug} = summary;
   const project = source.project.id;
   const csrf = useContext(FormToken);
-  const setPassword = useContext(LocalStepUpContext);
+  const noPassword = useContext(LocalStepUpContext);
   const [detail,setDetail] = useState(initial);
   const [error,setError] = useState("");
   const [status,say] = useState("");
@@ -211,7 +211,9 @@ function Page({source,summary,initial,context,back}: {
   const card = useMemo(() => detail ? summaryOf(detail) : summary, [detail,summary]);
   const option = card.options.find(o => o.key === (selected || card.chosenOption)) ?? card.options[0] ?? null;
   const key = option?.key ?? "";
-  const canEdit = !place?.readOnly && setPassword === undefined && source.canEdit && (detail?.canEdit ?? true);
+  const unlock = place?.readOnly ? undefined : noPassword !== undefined ? {label:"Set a password to apply",href:noPassword} :
+    (detail ?? source).signIn ? {label:"Sign in to apply",href:"/login?return=" + encodeURIComponent(pageLink(project,slug,key))} : undefined;
+  const canEdit = !place?.readOnly && !unlock && source.canEdit && (detail?.canEdit ?? true);
   const saved = card.chosenOption;
   const text = useMemo(() => detail ? section(detail.page.body,key) : "", [detail,key]);
   const choose = (value:string) => { if (!busy) { select(value); say(""); setFallback(""); } };
@@ -305,7 +307,7 @@ function Page({source,summary,initial,context,back}: {
   const notice = <div role="status" className="cv-status">{status === applied && saved ? "Send the message when you’re ready." : status}{fallback && <p>{fallback}</p>}</div>;
   const check = saved && <span className="cv-applied"><KIcon name="check" small /> Applied {saved}</span>;
   const reader = visible && <Reader {...{open,detail,card,text,changes,setChanges,controls,canEdit,busy,apply,notice,check,error}}
-    setPassword={place?.readOnly ? undefined : setPassword} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => reload(n => n+1)}
+    unlock={unlock} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => reload(n => n+1)}
     attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
     kind={place?.kind} />;
   if (!context) return reader;
@@ -337,11 +339,11 @@ function Page({source,summary,initial,context,back}: {
   </>;
 }
 
-function Reader({open,detail,card,text,option,setPassword,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
+function Reader({open,detail,card,text,option,unlock,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
   open:Open | null; detail:Detail | undefined; card:Summary; text:string; option:string; controls:React.ReactNode;
   changes:boolean; setChanges:(changes:boolean) => void; apply:(target?:PageReturn) => Promise<void>;
   canEdit:boolean; busy:boolean; close:() => void; notice:React.ReactNode; check:React.ReactNode;
-  setPassword:string | undefined; back:string; kind:Place["kind"] | undefined; attach:((file:File) => void) | undefined; error:string; retry:() => void;
+  unlock:{label:string; href:string} | undefined; back:string; kind:Place["kind"] | undefined; attach:((file:File) => void) | undefined; error:string; retry:() => void;
 }) {
   const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close);
   const [menu,setMenu] = useState<{trigger:HTMLElement; more:boolean} | null>(null);
@@ -399,7 +401,7 @@ function Reader({open,detail,card,text,option,setPassword,controls,changes,setCh
         {canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
           disabled={busy || !detail || (changes && !detail.base) || (!!option && option === card.chosenOption)}
           onClick={e => !kind && returns.length > 1 ? setMenu({trigger:e.currentTarget,more:false}) : void apply(kind ? undefined : returns[0])} />}
-        {setPassword !== undefined && option && <KLinkButton className="cv-apply" label="Set a password to apply" href={setPassword} />}
+        {unlock && option && <KLinkButton className="cv-apply" {...unlock} />}
       </div>
       <div className="cv-info">
         {card.status === "archived" && <span>Archived</span>}

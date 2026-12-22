@@ -175,7 +175,6 @@ final class CanvasPageSession {
             } else if card != nil {
                 current = try await client.canvasPage(slug, in: source.scope)
             } else { return }
-            // Only the exact version on the card is applied.
             if let card, current.page.digest != card.digest { throw ToolrollClientError.httpStatus(409, "stale") }
             guard operation == id, store.client === client, current.canEdit == true,
                   current.project.id == project, current.page.slug == slug,
