@@ -223,14 +223,21 @@ describe("a save that waits on the keychain never holds the event loop", () => {
 require("node:fs").writeFileSync(${JSON.stringify(join(dir, "security", "pids"))} + "/" + process.pid, "");
 setInterval(() => undefined, 1000);
 `, { mode: 0o755 });
-    let ticks = 0;
-    const ticker = setInterval(() => { ticks++; }, 10);
-    const started = Date.now();
+    // The bound passes once the program is running, however slowly a busy machine starts it.
+    const bound = new AbortController();
+    let ticks = 0, passed = 0;
+    const ticker = setInterval(() => {
+      if (readdirSync(paths.pids).length === 0 || ++ticks <= 5 || bound.signal.aborted) return;
+      passed = Date.now();
+      bound.abort(new DOMException("The save's bound passed.", "TimeoutError"));
+    }, 10);
     try {
-      await expect(writeValueAsync(asyncBackend(macosKeychain({ binary: paths.binary }), AbortSignal.timeout(300)), { service: "toolroll-tool-secrets.test", account: "hung" }, CANARY))
+      await expect(writeValueAsync(asyncBackend(macosKeychain({ binary: paths.binary }), bound.signal), { service: "toolroll-tool-secrets.test", account: "hung" }, CANARY))
         .rejects.toThrow(new SecretStoreError(STORE_TIMED_OUT));
     } finally { clearInterval(ticker); }
-    expect(Date.now() - started).toBeLessThan(5_000);
+    // At the save's own bound, not the longer one every store command has.
+    expect(passed).toBeGreaterThan(0);
+    expect(Date.now() - passed).toBeLessThan(5_000);
     expect(ticks).toBeGreaterThan(5);
     // The program it started is gone, not left waiting.
     const [pid] = readdirSync(paths.pids).map(Number);

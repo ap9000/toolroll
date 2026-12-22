@@ -1,4 +1,5 @@
 import { admitsHistory } from "../principal.js";
+import type { PageRights } from "../contracts/canvas-page.js";
 import type { LibraryKind } from "../contracts/library-types.js";
 import { acceptedIdentities, learningIdentity, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
@@ -13,6 +14,7 @@ export interface LibraryActor {
   visible: (repo: string) => boolean;
   standing: () => boolean;
   ceiling: string;
+  pages?: PageRights;
 }
 
 export function libraryActor(store: Store, name: string, generation: number, visible: LibraryActor["visible"],

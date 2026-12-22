@@ -41,7 +41,8 @@ function readList(actor: LibraryActor, query: LibraryQuery, now: Date): LibraryV
     }
   }
   const score = (item: Item) => words.reduce((n,word) => n + Number(item.title.toLowerCase().includes(word.toLowerCase())),0);
-  const sorted = eligible.filter(i => !query.q || hits.has(i.id)).sort((a,b) =>
+  const sorted = eligible.filter(i => !query.q || hits.has(i.id)
+    || ((i.adapter === "page" || i.adapter === "deck") && i.native_id === query.q)).sort((a,b) =>
     score(b)-score(a) || b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
   const offset = query.offset ?? 0;
   return { kind:"library", query, count:sorted.length,

@@ -5,17 +5,22 @@
  * Nothing here is copied into the database: the files are the only store.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
+import { checkoutGitEnv, HARDENED_GIT_ARGS } from "./agent-fence.js";
+import { run } from "./exec.js";
+import { canonicalProject } from "./project.js";
+import { identityOf } from "./project-learning.js";
+import { checkoutGit, recordedCommonDir } from "./teardown-git.js";
+import { PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
+  type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
+  type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
 import { readRoadmapBoard, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
 import type { Store } from "./store.js";
+export type { Backlink, PageOption, PageRecord, PageReturn, PageSummary, ResolvedLink } from "./contracts/canvas-page.js";
 
 const PAGE_SCHEMA = "page/v1";
-const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
-type PageGenre = (typeof PAGE_GENRES)[number];
-const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
-type PageStatus = (typeof PAGE_STATUSES)[number];
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 const MAX_PAGE_BYTES = 256 * 1024;
 const MAX_PAGES = 500;
@@ -24,25 +29,7 @@ const THREAD_ID = /^[a-f0-9]{32}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const OPTION_KEY = /^[A-Z]$/;
 
-type PageFrontmatter = {
-  title: string;
-  genre: PageGenre;
-  status: PageStatus;
-  updated_at: string;
-  updated_by: string | null;
-  rationale: string | null;
-  links: string[];
-  /** Direct Chat threads (32 hex ids) and tasks this Page is attached to, so each can list and open it and return. */
-  thread_ids: string[];
-  task_ids: string[];
-  /** The A/B/C option chosen on an ab-decision Page, or null while it is open. */
-  chosen_option: string | null;
-};
-export type PageRecord = { slug: string; project: string; path: string; frontmatter: PageFrontmatter; body: string; digest: string };
-export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string;
-  threadIds: string[]; taskIds: string[]; chosenOption: string | null };
 export type PageListFilter = { threadId?: string; taskId?: string };
-type PageFailure = { ok: false; status: number; error: string; message: string };
 type Result<T> = ({ ok: true } & T) | PageFailure;
 
 const fail = (status: number, error: string, message: string): PageFailure => ({ ok: false, status, error, message });
@@ -92,7 +79,7 @@ function renderPage(frontmatter: PageFrontmatter, body: string): string {
 const digestOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Splits and validates a page file. */
-function parsePage(slug: string, project: string, text: string): Result<{ page: PageRecord }> {
+function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!match) return fail(422, "no-frontmatter", "The page has no frontmatter block.");
   let data: Record<string, unknown>;
@@ -118,7 +105,7 @@ function parsePage(slug: string, project: string, text: string): Result<{ page: 
   const ids = (key: string, shape: RegExp) => (Array.isArray(data[key])
     ? [...new Set(data[key].filter((one): one is string => typeof one === "string" && shape.test(one)))].slice(0, MAX_ATTACHMENTS) : []);
   const chosen = typeof data["chosen_option"] === "string" && OPTION_KEY.test(data["chosen_option"]) ? data["chosen_option"] : null;
-  return { ok: true, page: { slug, project, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
+  return { ok: true, page: { slug, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
     frontmatter: { title, genre, status: status as PageStatus, updated_at: updatedAt, updated_by: str("updated_by"), rationale: str("rationale"), links,
       thread_ids: ids("thread_ids", THREAD_ID), task_ids: ids("task_ids", TASK_ID), chosen_option: chosen } } };
 }
@@ -127,6 +114,7 @@ function parsePage(slug: string, project: string, text: string): Result<{ page: 
 function pagesDir(project: string, create: boolean): string | null {
   let root: string;
   try { root = realpathSync(project); } catch { return null; }
+  if (root !== project) return null;
   let dir = root;
   for (const part of ["docs", "pages"]) {
     dir = join(dir, part);
@@ -141,10 +129,50 @@ function pagesDir(project: string, create: boolean): string | null {
   return dir;
 }
 
-function readPageFile(dir: string, slug: string): string | null {
-  const stat = lstatSync(join(dir, slug + ".md"), { throwIfNoEntry: false });
-  if (stat === undefined || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_PAGE_BYTES) return null;
-  try { return readFileSync(join(dir, slug + ".md"), "utf8"); } catch { return null; }
+type ParsedPage = Result<{ page: PageRecord }>;
+type CachedPage = { stat: BigIntStats; parsed: ParsedPage; summary?: PageSummary };
+const pageCaches = new Map<string, Map<string, CachedPage>>();
+const MAX_CACHED_PROJECTS = 4;
+
+function cacheFor(dir: string) {
+  const cache = pageCaches.get(dir) ?? new Map<string, CachedPage>();
+  pageCaches.delete(dir);
+  pageCaches.set(dir, cache);
+  if (pageCaches.size > MAX_CACHED_PROJECTS) pageCaches.delete(pageCaches.keys().next().value!);
+  return cache;
+}
+
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return b.isFile() && b.nlink === 1n && a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): CachedPage | null {
+  const path = join(dir, slug + ".md");
+  let fd: number | undefined;
+  try {
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size > MAX_PAGE_BYTES) return null;
+    const prior = cache?.get(path);
+    if (prior && sameFile(prior.stat, stat)) return prior;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!sameFile(stat, fstatSync(fd, { bigint: true }))) return null;
+    const data = Buffer.alloc(Number(stat.size));
+    for (let offset = 0; offset < data.length;) {
+      const n = readSync(fd, data, offset, data.length - offset, null);
+      if (!n) return null;
+      offset += n;
+    }
+    if (!sameFile(stat, lstatSync(path, { bigint: true })) || realpathSync(path) !== path) return null;
+    const entry = { stat, parsed: parsePage(slug, data.toString("utf8")) };
+    if (cache) {
+      cache.delete(path);
+      cache.set(path, entry);
+      if (cache.size > MAX_PAGES) cache.delete(cache.keys().next().value!);
+    }
+    return entry;
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function pageFiles(dir: string): string[] {
@@ -153,44 +181,111 @@ function pageFiles(dir: string): string[] {
   } catch { return []; }
 }
 
-export function listPages(project: string, filter: PageListFilter = {}): { pages: PageSummary[]; invalid: { slug: string; message: string }[] } {
+function* scanPages(project: string) {
   const dir = pagesDir(project, false);
-  const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
-  if (dir === null) return { pages, invalid };
+  if (dir === null) return;
+  const cache = cacheFor(dir);
   for (const name of pageFiles(dir)) {
-    const slug = name.slice(0, -3), text = readPageFile(dir, slug);
-    const parsed = text === null ? null : parsePage(slug, project, text);
-    if (parsed === null) { invalid.push({ slug, message: "The page file can't be read safely." }); continue; }
+    const slug = name.slice(0, -3);
+    yield { slug, entry: pageFile(dir, slug, cache) };
+  }
+}
+
+function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): PageSummary {
+  const options = pageParts(body).options.map(({ key, title, body }) => ({ key, title, preview: plainPreview(body, 280) }));
+  return { slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path, digest,
+    threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option, options, preview: plainPreview(body, 280) };
+}
+
+export function listPages(project: string, filter: PageListFilter = {}) {
+  const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
+  for (const { slug, entry } of scanPages(project)) {
+    if (!entry) { invalid.push({ slug, message: "The page file can't be read safely." }); continue; }
+    const { parsed } = entry;
     if (!parsed.ok) { invalid.push({ slug, message: parsed.message }); continue; }
     const f = parsed.page.frontmatter;
     if (filter.threadId !== undefined && !f.thread_ids.includes(filter.threadId)) continue;
     if (filter.taskId !== undefined && !f.task_ids.includes(filter.taskId)) continue;
-    pages.push({ slug, title: f.title, genre: f.genre, status: f.status, updatedAt: f.updated_at, path: parsed.page.path,
-      threadIds: f.thread_ids, taskIds: f.task_ids, chosenOption: f.chosen_option });
+    pages.push(structuredClone(entry.summary ??= summaryOf(parsed.page)));
   }
-  return { pages, invalid };
+  const time = (p: PageSummary) => {
+    const value = Date.parse(p.updatedAt);
+    return Number.isFinite(value) ? value : -Infinity;
+  };
+  pages.sort((a, b) => time(b) - time(a));
+  return { pages, total: pages.length, invalid };
 }
 
-export function readPage(project: string, slug: unknown): Result<{ page: PageRecord }> {
+export function readPage(project: string, slug: unknown): ParsedPage {
   const problem = pageSlugProblem(slug);
   if (problem) return fail(400, "bad-slug", problem);
   const dir = pagesDir(project, false);
-  const text = dir === null ? null : readPageFile(dir, slug as string);
-  if (text === null) return fail(404, "not-found", "No such page in this project.");
-  return parsePage(slug as string, project, text);
+  const entry = dir && pageFile(dir, slug as string);
+  return entry ? entry.parsed : fail(404, "not-found", "No such page in this project.");
 }
 
-/** Every readable page of the project, for links, backlinks and the Library index. */
 function allPages(project: string): PageRecord[] {
-  const dir = pagesDir(project, false);
-  if (dir === null) return [];
   const out: PageRecord[] = [];
-  for (const name of pageFiles(dir)) {
-    const slug = name.slice(0, -3), text = readPageFile(dir, slug);
-    const parsed = text === null ? null : parsePage(slug, project, text);
-    if (parsed?.ok) out.push(parsed.page);
-  }
+  for (const { entry } of scanPages(project)) if (entry?.parsed.ok) out.push(entry.parsed.page);
   return out;
+}
+
+export function pageOptions(body: string): PageOption[] {
+  return pageParts(body).options.map(({ key, title }) => ({ key, title }));
+}
+
+function checkoutOf(project: string): string | null {
+  if (canonicalProject(project) !== project) throw new Error("Project moved");
+  for (let at = project; ; at = dirname(at)) {
+    if (lstatSync(join(at, ".git"), { throwIfNoEntry: false })) return at;
+    if (dirname(at) === at) return null;
+  }
+}
+
+/** Library identity binds the recorded path to the physical Git database. A folder without Git binds to itself. */
+export function pageProjectId(project: string): string | null {
+  try {
+    const top = checkoutOf(project);
+    const common = top === null ? project : recordedCommonDir(top);
+    return identityOf(project, common, lstatSync(common));
+  } catch { return null; }
+}
+
+export async function pageBase(project: string, slug: string): Promise<PageBase> {
+  const unreadable = { state: "unreadable" } as const;
+  if (pageSlugProblem(slug)) return unreadable;
+  try {
+    const top = checkoutOf(project);
+    if (!top) return { state: "none" };
+    const common = recordedCommonDir(top);
+    const path = relative(top, join(project, "docs", "pages", slug + ".md")).split(sep).join("/");
+    const read = checkoutGit(run, "read", { repo: top });
+    const git = (...args: string[]) => {
+      for (const rel of ["objects/info/alternates", "objects/info/http-alternates", "info/grafts"]) {
+        if (lstatSync(join(common, rel), { throwIfNoEntry: false })) throw new Error("Indirect Git objects");
+      }
+      return read("git", [...HARDENED_GIT_ARGS, "--no-replace-objects", "--literal-pathspecs", ...args], {
+        cwd: top, envAllowlist: [], env: { ...checkoutGitEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }, timeoutMs: 5000, maxBuffer: MAX_PAGE_BYTES,
+      });
+    };
+    const head = await git("log", "-1", "--no-show-signature", "--format=%H%x00%cI", "HEAD", "--");
+    if (head.code !== 0) {
+      const ref = await git("rev-parse", "--verify", "--quiet", "HEAD");
+      return ref.code === 1 && !ref.timedOut && !ref.signal ? { state: "none" } : unreadable;
+    }
+    const [commit, committedAt] = head.stdout.trimEnd().split("\0");
+    if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !committedAt || !Number.isFinite(Date.parse(committedAt))) return unreadable;
+    const tree = await git("ls-tree", "-lz", commit, "--", path);
+    if (tree.code !== 0) return unreadable;
+    if (!tree.stdout) return { state: "none" };
+    const entry = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t([^\0]+)\0$/.exec(tree.stdout);
+    if (!entry || entry[3] !== path || Number(entry[2]) > MAX_PAGE_BYTES) return unreadable;
+    const blob = await git("cat-file", "blob", entry[1]!);
+    if (blob.code !== 0 || Buffer.byteLength(blob.stdout) !== Number(entry[2])) return unreadable;
+    const parsed = parsePage(slug, blob.stdout);
+    return parsed.ok ? { state: "ok", body: parsed.page.body, commit, committedAt } : unreadable;
+  } catch { return unreadable; }
 }
 
 export type PageWrite = {
@@ -252,7 +347,11 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
   const current = readPage(project, slug);
   if (!current.ok) return current;
   if (input.expectedDigest !== undefined && input.expectedDigest !== current.page.digest) return fail(409, "stale", "The page changed since you read it. Read it again.");
-  const dir = pagesDir(project, false)!;
+  if (input.chosenOption != null && !pageOptions(input.body ?? current.page.body).some(o => o.key === input.chosenOption)) {
+    return fail(400, "unknown-option", "Choose an option on this page.");
+  }
+  const dir = pagesDir(project, false);
+  if (!dir) return fail(404, "not-found", "No such page in this project.");
   const f = current.page.frontmatter;
   writeAtomic(dir, slug as string, renderPage({
     title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
@@ -293,43 +392,32 @@ export function attachPage(project: string, slug: unknown, target: PageAttachmen
   return written.ok ? { ok: true, page: written.page, changed: true } : written;
 }
 
-export type PageOption = { key: string; title: string };
-
-/** The A/B/C options of a Page: its "## Option A" (or "## A:", "## A.") headings, outside fenced code, in order. */
-export function pageOptions(body: string): PageOption[] {
-  const out: PageOption[] = [];
-  let fenced = false;
-  for (const line of body.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
-    if (fenced) continue;
-    const labelled = /^##\s+Option\s+([A-Z])\b\s*[:.)\u2014-]?\s*(.*)$/.exec(line);
-    const bare = labelled === null ? /^##\s+([A-Z])\s*[:.)\u2014-]\s*(.*)$/.exec(line) : null;
-    const m = labelled ?? bare;
-    if (!m || out.some(one => one.key === m[1])) continue;
-    out.push({ key: m[1]!, title: m[2]!.trim().slice(0, 200) });
-  }
-  return out.slice(0, 26);
+export function pageThread(store: Store, id: string, person: string) {
+  return store.handle.prepare("SELECT title, repo FROM direct_chat_thread WHERE id=? AND owner=?").get(id, person) as
+    { title: string | null; repo: string } | undefined;
 }
 
-export type PageReturn = { kind: "thread" | "task"; id: string; href: string; title: string | null; visible: boolean };
+export function pageTask(store: Store, id: string) {
+  return store.handle.prepare(`SELECT t.title, r.repo FROM task t LEFT JOIN task_ref r ON r.external_id=t.id
+    WHERE t.id=? ORDER BY r.backend='built-in' DESC LIMIT 1`).get(id) as { title: string; repo: string | null } | undefined;
+}
 
 /**
  * Where a reader returns from a Page: each attached thread and task, with the address of its view. A thread is visible
  * only to its owner, in this project; a task only when it lives in this project (or nowhere yet). Invisible ones keep
  * their id but carry no title.
  */
-export function pageReturns(store: Store, project: string, page: PageRecord, person: string): PageReturn[] {
+export function pageReturns(store: Store, project: string, page: PageRecord, person: string, includeUnscoped: boolean): PageReturn[] {
   const out: PageReturn[] = [];
   for (const id of page.frontmatter.thread_ids) {
-    const row = store.handle.prepare("SELECT title, owner, repo FROM direct_chat_thread WHERE id = ?").get(id) as { title?: unknown; owner?: unknown; repo?: unknown } | undefined;
-    const visible = row !== undefined && row.owner === person && row.repo === project;
-    out.push({ kind: "thread", id, href: "/direct-chats/" + id, title: visible && typeof row!.title === "string" ? row!.title : null, visible });
+    const row = pageThread(store, id, person);
+    const visible = row?.repo === project;
+    out.push({ kind: "thread", id, href: "/direct-chats/" + id, title: visible ? row.title : null, visible });
   }
   for (const id of page.frontmatter.task_ids) {
-    const row = store.handle.prepare("SELECT t.title, r.repo FROM task t LEFT JOIN task_ref r ON r.external_id = t.id WHERE t.id = ? LIMIT 1")
-      .get(id) as { title?: unknown; repo?: unknown } | undefined;
-    const visible = row !== undefined && (row.repo === null || row.repo === undefined || row.repo === project);
-    out.push({ kind: "task", id, href: "/tasks/" + encodeURIComponent(id), title: visible && typeof row!.title === "string" ? row!.title : null, visible });
+    const row = pageTask(store, id);
+    const visible = row !== undefined && (row.repo === project || (row.repo === null && includeUnscoped));
+    out.push({ kind: "task", id, href: "/t/" + encodeURIComponent(id), title: visible ? row.title : null, visible });
   }
   return out;
 }
@@ -367,11 +455,10 @@ function outgoing(page: PageRecord): string[] {
   return [...new Set([...body, ...page.frontmatter.links])];
 }
 
-export type Backlink = { slug: string; title: string; genre: PageGenre };
 const backlink = (page: PageRecord): Backlink => ({ slug: page.slug, title: page.frontmatter.title, genre: page.frontmatter.genre });
 
-export function pageBacklinks(project: string, slug: string): Backlink[] {
-  return allPages(project).filter(page => page.slug !== slug && outgoing(page).includes(slug)).map(backlink);
+export function pageBacklinks(project: string, slug: string, pages = allPages(project)): Backlink[] {
+  return pages.filter(page => page.slug !== slug && outgoing(page).includes(slug)).map(backlink);
 }
 
 /** Pages that name a roadmap item with [[rm-N]]: the roadmap side of the bidirectional link. */
@@ -379,17 +466,11 @@ export function roadmapItemBacklinks(project: string, itemId: string): Backlink[
   return allPages(project).filter(page => parseWikiLinks(page.body).some(l => l.kind === "roadmap-item" && l.target === itemId)).map(backlink);
 }
 
-export type ResolvedLink =
-  | { kind: "page"; target: string; label: string | null; exists: boolean; title: string | null }
-  | { kind: "roadmap-item"; target: string; label: string | null; exists: boolean; title: string | null; column: string | null; href: string }
-  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null;
-      columns: { id: string; name: string; total: number; items: { id: string; title: string; priority: number }[] }[] };
-
 /** Resolves every link of a page against the live files and the live roadmap store. */
-export function resolvePageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, now: Date): ResolvedLink[] {
+export function resolvePageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, now: Date, pages = allPages(project)): ResolvedLink[] {
   const links: WikiLink[] = [...parseWikiLinks(page.body)];
   for (const target of page.frontmatter.links) if (!links.some(l => l.kind === "page" && l.target === target)) links.push({ kind: "page", target, label: null });
-  const known = new Map(allPages(project).map(one => [one.slug, one.frontmatter.title]));
+  const known = new Map(pages.map(one => [one.slug, one.frontmatter.title]));
   return links.map((link): ResolvedLink => {
     if (link.kind === "page") return { ...link, exists: known.has(link.target), title: known.get(link.target) ?? null };
     if (link.kind === "roadmap-item") {
@@ -401,6 +482,16 @@ export function resolvePageLinks(store: Store, project: string, page: PageRecord
       columns: (board?.columns ?? []).map(c => ({ id: c.id, name: c.name, total: c.totalCount,
         items: c.items.map(i => ({ id: i.id, title: i.title, priority: i.priority })) })) };
   });
+}
+
+export function pageView(store: Store, repo: string, project: PageProject, slug: string, access: RoadmapViewerAccess, now: Date): PageRead | PageFailure {
+  const read = readPage(repo, slug);
+  if (!read.ok) return read;
+  const { page } = read;
+  const pages = allPages(repo);
+  return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body),
+    returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
+    links: resolvePageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
 }
 
 // ---- live data binding ------------------------------------------------------------------------------------------------
@@ -488,7 +579,9 @@ export function pageProjections(project: string): { kind: "page" | "deck"; slug:
 
 /** A Library row for a page stands only while the file is still there, unchanged. */
 export function pageFileStands(project: string, slug: string, digest: string | null): boolean {
-  if (pageSlugProblem(slug) !== null || !existsSync(project)) return false;
-  const read = readPage(project, slug);
-  return read.ok && read.page.digest === digest;
+  if (pageSlugProblem(slug) !== null) return false;
+  const dir = pagesDir(project, false);
+  if (!dir) return false;
+  const read = pageFile(dir, slug, cacheFor(dir))?.parsed;
+  return !!read?.ok && read.page.digest === digest;
 }

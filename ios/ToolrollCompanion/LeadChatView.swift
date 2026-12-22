@@ -1205,6 +1205,7 @@ struct LeadChatView: View {
 
 /// Isolated composer subview so typing in `$chat.draft` doesn't invalidate the virtualized conversation list.
 private struct LeadComposerDock: View {
+    @State private var focusRequest = 0
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     let stoppingReply: Bool
@@ -1221,6 +1222,9 @@ private struct LeadComposerDock: View {
                         .foregroundStyle(ToolrollTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if chat.appliedPageThread == chat.thread {
+                    Text("Applied. Send the message when you’re ready.").font(.footnote)
+                }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
@@ -1236,8 +1240,14 @@ private struct LeadComposerDock: View {
                     stopBesideSend: true,
                     stopping: stoppingReply,
                     canStop: chat.canStopTurn,
+                    focusRequest: focusRequest,
                     onSend: { chat.send() }
                 )
+                .onChange(of: chat.canvasFocusTarget, initial: true) { _, target in
+                    guard target == chat.thread else { return }
+                    chat.canvasFocusTarget = nil
+                    focusRequest += 1
+                }
                 if let caption = chat.composerCaption {
                     ViewThatFits(in: .horizontal) {
                         HStack {

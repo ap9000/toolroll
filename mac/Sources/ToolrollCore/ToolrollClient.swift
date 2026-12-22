@@ -204,7 +204,7 @@ public actor ToolrollClient {
         } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
     }
 
-    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true, fields: [(String, String)] = []) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true, preserveConflict: Bool = false, fields: [(String, String)] = []) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate: any URLSessionTaskDelegate = allowRedirects
             ? SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
@@ -224,7 +224,7 @@ public actor ToolrollClient {
                 ?? (obj?["error"] as? String)
                 ?? (obj?["said"] as? String)
                 ?? ""
-            if http.statusCode == 403 || http.statusCode == 409 {
+            if http.statusCode == 403 || (http.statusCode == 409 && !preserveConflict) {
                 throw ToolrollClientError.refused(msg.isEmpty ? "Action refused (\(http.statusCode))." : msg)
             }
             throw ToolrollClientError.httpStatus(http.statusCode, msg)

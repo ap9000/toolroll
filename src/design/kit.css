@@ -619,7 +619,7 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-needs-item { grid-template-columns: minmax(0, 1fr); }
   .k-needs-item .k-acts .k-btn { width: 100%; }
   .k-pop { width: auto; }
-  .k-pop.as-sheet { left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 14px; padding: 16px; max-height: calc(100dvh - 16px); overflow: auto; }
+  .k-pop.as-sheet { width: auto; left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 14px; padding: 16px; max-height: calc(100dvh - 16px); overflow: auto; }
   .k-pop .k-acts .k-btn { flex: 1; }
   .k-drawer { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: calc(100dvh - 16px); }
   .k-menu > button, .k-menu > a { min-height: 44px; font-size: 15px; }

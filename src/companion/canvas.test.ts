@@ -12,6 +12,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { createPage, readPage } from "../pages.js";
+import { libraryIdentity } from "../library/access.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
@@ -81,6 +83,69 @@ function ownerPhone(): PairedDevicePrincipal {
 
 describe("the Canvas reads, as the phone's account", () => {
   const call = (method: string, params: Record<string, unknown> = {}) => reads.canvas!.call(principal, method, params);
+
+  test("Pages use the owned thread or visible task and recheck access before replaying a choice", async () => {
+    const thread = "a".repeat(32), task = "t-layout", slug = "layout";
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.upsertProject(hidden.repo, "Other", T0);
+    store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
+      VALUES (?, 'bea', 1, 'Layout', ?, '/tmp/clone', 'main', 'abc', 'claude', 'm', ?, ?)`).run(thread, mine.repo, T0.toISOString(), T0.toISOString());
+    store.createTask({ id: task, title: "Layout" }, T0);
+    store.placeTask(store.refFor("built-in", task, "ours").id, mine.repo);
+    const result = createPage(mine.repo, slug, { actor: "bea", rationale: "Compare", now: T0, genre: "ab-decision",
+      threadIds: [thread], taskIds: [task], body: "## Option A: Compact\nOne line\n## B: Roomy\nTwo **lines**\n" });
+    if (!result.ok) throw new Error(result.message);
+    expect(createPage(hidden.repo, slug, { actor: "alex", rationale: "Review", now: T0, title: "Private" }).ok).toBe(true);
+    const project = libraryIdentity(mine.repo)!;
+    for (const target of [{ thread }, { task }]) {
+      expect(await call("canvas.pages.list", target)).toMatchObject({ project: { id: project }, total: 1, canEdit: true,
+        pages: [{ slug, options: [{ key: "A", preview: "One line" }, { key: "B", preview: "Two lines" }] }] });
+    }
+    const absent = await refusal(() => call("canvas.page.read", { project: "0".repeat(64), slug }));
+    expect(absent.code).toBe("not_found");
+    expect(await refusal(() => call("canvas.page.read", { project: libraryIdentity(hidden.repo), slug }))).toEqual(absent);
+    store.handle.prepare("UPDATE direct_chat_thread SET owner='alex' WHERE id=?").run(thread);
+    expect(await refusal(() => call("canvas.pages.list", { thread }))).toEqual(absent);
+    const target = { project, slug };
+    const { s } = await phoneFor(reads);
+    expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
+    expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
+    expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
+    const input = { ...target, expectedDigest: result.page.digest, option: "B", idempotencyKey: "5cd3b964-e8b3-40e7-b276-cc785b567d0e" };
+    const choose = (params = input) => call("canvas.page.choose", params);
+    await expect(choose({ ...input, option: "C" })).rejects.toMatchObject({ code: "unknown_option" });
+    await expect(choose({ ...input, expectedDigest: "0".repeat(64) })).rejects.toMatchObject({ code: "stale" });
+    expect(await s.call("canvas.page.choose", { ...input, option: "D" })).toEqual({ ok: false, code: "unknown_option" });
+    const first = await choose();
+    expect(first).toMatchObject({ page: { frontmatter: { chosen_option: "B", status: "decided", updated_by: "bea" } } });
+    const seen = [first, await call("canvas.page.read", target), await call("canvas.pages.list", { task })];
+    expect(JSON.stringify(seen), "a phone gets the project's id, never its folder").not.toContain(mine.repo);
+    pruneDeviceIdempotency(store.handle, new Date("2035-01-01"));
+    expect(await choose()).toEqual(first);
+    await expect(choose({ ...input, option: "A" })).rejects.toMatchObject({ code: "idempotency_key_conflict" });
+    store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='bea'").run();
+    await expect(choose()).rejects.toMatchObject({ code: "not_approver" });
+    expect(await call("canvas.page.read", target)).toMatchObject({ canEdit: false });
+    expect(readPage(mine.repo, slug)).toMatchObject({ page: { frontmatter: { chosen_option: "B" } } });
+  });
+
+  test.each(["device", "project"])("a Page read with HEAD loses access when its %s is revoked", async change => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    const slug = "layout", project = libraryIdentity(mine.repo)!;
+    expect(createPage(mine.repo, slug, { actor: "bea", rationale: "Review", now: T0 }).ok).toBe(true);
+    let visible = true;
+    const canvas = createCompanionCanvas({
+      runtime: { store, visible: () => visible, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => T0 },
+      pageBase: async () => {
+        if (change === "device") revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+        else visible = false;
+        return { state: "none" };
+      },
+    });
+    const read = (base?: string) => canvas.call(principal, "canvas.page.read", { project, slug, ...(base ? { base } : {}) });
+    expect(await read()).not.toHaveProperty("base");
+    await expect(read("head")).rejects.toMatchObject({ code: change === "device" ? "standing_revoked" : "not_found" });
+  });
 
   test("a link cannot expose another project's task even to an account with both projects", async () => {
     principal = ownerPhone();
@@ -282,7 +347,7 @@ describe("over the daemon's wire", () => {
   test("with them, hello advertises through canvas.v3, and a full capture read in pieces over the wire matches its digest", async () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-dark.png"), png(500, 520, [0, 0, 0], true));
     const { s, hello } = await phoneFor(reads);
-    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE, "canvas.v3"]);
+    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE, "canvas.v3", "canvas.v4"]);
     const project = idOf(mine.repo);
     const list = await s.call("canvas.list", { project });
     expect(list.ok).toBe(true);

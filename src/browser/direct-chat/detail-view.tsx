@@ -44,6 +44,7 @@ import type {
   BrowserSessionViewState,
 } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
+import { AttachedPages } from "../canvas/attached.js";
 import { ChangesPanel } from "./changes-panel.js";
 import { DirectChatScroll } from "./chat-scroll.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
@@ -931,7 +932,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   }
 
   // ---- File / picture attachment upload ----
-  const attachFile = useCallback((file: File) => {
+  const attachFile = useCallback((file: File, preview = true) => {
     setAttachError(null);
     const problem = validateDirectChatFile(file);
     if (problem !== null) {
@@ -940,7 +941,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
     const tempId = `up-${++uploadSeqRef.current}`;
     let previewUrl: string | undefined;
-    if (isImageAttachment(file.type, file.name) && typeof URL.createObjectURL === "function") {
+    if (preview && isImageAttachment(file.type, file.name) && typeof URL.createObjectURL === "function") {
       try {
         previewUrl = URL.createObjectURL(file);
         previewUrlsRef.current.add(previewUrl);
@@ -1459,6 +1460,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
               )}
             </div>
           )}
+          <AttachedPages key={state.id} kind="thread" id={state.id} running={state.running} readOnly={!!state.isLegacy}
+            competing={changesOpen || activeView !== "chat"} onOpen={() => setChangesOpen(false)}
+            attach={file => attachFile(file, false)} edit={text => saveDraft(recordEdit(draft, text))} />
         </DirectChatScroll>
 
         {state.isLegacy ? (

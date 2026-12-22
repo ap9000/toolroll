@@ -2,6 +2,7 @@
 /** Markdown rendering, inline file links, and URL/HTML safety guards for Direct Chat answers. */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { patchIndex } from "../reply-diff.js";
 import { DirectChatMarkdown, safeExternalUrl } from "./markdown.js";
@@ -130,4 +131,28 @@ test("security guard: javascript:, data:, file:, vbscript:, credentials, raw HTM
   expect(safeExternalUrl("data:text/html,hi")).toBeNull();
   expect(safeExternalUrl("https://user:pass@example.com")).toBeNull();
   expect(safeExternalUrl("https://example.com/ok")).toBe("https://example.com/ok");
+});
+
+test.each([
+  ["nested quotes", ">".repeat(4_000) + " end"],
+  ["one long line of quotes", ">".repeat(200_000) + " end"],
+  ["unclosed bold", "**a ".repeat(60_000)],
+  ["unclosed links", "[".repeat(200_000)],
+  ["short lines of unclosed marks", ("*a_b[c~~d ".repeat(400) + "\n").repeat(60)],
+  ["a heading of spaces", "# a" + " ".repeat(200_000) + "b"],
+  ["a very wide table", "|a".repeat(30_000) + "\n" + "|---".repeat(30_000) + "\n" + "|\n".repeat(30_000)],
+  ["headings of spaces", ("# a" + " ".repeat(4_900) + "\u2028b\n").repeat(50) + ("# a" + " ".repeat(4_900) + "b\n").repeat(50)],
+  ["many small wide tables", ("|a".repeat(90) + "\n" + "|---".repeat(90) + "\n\n").repeat(500)],
+  ["links ending in brackets", ("http://" + ")".repeat(4_900) + "\n").repeat(50)],
+  ["a table with many short rows", "|a".repeat(90) + "\n" + "|---".repeat(90) + "\n" + "|\n".repeat(60_000)],
+])("text an agent wrote can't freeze or crash the page: %s", (_name, text) => {
+  expect(renderToStaticMarkup(createElement(DirectChatMarkdown, { text }))).toContain("dc-md");
+}, 5_000);
+
+test("closing marks around a heading, a fence and a bare link read as before", () => {
+  const html = (text: string) => renderToStaticMarkup(createElement(DirectChatMarkdown, { text }));
+  expect(html("## Totals ##  ")).toMatch(/>Totals<\/h/);
+  expect(html("# C#")).toMatch(/>C#<\/h/);
+  expect(html("``` ts  \nlet a\n```")).toContain("let a");
+  expect(html("See (https://example.com/a_(b)).")).toContain('href="https://example.com/a_(b)"');
 });

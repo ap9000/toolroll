@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
-  attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataSource,
 } from "./pages.js";
+import { gitIn } from "../test/warm-pool.js";
+import { applyLine, pageParts } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
@@ -209,16 +211,78 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
       VALUES (?, 'alex', 1, 'Plan the canvas', ?, '/tmp/clone', 'main', 'abc', 'claude', 'm', ?, ?)`).run(thread, repo, stamp, stamp);
     store.handle.prepare(`INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at)
       VALUES (?, 'sam', 1, 'Someone else', ?, '/tmp/clone2', 'main', 'abc', 'claude', 'm', ?, ?)`).run(otherThread, repo, stamp, stamp);
-    store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-7', 'Build the drawer', 'queued', ?, ?)").run(stamp, stamp);
+    store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-7', 'Build the drawer', 'queued', ?, ?), ('t-8', 'No project yet', 'queued', ?, ?)").run(stamp, stamp, stamp, stamp);
     store.handle.prepare("INSERT INTO task_ref (backend, external_id, repo) VALUES ('local', 't-7', ?)").run(repo);
-    const made = createPage(repo, "ux", { ...who, threadIds: [thread, otherThread], taskIds: ["t-7", "t-missing"] });
+    const made = createPage(repo, "ux", { ...who, threadIds: [thread, otherThread], taskIds: ["t-7", "t-8", "t-missing"] });
     expect(made.ok).toBe(true);
     if (!made.ok) return;
-    expect(pageReturns(store, repo, made.page, "alex")).toEqual([
+    expect(pageReturns(store, repo, made.page, "alex", false)).toEqual([
       { kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Plan the canvas", visible: true },
       { kind: "thread", id: otherThread, href: "/direct-chats/" + otherThread, title: null, visible: false },
-      { kind: "task", id: "t-7", href: "/tasks/t-7", title: "Build the drawer", visible: true },
-      { kind: "task", id: "t-missing", href: "/tasks/t-missing", title: null, visible: false },
+      { kind: "task", id: "t-7", href: "/t/t-7", title: "Build the drawer", visible: true },
+      { kind: "task", id: "t-8", href: "/t/t-8", title: null, visible: false },
+      { kind: "task", id: "t-missing", href: "/t/t-missing", title: null, visible: false },
     ]);
+    expect(pageReturns(store, repo, made.page, "alex", true)[3]).toMatchObject({ id: "t-8", title: "No project yet", visible: true });
   });
+});
+
+test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized"])("Page at HEAD — %s", async mode => {
+  const { repo, store } = world();
+  store.close();
+  const project = mode === "subfolder" ? join(repo, "packages", "site [one]") : repo;
+  mkdirSync(project, { recursive: true });
+  if (mode === "no git") rmSync(join(repo, ".git"), { recursive: true });
+  else gitIn(repo, "init", "-q", "-b", "main");
+  const path = join(project, "docs", "pages", "notes.md");
+  createPage(project, "notes", { ...who, body: "Original\n" });
+  if (mode === "symlink") {
+    rmSync(path);
+    symlinkSync("../../README.md", path);
+  }
+  if (mode === "oversized") writeFileSync(path, "x".repeat(256 * 1024 + 1));
+  if (mode !== "no git" && mode !== "unborn") {
+    if (mode !== "uncommitted") gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "Save notes", "--allow-empty");
+  }
+  rmSync(path);
+  createPage(project, "notes", { ...who, body: "Local edit\n" });
+  const base = await pageBase(project, "notes");
+  if (mode === "committed" || mode === "subfolder") {
+    expect(base).toEqual({ state: "ok", commit: gitIn(repo, "rev-parse", "HEAD"), committedAt: gitIn(repo, "log", "-1", "--format=%cI"), body: "Original\n" });
+  } else expect(base).toEqual({ state: mode === "uncommitted" || mode === "no git" || mode === "unborn" ? "none" : "unreadable" });
+});
+
+test("Page summaries and decisions track the actual file even when size and modification time are restored", () => {
+  const { repo, store } = world();
+  store.close();
+  const body = "# Context\n~~~~\n```\n## Z: Sample\n~~~~\n## A: Wide\nFirst\n## B: Tall\nSecond\n## Decision\nLater\n";
+  createPage(repo, "notes", { ...who, body });
+  const path = join(repo, "docs", "pages", "notes.md");
+  utimesSync(path, T0, T0);
+  const first = listPages(repo).pages[0]!;
+  expect(pageParts(body)).toEqual({ before: body.split("## A:")[0], after: "## Decision\nLater\n",
+    options: [{ key: "A", title: "Wide", body: "First\n" }, { key: "B", title: "Tall", body: "Second\n" }] });
+  expect(applyLine(first, first.options[1])).toBe("Go with option B: Tall (docs/pages/notes.md).");
+  expect(applyLine(first, null)).toBe("Use docs/pages/notes.md: notes.");
+  expect(updatePage(repo, "notes", { ...who, chosenOption: "Z" })).toMatchObject({ error: "unknown-option" });
+  writeFileSync(path, readFileSync(path, "utf8").replace("Second", "Edited"));
+  utimesSync(path, T0, T0);
+  const edited = listPages(repo).pages[0]!;
+  expect(edited.options[1]?.preview).toBe("Edited");
+  const read = readPage(repo, "notes");
+  expect(read.ok && read.page.digest, "Apply from a card names the version it shows").toBe(edited.digest);
+  expect(edited.digest).not.toBe(first.digest);
+  rmSync(path);
+  symlinkSync("../private", path);
+  expect(listPages(repo)).toMatchObject({ pages: [], invalid: [{ slug: "notes" }] });
+});
+
+test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.json", import.meta.url), "utf8")) as
+  { name: string; body: string; before: string; sections: Record<string, string>; after: string }[],
+)("a Page splits the same here and in the Mac and iPhone apps: $name", ({ body, before, sections, after }) => {
+  const parts = pageParts(body);
+  expect([parts.before, parts.after]).toEqual([before, after]);
+  expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
+    Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)?/, "")]));
 });

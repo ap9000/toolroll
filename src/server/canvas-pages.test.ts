@@ -1,0 +1,101 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
+import { serverRequest } from "../../test/server-request.js";
+import { gitIn } from "../../test/warm-pool.js";
+import { libraryIdentity } from "../library/access.js";
+import { createPage, readPage } from "../pages.js";
+import { addApprover } from "../scope.js";
+import { createDecisionServer } from "../serve.js";
+import { openStore } from "../store.js";
+
+test("Page selectors follow current thread ownership, project membership and write authority", async () => {
+  const w = canvasWorld(), now = new Date();
+  const store = openStore(join(w.base, "pages.db")), db = store.handle;
+  const other = join(w.base, "other");
+  for (const repo of [w.repo, other]) {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    store.upsertProject(repo, repo === w.repo ? "Studio" : "Other", now);
+  }
+  const owner = addApprover(store, "alex", now);
+  if (!owner.ok) throw Error("fixture");
+  const guest = addApprover(store, "guest", now, { name: "alex", token: owner.token });
+  if (!guest.ok) throw Error("fixture");
+  db.prepare("UPDATE approver SET role='viewer', projects_json=? WHERE name='guest'").run(JSON.stringify([w.repo]));
+  const thread = "a".repeat(32), hidden = "b".repeat(32);
+  for (const [id, name] of [[thread, "alex"], [hidden, "guest"]] as const) {
+    db.prepare(`INSERT INTO direct_chat_thread (id,owner,account_generation,title,repo,clone_path,branch,base_sha,provider,model_id,created_at,updated_at)
+      VALUES (?,?,1,'Design',?,?,'main','abc','claude','m','t','t')`).run(id, name, w.repo, join(w.base, id));
+  }
+  for (const [id, path] of [["plan", w.repo], ["private", other]] as const) {
+    store.createTask({ id, title: id }, now);
+    store.placeTask(store.lookupRef(id)!.id, path, {}, now);
+  }
+  const made = createPage(w.repo, "layout", { actor: "alex", rationale: "Review layouts", now, threadIds: [thread], taskIds: ["plan"],
+    body: "# Design\n## Option A: Split\n**Keep** the chat\n## B: Sheet\n[Open](https://example.org) the page\n## Why\nSpace" });
+  if (!made.ok) throw Error(made.message);
+  gitIn(w.repo, "init", "-q", "-b", "main");
+  gitIn(w.repo, "add", "docs/pages/layout.md");
+  gitIn(w.repo, "commit", "-qm", "Save layout");
+  const project = libraryIdentity(w.repo)!;
+  const server = createDecisionServer({ store, repos: [w.repo, other], configDir: w.base, evidenceRoot: w.base,
+    readWorkers: 0, allowedHosts: ["127.0.0.1:4180"] });
+  try {
+    async function login(name: string, token: string) {
+      const answer = await serverRequest(server, "/login", { "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ name, token }).toString() });
+      const cookie = answer.headers.getSetCookie().map(s => s.split(";")[0]!).find(s => s.startsWith("standing-orders_session="))!;
+      const home = await serverRequest(server, "/library?format=workspace", { cookie });
+      return { cookie, "x-csrf-token": JSON.parse(home.body).csrf as string, "content-type": "application/json" };
+    }
+    const alex = await login("alex", owner.token), viewer = await login("guest", guest.token);
+    const root = "/engine/canvas/pages";
+    for (const [prefix, selector, headers, status] of [
+      [root, "thread=" + thread, alex, 200],
+      ["/api/pages", "task=plan", viewer, 200],
+      ["/api/canvas/pages", "project=" + project, alex, 200],
+      [root, "thread=" + hidden, alex, 404],
+      [root, "repo=" + encodeURIComponent(w.repo) + "&thread=" + thread, viewer, 404],
+      [root, "task=private", viewer, 404],
+      [root, "task=absent", alex, 404],
+      [root, "project=" + encodeURIComponent(w.repo), alex, 404],
+    ] as const) {
+      const listed = await serverRequest(server, prefix + "?" + selector, headers);
+      const read = await serverRequest(server, prefix + "/layout?" + selector, headers);
+      expect([listed.status, read.status], selector).toEqual([status, status]);
+      if (status === 404) {
+        expect(listed.body + read.body).not.toContain("Design");
+      } else {
+        const context = { project: { id: project, name: "Studio" }, canEdit: headers === alex };
+        expect(JSON.parse(listed.body)).toMatchObject({ ...context, total: 1, pages: [{ slug: "layout", options: [
+          { key: "A", preview: "Keep the chat" }, { key: "B", preview: "Open the page" },
+        ] }] });
+        expect(JSON.parse(read.body)).toMatchObject({ ...context, page: { digest: made.page.digest } });
+      }
+    }
+    const changes = await serverRequest(server, root + "/layout?task=plan&base=head", alex);
+    expect(JSON.parse(changes.body).base).toMatchObject({ state: "ok", body: made.page.body });
+    const choose = (headers: typeof alex, fields: object) => serverRequest(server, root + "/layout", headers, {
+      method: "POST", body: JSON.stringify({ status: "decided", rationale: "Prefer more room", chosenOption: "B",
+        expectedDigest: made.page.digest, ...fields }),
+    });
+    expect((await choose(viewer, { project })).status).toBe(403);
+    expect((await choose(alex, { thread: hidden })).status).toBe(404);
+    const unknown = await choose(alex, { project, chosenOption: "Z" });
+    expect([unknown.status, JSON.parse(unknown.body).error]).toEqual([400, "unknown-option"]);
+    const saved = await choose(alex, { thread });
+    expect(saved.status, saved.body).toBe(200);
+    expect(JSON.parse(saved.body)).toMatchObject({ project: { id: project }, page: { frontmatter: { chosen_option: "B", status: "decided" } } });
+    const stale = await choose(alex, { task: "plan", chosenOption: "A" });
+    expect([stale.status, JSON.parse(stale.body).error]).toEqual([409, "stale"]);
+    store.recordInstallationFact("demo", "yes", now);
+    expect(JSON.parse((await serverRequest(server, root + "?project=" + project, alex)).body).canEdit).toBe(false);
+    expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);
+    expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
+  } finally {
+    server.close();
+    store.close();
+    dropCanvasWorld(w);
+  }
+});
