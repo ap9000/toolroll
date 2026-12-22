@@ -1176,6 +1176,7 @@
   color: inherit;
   font: inherit;
   padding: 0;
+  border: 0;
   background: none;
 }
 .dc-activity-toggle span { margin-left: auto; }
@@ -1187,9 +1188,10 @@
   max-height: 26dvh;
   overflow-y: auto;
 }
+/* The end stays readable when the middle is cut. "pre" keeps a space that falls between the two parts. */
 .dc-activity-step {
   display: flex;
-  white-space: nowrap;
+  white-space: pre;
 }
 .dc-activity-step > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .dc-activity-step > span:last-child { flex: none; max-width: 50%; overflow: hidden; }
@@ -1229,10 +1231,15 @@
   overflow: hidden;
 }
 .dc .dc-ask pre[data-expanded=true] { max-height: 40dvh; overflow-y: auto; }
-.dc-ask > .k-link { justify-self: start; min-height: 28px; }
+.dc .dc-ask > .k-link { justify-self: start; min-height: 28px; padding: 0; border: 0; background: none; }
 .dc-composer-area:has(.dc-ask) {
   max-height: 100%;
   overflow-y: auto;
+}
+/* With room to spare, the details open under the words that were clicked. */
+@media (min-width: 1000px) {
+  .dc .dc-turbo { position: relative; }
+  .dc-turbo .dc-usage-pop { left: 0; width: 340px; }
 }
 @media (max-width: 760px) {
   .dc .dc-header-meta:has(.dc-turbo) > span { display: none; }
