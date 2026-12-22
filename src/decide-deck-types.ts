@@ -16,6 +16,9 @@ export const DECIDE_CARD_KINDS = [
   "flow",
   "unblock",
   "roadmap",
+  "roadmap-change",
+  "batch",
+  "gate-review",
 ] as const;
 type DecideCardKind = (typeof DECIDE_CARD_KINDS)[number];
 
@@ -57,6 +60,9 @@ export const DECIDE_ACT_KINDS = [
   "roadmap-move",
   "roadmap-archive",
   "roadmap-promote",
+  "roadmap-reorder",
+  "roadmap-batch",
+  "gate-approve",
   "dismiss-harness-problem",
   "open",
 ] as const;

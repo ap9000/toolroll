@@ -1358,10 +1358,12 @@ function claudeOverflowLine(line: BoundedJsonlLine): string {
   });
 }
 
+/** The status of the line that stands for an event too large to read (invoke.ts refuses the turn on any exit). */
+export const STREAM_OVERFLOW_CODE = "standing-orders-stream-event-overflow";
 function geminiOverflowLine(line: BoundedJsonlLine): string {
   return JSON.stringify({
     type: "result",
-    status: "standing-orders-stream-event-overflow",
+    status: STREAM_OVERFLOW_CODE,
     error: { message: overflowReceiptText("gemini", line) },
   });
 }
@@ -1615,10 +1617,26 @@ export function runStreamJsonl(
  * buffer (full-message semantics); non-string content is dropped; the cap
  * is enforced on the SERIALIZED UTF-8 BYTES of the complete synthetic line
  * (marker included), so it can never violate the runner's own line
- * discipline. Everything else — user echoes, tool_use, tool_result,
+ * discipline. A tool_result the CLI's policy refused is kept as one
+ * `toolroll.denied` line naming the tools. Everything else — user echoes,
+ * tool_use, tool_result,
  * warnings — is dropped. Timeout, process-group, kill, and spawn
  * semantics match `runStreamJsonl`.
  */
+/** The kept line naming the tools Gemini's own policy refused; geminiParse (provider.ts) reads it. */
+export const GEMINI_DENIED_TYPE = "toolroll.denied";
+const GEMINI_DENIED_CAP = 8;
+const GEMINI_TOOL_NAMES_CAP = 512;
+/** Gemini CLI's refusal as a whole stderr line and nothing else: its exact words (packages/core policy.ts), with at most
+ * an "Error:" lead. The same words quoted or explained inside other text never count; its tool_result is the main
+ * signal. The tool's name is read whole; how much of it shows is the message's business. */
+const GEMINI_STDERR_DENIAL = /^(?:Error:\s*)?Tool execution (?:for "([^"\n]+)" )?denied by policy\.$/;
+const STDERR_LINE_CAP = 64 * 1024;
+export function geminiStderrDenial(line: string): string | null {
+  const match = GEMINI_STDERR_DENIAL.exec(line.trim());
+  return match === null ? null : match[1] ?? "a tool";
+}
+
 export function runGeminiStreamJsonl(
   file: string,
   args: readonly string[],
@@ -1644,6 +1662,19 @@ export function runGeminiStreamJsonl(
     let notFound = false;
     let overflowLine: string | null = null;
     let malformedLine: string | null = null;
+    // Tools the CLI's own policy refused (tool_result error type "policy_violation"), named by their tool_use.
+    const toolNames = new Map<string, string>();
+    const denied: string[] = [];
+    const noteDenied = (tool: string): void => { if (denied.length < GEMINI_DENIED_CAP) denied.push(tool); };
+    // Its stderr refusal lines are read as they come, so the 64 KiB stderr cap can't hide one.
+    let stderrCarry = "";
+    const readStderrDenials = (text: string, final: boolean): void => {
+      const lines = (stderrCarry + text).split("\n");
+      stderrCarry = final ? "" : lines.pop() ?? "";
+      // A line still open past the cap is read as it stands (so a long tool name isn't lost), then dropped.
+      if (stderrCarry.length > STDERR_LINE_CAP) { lines.push(stderrCarry); stderrCarry = ""; }
+      for (const one of lines) { const tool = geminiStderrDenial(one); if (tool !== null) noteDenied(tool.slice(0, 256)); }
+    };
 
     const keep = (framed: BoundedJsonlLine): void => {
       if (framed.overflowed) {
@@ -1651,7 +1682,12 @@ export function runGeminiStreamJsonl(
         // Tool plumbing is never a terminal or answer. All load-bearing and
         // unknown oversized events latch a terminal protocol failure so a
         // later small success cannot hide discarded provider bytes.
-        if (type !== "tool_use" && type !== "tool_result") {
+        // An oversized tool_result is passed over only when its prefix shows it succeeded; one that may have been a
+        // refusal (an error, or status not yet seen) fails closed. Its call's name is retired either way.
+        const head = framed.prefix.toString("utf8");
+        const unreadResult = type === "tool_result" && !/^\{[^{}]*"status"\s*:\s*"success"/.test(head);
+        if (type === "tool_result") { const id = /"tool_id"\s*:\s*"([^"\\]{1,256})"/.exec(head)?.[1]; if (id !== undefined) toolNames.delete(id); }
+        if ((type !== "tool_use" && type !== "tool_result") || unreadResult) {
           if (overflowLine === null) overflowLine = geminiOverflowLine(framed);
         }
         return;
@@ -1695,6 +1731,15 @@ export function runGeminiStreamJsonl(
         }
       } else if (type === "result") {
         resultLine = line; // last one wins
+      } else if (type === "tool_use") {
+        const id = event["tool_id"], name = event["tool_name"];
+        if (typeof id === "string" && id.length <= 256 && typeof name === "string" && toolNames.size < GEMINI_TOOL_NAMES_CAP) toolNames.set(id, name.slice(0, 256));
+      } else if (type === "tool_result") {
+        const error = event["error"];
+        const id = event["tool_id"];
+        const name = typeof id === "string" ? toolNames.get(id) : undefined;
+        if (typeof id === "string") toolNames.delete(id);
+        if (error !== null && typeof error === "object" && (error as Record<string, unknown>)["type"] === "policy_violation") noteDenied(name ?? "a tool");
       } else if (type === "error") {
         if (errorLine === null && String(event["severity"] ?? "") === "error") errorLine = line;
       } else if (type === "message" && String(event["role"] ?? "") === "assistant") {
@@ -1735,6 +1780,7 @@ export function runGeminiStreamJsonl(
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       watchdog.touch();
+      readStderrDenials(chunk, false);
       if (stderr.length < JSONL_STDERR_CAP) stderr += chunk.slice(0, JSONL_STDERR_CAP - stderr.length);
     });
 
@@ -1745,11 +1791,13 @@ export function runGeminiStreamJsonl(
       watchdog.stop();
       untrackLiveProvider(child);
       framing.finish();
+      readStderrDenials("", true);
       const lines: string[] = [initLine, initIdentityLine, conflictingInitLine]
         .filter((line): line is string => line !== null)
         .filter((line, index, all) => all.indexOf(line) === index);
       if (errorLine !== null) lines.push(errorLine);
       if (message !== "") lines.push(syntheticMessageLine(message, messageTruncated));
+      if (denied.length > 0) lines.push(JSON.stringify({ type: GEMINI_DENIED_TYPE, tools: denied }));
       if (resultLine !== null) lines.push(resultLine);
       // Keep the overflow last: gemini's contract is last-result-wins, and
       // no later small event may erase evidence that a record was discarded.

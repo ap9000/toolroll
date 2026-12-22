@@ -25,6 +25,7 @@ const LAZY_STYLES = {
   library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
   "decide-deck": { source: "src/browser/views/decide-deck.css", parts: ["decide-deck"], define: "__SO_DECIDE_DECK_CSS__" },
+  "direct-chat": { source: "src/browser/views/direct-chat.css", parts: ["direct-chat"], define: "__SO_DIRECT_CHAT_CSS__" },
 };
 
 // Remove stale bundles produced by an earlier entry point or compiler config.
@@ -99,7 +100,7 @@ const LAZY_VIEWS = {
   "src/browser/views/appearance-view.tsx": "appearance",
   "src/browser/views/kit-gallery.tsx": "kit-gallery",
   "src/browser/views/library-view.tsx": "library", "src/browser/views/library-item.tsx": "library-item",
-  "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
+  "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive", "src/browser/views/direct-chat-view.tsx": "direct-chat" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];

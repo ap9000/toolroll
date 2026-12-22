@@ -7,6 +7,10 @@ struct InteractiveTerminalScreen: View {
     @Bindable var store: PhoneTerminalStore
     let sessionID: String
     let direction: TerminalVisualDirection
+    var onReturnToChat: (() -> Void)? = nil
+    var onEndDirectTerminal: (() async throws -> Void)? = nil
+    var onDemoInput: ((Data, @escaping @MainActor (Data) -> Void) -> Void)? = nil
+    var isActiveInContainer: Bool = true
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
@@ -20,6 +24,9 @@ struct InteractiveTerminalScreen: View {
     @State private var showDetails = false
     @State private var showTextSize = false
     @State private var showNewShell = false
+    @State private var showEndDirectAlert = false
+    @State private var endingDirect = false
+    @State private var endDirectError: String? = nil
     @State private var shouldAutoFocus = false
     @State private var restoreFocusAfterFind = false
     @FocusState private var findFieldFocused: Bool
@@ -132,15 +139,19 @@ struct InteractiveTerminalScreen: View {
                 .background(ToolrollTheme.paper.ignoresSafeArea())
             }
         }
-        .navigationTitle(navTitleText)
+        .navigationTitle(isActiveInContainer ? navTitleText : "")
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(TerminalNavSubtitle(text: navSubtitleText))
-        .toolbar(surfaceController.isFinding ? .hidden : .visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        .navigationBarBackButtonHidden(isActiveInContainer && onReturnToChat != nil)
+        .modifier(TerminalNavSubtitle(text: isActiveInContainer ? navSubtitleText : nil))
+        .toolbar((isActiveInContainer && surfaceController.isFinding) ? .hidden : .visible, for: .navigationBar)
+        .toolbar(isActiveInContainer ? .hidden : .automatic, for: .tabBar)
         .toolbar {
-            if let session, !surfaceController.isFinding, surfaceController.failure == nil {
+            if isActiveInContainer, let session, !surfaceController.isFinding, surfaceController.failure == nil {
                 terminalToolbar(session)
             }
+        }
+        .onChange(of: isActiveInContainer) { _, active in
+            if !active { surfaceController.hideKeyboard() }
         }
         .sheet(isPresented: $showTakeControl) {
             if let session {
@@ -167,6 +178,31 @@ struct InteractiveTerminalScreen: View {
             ) { nextPointSize in
                 surfaceController.applyFontPointSize(nextPointSize)
             }
+        }
+        .alert("End this terminal?", isPresented: $showEndDirectAlert) {
+            Button("End terminal", role: .destructive) {
+                guard let onEndDirectTerminal, !endingDirect else { return }
+                endingDirect = true
+                Task {
+                    defer { endingDirect = false }
+                    do {
+                        try await onEndDirectTerminal()
+                    } catch {
+                        endDirectError = error.localizedDescription
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Claude stops running in the terminal. Your chat history and changes stay.")
+        }
+        .alert("Couldn't end terminal", isPresented: Binding(
+            get: { endDirectError != nil },
+            set: { if !$0 { endDirectError = nil } }
+        )) {
+            Button("OK", role: .cancel) { endDirectError = nil }
+        } message: {
+            Text(endDirectError ?? "")
         }
         .sheet(isPresented: $showNewShell) {
             if let session {
@@ -348,6 +384,8 @@ struct InteractiveTerminalScreen: View {
             pointSize: effectivePointSize,
             scaledDefault: scaledDefaultPointSize,
             fontOffset: store.fontOffset,
+            isHidden: !isActiveInContainer,
+            onDemoInput: onDemoInput,
             controller: surfaceController
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -365,6 +403,20 @@ struct InteractiveTerminalScreen: View {
         let hideKeyboardInBar = keyboardUp && !isLandscape
         let latestInBar = surfaceController.isScrolledUp && !hideKeyboardInBar
         let findInBar = !hideKeyboardInBar && !latestInBar
+
+        if let onReturnToChat {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    surfaceController.hideKeyboard()
+                    onReturnToChat()
+                } label: {
+                    Label("Chat", systemImage: "bubble.left")
+                        .labelStyle(.titleAndIcon)
+                }
+                .accessibilityLabel("Chat")
+                .accessibilityIdentifier("terminal.returnToChat")
+            }
+        }
 
         ToolbarItemGroup(placement: .topBarTrailing) {
             if hideKeyboardInBar {
@@ -443,6 +495,14 @@ struct InteractiveTerminalScreen: View {
                         surfaceController.hideKeyboard()
                         if store.demoMode { store.releaseControl(sessionID: session.id) } else { surfaceController.release() }
                     }
+                }
+                if onEndDirectTerminal != nil {
+                    Divider()
+                    Button("End terminal", systemImage: "xmark.circle", role: .destructive) {
+                        surfaceController.hideKeyboard()
+                        showEndDirectAlert = true
+                    }
+                    .accessibilityIdentifier("terminal.endDirect")
                 }
             } label: {
                 Image(systemName: "ellipsis")

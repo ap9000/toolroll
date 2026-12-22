@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "2f01ec825bcea40f19a6c0da3c413e8e611f901a0b4de23d342455a7d7fb046f";
+    "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -31,6 +31,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "resultDiff",
     "resultDiffContext",
     "resultDiffFile",
+    "roadmapBatch",
     "roadmapBoard",
     "roadmapColumnPage",
     "roadmapEvents",
@@ -40,6 +41,8 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "roadmapMutated",
     "roadmapPromotePreview",
     "roadmapPromoted",
+    "roadmapRanked",
+    "roadmapReorderProposal",
     "roadmapSchema",
     "roadmapSplit",
     "roadmapViews",
@@ -142,12 +145,15 @@ pub enum LiveRecord {
         at: String,
         t: Vec<String>,
     },
+    #[serde(rename_all = "camelCase")]
     Step {
         at: String,
         id: String,
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web_search: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         once: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1253,6 +1259,13 @@ pub enum LeadWorkPart {
     Say {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<bool>,
+    },
+    Message {
+        id: String,
+        message: i64,
+        text: String,
     },
     Work {
         id: String,
@@ -1546,23 +1559,66 @@ pub struct TermSession {
     pub cleanup: Option<String>,
     pub task: Option<String>,
     pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionViewPendingPrompt {
+    pub kind: String,
+    pub answer_in: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionView {
+    pub views: Vec<String>,
+    pub driver: String,
+    pub open: bool,
+    pub terminal_id: Option<String>,
+    pub terminal_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_to_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_prompt: Option<SessionViewPendingPrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TermState {
     pub available: bool,
     pub problem: Option<String>,
     pub programs: Vec<String>,
     pub projects: Vec<TermProject>,
     pub sessions: Vec<TermSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TermStarted {
-    Started { ok: TrueOnly, id: String },
-    Refused { ok: FalseOnly, error: String },
+    #[serde(rename_all = "camelCase")]
+    Started {
+        ok: TrueOnly,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_view: Option<Box<SessionView>>,
+    },
+    Refused {
+        ok: FalseOnly,
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1619,6 +1675,8 @@ pub struct DirectChatSummary {
     pub usage: Option<DirectChatUsage>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1657,6 +1715,13 @@ pub struct DirectChatArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DirectChatTimelineItem {
+    Text { text: String },
+    Tool { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTurn {
     pub id: String,
@@ -1671,6 +1736,8 @@ pub struct DirectChatTurn {
     pub usage: Option<DirectChatUsage>,
     pub tools: Vec<DirectChatTool>,
     pub artifacts: Vec<DirectChatArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<DirectChatTimelineItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1701,6 +1768,16 @@ pub struct DirectChatDiff {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueuedFollowUp {
+    pub request_id: String,
+    pub prompt: String,
+    pub queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatSlashCommand {
     pub name: String,
     pub usage: String,
@@ -1722,6 +1799,10 @@ pub struct DirectChatDetail {
     pub attachments: Vec<DirectChatArtifact>,
     pub ships: Vec<DirectChatShipSummary>,
     pub diff: DirectChatDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
 }
@@ -1745,8 +1826,12 @@ pub enum DirectChatStarted {
     Started {
         ok: TrueOnly,
         thread_id: String,
-        turn_id: String,
+        turn_id: Option<String>,
         room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_follow_up: Option<DirectChatQueuedFollowUp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slash_command: Option<DirectChatSlashReceipt>,
     },
@@ -1843,6 +1928,21 @@ pub struct RoadmapLabel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapTaskPrStatus {
+    pub pr_number: Option<i64>,
+    pub pr_url: Option<String>,
+    pub state: String,
+    pub label: String,
+    pub tone: String,
+    pub ci_state: Option<String>,
+    pub passed_count: i64,
+    pub failed_count: i64,
+    pub pending_count: i64,
+    pub failed_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RoadmapLinkedTask {
     pub task_id: String,
     pub title: String,
@@ -1852,6 +1952,8 @@ pub struct RoadmapLinkedTask {
     pub status_tone: String,
     pub needs_you: bool,
     pub href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<RoadmapTaskPrStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1859,6 +1961,19 @@ pub struct RoadmapLinkedTask {
 pub struct RoadmapActor {
     pub person: String,
     pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapQueueMeta {
+    pub tier: Option<String>,
+    pub track: Option<String>,
+    pub so_what: Option<String>,
+    pub effort: Option<String>,
+    pub approval: Option<String>,
+    pub build_state: Option<String>,
+    pub waiting_on: Option<String>,
+    pub page_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1890,6 +2005,8 @@ pub struct RoadmapCard {
     pub content_provenance: String,
     pub actor: RoadmapActor,
     pub position: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<RoadmapQueueMeta>,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -1946,6 +2063,177 @@ pub struct RoadmapBoard {
     pub can_edit: bool,
     pub total_count: i64,
     pub shown_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapRankedItem {
+    pub id: String,
+    pub version: u32,
+    pub board_id: String,
+    pub column_id: String,
+    pub parent_item_id: Option<String>,
+    pub parent_title: Option<String>,
+    pub repo: Option<String>,
+    pub project_name: Option<String>,
+    pub schema_id: String,
+    pub title: String,
+    pub priority: i64,
+    pub assignee: Option<String>,
+    pub due_at: Option<String>,
+    pub labels: Vec<RoadmapLabel>,
+    pub extra_labels_count: i64,
+    pub linked_tasks: Vec<RoadmapLinkedTask>,
+    pub extra_tasks_count: i64,
+    pub needs_you: bool,
+    pub sub_items_total: i64,
+    pub sub_items_done: i64,
+    pub blocked_by_count: i64,
+    pub comments_count: i64,
+    pub created_via: String,
+    pub content_provenance: String,
+    pub actor: RoadmapActor,
+    pub position: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<RoadmapQueueMeta>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub rank: i64,
+    pub column_name: String,
+    pub column_role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapRanked {
+    pub version: u32,
+    pub board: RoadmapBoardSummary,
+    pub items: Vec<RoadmapRankedItem>,
+    pub total_count: i64,
+    pub can_edit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapQueueSnapshot {
+    pub rank: Option<i64>,
+    pub column_id: String,
+    pub position: serde_json::Number,
+    pub tier: Option<String>,
+    pub approval: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapQueueDiff {
+    pub item_id: String,
+    pub title: String,
+    pub before: RoadmapQueueSnapshot,
+    pub after: RoadmapQueueSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DecideChoice {
+    pub id: String,
+    pub label: String,
+    pub consequence: Option<String>,
+    pub tone: String,
+    pub destructive: bool,
+    pub swipe_allowed: bool,
+    pub block_code: Option<String>,
+    pub reason: Option<String>,
+    pub requires_auth: String,
+    pub opens_prompt: String,
+    pub act_kind: String,
+    pub endpoint: Option<String>,
+    pub task_id: Option<String>,
+    pub run_id: Option<i64>,
+    pub decision_id: Option<i64>,
+    pub option_id: Option<String>,
+    pub hold_id: Option<i64>,
+    pub incident_id: Option<i64>,
+    pub roadmap_item_id: Option<String>,
+    pub roadmap_version: Option<i64>,
+    pub target_column_id: Option<String>,
+    pub digest: Option<String>,
+    pub batch: Option<String>,
+    pub source: Option<String>,
+    pub with_acceptance: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideAgentQuote {
+    pub attribution: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DecideCard {
+    pub id: String,
+    pub kind: String,
+    pub source: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub project: Option<String>,
+    pub repo: Option<String>,
+    pub age: String,
+    pub at: Option<String>,
+    pub href: String,
+    pub chip: String,
+    pub chip_tone: String,
+    pub facts: Vec<String>,
+    pub caveats: Vec<String>,
+    pub swipe_allowed: bool,
+    pub block_code: Option<String>,
+    pub reason: Option<String>,
+    pub requires_auth: String,
+    pub main_choice: Option<DecideChoice>,
+    pub other_choices: Vec<DecideChoice>,
+    pub up_choice: Option<DecideChoice>,
+    pub task_id: Option<String>,
+    pub roadmap_item_id: Option<String>,
+    pub roadmap_board_id: Option<String>,
+    pub roadmap_version: Option<i64>,
+    pub is_paid: bool,
+    pub has_security_finding: bool,
+    pub already_answered: bool,
+    pub has_unanswered_required_question: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_quote: Option<DecideAgentQuote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapReorderProposal {
+    pub version: u32,
+    pub ok: bool,
+    pub applied: bool,
+    pub item_id: String,
+    pub item_version: i64,
+    pub diff: RoadmapQueueDiff,
+    pub rationale: String,
+    pub card: DecideCard,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBatch {
+    pub version: u32,
+    pub ok: bool,
+    pub applied: bool,
+    pub board_id: String,
+    pub release_branch: Option<String>,
+    pub item_ids: Vec<String>,
+    pub unapproved_ids: Vec<String>,
+    pub rationale: String,
+    pub card: DecideCard,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2031,6 +2319,8 @@ pub struct RoadmapItemDetailObject {
     pub content_provenance: String,
     pub actor: RoadmapActor,
     pub position: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<RoadmapQueueMeta>,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -2369,72 +2659,6 @@ pub struct RoadmapSplitBoard {
     pub name: Option<String>,
     pub moved_items: i64,
     pub already_existed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DecideChoice {
-    pub id: String,
-    pub label: String,
-    pub consequence: Option<String>,
-    pub tone: String,
-    pub destructive: bool,
-    pub swipe_allowed: bool,
-    pub block_code: Option<String>,
-    pub reason: Option<String>,
-    pub requires_auth: String,
-    pub opens_prompt: String,
-    pub act_kind: String,
-    pub endpoint: Option<String>,
-    pub task_id: Option<String>,
-    pub run_id: Option<i64>,
-    pub decision_id: Option<i64>,
-    pub option_id: Option<String>,
-    pub hold_id: Option<i64>,
-    pub incident_id: Option<i64>,
-    pub roadmap_item_id: Option<String>,
-    pub roadmap_version: Option<i64>,
-    pub target_column_id: Option<String>,
-    pub digest: Option<String>,
-    pub batch: Option<String>,
-    pub source: Option<String>,
-    pub with_acceptance: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DecideCard {
-    pub id: String,
-    pub kind: String,
-    pub source: String,
-    pub title: String,
-    pub summary: Option<String>,
-    pub project: Option<String>,
-    pub repo: Option<String>,
-    pub age: String,
-    pub at: Option<String>,
-    pub href: String,
-    pub chip: String,
-    pub chip_tone: String,
-    pub facts: Vec<String>,
-    pub caveats: Vec<String>,
-    pub swipe_allowed: bool,
-    pub block_code: Option<String>,
-    pub reason: Option<String>,
-    pub requires_auth: String,
-    pub main_choice: Option<DecideChoice>,
-    pub other_choices: Vec<DecideChoice>,
-    pub up_choice: Option<DecideChoice>,
-    pub task_id: Option<String>,
-    pub roadmap_item_id: Option<String>,
-    pub roadmap_board_id: Option<String>,
-    pub roadmap_version: Option<i64>,
-    pub is_paid: bool,
-    pub has_security_finding: bool,
-    pub already_answered: bool,
-    pub has_unanswered_required_question: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_quote: Option<AgentReportQuote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2900,4 +3124,35 @@ pub struct RoadmapSplitRequest {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapReorderProposalRequest {
+    pub item_id: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_column_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoadmapBatchRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    pub item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_branch: Option<String>,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
 }

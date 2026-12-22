@@ -987,7 +987,7 @@ export type ResultPanelOptions = {
   reviewRetry?: ReviewRetryState | null;
   headStatus?: boolean;
   action?: boolean;
-  failed?: { line: string; evidence: string | null; link: { label: string; href: string } | null } | null;
+  failed?: { reason?: string; line: string; evidence: string | null; link: { label: string; href: string } | null } | null;
   finishes?: boolean;
 };
 
@@ -1498,7 +1498,7 @@ export type ReviewCockpitView = {
   notes: { id: number; author: string; note: string; createdAt: string }[];
   youSaid?: TypedNote[];
   demo?: boolean;
-  failure?: (FailureExplanation & { retry: { action: string; note: string; pins?: { run: number; digest: string } | null } | null; acceptAnyway?: { action: string; run: number } | null }) | null;
+  failure?: (FailureExplanation & { reason?: string; retry: { action: string; note: string; pins?: { run: number; digest: string } | null } | null; acceptAnyway?: { action: string; run: number } | null }) | null;
 };
 
 function cockpitStatusOf(view: ReviewCockpitView): DisplayStatus {
@@ -1633,6 +1633,7 @@ export function reviewCockpitDetailData(
   const own = taskLinkOf({ task: view.taskId, run: run.id });
   const ownOr = (href: string): string | null => href === own || /^[&#]/.test(href.slice(own.length)) && href.startsWith(own) ? href.slice(own.length) : null;
   const failure = view.failure == null ? null : {
+    ...(view.failure.reason === undefined ? {} : { reason: view.failure.reason }),
     line: view.failure.line,
     evidence: view.failure.evidence,
     suggestion: view.failure.suggestion,
@@ -1647,7 +1648,7 @@ export function reviewCockpitDetailData(
     ...(view.failure.acceptAnyway == null ? {} : { acceptAnyway: { ...view.failure.acceptAnyway, returnTo: at() } }),
   };
   const panelData = resultPanelData(view.detail, {
-    ...(host.kind === "task" && host.alone === true && failure !== null ? { failed: { line: failure.line, evidence: failure.evidence, link: failure.link } } : {}),
+    ...(host.kind === "task" && host.alone === true && failure !== null ? { failed: { ...(failure.reason === undefined ? {} : { reason: failure.reason }), line: failure.line, evidence: failure.evidence, link: failure.link } } : {}),
     place: host.kind === "run" ? "run" : "review",
     tab,
     csrf,

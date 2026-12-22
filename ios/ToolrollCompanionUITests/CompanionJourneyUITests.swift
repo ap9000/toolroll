@@ -1037,4 +1037,105 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertGreaterThan(Set(cleared).count, 6, "cleared \(cleared)")
         for label in Set(cleared) { XCTAssertTrue(app.buttons[label].waitForNonExistence(timeout: 10), "\(label) is still there") }
     }
+
+    // MARK: A day of real work, with real agents (E2E_REAL=1 and a real-agent Mac; skipped otherwise)
+
+    /// Words on screen within `timeout`, any of them; how long they took goes to the run's timings file.
+    @discardableResult
+    private func realWait(_ step: String, _ texts: [String], timeout: TimeInterval, from start: Date = Date()) -> Bool {
+        let deadline = start.addingTimeInterval(timeout)
+        while Date() < deadline {
+            if texts.contains(where: { element(containing: $0).exists }) { realTime(step, Date().timeIntervalSince(start), ok: true); return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        realTime(step, timeout, ok: false); dump("real-\(step)"); shot("real-\(step)-missed")
+        return false
+    }
+
+    private func realTime(_ step: String, _ seconds: TimeInterval, ok: Bool) {
+        guard let out = ProcessInfo.processInfo.environment["E2E_OUT"] else { return }
+        let line = "\(ok ? "ok  " : "MISS") \(step) \(Int(seconds.rounded())) s\n"
+        let url = URL(fileURLWithPath: out).appendingPathComponent("real-timings.txt")
+        try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
+        else { try? Data(line.utf8).write(to: url) }
+    }
+
+    /// The chat's Stop button gone: the agent has finished.
+    private func realWaitDone(_ step: String, timeout: TimeInterval, from start: Date) -> Bool {
+        let stop = app.buttons["Stop"].firstMatch
+        _ = stop.waitForExistence(timeout: 5)
+        let deadline = start.addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !stop.exists { realTime(step, Date().timeIntervalSince(start), ok: true); return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        realTime(step, timeout, ok: false); dump("real-\(step)"); shot("real-\(step)-missed")
+        return false
+    }
+
+    private func realSend(_ text: String) {
+        let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"].exists ? app.textFields["Message"] : app.descendants(matching: .any)["Message"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer")
+        field.tap()
+        field.typeText(text)
+        // While an answer runs the button is Queue message; it turns back into Send the moment the answer ends.
+        let queue = app.buttons["Queue message"].firstMatch, send = app.buttons["Send"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if queue.exists && queue.isHittable { queue.tap(); return }
+            if send.exists && send.isHittable && send.isEnabled { send.tap(); return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTFail("neither Send nor Queue message could be tapped")
+    }
+
+    func test90RealAgentDay() throws {
+        guard ProcessInfo.processInfo.environment["E2E_REAL"] == "1" else { throw XCTSkip("needs a real-agent Mac (E2E_REAL=1)") }
+        launchLocked()
+        openLeadTab()
+        var misses = 0
+        // 1. A question about the code.
+        var at = Date()
+        realSend("Where is sales tax worked out in this project, and what rate does it use? Give the file.")
+        if !realWait("lead-code-answer", ["tax.js"], timeout: 240, from: at) { misses += 1 }
+        shot("real-01-lead-code")
+        // 2. A web question, and a second message while it is answering.
+        at = Date()
+        realSend("Look online: what is the newest version of the npm package vitest? Give the version and the page.")
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        shot("real-02a-lead-working")
+        realSend("Also say when that version came out.")
+        if !realWait("lead-web-answer", ["npmjs", "github.com", "vitest.dev"], timeout: 300, from: at) { misses += 1 }
+        shot("real-02-lead-web")
+        // 3. Hand the fix to a coding agent from the Lead, then follow it in its own chat.
+        at = Date()
+        realSend("Start a chat with Claude in this project: one test fails, find the bug, fix it, and run the tests.")
+        if !realWait("lead-offers-chat", ["Start a chat with", "Start chat"], timeout: 240, from: at) { misses += 1 }
+        shot("real-03a-chat-card")
+        let start = button("Start chat")
+        if start.waitForExistence(timeout: 10) { start.tap() }
+        at = Date()
+        if !realWait("chat-first-words", ["Claude has your message"], timeout: 120, from: at) { misses += 1 }
+        shot("real-03b-chat-working")
+        if !realWaitDone("chat-fix-done", timeout: 420, from: at) { misses += 1 }
+        shot("real-03c-chat-done")
+        // 4. A follow-up in that chat, then a long job stopped, then picked up again.
+        at = Date()
+        realSend("In two sentences, what did you change and why?")
+        if !realWait("chat-follow-up", ["qty", "quantity"], timeout: 240, from: at) || !realWaitDone("chat-follow-up-done", timeout: 240, from: at) { misses += 1 }
+        shot("real-04-chat-follow-up")
+        realSend("Go through every file in this project one at a time and write a long, detailed review of each.")
+        RunLoop.current.run(until: Date().addingTimeInterval(10))
+        let stop = app.buttons["Stop"].firstMatch
+        if stop.waitForExistence(timeout: 20) { stop.tap(); at = Date()
+            if !realWait("chat-stopped", ["You stopped", "Stopped", "stopped"], timeout: 60, from: at) { misses += 1 }
+        } else { realTime("chat-stop-button", 20, ok: false); misses += 1 }
+        shot("real-05-chat-stopped")
+        at = Date()
+        realSend("Keep going, but only tax.js, in one sentence.")
+        if !realWait("chat-resume", ["tax"], timeout: 240, from: at) { misses += 1 }
+        shot("real-06-chat-resumed")
+        XCTAssertEqual(misses, 0, "real-agent steps missed: see real-timings.txt and the real-* screenshots")
+    }
 }

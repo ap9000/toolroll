@@ -40,6 +40,7 @@ public struct ChatScrollMetrics: Equatable, Sendable {
 /// user scrolling on both iOS 18+ (geometry + scroll phase) and iOS 17 (coordinate-space geometry fallback).
 public struct ChatScrollFollowState: Equatable, Sendable {
     public static let bottomThreshold: Double = 80
+    public static let offScreenThreshold: Double = 24
     public static let catchUpThreshold: Double = 4
     public static let scrollUpTolerance: Double = 4
     public static let stepUpTolerance: Double = 2
@@ -51,6 +52,10 @@ public struct ChatScrollFollowState: Equatable, Sendable {
 
     public private(set) var followingBottom = true
     public private(set) var newReply = false
+    /// True only when scrollable content extends past the visible bottom edge.
+    public private(set) var endOffScreen = false
+    /// Shows the jump-to-latest / "New reply" button only when reading away from an off-screen end.
+    public var showsJumpButton: Bool { !followingBottom && endOffScreen }
     private var lastMetrics: ChatScrollMetrics?
     /// Highest non-rubber-banded `contentOffsetY` observed while pinned near the bottom. Used to detect slow
     /// multi-frame upward drags (including on iOS 17 where scroll-phase callbacks do not exist) before crossing 80 pt.
@@ -75,6 +80,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         let near = gap <= Self.bottomThreshold
         let atBottom = gap <= Self.catchUpThreshold
         let clampedOffset = min(metrics.contentOffsetY, metrics.bottomOffsetY)
+        defer { endOffScreen = !followingBottom && !atBottom && gap > Self.offScreenThreshold }
 
         let heightGrew = previous.map { metrics.contentHeight > $0.contentHeight + 1 } ?? false
         let heightShrank = previous.map { metrics.contentHeight < $0.contentHeight - 1 } ?? false
@@ -184,10 +190,19 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         return !userScrolling
     }
 
-    /// Re-engages bottom following after an explicit "Jump to latest" tap or user send.
+    /// Handles the person sending a message. Returns `true` only when already following the end,
+    /// so sending never scrolls someone away from earlier messages they are reading.
+    public mutating func noteUserSend() -> Bool {
+        guard followingBottom else { return false }
+        jumpToBottom()
+        return true
+    }
+
+    /// Re-engages bottom following after an explicit "Jump to latest" tap.
     public mutating func jumpToBottom() {
         followingBottom = true
         newReply = false
+        endOffScreen = false
         pinnedOffsetY = nil
         jumpingToBottom = true
     }
@@ -196,6 +211,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     public mutating func reset() {
         followingBottom = true
         newReply = false
+        endOffScreen = false
         lastMetrics = nil
         pinnedOffsetY = nil
         jumpingToBottom = false

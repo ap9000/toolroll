@@ -122,7 +122,7 @@ struct InteractiveTerminalSession: Identifiable, Hashable, Sendable {
     var shortened = false
     var isAlternateScreen: Bool
     var connectionState: TerminalConnectionState
-    let initialANSI: String
+    var initialANSI: String
 
     var title: String {
         "\(program.displayPrefix) \(shortID)"
@@ -580,6 +580,52 @@ final class PhoneTerminalStore {
         if sessions[idx].owner.isThisDevice {
             sessions[idx].owner = .none
         }
+    }
+
+    @discardableResult
+    func ensureDemoDirectChatSession(terminalId: String, projectName: String, branch: String = "toolroll/chat-discount") -> InteractiveTerminalSession {
+        precondition(demoMode)
+        if let idx = sessions.firstIndex(where: { $0.id == terminalId }) {
+            if !sessions[idx].owner.isThisDevice {
+                sessions[idx].owner = .thisDevice(locksAt: Date().addingTimeInterval(5 * 60))
+            }
+            return sessions[idx]
+        }
+        let lockTime = Date().addingTimeInterval(5 * 60)
+        let session = InteractiveTerminalSession(
+            id: terminalId,
+            shortID: String(terminalId.prefix(4)).uppercased(),
+            program: .claudeCode,
+            macName: "Studio Mac",
+            projectID: "proj-\(projectName.lowercased())",
+            projectName: projectName,
+            branch: branch,
+            taskID: nil,
+            taskTitle: nil,
+            runNumber: nil,
+            commitShort: "e2a07bd",
+            commitFull: "e2a07bd41f089c41f084a284284ee25232b3b5e1",
+            commitIsResult: false,
+            owner: .thisDevice(locksAt: lockTime),
+            canControl: true,
+            startedAt: Date(),
+            isAlternateScreen: false,
+            connectionState: .connected,
+            initialANSI: "Claude Code (fake) session demo-session\r\n────────────────────────\r\n❯ "
+        )
+        sessions.insert(session, at: 0)
+        return session
+    }
+
+    func removeDemoDirectChatSession(terminalId: String) {
+        guard demoMode else { return }
+        sessions.removeAll { $0.id == terminalId }
+    }
+
+    func appendDemoTranscript(terminalId: String, data: Data) {
+        guard demoMode, let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+        guard let idx = sessions.firstIndex(where: { $0.id == terminalId }) else { return }
+        sessions[idx].initialANSI.append(text)
     }
 
     @discardableResult

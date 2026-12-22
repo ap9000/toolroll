@@ -206,6 +206,88 @@ describe("diff, bounded matching, and trusted rule loading", () => {
   });
 });
 
+
+describe("testing-rule guards: version or finding names, browser mock calls, journey sleeps", () => {
+  const rules = (path: string, after: string, added?: number[]) => {
+    const one = file(path, after);
+    if (added) one.added = new Set(added);
+    return check(one).findings.map((found: { rule: number }) => found.rule);
+  };
+
+  test.each([
+    ['it("keeps the draft (v69)", () => {});'],
+    ['test("finding 12 keeps the draft", () => {});'],
+    ['describe("v123 drafts", () => {});'],
+    ['test("Finding C: a nested repository is refused", () => {});'],
+    ['describe("arc 2 — editor links", () => {});'],
+    ['test("a summary is one paragraph (v4 review, finding 11)", () => {});'],
+    ['test.each([1, 2])("case %s (v70)", () => {});'],
+    ['it.skip("review finding 4 stays open", () => {});'],
+    ['describe.each(rows)("round 2, finding 7: %s", () => {});'],
+  ])("rule 10 flags a new version- or finding-named title: %s", text => {
+    expect(rules("src/example.test.ts", text)).toContain(10);
+    const found = check(file("src/example.test.ts", text)).findings.find((one: { rule: number }) => one.rule === 10)!;
+    expect(found.message).toContain(FIXES[10]);
+    expect(found.severity).toBe("error");
+  });
+
+  test.each([
+    ['describe("companion browser.v1 over Noise E2EE wire", () => {});', "src/browser-control.test.ts"],
+    ['describe("F8 — Interactive Canvas v2 (real serve)", () => {});', "test/e2e/companion-canvas-browser.e2e.test.ts"],
+    ['test("linux: a mount that is not cgroup v2 is unavailable", () => {});', "src/containment.test.ts"],
+    ['test("native: v2 reads the home folder, v1 denies it by name", () => {});', "test/attacks/fence-home-reads.test.ts"],
+    ['test("a finding a person holds takes no answer from an agent", () => {});', "src/findings.test.ts"],
+    ['test("v233 upgrades a v232 database in place and keeps its sessions", () => {});', "src/web-login-passkeys.test.ts"],
+    ['describe("v195: the newer ACP agents in the provider CHECKs", () => {});', "src/migration-v195-acp-providers.test.ts"],
+    ['test("upgrades the exact v217 schema (v216 wait-until-landed) cleanly to v218", () => {});', "src/migration-v218-review-check.test.ts"],
+    ['test("the relay answers /v1/health with 200", () => {});', "src/example.test.ts"],
+    ['const label = "(v69)";\n// test("finding 3")\n', "src/example.test.ts"],
+    ['helper("keeps the draft (v69)");', "src/example.test.ts"],
+  ])("rule 10 leaves protocol versions, migration tests and non-titles alone: %s", (text, path) => {
+    expect(rules(path, text)).not.toContain(10);
+  });
+
+  test("rule 10 judges only added lines, so a legacy version-named title does not fail later edits", () => {
+    const text = 'test("keeps the draft (v69)", () => {});\ntest("keeps the draft", () => {});';
+    expect(rules("src/example.test.ts", text, [2])).not.toContain(10);
+    expect(rules("src/example.test.ts", text, [1])).toContain(10);
+  });
+
+  test.each(["toHaveBeenCalled", "toHaveBeenCalledWith", "toHaveBeenCalledTimes", "toHaveBeenCalledOnce", "toHaveBeenLastCalledWith", "toHaveBeenNthCalledWith"])(
+    "rule 11 flags %s in a browser test", matcher => {
+      const text = `expect(save).${matcher}();`;
+      const found = check(file("src/browser/example.test.ts", text)).findings.filter((one: { rule: number }) => one.rule === 11);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.message).toContain(FIXES[11]);
+      expect(rules("src/example.test.ts", text)).not.toContain(11);
+      expect(rules("src/browser/example.ts", text)).not.toContain(11);
+    },
+  );
+  test("rule 11 ignores mock-call names in strings and comments, and legacy lines", () => {
+    expect(rules("src/browser/example.test.ts", 'const name = "toHaveBeenCalled"; // expect(save).toHaveBeenCalled()')).not.toContain(11);
+    expect(rules("src/browser/example.test.ts", "expect(page.text()).toBe('Saved');\nexpect(save).toHaveBeenCalled();", [1])).not.toContain(11);
+  });
+
+  test.each([
+    ["scripts/app-e2e.mjs", "await sleep(1000);"],
+    ["scripts/flows-e2e.mjs", "await sleep(1200);"],
+    ["scripts/settings-journey/probes.mjs", "await page.waitForTimeout(700);"],
+    ["scripts/click-paths-journey.mjs", "await new Promise(next => setTimeout(next, 150));"],
+    ["scripts/e2e-kit.mjs", "await sleep(1000);"],
+    ["test/e2e/harness.ts", "await new Promise(r => setTimeout(r, 50));"],
+    ["test/e2e/tier4-journeys.e2e.test.ts", "await page.waitForTimeout(100);"],
+  ])("rule 2 flags a new fixed sleep in a journey: %s %s", (path, text) => {
+    expect(rules(path, text)).toContain(2);
+    expect(rules(path, `${text} // guard: bound documented ceiling`)).not.toContain(2);
+  });
+  test("journey sleeps outside the changed lines, in strings, and in unit scripts stay unflagged", () => {
+    expect(rules("scripts/app-e2e.mjs", "await sleep(1000);\nawait untilReady();", [2])).not.toContain(2);
+    expect(rules("scripts/app-e2e.mjs", 'const inner = "while [ ! -e go ]; do sleep 0.05; done";')).not.toContain(2);
+    expect(rules("scripts/deploy-check.mjs", "await sleep(1000);")).not.toContain(2);
+    expect(rules("test/e2e/tier4-journeys.e2e.test.ts", "await new Promise(r => setTimeout(r, 50));")).toEqual([2]);
+  });
+});
+
 describe("rule 9 schema version collision guard and open-branch claims", () => {
   test("schemaVersionOf, migrationRegistrations, and migrationStepDefinitions read only unambiguous top-level code", () => {
     expect(schemaVersionOf("export const SCHEMA_VERSION = 199;")).toBe(199);
@@ -679,5 +761,37 @@ describe("rule 9 schema version collision guard and open-branch claims", () => {
       claims: [{ version: 200, branches: ["origin/merged-v200"] }],
       nextFree: 201,
     });
+  });
+});
+
+describe("rule 12: synchronous subprocesses inside SQLite write transactions", () => {
+  const hits = (after: string, added?: number[]) => checkFiles({
+    files: [{ path: "src/example.ts", before: "", after, added: new Set(added ?? after.split("\n").map((_, at) => at + 1)) }],
+  }).findings.filter((one: { rule: number }) => one.rule === 12);
+
+  test("flags execFileSync, spawnSync, execSync, import aliases, same-file wrappers and sync git helpers inside BEGIN IMMEDIATE and transact callbacks", () => {
+    expect(hits('db.exec("BEGIN IMMEDIATE");\ntry {\n  execFileSync("git", ["fetch"]);\n  db.exec("COMMIT");\n} catch (e) { db.exec("ROLLBACK"); }')).toHaveLength(1);
+    expect(hits('store.transact(() => {\n  spawnSync("git", ["status"]);\n});')).toHaveLength(1);
+    expect(hits('transactRoadmap(store, () => {\n  execSync("ls");\n  return { ok: true };\n});')).toHaveLength(1);
+    expect(hits('import { execFileSync as run } from "node:child_process";\nstore.savepoint(() => { run("git"); });')).toHaveLength(1);
+    expect(hits('function gitFetch() { return execFileSync("git", ["fetch"]); }\nstore.transact(() => {\n  gitFetch();\n});')).toHaveLength(1);
+    expect(hits('import { runTrustedCloneGit } from "./git-workspace.js";\ndb.exec("BEGIN IMMEDIATE");\ntry {\n  runTrustedCloneGit(b, ["fetch"]);\n  db.exec("COMMIT");\n} catch (e) {}')).toHaveLength(1);
+    expect(hits('const write = () => { execFileSync("git"); };\nstore.transact(write);')).toHaveLength(1);
+    expect(hits('store.transact(() => {\n  spawnSync("git");\n});')[0]!.message).toContain("move synchronous subprocess or git I/O out of the SQLite write transaction");
+  });
+
+  test("leaves subprocesses after COMMIT, asynchronous spawns, and names inside strings alone", () => {
+    expect(hits('db.exec("BEGIN IMMEDIATE");\nwrite();\ndb.exec("COMMIT");\nexecFileSync("git", ["fetch"]);')).toHaveLength(0);
+    expect(hits('store.transact(() => {\n  spawn("git", ["status"]);\n  execFile("git", []);\n});')).toHaveLength(0);
+    expect(hits('store.transact(() => { log("execFileSync("); });')).toHaveLength(0);
+    expect(hits('execFileSync("git", ["fetch"]);\nstore.transact(() => { write(); });')).toHaveLength(0);
+  });
+
+  test("judges only the diff: an old subprocess in an old transaction stays silent until the call or the transaction's opening is added", () => {
+    const text = 'db.exec("BEGIN IMMEDIATE");\nexecFileSync("git");\ndb.exec("COMMIT");\nconst later = 1;';
+    expect(hits(text, [4])).toHaveLength(0);
+    expect(hits(text, [2])).toHaveLength(1);
+    // Wrapping an existing call in a new transaction is caught at the added BEGIN.
+    expect(hits(text, [1]).map((one: { line: number }) => one.line)).toEqual([1]);
   });
 });

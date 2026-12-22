@@ -616,3 +616,93 @@ test("step intent and item are bounded on read, including forged plan metadata",
   for (const fields of [{ why: "x".repeat(121) }, { item: 0 }, { item: 13 }, { item: "3" }]) expect(read(fields)).toBeNull();
   expect(JSON.stringify(read({ why: "npm test hidden", target: "echo hidden", checklist: [{ text: "echo hidden", status: "active" }] }))).not.toContain("hidden");
 });
+
+describe("web search steps across every agent and fenced WebFetch refusals", () => {
+  test("Claude (tool_use & server_tool_use), Codex/OpenRouter, Gemini CLI, and ACP all record and project 'Searched the web for …'", () => {
+    // 1. Claude tool_use WebSearch + server_tool_use web_search
+    const claudeRecords = all(recorder(false), [
+      tool("c1", "WebSearch", { query: "vitest --maxWorkers flag" }),
+      result("c1", "results"),
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "server_tool_use", id: "srv_1", name: "web_search", input: { query: "anthropic web_search_20250305" } },
+            { type: "web_search_tool_result", tool_use_id: "srv_1", content: [{ type: "web_search_result", url: "https://docs.anthropic.com", title: "Docs", encrypted_content: "x" }] },
+            { type: "server_tool_use", id: "srv_2", name: "web_search", input: { query: "failing query" } },
+            { type: "web_search_tool_result", tool_use_id: "srv_2", content: { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" } },
+          ],
+        },
+      },
+    ]);
+    expect(projectLiveText(parseLiveRecords(onDisk(claudeRecords)))).toEqual([
+      "→ Searched the web for vitest --maxWorkers flag",
+      "→ Searched the web for anthropic web_search_20250305",
+      "→ Searched the web for failing query",
+      "  ✗ failed",
+    ]);
+
+    // 2. Codex / OpenRouter web_search (immediate query, action.query, and delayed query arriving only on item.completed)
+    const codexRecords = all(recorder(false), [
+      { type: "item.started", item: { id: "w1", type: "web_search", query: "codex web_search config" } },
+      { type: "item.completed", item: { id: "w1", type: "web_search", query: "codex web_search config", status: "completed" } },
+      { type: "item.started", item: { id: "w2", type: "web_search", query: "" } },
+      { type: "item.completed", item: { id: "w2", type: "web_search", action: { type: "search", query: "node 24 proxy env" }, status: "completed" } },
+    ]);
+    expect(projectLiveText(parseLiveRecords(onDisk(codexRecords)))).toEqual([
+      "→ Searched the web for codex web_search config",
+      "→ Searched the web for node 24 proxy env",
+    ]);
+
+    // 3. Gemini CLI stream-json google_web_search (tool_name + parameters.query + tool_result)
+    const geminiRecords = all(recorder(false), [
+      { type: "tool_use", tool_id: "g1", tool_name: "google_web_search", parameters: { query: "gemini cli stream-json format" } },
+      { type: "tool_result", tool_id: "g1", status: "success", output: "ok" },
+    ]);
+    expect(geminiRecords).toEqual([
+      { k: "step", at: T.toISOString(), id: "s1", kind: "lookup", target: "gemini cli stream-json format", webSearch: true },
+      { k: "done", at: T.toISOString(), id: "s1", ok: true },
+    ]);
+    expect(projectLiveText(parseLiveRecords(onDisk(geminiRecords)))).toEqual(["→ Searched the web for gemini cli stream-json format"]);
+
+    // 4. ACP (Antigravity agy acp) search_web with delayed rawInput.Query
+    const acp = (update: Record<string, unknown>) => ({ acp: update });
+    const acpRecords = all(recorder(false), [
+      acp({ sessionUpdate: "tool_call", toolCallId: "a1", title: "search_web", kind: "search", status: "pending" }),
+      acp({ sessionUpdate: "tool_call_update", toolCallId: "a1", status: "in_progress", rawInput: { Query: "antigravity acp search" } }),
+      acp({ sessionUpdate: "tool_call_update", toolCallId: "a1", status: "completed" }),
+    ]);
+    expect(projectLiveText(parseLiveRecords(onDisk(acpRecords)))).toEqual(["→ Searched the web for antigravity acp search"]);
+
+    // 5. Secret-shaped web search queries are hidden on write and read, never leaked.
+    const secretRecords = all(recorder(false), [
+      tool("sec", "WebSearch", { query: "Authorization: Bearer abcdefghij123456" }),
+    ]);
+    expect(onDisk(secretRecords)).not.toContain("abcdefghij123456");
+    expect(projectLiveText(parseLiveRecords(onDisk(secretRecords)))).toEqual([`→ Searched the web for ${HIDDEN_TARGET}`]);
+  });
+
+  test("a fenced WebFetch blocked by the egress proxy shows a clear Network settings refusal without echoing raw remote text", () => {
+    const claudeBlocked = all(recorder(false), [
+      tool("wf1", "WebFetch", { url: "https://docs.example.com/api?token=secret-value" }),
+      result("wf1", "Toolroll blocked this request because docs.example.com is not in this project's allowed network hosts. RAW_SECRET_LEAK", true),
+    ]);
+    const lines = projectLiveText(parseLiveRecords(onDisk(claudeBlocked)));
+    expect(lines).toEqual([
+      "→ looking up `docs.example.com`",
+      "  ✗ failed",
+      "  Blocked by this project's network settings (docs.example.com is not allowed). Add docs.example.com in the project's Network settings to fetch pages from it.",
+    ]);
+    expect(onDisk(claudeBlocked)).not.toContain("RAW_SECRET_LEAK");
+    expect(onDisk(claudeBlocked)).not.toContain("secret-value");
+
+    // Gemini web_fetch blocked by proxy gets the same fixed refusal note.
+    const geminiBlocked = all(recorder(false), [
+      { type: "tool_use", tool_id: "gf1", tool_name: "web_fetch", parameters: { prompt: "Read https://blog.example.org/post" } },
+      { type: "tool_result", tool_id: "gf1", status: "error", output: "tunneling socket could not be established, statusCode=403" },
+    ]);
+    expect(projectLiveText(parseLiveRecords(onDisk(geminiBlocked)))).toContain(
+      "  Blocked by this project's network settings (blog.example.org is not allowed). Add blog.example.org in the project's Network settings to fetch pages from it.",
+    );
+  });
+});
