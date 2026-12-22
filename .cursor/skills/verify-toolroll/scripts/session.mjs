@@ -6,12 +6,11 @@
 //   node .cursor/skills/verify-toolroll/scripts/session.mjs cleanup --state <state.json>
 // Every instance gets its own temp root (HOME, bin, project) and a free port, so runs can go side by side.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, openSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { chmodSync, existsSync, openSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { installScriptedClaude } from "./scripted-claude.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const command = args[0];
 const option = (name, fallback = null) => { const at = args.indexOf(name); return at >= 0 && args[at + 1] !== undefined ? args[at + 1] : fallback; };
@@ -122,7 +121,7 @@ async function doctor() {
 async function signIn(browser, s, viewport) {
   const { signInLinkFrom } = await import(pathToFileURL(join(s.repo, "scripts/e2e-kit.mjs")).href);
   let link = null;
-  for (let i = 0; i < 240 && link === null; i++) { try { link = signInLinkFrom(s.opened); } catch (error) { throw error; } if (link === null) await sleep(500); }
+  for (let i = 0; i < 240 && link === null; i++) { link = signInLinkFrom(s.opened); if (link === null) await sleep(500); }
   if (link === null) throw new Error("up did not hand over a sign-in page: " + (existsSync(s.uplog) ? readFileSync(s.uplog, "utf8").slice(-800) : "no log"));
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
@@ -216,7 +215,7 @@ async function cleanup() {
   try { process.kill(-s.pid, "SIGKILL"); } catch {}
   await sleep(500);
   // Only this session's own root, which launch made under /tmp with the tr-verify- prefix.
-  if (/^\/tmp\/tr-verify-/.test(s.root)) rmSync(s.root, { recursive: true, force: true });
+  if (s.root.startsWith("/tmp/tr-verify-")) rmSync(s.root, { recursive: true, force: true });
   const left = existsSync(s.root);
   log("cleanup: server stopped; temp root " + (left ? "STILL PRESENT " : "removed ") + s.root + "; evidence kept in " + s.shots);
   if (left) process.exit(1);

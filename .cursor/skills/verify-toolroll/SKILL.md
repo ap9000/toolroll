@@ -48,7 +48,7 @@ node .cursor/skills/verify-toolroll/scripts/session.mjs drive --state <STATE> [-
 ## Evidence
 
 - Screenshots go to `/workspace/toolroll-garden/ui-shots/` (outside git), named `<label>-<feature>-desktop.png` and `<label>-<feature>-phone.png`, plus `<label>-report.json` with each file and its overflow. Change the folder with `launch --shots <dir>`; never write screenshots inside the checkout (AGENTS.md: evidence stays out of the branch).
-- Proof standards: use the real UI path a person takes (sign in, click, type), never internal setters or test-only endpoints. Capture the action and the resulting state. For a change with side effects (a file written, a task created), check the side effect too, for example the sample project's files under `<ROOT>/home/Projects`.
+- Proof standards: use the real UI path a person takes (sign in, click, type), never internal setters or test-only endpoints. Capture the action and the resulting state. For a change with side effects (a file written, a task created), check the side effect too, for example the sample project's files in the sample project checkout (`shop` in the state file).
 - **Phone must not scroll sideways:** any phone screenshot with overflow above 0 fails the drive (exit 1) and is listed as `FAIL`.
 - Open each screenshot and look at it before reporting; a saved file is not proof that the screen is right. Use realistic sample content and say when a journey is synthetic (the scripted Claude reply is).
 

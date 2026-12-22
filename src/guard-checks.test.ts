@@ -802,7 +802,7 @@ describe("rule 13: screenshots and check evidence committed to the branch", () =
       "docs/media/ui/tasks-light.png", "test/fixtures/chat-attachments/progressive-clean.jpg", "ios/ToolrollCompanion/icon.png", "src/notes.md"] });
     expect(verdict.ok).toBe(false);
     expect(verdict.findings.map(one => [one.rule, one.path])).toEqual([[13, "shots/result-phone.png"], [13, "evidence/run/after.PNG"], [13, "docs/result-desktop.jpg"]]);
-    expect(verdict.findings[0].message).toContain("evidence/ folder");
-    expect(checkFiles({ files: [], addedPaths: ["shots/result-phone.png"], all: true }).findings[0].severity).toBe("report");
+    expect(verdict.findings[0]?.message).toContain("evidence/ folder");
+    expect(checkFiles({ files: [], addedPaths: ["shots/result-phone.png"], all: true }).findings[0]?.severity).toBe("report");
   });
 });

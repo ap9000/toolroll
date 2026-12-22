@@ -5,7 +5,7 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const shellWord = text => "'" + String(text).replace(/'/g, "'\''") + "'";
+const shellWord = text => "'" + String(text).replace(/'/g, "'\\''") + "'";
 
 export function installScriptedClaude({ bin }) {
   const scriptSource = `#!${process.execPath}

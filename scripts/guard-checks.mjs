@@ -693,15 +693,15 @@ function subprocessesInTransactions(ts, pairs) {
   return hits;
 }
 
-/** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
- * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
- * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null }} input
- */
 // Rule 13: image files a branch adds outside the folders that hold product images are committed check evidence.
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|gif)$/i;
 const PRODUCT_IMAGE_DIRS = ["docs/media/", "test/fixtures/", "assets/", "mac/Assets/", "ios/"];
 const committedEvidence = path => IMAGE_FILE.test(path) && !PRODUCT_IMAGE_DIRS.some(dir => path.startsWith(dir));
 
+/** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
+ * all changes severity to report, never exit failure. Rules 3/6/7/9 need history even in inventory mode.
+ * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null, addedPaths?: string[] }} input
+ */
 export function checkFiles({ files, messages = [], all = false, mainSchemaVersion = null, mainStore = null, mainFiles = {}, addedPaths = [] }) {
   const findings = [], trailers = [];
   for (const path of addedPaths) {
