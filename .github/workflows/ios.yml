@@ -1,11 +1,12 @@
-# The iPhone companion: Swift core tests (which read the shared Node/Swift fixtures in test/fixtures/companion-*) and
-# an unsigned Simulator build of the app. Informational, not a required check.
+# The iPhone companion: Swift core tests (which read the shared Node/Swift fixtures in test/fixtures/companion-*),
+# an unsigned Simulator build of the app, and Simulator PNG screenshots for PR review. Informational, not a required check.
 name: iOS companion
 
 on:
   pull_request:
     paths:
       - "ios/**"
+      - "swift/**"
       - "test/fixtures/companion-*"
       - "test/fixtures/companion-*/**"
       - ".github/workflows/ios.yml"
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -39,6 +42,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Build (Debug)
         run: |
           xcodebuild build \
@@ -72,3 +77,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           # The UI tests' software passkey is Simulator-only: a Debug build for a device never contains it.
           ios/scripts/check-release-hooks.sh --device-debug "$RUNNER_TEMP/dd/Build/Products/Debug-iphoneos/ToolrollCompanion.app"
+      - name: Capture Simulator screenshots
+        run: |
+          bash ios/scripts/capture-ci-screenshots.sh \
+            "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/ToolrollCompanion.app" \
+            "$RUNNER_TEMP/ios-screenshots"
+      - name: Upload iOS screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-screenshots
+          path: ${{ runner.temp }}/ios-screenshots
+          if-no-files-found: error
+          retention-days: 14
