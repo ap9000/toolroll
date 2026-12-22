@@ -768,6 +768,12 @@ export const CHAT_ACTION_PARITY: Record<
   },
   canvas_list_screens: { support: "direct", how: "Lists existing screens and published feedback counts in an accessible project.", gap: "Live channel delivery is unverified." },
   canvas_read_pins: { support: "direct", how: "Reads published feedback and visible task links for one screen.", gap: "Live channel delivery is unverified." },
+  page_list: { support: "direct", how: "Lists a project's Pages in an accessible project, or only those attached to one Direct Chat thread or task.", gap: "Live channel delivery is unverified." },
+  page_read: { support: "direct", how: "Reads one Page with its links, backlinks, A/B/C options and the threads and tasks it returns to.", gap: "Live channel delivery is unverified." },
+  page_create: { support: "direct", how: "Creates a Page file in an accessible project from one of six genres, recorded with the lead as its writer and the reason.", gap: "Live channel delivery is unverified." },
+  page_write: { support: "direct", how: "Edits a Page's title, genre, status or body, or chooses an A/B/C option, recorded with the reason; an edit made against an older version can be refused.", gap: "Live channel delivery is unverified." },
+  page_link: { support: "direct", how: "Links one Page to another, recorded with the reason.", gap: "Live channel delivery is unverified." },
+  page_attach: { support: "direct", how: "Attaches a Page to a Direct Chat thread or a task, or detaches it, recorded with the reason.", gap: "Live channel delivery is unverified." },
   get_code_map: {
     support: "direct",
     how: "Reads the project's generated code map through the shared reader, one labelled answer at most 6 KB, paging one pinned version.",

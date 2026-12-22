@@ -155,7 +155,7 @@ export function flexibleTurnMessage(turns: readonly FlexibleSaidTurn[], message:
 }
 
 // 2. Start Card & Readiness (`flexible-start.ts`)
-export const FLEXIBLE_DEFAULT_MODEL: string = CLAUDE_EXACT.find(one => one.value.startsWith("claude-sonnet-"))?.value ?? "claude-sonnet-5-5";
+export const FLEXIBLE_DEFAULT_MODEL: string = CLAUDE_EXACT.find(one => one.value.startsWith("claude-sonnet-"))?.value ?? "claude-sonnet-5-6";
 const RELAY_MODEL = /^claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?$/;
 export type FlexibleStartRefusal = { ok: false; reason: "not-available" | "invalid-request" | "not-flexible" | "terms-lapsed" | "terms-unreadable" | "not-a-starter" | "no-sign-in" | "sign-in-refused"; message: string };
 const CARD_WORDS = Object.freeze({

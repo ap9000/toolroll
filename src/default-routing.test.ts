@@ -43,6 +43,7 @@ describe("choosing the agent fills its default preset", () => {
   });
 
   test("Codex has a default preset too: sized by job on Codex's own exact ids, and it files tasks", () => {
+    expect(CODEX_FRONTIER).toBe("gpt-6.3-astra");
     expect(agentPresetChange("codex").every(one => one.to === null || one.to.provider === "codex")).toBe(true);
     const filled = asLocalOwner(owner("choose-default-agent"), () => fillDefaultRouting(store, "codex", "alex", { kind: "local-owner" }, T0));
     expect(filled).toEqual({ filled: true, rows: 7 });
@@ -150,8 +151,12 @@ describe("an agent signed in after the first start (W1)", () => {
 
   test("a person's own models win: set before the sign-in is seen, nothing changes", () => {
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "codex", CODEX_WORKHORSE, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", "claude-opus-5-5", "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-6-astra", "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", "claude-sonnet-5-5", "alex", T0);
     const before = rows();
     expect(fillRoutingOnSignIn(store, connected("connected"), T0)).toMatchObject({ filled: false, reason: "already-set" });
+    expect(fillDefaultRouting(store, "codex", "toolroll", { kind: "detected" }, T0)).toMatchObject({ filled: false, reason: "already-set" });
     expect(rows()).toEqual(before);
   });
 

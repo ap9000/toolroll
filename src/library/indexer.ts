@@ -11,9 +11,10 @@ import { acceptedIdentities, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
 import type { Store } from "../store.js";
 import { libraryIdentity } from "./access.js";
+import { pageProjections } from "../pages.js";
 
 export type Projection = {
-  kind: "canvas" | "report" | "reference" | "file";
+  kind: "canvas" | "report" | "reference" | "file" | "page" | "deck";
   repo: string | null;
   identity: string | null;
   addedAt: string | null;
@@ -93,6 +94,14 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
       emit({kind:"canvas",repo,identity,addedAt,native:"canvas",version:at,digest,
         policy:identity,creator:null,title:name,body:[...screens.map(s=>s.title),...notes.pins.map(p=>p.body)].join("\n"),at});
     } catch { /* An unreadable Canvas cannot contribute new search text. */ }
+    // Pages (Canvas Phase 1): docs/pages/<slug>.md in the project. The files stay the only store.
+    try {
+      for (const page of pageProjections(repo)) {
+        const at = Number.isFinite(Date.parse(page.updatedAt)) ? page.updatedAt : addedAt;
+        emit({kind:page.kind,repo,identity,addedAt,native:page.slug,version:page.digest,digest:page.digest,policy:identity,
+          creator:page.actor,title:page.title,body:page.body,at});
+      }
+    } catch { /* An unreadable pages folder contributes nothing. */ }
     const k = db.prepare(`SELECT k.*,c.actor,c.at FROM project_knowledge k JOIN knowledge_change c
       USING(repo,identity,revision,sha) WHERE k.repo=?`).get(repo);
     if (k && learningSha(String(k["payload"])) === k["sha"]) {

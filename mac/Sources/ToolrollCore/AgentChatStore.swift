@@ -54,8 +54,8 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
 
     public var defaultModelId: String {
         switch self {
-        case .claude: return "opus"
-        case .codex: return "gpt-6-astra"
+        case .claude: return "claude-opus-5-6"
+        case .codex: return "gpt-6.3-astra"
         case .gemini: return "gemini-4-neon-high"
         case .pi: return "default"
         default: return ""
@@ -64,18 +64,8 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
 
     public var presets: [(id: String, label: String)] {
         switch self {
-        case .claude:
-            return [
-                ("opus", "Claude Opus 5.5"),
-                ("sonnet", "Claude Sonnet 5.5"),
-                ("haiku", "Claude Haiku"),
-            ]
-        case .codex:
-            return [
-                ("gpt-6-astra", "GPT-6 Astra"),
-                ("gpt-6-sol", "GPT-6 Sol"),
-                ("gpt-6-luna", "GPT-6 Luna"),
-            ]
+        case .claude, .codex:
+            return Self.fallbackCatalogModels.filter { $0.provider == self }.map { ($0.modelId, $0.label) }
         case .gemini:
             return [
                 ("gemini-4-neon-high", "Gemini 4 Neon"),
@@ -95,7 +85,7 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
         if let found = presets.first(where: { $0.id == modelId }) {
             return found.label
         }
-        if let found = Self.fallbackCatalogModels.first(where: { $0.provider == self && $0.id == modelId }) {
+        if let found = Self.fallbackCatalogModels.first(where: { $0.provider == self && $0.modelId == modelId }) {
             return found.label
         }
         return modelId
@@ -103,10 +93,15 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
 
     public static var fallbackCatalogModels: [DirectChatModelOption] {
         [
-            DirectChatModelOption(provider: .claude, id: "opus", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
-            DirectChatModelOption(provider: .claude, id: "sonnet", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
-            DirectChatModelOption(provider: .claude, id: "haiku", label: "Claude Haiku 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 200_000),
+            DirectChatModelOption(provider: .claude, id: "claude-opus-5-6", label: "Claude Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "opus", label: "Claude Opus (CLI default)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "sonnet", label: "Claude Sonnet (CLI default)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "haiku", label: "Claude Haiku (CLI default)", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 200_000),
             DirectChatModelOption(provider: .claude, id: "fable", label: "Claude Fable", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .claude, id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high", contextWindow: 1_000_000),
+            DirectChatModelOption(provider: .codex, id: "gpt-6.3-astra", label: "GPT-6.3 Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high", contextWindow: 272_000),
             DirectChatModelOption(provider: .codex, id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high", contextWindow: 500_000),
             DirectChatModelOption(provider: .codex, id: "gpt-6.2-astra", label: "GPT-6.2 Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high", contextWindow: 272_000),
             DirectChatModelOption(provider: .codex, id: "gpt-6-astra", label: "GPT-6 Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high", contextWindow: 272_000),

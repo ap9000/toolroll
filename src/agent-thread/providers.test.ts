@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildSanitizedChildEnv, codingEnvironment, createCodexCodingProvider, flexibleAgentLaunch,
-  lowerFlexibleThreadLevel, recoverFlexibleLaunchesOf, startFlexibleTurn,
+  defaultModelForProvider, listDirectChatSubscriptionModels, lowerFlexibleThreadLevel, recoverFlexibleLaunchesOf, startFlexibleTurn,
 } from "./providers.js";
 import { FLEXIBLE_START_GATE, stopFlexibleThreadAgent } from "./fence.js";
 import { flexibleThread, prepareFlexibleThread, removeFlexibleThread, type FlexibleThreadPaths } from "./git-workspace.js";
@@ -17,6 +17,7 @@ import {
 } from "./custody.js";
 import { FLEXIBLE_PROVEN, admitFlexibleTurn, beginFlexibleTurn, flexibleTurn, setFlexibleSetting, threadLevelAllowed } from "./guards.js";
 import { startFlexibleRelay } from "./relay.js";
+import { recordCatalog } from "../model-catalog.js";
 import { deleteProject, projectRunning } from "../project-delete.js";
 import { seedFlexibleTerms, threadWorld, until, type ThreadWorld } from "../../test/flexible-thread-world.js";
 import { fakePid } from "../../test/fake-pid.js";
@@ -57,6 +58,32 @@ function live(id: string, pid: number, start: string, over: { level?: string; st
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 describe("environment separation, coding provider, and agent launch builders", () => {
+  test("Direct Chat defaults, exact Claude IDs and supported efforts from the Codex cache", () => {
+    const current = ["claude-opus-5-6", "claude-sonnet-5-6"];
+    const previous = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+    recordCatalog(world.store, [...current, ...previous].map(id => ({
+      source: "claude", id, name: id, context: null, inputUsd: null, outputUsd: null, tools: true, releasedAt: null,
+    })), NOW);
+    // Offered before any catalog check: an organisation without data retention can't run Opus 5.6.
+    expect(listDirectChatSubscriptionModels(undefined, world.dir).map(m => m.id)).toEqual(expect.arrayContaining(["claude-opus-5-5", "claude-sonnet-5-5"]));
+    const fallback = listDirectChatSubscriptionModels(world.store, world.dir);
+    const ids = fallback.filter(m => m.provider === "claude").map(m => m.id);
+    expect(ids.slice(0, 6)).toEqual([...current, "opus", "sonnet", "haiku", "fable"]);
+    expect(ids.slice(6).sort()).toEqual(previous.sort());
+    expect(defaultModelForProvider("claude")).toBe(current[0]);
+    const slug = "gpt-6.3-astra";
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    expect(defaultModelForProvider("codex")).toBe(slug);
+    expect(fallback.find(m => m.provider === "codex")).toMatchObject({ id: slug, efforts, contextWindow: 272_000 });
+    mkdirSync(join(world.dir, ".codex"));
+    writeFileSync(join(world.dir, ".codex", "models_cache.json"), JSON.stringify({ models: [{
+      slug, visibility: "list", context_window: 272_000, default_reasoning_level: "medium",
+      supported_reasoning_levels: [...efforts, "persistent"].map(effort => ({ effort })),
+    }] }));
+    expect(listDirectChatSubscriptionModels(world.store, world.dir).filter(m => m.provider === "codex"))
+      .toEqual([expect.objectContaining({ id: slug, efforts, defaultEffort: "medium", contextWindow: 272_000 })]);
+  });
+
   test("env sanitization, createCodexCodingProvider, flexibleAgentLaunch & threadLevelAllowed", () => {
     const child = buildSanitizedChildEnv("claude", { PATH: "/usr/bin", HOME: "/h", CLAUDE_CONFIG_DIR: "/c", CODEX_HOME: "/x", OPENAI_API_KEY: "secret", CUSTOM_ENV: "extra" });
     expect(child).toMatchObject({ HOME: "/h", CLAUDE_CONFIG_DIR: "/c", GIT_TERMINAL_PROMPT: "0" });
