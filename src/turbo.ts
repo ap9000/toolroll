@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { privateValue } from "./outbound-privacy.js";
 import type { Store } from "./store.js";
 import { classifyStep, scopeLabels, scopes, stepDetail, type Context, type Scope } from "./turbo-guardrails.js";
 
@@ -58,22 +59,41 @@ const key = (id: number) => `turbo:${id}`;
 export const expired = (at: string, now: Date) => now.getTime() - Date.parse(at) >= 4 * 3600_000;
 type Turn = { turnId: string; threadId: string; repo: string; person: string };
 export function recordStep(store: Store, t: Turn, toolUse: string, tool: string, input: unknown,
-  paths: Pick<Context,"clone"|"resolvePath"|"isNewFile">, now: Date) {
+  paths: Omit<Context,"scopes"|"paused">, now: Date, recheck?: number) {
   const digest = stepDigest(tool, input);
   const shown = stepDetail(tool, input);
+  // Directory walks must not tie up the writer. Bind their verdict to the
+  // exact settings version and re-read that version under the write lock.
+  const snapshot = turboProject(store,t.repo);
+  const checked = classifyStep(tool,input,{...paths,scopes:snapshot.selected,paused:!!snapshot.pausedBy});
   return store.transact(() => {
     const db = store.handle;
     if (!db.prepare("SELECT 1 FROM direct_chat_turn WHERE id=? AND thread_id=? AND status='running' AND stop_requested_at IS NULL").get(t.turnId,t.threadId))
       throw Error("The chat stopped.");
     const project = turboProject(store, t.repo);
-    const verdict = classifyStep(tool, input, { ...paths, scopes: project.selected, paused: !!project.pausedBy });
+    const verdict = snapshot.version === project.version ? checked : {
+      verdict:"ask" as const, reason:"Turbo mode changed. Review this step.", summary:checked.summary,
+    };
+    if (recheck !== undefined) {
+      const row = db.prepare("SELECT created_at FROM turbo_step WHERE id=? AND turn_id=? AND tool_use_id=? AND input_digest=? AND state='auto'")
+        .get(recheck,t.turnId,toolUse,digest);
+      if (!row) return {id:recheck,digest,state:"denied",at:now.toISOString()};
+      if (verdict.verdict === "auto") return {id:recheck,digest,state:"auto",at:String(row["created_at"])};
+      // The original permission is immutable. Reserve this namespace for
+      // a separate human decision when that permission no longer applies.
+      toolUse = "turbo:recheck:" + recheck;
+    }
     const state = verdict.verdict === "ask" ? "pending" : "auto";
     const at = now.toISOString();
     const id = Number(db.prepare(`INSERT INTO turbo_step(repo,thread_id,turn_id,tool_use_id,input_digest,scope,verdict,reason,summary,detail,hidden,state,created_at,decided_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.repo,t.threadId,t.turnId,toolUse,digest,verdict.verdict === "auto" ? verdict.scope : null,
         verdict.verdict,verdict.verdict === "ask" ? verdict.reason : null,verdict.summary,shown.detail,Number(shown.hidden),state,at,state === "auto" ? at : null).lastInsertRowid);
-    if (state === "pending") store.enqueueNotification({ dedupeKey: key(id), kind: "direct-chat-step", subject: "Allow this step?", body: "",
-      pushClass: "attention", link: `/direct-chats/${t.threadId}`, source: { project: t.repo }, recipient: t.person }, now);
+    if (state === "pending") {
+      const title = String(db.prepare("SELECT title FROM direct_chat_thread WHERE id=?").get(t.threadId)?.["title"] ?? "").trim();
+      const body = !title || privateValue(title) ? "A Direct Chat needs your permission." : title;
+      store.enqueueNotification({ dedupeKey: key(id), kind: "direct-chat-step", subject: "Allow this step?", body,
+        pushClass: "attention", link: `/direct-chats/${t.threadId}`, source: { project: t.repo }, recipient: t.person }, now);
+    }
     db.prepare("UPDATE direct_chat_thread SET updated_at=? WHERE id=?").run(at,t.threadId);
     return { id, digest, state, at };
   });
@@ -134,7 +154,7 @@ export function guardrails(store: Store, thread: Thread, label: string) {
     line:!governed ? label + " runs without asking" : paused ? "Turbo mode paused" : "Turbo mode on",
     note:!governed ? "Turbo mode covers Claude chats only for now." : !p.enabled ? "Turbo mode turns off from the next message." : null,
     canPause:p.enabled && !paused,canResume:p.enabled && paused,pending,
-    autoCount:Number(store.handle.prepare("SELECT COUNT(*) AS n FROM turbo_step WHERE thread_id=? AND state='auto'").get(thread.id)?.["n"]) };
+    autoCount:Number(store.handle.prepare("SELECT COUNT(*) AS n FROM (SELECT 1 FROM turbo_step WHERE thread_id=? AND state='auto' LIMIT 1000)").get(thread.id)?.["n"]) };
 }
 export function stepHistory(store: Store, thread: string, before: number) {
   const rows = store.handle.prepare(`SELECT id,summary,scope,state,decided_by,created_at,decided_at FROM turbo_step

@@ -46,7 +46,7 @@ test("only the signed-in approver who owns a Direct Chat can decide its exact pe
     await w.post(settings,{repo,action:"off",version:"2"});
     expect(turboProject(store,repo)).toMatchObject({enabled:true,version:2,selected:[]});
     const root = "/engine/direct-chats/" + threadId;
-    const step = recordStep(store,{repo,threadId,turnId,person:"alex"},"push","Bash",{command:"git push"},{clone:repo,resolvePath:p => p},now);
+    const step = recordStep(store,{repo,threadId,turnId,person:"alex"},"push","Bash",{command:"git push"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
     const path = root + "/steps/" + step.id;
     const form = {decision:"allow",digest:step.digest};
     const api = mintApiToken();
@@ -67,7 +67,14 @@ test("only the signed-in approver who owns a Direct Chat can decide its exact pe
     expect(answer.status,answer.body).toBe(200);
     expect((await w.post(path,form)).body).toContain("alex already answered");
     expect(JSON.parse((await w.send(root+"/steps","GET",{cookie:w.cookie})).body)).toMatchObject({steps:[{outcome:"allowed",by:"alex"}],next:null});
-    const next = recordStep(store,{repo,threadId,turnId,person:"alex"},"remove","Bash",{command:"rm a"},{clone:repo,resolvePath:p => p},now);
+    store.handle.prepare("UPDATE direct_chat_thread SET title=? WHERE id=?").run("Review /Users/alex/private",threadId);
+    const next = recordStep(store,{repo,threadId,turnId,person:"alex"},"remove","Bash",{command:"rm a"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
+    expect(store.listNotifications("pending").find(n => n.kind === "direct-chat-step")?.body).toBe("A Direct Chat needs your permission.");
+    store.handle.prepare(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1001)
+      INSERT INTO turbo_step(repo,thread_id,turn_id,tool_use_id,input_digest,verdict,summary,detail,hidden,state,created_at)
+      SELECT ?,?,?,'call-'||i,'digest','auto','Read a file','{}',0,'auto',? FROM ids`).run(repo,threadId,turnId,now.toISOString());
+    const many = await w.send(root,"GET",{cookie:w.cookie});
+    expect(directChatDetailSchema.parse(JSON.parse(many.body)).guardrails?.autoCount).toBe(1000);
     store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='alex'").run();
     expect([303,401,403]).toContain((await w.post(root+"/steps/"+next.id,{...form,digest:next.digest})).status);
     expect(store.handle.prepare("SELECT state FROM turbo_step WHERE id=?").get(next.id)?.["state"]).toBe("pending");
