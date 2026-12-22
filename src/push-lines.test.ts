@@ -88,3 +88,35 @@ describe("the worker", () => {
     expect(opened).toEqual(["https://toolroll.example/n/41", "https://toolroll.example/n/41"]);
   });
 });
+
+describe("Direct Chat push links", () => {
+  const workerShapes = (): string[] => {
+    const list = /const SHAPES = \[([\s\S]*?)\];/.exec(PWA_WORKER)?.[1] ?? "";
+    return list.split(",").map(one => one.trim()).filter(one => one.startsWith("/")).map(one => one.slice(1, -1).split("\\/").join("/"));
+  };
+
+  test("the server's /direct-chats/<32 hex> allowlist shape is the same one the service worker carries", () => {
+    const only = (sources: string[]) => sources.filter(source => source.includes("direct-chats")).map(source => source.split("\\/").join("/"));
+    const server = only(LINK_SHAPES.map(shape => shape.source));
+    expect(server).toEqual(["^/direct-chats/[a-f0-9]{32}$"]);
+    expect(only(workerShapes())).toEqual(server);
+  });
+
+  test("the worker opens a Direct Chat thread link and sends any other /direct-chats/ shape Home, as the server's allowlist does", async () => {
+    const handlers: Record<string, (event: unknown) => void> = {};
+    const shown: { data: { url: string } }[] = [];
+    const self = {
+      addEventListener: (name: string, handler: (event: unknown) => void) => { handlers[name] = handler; },
+      registration: { showNotification: (_title: string, options: { data: { url: string } }) => { shown.push(options); return Promise.resolve(); } },
+    };
+    runInContext(PWA_WORKER, createContext({ self, clients: { matchAll: () => Promise.resolve([]), openWindow: () => Promise.resolve() }, URL }));
+    const id = "0123456789abcdef0123456789abcdef";
+    const cases = ["/direct-chats/" + id, "/direct-chats/" + id.toUpperCase(), "/direct-chats/" + id + "/ship", "/direct-chats/" + id.slice(1), "/direct-chats/" + id + "0", "/direct-chats/../settings"];
+    for (const url of cases) {
+      handlers["push"]!({ data: { json: () => ({ url }) }, waitUntil: () => {} });
+      const allowed = LINK_SHAPES.some(shape => shape.test(url));
+      expect(shown.at(-1)!.data.url, url).toBe(allowed ? url : "/");
+    }
+    expect(LINK_SHAPES.some(shape => shape.test("/direct-chats/" + id))).toBe(true);
+  });
+});
