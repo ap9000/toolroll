@@ -91,6 +91,9 @@ describe("the workspace document", () => {
     expect(scripts.slice(0, 2).some(([, , body]) => body!.includes("classList.add('k-js')"))).toBe(true);
     // ...and the pin runs the moment the drawn conversation ends, before the page's data and the module loader.
     const pin = scripts.find(([, , body]) => body!.includes("c.scrollTop=c.scrollHeight"))!;
+    expect(page.slice(0, page.indexOf("</head>"))).toContain('<link rel="expect" href="#so-chat-pinned" blocking="render">');
+    // The first paint waits for the element after the pin, never the script itself (WebKit paints before it has run).
+    expect(page).toContain(`${pin[0]}<template id="so-chat-pinned"></template>`);
     expect(pin[2]).toContain(".ui-conversation>div");
     expect(page.indexOf('<div id="chat-thread">hi</div></div></div></div>' + pin[0])).toBeGreaterThan(0);
     expect(page.indexOf(pin[0])).toBeLessThan(page.indexOf('id="standing-orders-workspace-data"'));
@@ -107,6 +110,7 @@ describe("the workspace document", () => {
     expect(work).not.toContain("c.scrollTop=c.scrollHeight");
     const undrawn = htmlString(browserWorkspaceDocument(document, chat, "n0nce", ""));
     expect(undrawn).not.toContain("c.scrollTop=c.scrollHeight");
+    for (const other of [sensitivePage, work, undrawn]) expect(other).not.toContain('rel="expect"');
   });
 });
 
