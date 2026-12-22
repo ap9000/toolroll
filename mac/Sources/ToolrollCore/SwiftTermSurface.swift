@@ -53,13 +53,8 @@ public final class ToolrollTerminalNSView: TerminalView {
         fatalError("init(coder:) is not supported")
     }
 
-    deinit {
-        if let monitor = keyDownMonitor {
-            keyDownMonitor = nil
-            DispatchQueue.main.async {
-                NSEvent.removeMonitor(monitor)
-            }
-        }
+    isolated deinit {
+        removeKeyDownMonitor()
     }
 
     public override func viewDidMoveToWindow() {

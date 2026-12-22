@@ -23,13 +23,30 @@ jobs:
     name: Mac UI screenshots (offscreen)
     runs-on: macos-15
     timeout-minutes: 30
-    env:
-      # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
+          # Pick the newest installed Xcode 26.x so a runner image bump does not break the pin.
+          chosen="$(python3 - <<'PY'
+          from pathlib import Path
+
+          def version_key(path):
+              parts = path.name.removeprefix("Xcode_").removesuffix(".app").split(".")
+              return tuple(int(part) if part.isdigit() else 0 for part in parts)
+
+          apps = sorted(Path("/Applications").glob("Xcode_26*.app"), key=version_key)
+          if not apps:
+              raise SystemExit("error: no Xcode 26.x found under /Applications")
+          print(apps[-1])
+          PY
+          )"
+          echo "Using $chosen"
+          echo "DEVELOPER_DIR=$chosen/Contents/Developer" >> "$GITHUB_ENV"
       - name: Toolchain
         run: |
           xcodebuild -version
