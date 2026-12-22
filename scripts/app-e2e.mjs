@@ -5007,6 +5007,20 @@ async function approveFromHome(on, base, id) {
   } finally { on.off("request", heard); }
 }
 /** File a task from New task with these words; returns its id. */
+/** Settings → Project → Turbo mode, switched on with the owner's password. */
+async function turnOnTurbo(on, base, password) {
+  await on.goto(`${base}/settings/project#turbo`);
+  await untilHydrated(on);
+  const settings = on.locator("#turbo");
+  const mode = settings.getByRole("switch", { name: "Approve routine steps automatically" });
+  await mode.click();
+  const proof = on.locator("#turbo-mode-pop");
+  await proof.locator('input[type="password"]').fill(password);
+  await Promise.all([on.waitForEvent("load"), proof.locator("[data-k-sconfirm]").click()]);
+  await untilHydrated(on);
+  return { settings, mode };
+}
+
 async function fileLocally(on, base, words) {
   await on.goto(`${base}/tasks/new`);
   await waitFor(on.locator('form[action="/tasks/add"] textarea[name="title"]'), "New task", { timeoutMs: 15_000, seen: () => saysNow(on) });
@@ -5631,15 +5645,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await set.locator('[name="password"]').fill(password);
     await set.locator('[name="again"]').fill(password);
     await Promise.all([on.waitForNavigation(), set.locator('button[type="submit"]').click()]);
-    await on.goto(`${install.base}/settings/project#turbo`);
-    await untilHydrated(on);
-    const settings = on.locator("#turbo");
-    const mode = settings.getByRole("switch", { name: "Approve routine steps automatically" });
-    await mode.click();
-    const proof = on.locator("#turbo-mode-pop");
-    await proof.locator('input[type="password"]').fill(password);
-    await Promise.all([on.waitForEvent("load"), proof.locator("[data-k-sconfirm]").click()]);
-    await untilHydrated(on);
+    const { settings, mode } = await turnOnTurbo(on, install.base, password);
     if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
     await pictures("settings", settings);
 
@@ -6104,6 +6110,20 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Try again").click();
       await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
     }
+    // Turbo mode's own line stays in the chat's header, and opens, with a Page beside it.
+    await on.setViewportSize({ width: 1280, height: 800 });
+    await watchHydration(on);
+    await turnOnTurbo(on, install.base, password);
+    await on.goto(chat);
+    await waitFor(opener, "the attached Page with Turbo mode on", { seen: () => saysNow(on) });
+    await opener.click();
+    await waitFor(pane, "the Page beside the chat");
+    await on.locator(".dc-turbo-line").click();
+    const details = on.locator(".dc-turbo .dc-usage-pop");
+    await waitFor(details, "Turbo mode's details beside the Page");
+    const [left, right] = await Promise.all([details.boundingBox(), pane.boundingBox()]);
+    if (left.x + left.width > right.x) throw new Error("Turbo mode's details are under the Page");
+    await screen(on, "canvas-1280-turbo");
     if (failures.length) throw new Error(failures.join("\n"));
     return { thread, task, appearances: 4 };
   } finally {

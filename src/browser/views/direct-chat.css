@@ -1238,8 +1238,8 @@
 }
 /* With room to spare, the details open under the words that were clicked. */
 @media (min-width: 1000px) {
-  .dc .dc-turbo { position: relative; }
-  .dc-turbo .dc-usage-pop { left: 0; width: 340px; }
+  .dc:not(:has(> .cv-pane)) .dc-turbo { position: relative; }
+  .dc:not(:has(> .cv-pane)) .dc-turbo .dc-usage-pop { left: 0; width: 340px; }
 }
 @media (max-width: 760px) {
   .dc .dc-header-meta:has(.dc-turbo) > span { display: none; }
