@@ -4,7 +4,7 @@
  * ([[page-slug]], [[rm-N]]) and live roadmap embeds ([[roadmap:board=<id> view=<view>]]), and computes backlinks.
  * Nothing here is copied into the database: the files are the only store.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
@@ -223,7 +223,7 @@ function checkWrite(input: PageWrite): PageFailure | null {
 }
 
 function writeAtomic(dir: string, slug: string, text: string): void {
-  const tmp = join(dir, "." + slug + "." + process.pid + "." + Date.now() + ".tmp");
+  const tmp = join(dir, "." + slug + "." + process.pid + "." + randomBytes(6).toString("hex") + ".tmp");
   writeFileSync(tmp, text, { flag: "wx", mode: 0o644 });
   renameSync(tmp, join(dir, slug + ".md"));
 }
