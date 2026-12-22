@@ -1,0 +1,103 @@
+import Foundation
+import ToolrollShared
+
+public enum CanvasPageScope: Hashable, Sendable {
+    case thread(String), task(String), repo(String), project(String)
+
+    var field: (String, String) {
+        switch self {
+        case .thread(let id): ("thread", id)
+        case .task(let id): ("task", id)
+        case .repo(let path): ("repo", path)
+        case .project(let id): ("project", id)
+        }
+    }
+
+    public var destination: String? {
+        switch self {
+        case .thread: "thread"
+        case .task: "task"
+        default: nil
+        }
+    }
+}
+
+extension ToolrollClient {
+    public static func validPageName(_ name: String) -> Bool {
+        name.utf8.count <= 80 && name.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/) != nil
+    }
+
+    private static func pagesPath(_ name: String? = nil, scope: CanvasPageScope? = nil, head: Bool = false) throws -> String {
+        var path = "/engine/canvas/pages"
+        if let name {
+            guard validPageName(name) else { throw ToolrollClientError.refused("Invalid page name.") }
+            path += "/" + name
+        }
+        if let scope {
+            var query = URLComponents()
+            query.queryItems = [.init(name: scope.field.0, value: scope.field.1)]
+            if head { query.queryItems?.append(.init(name: "base", value: "head")) }
+            path += "?" + (query.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        }
+        return path
+    }
+
+    public func canvasPages(_ scope: CanvasPageScope) async throws -> CanvasPageList {
+        try await send(makeRequest(path: Self.pagesPath(scope: scope)), as: CanvasPageList.self)
+    }
+
+    public func canvasPage(_ name: String, in scope: CanvasPageScope, head: Bool = false) async throws -> CanvasPageDetail {
+        let path = try Self.pagesPath(name, scope: scope, head: head)
+        let result = try await send(makeRequest(path: path), as: CanvasPageDetail.self)
+        guard result.page.slug == name else { throw ToolrollClientError.refused("Couldn’t read this page.") }
+        return result
+    }
+
+    public func chooseCanvasPage(_ detail: CanvasPageDetail, option: String) async throws -> CanvasPageDetail {
+        guard detail.canEdit == true, detail.options.contains(where: { $0.key == option }),
+              !detail.page.digest.isEmpty else { throw ToolrollClientError.refused("Check the page before applying.") }
+        var fields = ["project": detail.project.id, "chosenOption": option, "status": "decided",
+                      "expectedDigest": detail.page.digest, "rationale": "Chose option \(option) in Canvas."]
+        if case .localSession(let credentials) = transport { fields["csrf"] = credentials.csrf }
+        let request = try makeRequest(path: Self.pagesPath(detail.page.slug), method: "POST",
+                                      body: JSONSerialization.data(withJSONObject: fields), includeMutationKey: true)
+        var saved = try await send(request, as: CanvasPageDetail.self, allowRedirects: false, preserveConflict: true)
+        guard saved.page.slug == detail.page.slug, saved.project.id == detail.project.id,
+              saved.page.frontmatter.chosenOption == option, saved.page.frontmatter.status == "decided"
+        else { throw ToolrollClientError.refused("Couldn’t confirm the choice.") }
+        saved.canEdit = saved.canEdit ?? detail.canEdit
+        return saved
+    }
+
+    public static func canvasPageLink(origin: String, slug: String, project: String, option: String?) throws -> URL {
+        let base = try normalizedOrigin(origin)
+        var url = URLComponents()
+        url.scheme = base.scheme
+        url.host = base.host
+        url.port = base.port
+        url.path = "/canvas/" + slug
+        url.queryItems = [.init(name: "project", value: project)]
+        if let option { url.queryItems?.append(.init(name: "option", value: option)) }
+        guard validPageName(slug), project.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil,
+              option == nil || option?.wholeMatch(of: /[A-Z]/) != nil, let link = url.url
+        else { throw ToolrollClientError.refused("Couldn’t copy this link.") }
+        return link
+    }
+}
+
+public enum CanvasPagePresentation: Equatable, Sendable {
+    case closed, split, focus
+
+    public mutating func escape(menuOpen: Bool) -> Bool {
+        guard !menuOpen, self != .closed else { return false }
+        self = self == .focus ? .split : .closed
+        return true
+    }
+}
+
+public extension ComposerDraft {
+    mutating func appendCanvasLine(_ line: String) {
+        cancelQueue()
+        text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + line
+    }
+}

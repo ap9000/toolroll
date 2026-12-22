@@ -222,6 +222,7 @@ export const CANVAS_FEATURE = "canvas.v1";
 export const CANVAS_WRITE_FEATURE = "canvas.v2";
 /** Capture-bound pin creation with a per-draft retry key. Older phones still use v2. */
 const CANVAS_CAPTURE_FEATURE = "canvas.v3";
+const CANVAS_PAGE_FEATURE = "canvas.v4";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
@@ -233,6 +234,9 @@ export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.pin.status",
   "canvas.capture.start",
   "canvas.capture.status",
+  "canvas.pages.list",
+  "canvas.page.read",
+  "canvas.page.choose",
 ]);
 
 /** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a
@@ -1766,6 +1770,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);

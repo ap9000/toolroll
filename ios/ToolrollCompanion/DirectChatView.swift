@@ -62,6 +62,7 @@ struct DirectChatView: View {
 
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
+    @State private var composerFocused = false
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
@@ -350,6 +351,7 @@ struct DirectChatView: View {
                 onAnswer: performTurbo,
                 waitingToOpenTerminal: waitingToOpenTerminal || snapshot.sessionView?.isWaitingToSwitch == true,
                 focusRequest: focusRequest,
+                focusChanged: { composerFocused = $0 },
                 onRetryRead: { retryRead() },
                 onSend: { write($0) },
                 onStop: { write(nil) },
@@ -648,7 +650,12 @@ struct DirectChatView: View {
                         }
                         .buttonStyle(ThemeButtonStyle(.secondary))
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    VStack(spacing: 0) {
+                        CanvasPageCards(app: app, place: .thread(id), running: value.running, readOnly: value.chat.readOnly,
+                                        composerFocused: composerFocused, focusComposer: { focusRequest += 1 })
+                            .id(app.canvasSession + id)
+                        Color.clear.frame(height: 1).id("end")
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 18)
@@ -908,6 +915,7 @@ private struct DirectComposerDock: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let waitingToOpenTerminal: Bool
     let focusRequest: Int
+    let focusChanged: (Bool) -> Void
     let onRetryRead: () -> Void
     let onSend: (String) -> Void
     let onStop: () -> Void
@@ -989,7 +997,7 @@ private struct DirectComposerDock: View {
                 ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
                              canSend: canAct, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
                              onStop: snapshot.running ? onStop : nil, stopping: snapshot.stopping,
-                             canStop: canAct, focusRequest: focusRequest,
+                             canStop: canAct, focusRequest: focusRequest, focusChanged: focusChanged,
                              onSend: { onSend(draft) })
             }
         }

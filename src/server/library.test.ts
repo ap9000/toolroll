@@ -7,9 +7,17 @@ import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld, png, writePin } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { indexLibrary } from "../library/indexer.js";
+import { createPage, updatePage } from "../pages.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore } from "../store.js";
+
+async function login(server: ReturnType<typeof createDecisionServer>, name: string, token: string) {
+  const answer = await serverRequest(server,"/login",{"content-type":"application/x-www-form-urlencoded"},
+    {method:"POST",body:new URLSearchParams({name,token}).toString()});
+  expect(answer.status).toBe(303);
+  return answer.headers.getSetCookie().map(s=>s.split(";")[0]!).find(s=>s.startsWith("standing-orders_session="))!;
+}
 
 test("Library HTTP reads require a current session and item scope independently of the selected project", async () => {
   const w = canvasWorld(), now = new Date();
@@ -39,14 +47,8 @@ test("Library HTTP reads require a current session and item scope independently 
   const server = createDecisionServer({store, repos:[w.repo], evidenceRoot:w.base, configDir:w.base,
     backgroundChecks:true, readWorkers:0, allowedHosts:["127.0.0.1:4180"]});
   try {
-    const login = async (name:string,token:string) => {
-      const answer = await serverRequest(server,"/login",{"content-type":"application/x-www-form-urlencoded"},
-        {method:"POST",body:new URLSearchParams({name,token}).toString()});
-      expect(answer.status).toBe(303);
-      return answer.headers.getSetCookie().map(s=>s.split(";")[0]!).find(s=>s.startsWith("standing-orders_session="))!;
-    };
-    const alex = await login("alex",owner.token);
-    const member = await login("guest",guest.token);
+    const alex = await login(server, "alex",owner.token);
+    const member = await login(server, "guest",guest.token);
     const get = (path:string,cookie=member) => serverRequest(server,path,{cookie});
     const list = await get("/engine/library/items?kind=canvas",alex);
     expect(list.status).toBe(200);
@@ -105,6 +107,79 @@ test("Library HTTP reads require a current session and item scope independently 
     await new Promise<void>(resolve=>server.close(()=>resolve()));
     store.close();
     vi.unstubAllEnvs();
+    dropCanvasWorld(w);
+  }
+});
+
+test("Canvas resolves a saved Canvas first, then a visible Page or Deck even before indexing", async () => {
+  const w = canvasWorld(), now = new Date(), other = join(w.base, "other");
+  const store = openStore(join(w.base, "pages.db"));
+  const owner = addApprover(store, "alex", now);
+  if (!owner.ok) throw Error("fixture");
+  const guest = addApprover(store, "guest", now, { name: "alex", token: owner.token });
+  if (!guest.ok) throw Error("fixture");
+  store.handle.prepare("UPDATE approver SET projects_json=?,role='viewer' WHERE name='guest'").run(JSON.stringify([w.repo]));
+  const input = { actor: "alex", rationale: "Review options", now, title: "Layout", body: "## A: Split\nLeft\n## B: Sheet\nRight\n" };
+  for (const repo of [w.repo, other]) {
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    store.upsertProject(repo, repo === w.repo ? "Studio" : "Other", now);
+    createPage(repo, "design-review", input);
+  }
+  createPage(w.repo, "slides", { ...input, genre: "deck" });
+  indexLibrary(store, w.base, () => true);
+  const server = createDecisionServer({ store, repos: [w.repo, other], evidenceRoot: w.base, configDir: w.base,
+    backgroundChecks: true, readWorkers: 0, allowedHosts: ["127.0.0.1:4180"] });
+  try {
+    const alex = await login(server, "alex", owner.token), viewer = await login(server, "guest", guest.token);
+    const get = (path: string, cookie = alex) => serverRequest(server, path, { cookie });
+    const list = async (kind: string) => JSON.parse((await get("/engine/library/items?kind=" + kind, viewer)).body);
+    const pages = await list("page"), deck = await list("deck"), canvas = await list("canvas");
+    expect([pages.count, deck.count, canvas.count]).toEqual([1, 1, 1]);
+    const project = pages.projects[0][0], item = pages.items[0].id, alias = canvas.items[0].id;
+    const link = "/canvas/design-review?project=" + project + "&option=B";
+    createPage(w.repo, alias, input);
+    createPage(w.repo, "new-page", input);
+    const fresh = "/library?page=new-page&project=" + project + "&option=B";
+    for (const [path, cookie, target] of [
+      ["/canvas/" + alias, alex, "/library?item=" + alias],
+      [link, alex, "/library?item=" + item + "&option=B"],
+      ["/canvas/design-review", alex, "/library?kind=page&q=design-review"],
+      ["/canvas/design-review", viewer, "/library?item=" + item],
+      ["/canvas/slides", alex, "/library?item=" + deck.items[0].id],
+      ["/canvas/new-page?option=B", viewer, fresh],
+    ] as const) {
+      const response = await get(path, cookie);
+      expect([response.status, response.headers.get("location")], path).toEqual([302, target]);
+    }
+    expect(JSON.parse((await get("/engine/library/items?kind=page&q=design-review")).body).count).toBe(2);
+    for (const path of ["/canvas/missing", "/canvas/design-review?project=" + encodeURIComponent(w.repo),
+      "/library?page=new-page&project=" + "0".repeat(64)]) expect((await get(path)).status).toBe(404);
+    for (const [path, slug] of [[fresh, "new-page"], ["/library?item=" + item + "&option=B", "design-review"],
+      ["/library?item=" + deck.items[0].id + "&option=B", "slides"]] as const) {
+      const opened = await get(path + "&format=workspace", viewer);
+      expect(opened.status, path).toBe(200);
+      const read = await get("/api/pages/" + slug + "?project=" + project, viewer);
+      expect(read.status).toBe(200);
+      expect(JSON.parse(opened.body).view.detail).toEqual({ type: "page", option: "B", ...JSON.parse(read.body) });
+    }
+    // Changed since it was indexed: the file itself answers, only to who may see its project.
+    const hidden = JSON.parse((await get("/engine/library/items?kind=page&q=design-review")).body).items
+      .find((one: { id: string }) => one.id !== item).id;
+    for (const repo of [w.repo, other]) expect(updatePage(repo, "design-review", { ...input, body: "Changed\n" }).ok).toBe(true);
+    for (const [id, cookie, status] of [[item, viewer, 200], [hidden, alex, 200], [hidden, viewer, 404]] as const) {
+      const changed = await get("/library?item=" + id + "&format=workspace", cookie);
+      expect(changed.status, id).toBe(status);
+      if (status === 200) expect(JSON.parse(changed.body).view).toMatchObject({ item: { id }, detail: { page: { body: "Changed\n" } } });
+    }
+    const signedOut = await serverRequest(server, link);
+    const signIn = new URL(signedOut.headers.get("location")!, "http://localhost");
+    expect([signIn.pathname, signIn.searchParams.get("return")]).toEqual(["/login", link]);
+    const resumed = await serverRequest(server, "/login", { "content-type": "application/x-www-form-urlencoded" },
+      { method: "POST", body: new URLSearchParams({ name: "alex", token: owner.token, return: link }).toString() });
+    expect(resumed.headers.get("location")).toBe(link);
+  } finally {
+    server.close();
+    store.close();
     dropCanvasWorld(w);
   }
 });

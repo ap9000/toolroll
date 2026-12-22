@@ -157,6 +157,7 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
+                    if !hasDecisionCard { pageCards }
                     if showsProgress, let cards = steps.value { stages(cards) }
                     if let acceptedAnswer, !waitingForAnswer { answerReceipt(acceptedAnswer) }
                     if !waitingForAnswer, let messages = steps.value?.messages {
@@ -414,6 +415,11 @@ struct TaskDetailView: View {
                 historySection(cards)
             }
         }
+    }
+
+    private var pageCards: some View {
+        CanvasPageCards(app: appState, place: .task(taskId), running: steps.value?.liveRun != nil)
+            .id(appState.canvasSession + taskId)
     }
 
     private var handoffURL: URL? { appState.handoffURL(task: taskId) }
@@ -677,6 +683,8 @@ struct TaskDetailView: View {
                 decisionActions(decision: decision, terms: terms, cards: cards)
             }
         }
+
+        pageCards
 
         DisclosureGroup(isExpanded: $showFullPlan) {
             VStack(alignment: .leading, spacing: 12) {

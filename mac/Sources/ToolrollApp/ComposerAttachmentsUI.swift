@@ -610,12 +610,18 @@ public func appendUniqueAttachments(
     }
 }
 
+extension WorkbenchStore {
+    func draftHistoryKey(_ thread: String) -> String {
+        let scope = [localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin, activeProfile.account, thread]
+        return "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
 extension View {
     @MainActor
     func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
         let profile = store.activeProfile
-        let scope = [store.localDatabasePath ?? profile.workspaceId ?? profile.origin, profile.account, thread]
-        let key = "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+        let key = store.draftHistoryKey(thread)
         return self
             .onChange(of: key, initial: true) { _, newKey in
                 if !profile.isDemo { draft.wrappedValue.restoreHistory(key: newKey) }

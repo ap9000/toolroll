@@ -64,7 +64,74 @@ actor DemoCanvasPinStore {
     }
 }
 
+private actor DemoPage {
+    let project = CanvasPageProject(id: "demo-shop", name: "Shop")
+    let options = [
+        CanvasPageOption(key: "A", title: "Round each item", preview: "Show the discount on every line of the receipt."),
+        CanvasPageOption(key: "B", title: "Round the total", preview: "Add the discounts first, then round once at checkout.")
+    ]
+    let thread = DemoDirectChatBook.claudeThreadID
+    let task = CompanionDemoFixtures.decideTask
+    let slug = "discounts"
+    let title = "How should we round discounts?"
+    let updated = Date.now.ISO8601Format()
+    var selection: String?
+    var digest = UUID().uuidString
+    var receipts: [String: CanvasPageDetail] = [:]
+
+    func list(_ place: CanvasPagePlace) -> CanvasPageList {
+        let row = CanvasPageSummary(slug: slug, title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided",
+                                    updatedAt: updated, path: "docs/pages/discounts.md", digest: digest, threadIds: [thread], taskIds: [task],
+                                    chosenOption: selection, options: options, preview: "A half cent can change the total.")
+        let rows = place == .thread(thread) || place == .task(task) ? [row] : []
+        return CanvasPageList(project: project, canEdit: true, pages: rows, total: rows.count)
+    }
+
+    func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
+        guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
+        let body = "A half cent can change the total.\n\n" + options.map {
+            "## Option \($0.key): \($0.title)\n\n\($0.preview ?? "")\n"
+        }.joined(separator: "\n") + "\n## Why\n\nThe receipt should match the amount charged."
+        let base = CanvasPageBase(state: "ok", body: body.replacingOccurrences(of: "then round once at checkout.", with: "then round."))
+        var page = CanvasPageDetail.Page(slug: slug, path: "docs/pages/discounts.md",
+            frontmatter: .init(title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided", chosenOption: selection),
+            digest: digest, body: body)
+        page.frontmatter.updatedAt = updated
+        return CanvasPageDetail(project: project, page: page, canEdit: true, options: options, returns: [
+            .init(kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Check the discount helper", visible: true),
+            .init(kind: "task", id: task, href: "/t/" + task, title: "Refresh auth tokens", visible: true)
+        ], base: head ? base : nil)
+    }
+
+    func choose(_ id: String, _ name: String, _ option: String, _ expected: String, _ key: String) throws -> CanvasPageDetail {
+        if let saved = receipts[key] { return saved }
+        guard id == project.id, name == slug, expected == digest, options.contains(where: { $0.key == option }) else {
+            throw CompanionRPCError(code: "stale", message: "")
+        }
+        selection = option
+        digest = UUID().uuidString
+        let result = try read(id, name, false)
+        receipts[key] = result
+        return result
+    }
+}
+
 struct DemoCanvasSource: CanvasDataSource {
+    private let demoPage = DemoPage()
+
+    func pages(at place: CanvasPagePlace) async throws -> CanvasPageList {
+        await demoPage.list(place)
+    }
+
+    func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail {
+        try await demoPage.read(project, slug, head)
+    }
+
+    func choose(project: String, slug: String, option: String, expectedDigest: String,
+                idempotencyKey: String) async throws -> CanvasPageDetail {
+        try await demoPage.choose(project, slug, option, expectedDigest, idempotencyKey)
+    }
+
     static let shared = DemoCanvasSource()
     private let pinStore = DemoCanvasPinStore()
 

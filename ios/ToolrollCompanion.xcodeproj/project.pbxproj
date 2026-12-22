@@ -52,6 +52,7 @@
 		AACA00030000000000000001 /* CanvasViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00030000000000000001 /* CanvasViews.swift */; };
 		AABR00010000000000000001 /* BrowserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBR00010000000000000001 /* BrowserViews.swift */; };
 		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
+		AACA00050000000000000001 /* CanvasPageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00050000000000000001 /* CanvasPageViews.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */; };
@@ -176,6 +177,7 @@
 		BBCA00030000000000000001 /* CanvasViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViews.swift; sourceTree = "<group>"; };
 		BBBR00010000000000000001 /* BrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserViews.swift; sourceTree = "<group>"; };
 		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
+		BBCA00050000000000000001 /* CanvasPageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPageViews.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = THIRD_PARTY_NOTICES.md; path = ../THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
@@ -317,6 +319,7 @@
 				BBCA00030000000000000001 /* CanvasViews.swift */,
 				BBBR00010000000000000001 /* BrowserViews.swift */,
 				BBCA00040000000000000001 /* CanvasViewer.swift */,
+				BBCA00050000000000000001 /* CanvasPageViews.swift */,
 				BB0000080000000000000001 /* Assets.xcassets */,
 				BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */,
 				BB0000090000000000000001 /* Info.plist */,
@@ -607,6 +610,7 @@
 				AACA00030000000000000001 /* CanvasViews.swift in Sources */,
 				AABR00010000000000000001 /* BrowserViews.swift in Sources */,
 				AACA00040000000000000001 /* CanvasViewer.swift in Sources */,
+				AACA00050000000000000001 /* CanvasPageViews.swift in Sources */,
 				AA5Y00010000000000000001 /* ToolrollSystemShared.swift in Sources */,
 				AA5Y00020000000000000001 /* SystemIntents.swift in Sources */,
 				AA5Y00030000000000000001 /* SystemSurfaces.swift in Sources */,

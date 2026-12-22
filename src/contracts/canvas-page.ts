@@ -1,0 +1,114 @@
+export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
+export type PageGenre = (typeof PAGE_GENRES)[number];
+export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
+export type PageStatus = (typeof PAGE_STATUSES)[number];
+
+export type PageFrontmatter = {
+  title: string;
+  genre: PageGenre;
+  status: PageStatus;
+  updated_at: string;
+  updated_by: string | null;
+  rationale: string | null;
+  links: string[];
+  /** Direct Chat threads (32 hex ids) and tasks this Page is attached to, so each can list and open it and return. */
+  thread_ids: string[];
+  task_ids: string[];
+  /** The A/B/C option chosen on an ab-decision Page, or null while it is open. */
+  chosen_option: string | null;
+};
+export type PageRecord = { slug: string; path: string; frontmatter: PageFrontmatter; body: string; digest: string };
+export type PageSummary = { slug: string; title: string; genre: PageGenre; status: PageStatus; updatedAt: string; path: string; digest: string;
+  threadIds: string[]; taskIds: string[]; chosenOption: string | null; preview: string; options: (PageOption & { preview: string })[] };
+
+export type PageOption = { key: string; title: string };
+
+export type PageReturn = { kind: "thread" | "task"; id: string; href: string; title: string | null; visible: boolean };
+
+export type Backlink = { slug: string; title: string; genre: PageGenre };
+export type ResolvedLink =
+  | { kind: "page"; target: string; label: string | null; exists: boolean; title: string | null }
+  | { kind: "roadmap-item"; target: string; label: string | null; exists: boolean; title: string | null; column: string | null; href: string }
+  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null;
+      columns: { id: string; name: string; total: number; items: { id: string; title: string; priority: number }[] }[] };
+
+export type PageProject = { id: string; name: string };
+export type PageBase =
+  | { state: "ok"; body: string; commit: string; committedAt: string }
+  | { state: "none" }
+  | { state: "unreadable" };
+export type PageFailure = { ok: false; status: number; error: string; message: string };
+/** `signIn`: this person may change Pages, once they sign in with their password. */
+export type PageRights = { canEdit: boolean; signIn?: true };
+type PageResponse = PageRights & { ok: true; repo: string; project: PageProject };
+export type PageList = PageResponse & {
+  pages: PageSummary[];
+  total: number;
+  invalid: { slug: string; message: string }[];
+};
+type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
+export type PageRead = PageChoice & { links: ResolvedLink[]; backlinks: Backlink[]; base?: PageBase };
+export type PageSection = PageOption & { body: string };
+
+/** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and
+ * tabs count as space here, so both read every page the same (test/fixtures/canvas-page-parts.json). */
+export function pageParts(body: string): { before: string; options: PageSection[]; after: string } {
+  const options: PageSection[] = [];
+  let before = body, after = "", start = 0, fence = "";
+  let current: PageSection | undefined;
+  for (const match of body.matchAll(/^.*$/gm)) {
+    const line = match[0], at = match.index!;
+    const [, marker, rest] = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (fence) {
+      if (marker?.startsWith(fence) && !/[^ \t]/.test(rest!)) fence = "";
+      continue;
+    }
+    if (marker) { fence = marker; continue; }
+    if (!/^#{1,2}(?:[ \t]|$)/.test(line)) continue;
+    if (current) {
+      current.body = body.slice(start, at);
+      start = at;
+      current = undefined;
+    }
+    const heading = /^##[ \t]+Option[ \t]+([A-Z])\b[ \t]*[:.)—-]?[ \t]*(.*)$/.exec(line)
+      ?? /^##[ \t]+([A-Z])[ \t]*[:.)—-][ \t]*(.*)$/.exec(line);
+    if (heading && !options.some(option => option.key === heading[1])) {
+      if (!options.length) before = body.slice(0, at);
+      else after += body.slice(start, at);
+      current = { key: heading[1]!, title: heading[2]!.trim().slice(0, 200), body: "" };
+      options.push(current);
+      start = at + line.length;
+      if (body[start] === "\r") start++;
+      if (body[start] === "\n") start++;
+    } else if (options.length) {
+      after += body.slice(start, at);
+      start = at;
+    }
+  }
+  if (current) current.body = body.slice(start);
+  else if (options.length) after += body.slice(start);
+  return { before, options, after };
+}
+
+export function plainPreview(markdown: string, max: number): string {
+  const text = markdown
+    .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
+    .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:-{3,}|={3,})[ \t]*$/gm, "")
+    .replace(/^[ \t]*\|.*\|[ \t]*$/gm, "")
+    .replace(/!?\[([^[\]\n]*)\]\([^()\n]*\)/g, "$1")
+    .replace(/\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g, (_, target, label) => label ?? target)
+    .replace(/<[^<>\n]*>/g, "")
+    .replace(/[`*~]/g, "")
+    .replace(/_+/g, (run: string, index: number, text: string) =>
+      /\w/.test(text.charAt(index - 1)) && /\w/.test(text.charAt(index + run.length)) ? run : "")
+    .replace(/\s+/g, " ").trim();
+  return text.slice(0, Math.max(0, max)).replace(/[\ud800-\udbff]$/, "");
+}
+
+export function applyLine(page: { path: string; frontmatter: { title: string } } | Pick<PageSummary, "path" | "title">,
+  option?: PageOption | null): string {
+  const title = "frontmatter" in page ? page.frontmatter.title : page.title;
+  return (option ? `Go with option ${option.key}: ${option.title} (${page.path}).` : `Use ${page.path}: ${title}.`)
+    .replace(/[\r\n\u2028\u2029]+/g, " ");
+}

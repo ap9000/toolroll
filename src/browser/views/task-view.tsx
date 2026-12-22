@@ -4,6 +4,7 @@
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
  * and ledgers stay the server's own HTML (same ids, same page scripts); this page only frames them. A task with no
  * road (cancelled) keeps its status block. */
+import { AttachedPages } from "../canvas/attached.js";
 import { isToolDenied } from "../tool-denied.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
@@ -869,7 +870,11 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const activityNow = useRef(activity);
   activityNow.current = activity;
   const show = (place: Place) => {
-    if ("activity" in place) { setActivity(true); setTab("activity"); return; }
+    if ("activity" in place) {
+      setActivity(true);
+      if (!document.querySelector("[data-task-page] > [data-canvas-pane]")) setTab("activity");
+      return;
+    }
     if ("page" in place) {
       // Beside the rows the panel stays; lying over the page it closes, so what was asked for shows.
       if (!activityNow.current || !isNarrow()) return;
@@ -893,6 +898,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   };
   /** Open the panel. Beside the page it is simply there; as a sheet or full screen it is an overlay and takes the focus. */
   const openActivity = () => show({ activity: true });
+  const pages = <AttachedPages key={view.id} kind="task" id={view.id} running={view.work?.live === true}
+    competing={activity} onOpen={() => setActivity(false)} activity={openActivity} />;
   useRevealHashTarget(show);
   useEffect(() => {
     const open = () => setDetails(detailsButton.current ?? document.body);
@@ -1121,6 +1128,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         {resultBody ?? readyExtras(false)}
         {leadCards(leadOf("ready"))}
       </div>}
+      {rows !== null && pages}
       {rows !== null ? (outcomeFirst || decide !== null)
         ? <div className="so-task-steps" data-task-steps="folded"><KDisclose summary="Plan and steps" open={stepsOpen} onToggle={setStepsOpen}><KStepRows label="Steps" rows={items} onToggle={toggle} /></KDisclose></div>
         : <KStepRows label="Steps" rows={items} onToggle={toggle} /> : <>
@@ -1128,6 +1136,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         {decide === null && approve !== null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} sheet={approve.sheet} />}
         {approve !== null && approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
         {approve !== null ? null : view.status !== null ? <StatusBox view={view} card={view.status} csrf={csrf} approved={view.approved ?? null} unsent={!activity} /> : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null}
+        {pages}
         {approvalHere && view.approval !== null && <TaskApprovalCard key={approvalIdentity(view.approval)} approval={view.approval} className="so-task-approval" />}
         {resultBody ?? readyExtras(false)}
         {view.plan != null && (view.plan.card != null || view.plan.sheet != null || view.plan.docEditor != null) && <TaskPlanCard key={view.plan.key} plan={view.plan} className="so-task-plan" />}

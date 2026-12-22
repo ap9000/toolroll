@@ -37,6 +37,7 @@ import { hasDisguisedText } from "../decision.js";
 import type { Store } from "../store.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, sha256 } from "../engine-service.js";
+import { createPageHandler } from "./canvas-pages.js";
 import { readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
@@ -68,6 +69,7 @@ export interface CompanionCanvasDeps {
   onMutated?: () => void;
   capture?: CanvasCaptureRunnerDeps;
   manager?: CanvasCaptureManager;
+  pageBase?: Parameters<typeof createPageHandler>[1];
 }
 
 const canvasActionError = (code: string, message: string): Error => new EngineError(code, message);
@@ -122,7 +124,7 @@ export function canvasIdKey(store: Store): Buffer {
 export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanvasHandlers {
   const { runtime } = deps;
   const store: Store = runtime.store;
-  const limiter = new CanvasLimiter(deps.limits, deps.nowMs);
+  const limiter = new CanvasLimiter(deps.limits, deps.nowMs ?? (() => runtime.clock().getTime()));
   const captures = deps.manager ?? new CanvasCaptureManager({
     ...(deps.reads?.home !== undefined ? { home: deps.reads.home } : {}),
     ...deps.capture,
@@ -133,6 +135,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   });
 
   const gate = deviceActors(runtime);
+  const pages = createPageHandler(runtime, deps.pageBase, deps.onMutated);
   const { admit } = gate;
   const receipts = deviceReceipts(store, runtime.clock, admit, {
     conflict: "This pin was already saved with different details. Reopen it to review the note.",
@@ -330,6 +333,9 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   }
 
   async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (method === "canvas.pages.list" || method === "canvas.page.read" || method === "canvas.page.choose") {
+      return pages(principal, method, params);
+    }
     const scope = scopeOf(principal), reads = readDeps(principal);
     // Old Swift decoders require a string. An empty byline conveys no claim of authorship.
     const wirePin = (pin: CanvasPin | null) => pin === null || params["version"] === 3 ? pin : { ...pin, author: "" };
