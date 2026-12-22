@@ -81,6 +81,7 @@ test("one budget per token across /api/cli and /mcp: a burst gets 429 with Retry
   expect(await viaMcp.json()).toMatchObject({ jsonrpc: "2.0", error: { message: "Request limit reached (act requests per minute). Try again in 45 seconds.", data: { limit: "act-per-minute", retryAfter: 45 } } });
   expect(ran).toHaveLength(2);
   // Ledgered once for the window, with the token's name and no secret.
+  await store.requestWriter!.drain();
   expect(limitRows()).toEqual([expect.objectContaining({ actor: "alex", source: "api", outcome: "refused", detail: "token agent: act-per-minute" })]);
 
   now = T0 + 60_000;

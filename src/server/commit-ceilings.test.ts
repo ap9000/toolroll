@@ -86,6 +86,7 @@ test("console requests stay within their commit, read worker and write limits", 
   const reader = { authorization: `Bearer ${api.token}` };
   const team = () => serverRequest(server, "/api/team", reader);
   expect((await team()).status).toBe(200);
+  await store.requestWriter!.drain();
   expect(store.apiTokenSecret(api.id)?.row.lastUsedAt).toBe(now.toISOString());
   await measure("GET /api/team (repeat)", 200, team);
 
@@ -95,12 +96,14 @@ test("console requests stay within their commit, read worker and write limits", 
   await measure("POST /settings/advanced (password bearer)", 403, () =>
     post(path, { authorization: `Bearer alex:${alex.token}` }, { advanced: "on" }));
   await measure("POST /settings/advanced (read token)", 403, () => post(path, reader, { advanced: "on" }));
+  await store.requestWriter!.drain();
+  expect(store.serviceCursor(WORKSPACE_REVISION_KEY)).toBe(before);
   await measure("POST /settings/advanced (browser)", 303, () => post(path, { cookie, origin: `http://${host}` }, { csrf, advanced: "on" }));
   expect(postSignals).toEqual(["POST /settings/advanced (browser)"]);
   const rows = store.handle.prepare("SELECT outcome FROM action_ledger WHERE id > ? ORDER BY id LIMIT 8").all(head);
   expect(rows.map(row => row["outcome"])).toEqual(["requested", "refused", "requested", "refused", "requested", "shown", "accepted"]);
   const audit = new Set(["action_ledger"]);
   expect(workspaceCommitTables(store.handle, before, store.serviceCursor(WORKSPACE_REVISION_KEY))).toEqual([
-    audit, audit, audit, audit, audit, new Set(["view_preference", "action_ledger"]), audit,
+    audit, new Set(["view_preference", "action_ledger"]), audit,
   ]);
 });

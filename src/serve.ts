@@ -92,7 +92,7 @@ import { askedPages, outsideWorkReads, pageReaderOf, pageReadsOf, prefetchedPage
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
-import { enterRehearsal } from "./rehearsal.js";
+import { enterRehearsal, inRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
@@ -939,7 +939,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const flushBudget = () => { try { requestBudget.flush(); } catch { /* the next admit refuses if the database is unwell */ } if (options.rehearsal !== true) engineHandlers.upkeep(); };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
-    server.on("close", () => { clearInterval(timer); flushBudget(); });
+    server.once("close", () => { clearInterval(timer); flushBudget(); });
   }
   const servedPort = (): number | null => {
     const address = server.address();
@@ -1074,6 +1074,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (edgeRoute === null && isEdgeAddress(url.pathname)) return refuseEdge(request, response, url.pathname, wrongMethodEdge);
     // Live rooms share the browser identity/context below; their adapter carries token limits into each room.
     if (edgeRoute !== null && edgeRoute.domain !== 'people' && edgeRoute.domain !== 'live') return dispatchEdge(edgeRoute, { url, who: null, request, response, method });
+    // Wait before authentication so a queued save cannot leave us trusting an old session.
+    if (writer && matchedRoute && (method === "GET" || !request.headers.authorization?.startsWith("Bearer "))
+      && (["ledger", "ledger.export", "ledger.checkpoint", "metrics", "settings.monitoring", "settings.data-send",
+        "settings.backups-now-send", "settings.sessions", "task.evidence"].includes(matchedRoute.id)
+        || (matchedRoute.id === "people.page" && url.searchParams.has("person"))
+        || (matchedRoute.id === "task.page" && url.searchParams.get("tab") === "record"))) await writer.drain();
     // Passive polls authenticate without extending the browser session.
     const fragmentName = url.searchParams.get("fragment");
     const workspaceRead = method === "GET" && url.searchParams.get('format') === 'workspace';
@@ -1232,6 +1238,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
+      // Only caller and scope are conclusive here. Project resolution can answer, so it must follow the audit.
+      const bearerPolicy = isWriteMethod && who.via === "bearer" && matchedRoute?.stage === "console"
+        ? evaluateRoutePolicy(matchedRoute, routePrincipalOf(who), () => true) : null;
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
         // path and admits this kind of caller. Undeclared addresses retain the legacy instance-access refusal
@@ -1246,8 +1255,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           request.resume();
           return refuseLocalOwner(response, who, method, url, request.headers.accept);
         }
-        const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
+        const policy = bearerPolicy ?? evaluateRoutePolicy(route, routePrincipalOf(who),
           source => projectRequestAllowed(route, source, url, who, request, response, body));
+        if (bearerPolicy?.ok && !projectRequestAllowed(route, route.project, url, who, request, response, body)) return;
         if (!policy.ok) {
           if (policy.reason === "project") return;
           request.resume();
@@ -1368,16 +1378,22 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Commit each entry with its cursor. A savepoint keeps the audit even if the owner lapsed,
       // and the cursor trigger still wakes live views without a second signal from transact().
       const audit = (row: Parameters<typeof store.recordAction>[0]) => store.savepoint(() => store.recordAction(row));
-      audit({ ...entry, outcome: "requested" });
+      const requested = { ...entry, outcome: "requested" };
+      const defer = writer && bearerPolicy && !bearerPolicy.ok && bearerPolicy.reason !== "project";
+      if (!defer) audit(requested);
+      let result: Parameters<typeof store.recordAction>[0];
       try {
         await projectAuthority.run({ actor: who.name, repo: target.repo }, run);
         const createdTask = requestContext.getStore()?.createdTask;
         const placement = createdTask === undefined ? null : store.lookupRef(createdTask);
-        audit({ ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" });
+        result = { ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" };
+        if (!defer) audit(result);
       } catch (error) {
+        if (defer) audit(requested);
         audit({ ...entry, at: clock().toISOString(), outcome: "error" });
         throw error;
       }
+      if (defer) writer.enqueue({ kind: "refusal", rows: [requested, result] });
     })));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
   }
@@ -2863,7 +2879,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
-      .then(() => { const closing = closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined)); server.closeAllConnections?.(); return closing; }).catch(error => {
+      .then(() => new Promise<Error | undefined>(resolve => { closeServer(resolve); server.closeAllConnections?.(); }))
+      .then(async error => {
+        await writer?.close();
+        if (writer && store.requestWriter === writer) store.requestWriter = null;
+        callback?.(error ?? terminalClosing.problem ?? undefined);
+      }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
       else server.emit('error', error);
     });
@@ -3148,6 +3169,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
     return mintApprovalNonce(name, taskId, digest);
   }
+  const writer = inRehearsal() ? null : store.attachRequestWriter();
+  if (options.backgroundChecks) writer?.start();
   return Object.assign(server, { mintSignInLink, mintLocalLink, keyEpoch, closeCoding });
 }
 
