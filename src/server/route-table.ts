@@ -253,6 +253,10 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "direct-chat.ship-cancel": "direct-chat-manage",
   "api.direct-chats.handoff": "direct-chat-manage",
   "engine.direct-chats.handoff": "direct-chat-manage",
+  "api.direct-chats.rewind": "direct-chat-manage",
+  "api.direct-chats.fork": "direct-chat-manage",
+  "engine.direct-chats.rewind": "direct-chat-manage",
+  "engine.direct-chats.fork": "direct-chat-manage",
   // Agent-to-agent task handoff: transfer a live task's worktree/branch to another agent.
   "api.tasks.handoff": "change-task-agents",
   "engine.tasks.handoff": "change-task-agents",
@@ -914,6 +918,10 @@ post("tasks", "direct-chat.page-reply", `^\\/direct-chats\\/${TERMINAL}\\/reply$
 post("tasks", "direct-chat.ship-cancel", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/ship-cancel$`, { ...DIRECT_CHAT, sample: `/engine/direct-chats/${"a".repeat(32)}/ship-cancel` });
 post("tasks", "api.direct-chats.handoff", `^\\/api\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/handoff` });
 post("tasks", "engine.direct-chats.handoff", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/handoff$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/handoff` });
+post("tasks", "api.direct-chats.rewind", `^\\/api\\/direct-chats\\/${TERMINAL}\\/rewind$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/rewind` });
+post("tasks", "api.direct-chats.fork", `^\\/api\\/direct-chats\\/${TERMINAL}\\/fork$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/api/direct-chats/${"a".repeat(32)}/fork` });
+post("tasks", "engine.direct-chats.rewind", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/rewind$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/rewind` });
+post("tasks", "engine.direct-chats.fork", `^\\/engine\\/direct-chats\\/${TERMINAL}\\/fork$`, { ...DIRECT_CHAT, jsonBody: true, sample: `/engine/direct-chats/${"a".repeat(32)}/fork` });
 for (const one of ["send", "stop", "resume", "recover", "continue", "ship", "answer"]) post("tasks", `code.${one}-send`, `^\\/code\\/${SESSION}\\/${one}$`, { ...CODING_ACT, sample: `/code/${"a".repeat(32)}/${one}` });
 // Reading a coding checkout runs git in a folder an agent writes, so it is a POST with the form token, never a page
 // visit (docs/plans/get-side-effects.md): the session's changes, and the review-for-shipping preview.
