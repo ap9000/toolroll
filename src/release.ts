@@ -92,15 +92,15 @@ export type ReleaseFilesProof = { only: true; pr: number; base: string; head: st
 /** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
 export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
 /**
- * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
- * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
- * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
+ * The nightly tracks required CI checks, Node 22 and the release rehearsal. A nightly-only
+ * failure holds releases without adding a required pull-request check.
  */
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
   // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
   ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
   "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
   "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
+  "nightly · release rehearsal": ".github/workflows/nightly.yml",
 };
 /**
  * The pull-request checks main's GitHub protection is not yet required to name (eval-harness review 2, finding 1).

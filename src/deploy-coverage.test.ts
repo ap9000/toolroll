@@ -5,25 +5,20 @@
  * after the approval; a branch release never deploys on it.
  */
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { assignmentOf } from "./assignment.js";
-import { candidateReviewStanding } from "./findings.js";
-import { reviewStandingBlockers } from "./task-status.js";
+import { rehearseMain } from "../test/main-release-rehearsal.js";
+import { checkMain, evidenceRoot, scriptGate as checkScriptGate } from "../test/deploy-check-fixture.js";
 import * as installedScope from "./scope.js";
 import { releaseAdapters } from "./release-adapters.js";
 import { completeCandidate } from "../test/deploy-candidate-fixture.js";
-import { recordRunCheckLevel } from "./check-levels.js";
-import { CHECK_INVENTORY_CAPTURE, CHECK_REPORT_CAPTURE, deployCheckProblem, prepareCheckAttempt, sealCheckOutcome } from "./check-report.js";
+import { deployCheckProblem } from "./check-report.js";
 import type { CheckReport } from "./contracts/release-check.js";
 import { deploymentGate } from "./deploy-gate.js";
-import { storeEvidence } from "./evidence.js";
 import { releaseCheckPurposeFor } from "./release-carry.js";
 import { MAIN_PROOF_VALID_MS, mainReleaseProofProblem, recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
-import { settleCoverage } from "./release-recheck.js";
-import { effectiveCheckFacts, sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
-import { approveReleaseWithPasskey, builtRun, keepFixture, RELEASE_NOW, releaseFixture, startNoChangeRun, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
-import { deploymentCandidate, mainReleaseProofProblem as candidateRule } from "../scripts/deploy-candidate.mjs";
+import { approveReleaseWithPasskey, builtRun, keepFixture, RELEASE_NOW, releaseFixture, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
+import { mainReleaseProofProblem as candidateRule } from "../scripts/deploy-candidate.mjs";
 import { DEPLOY_PART_NAMES, parseHandshake } from "../scripts/release-check.mjs";
 
 let f: ReleaseFixture | undefined;
@@ -49,38 +44,20 @@ function mainRelease(kind: "main" | "branch" | "ordinary" = "main") {
   return purpose.purpose;
 }
 
-const evidenceRoot = (f: ReleaseFixture) => join(dirname(f.databaseFile), "evidence");
-
-/** One deploy check of the release task's build, sealed as the builder seals it. */
 function sealedDeployCheck(parts = deployParts(), exitCode = 0, head = fixture().approved, base = head) {
-  const f = fixture();
-  const store = f.store, root = evidenceRoot(f);
-  const { runId, finish } = startNoChangeRun(f, root, head, base);
-  recordRunCheckLevel(store, { id: runId, taskId: f.taskId, repo: f.repo }, "full", "project", RELEASE_NOW);
-  const command = store.liveVerifyCommand(f.repo)!;
-  const prepared = prepareCheckAttempt(store, root, { runId, repo: f.repo, head, command, access: "unsandboxed", authority: null, watch: [], release: true, deploy: { copy: "/private/tmp/copy/orders.db" } }, RELEASE_NOW)!;
-  expect(prepared.mode).toBe("deploy");
-  expect(JSON.parse(prepared.stdin)).toMatchObject({ mode: "deploy", copy: "/private/tmp/copy/orders.db", plan: null });
-  const report = { version: 1, nonce: prepared.nonce, mode: "deploy", planDigest: null, exitCode, parts, units: null, journeys: [], upgrades: null };
-  sealCheckOutcome(store, root, prepared, { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode }, RELEASE_NOW);
-  const settled = settleCoverage(store, root, { runId, taskId: f.taskId, exitCode, now: RELEASE_NOW }, run => { const gate = verificationEvidence(store, root, run); return gate.ok ? gate.digest : null; });
-  storeEvidence(store, root, runId, "check-log", "check-log.txt", Buffer.from(`exit ${exitCode}\n`), command.command, RELEASE_NOW, { captureStatus: "ok" });
-  const sha = (capture: string) => store.artifactsFor(runId).find(a => a.kind === "structured-output" && a.capture === capture)?.sha256 ?? null;
-  const effective = effectiveCheckFacts({ configured: true, ran: true, exitCode }, { coverage: settled.coverage, check: { attempt: "full", report: sha(CHECK_REPORT_CAPTURE), inventory: sha(CHECK_INVENTORY_CAPTURE), retried: [] }, composed: settled.composed });
-  sealVerificationReceipt(store, root, runId, head, command, effective.result, RELEASE_NOW, undefined, effective.facts ?? undefined);
-  const result = effective.result;
-  const code = result.configured && result.ran ? result.exitCode : null;
-  store.recordRunCheck(runId, { status: code === 0 ? "passed" : "failed", exitCode: code, suites: [] }, RELEASE_NOW);
-  finish();
-  return { runId, coverage: settled.coverage, receipt: verificationEvidence(store, root, runId) };
+  return checkMain(fixture(), "/private/tmp/copy/orders.db", prepared => {
+    expect(prepared.mode).toBe("deploy");
+    expect(JSON.parse(prepared.stdin)).toMatchObject({ mode: "deploy", copy: "/private/tmp/copy/orders.db", plan: null });
+    const report = { version: 1, nonce: prepared.nonce, mode: "deploy", planDigest: null, exitCode, parts, units: null, journeys: [], upgrades: null };
+    return { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode };
+  }, head, base);
 }
 
 const fixture = (): ReleaseFixture => { if (f === undefined) throw new Error("no fixture"); return f; };
 const proof = (sha: string, tree: string) => ({ sha, tree, pr: 240, head: "d".repeat(40), branch: `release-${VERSION}` });
 
 function scriptGate(f: ReleaseFixture, runId: number, head: string, now = LATER) {
-  return deploymentCandidate(f.store, { runId, head, evidenceRoot: evidenceRoot(f), now },
-    { assignmentOf, verificationEvidence, installedScope, installedStanding: { candidateReviewStanding, reviewStandingBlockers } });
+  return checkScriptGate(f, runId, head, now);
 }
 
 function bothRefuse(runId: number, words: RegExp, now = LATER) {
@@ -112,6 +89,19 @@ describe("the deploy check's coverage", () => {
     fixture().close(); f = undefined;
     mainRelease("branch");
     expect(sealedDeployCheck().coverage).toBe("no-result");
+  });
+
+  test("the release rehearsal reaches publication only through completion and both deployment gates", async () => {
+    const f = unapproved.use();
+    try {
+      const events = await rehearseMain(f.repo, f.approved, attempt => {
+        const handshake = parseHandshake(attempt.stdin);
+        expect(handshake).toMatchObject({ mode: "deploy", owed: ["build", "rehearsal"] });
+        const report = { version: 1, nonce: attempt.nonce, mode: "deploy", planDigest: null, exitCode: 0, parts: deployParts(), units: null, journeys: [], upgrades: null };
+        return { stdout: `TOOLROLL_CHECK_REPORT ${JSON.stringify(report)}\n`, exitCode: 0 };
+      });
+      expect(events).toEqual(["check", "complete", "deploy", "tag", "npm", "homebrew"]);
+    } finally { f.close(); }
   });
 
   test("the first check of main completes and reaches deployment through both gates", async () => {
