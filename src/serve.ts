@@ -940,7 +940,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
     const flushBudget = () => {
       try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
-      if (options.rehearsal !== true) engineHandlers.upkeep();
+      if (!leadClosing && options.rehearsal !== true) engineHandlers.upkeep();
     };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
@@ -1541,14 +1541,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const address = url.href, generation = identities.generation();
     return (): boolean => {
       const deny = () => { respond(response, 403, "application/json", JSON.stringify({ error: "Your access changed. Sign in again." })); return false; };
-      const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+      const remote = REMOTE_TUI_READ_ROUTES.has(route.id) && isRemoteTerminalRequest(request);
       const account = store.accountOf(who.name);
       if (who.via === "cookie") {
         const current = rereadBrowser(handlerRuntime, request, who);
         const hash = sessions.hashOf(who.session);
         const saved = hash === null ? null : store.webSession(hash);
         if (!current || !saved || saved.keyEpoch !== who.session.keyEpoch || saved.keyHash !== who.session.keyHash) {
-          redirect(response, loginHref(url.pathname + url.search));
+          if (route.method === "GET") redirect(response, loginHref(url.pathname + url.search));
+          else respond(response, 401, "text/plain; charset=utf-8", "authenticate first");
           return false;
         }
         if (saved.project !== session?.project || saved.projectRevision !== session.revision
@@ -2896,7 +2897,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       .then(async error => {
         try { await writer?.close(); }
         catch (problem) {
-          error ??= problem instanceof Error ? problem : Error("Could not save pending requests.");
+          if (!error || (error as NodeJS.ErrnoException).code === "ERR_SERVER_NOT_RUNNING") {
+            error = problem instanceof Error ? problem : Error("Could not save pending requests.");
+          }
         } finally {
           if (writer && store.requestWriter === writer) store.requestWriter = null;
         }

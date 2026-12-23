@@ -67,8 +67,8 @@ export type WriterReply = "ready" | "busy" | "saved" | "clear" | { checkpoint: W
 // Enough for a full 1,024-token flush plus a burst of requests, including the batch in flight.
 const QUEUE_LIMIT = 2048;
 const READ_WAIT_MS = 3_000; // guard: bound how long a reader can wait for queued saves
-// Well above a burst made while the thread starts or checkpoints; about 16 MB of WAL at a few pages each.
-const MAX_UNSEEN_COMMITS = 1024n;
+const CLOSE_WAIT_MS = 5_000; // guard: bound shutdown before synchronous recovery
+const NOTICE_WAIT_MS = 5_000; // guard: bound how long a large WAL can go unchecked
 type Pending = { job: RequestWrite; readers?: Set<(saved: boolean) => void>; saved?: Promise<void>; done?: () => void; failed?: (error: unknown) => void };
 
 export class RequestWriter {
@@ -82,7 +82,9 @@ export class RequestWriter {
   private readonly touches = new Set<string>();
   private readonly saves = new Map<string, UsageSave>();
   // Stop flag, first ledger id of the one outstanding transaction, checkpoint handover, commit notification.
-  private readonly state = new BigInt64Array(new SharedArrayBuffer(32));
+  private state!: BigInt64Array;
+  private noticeAt = 0;
+  private checking = false;
   private closing?: Promise<void>;
 
   constructor(private db: Database, private file: string, private identity: string | null, private local: WalCheckpointer,
@@ -97,6 +99,8 @@ export class RequestWriter {
   start(): Worker | null {
     if (this.worker || this.stopped) return this.worker;
     const { clock: _clock, onCheckpoint: _checkpoint, onPressure: _pressure, ...options } = this.options;
+    // Termination is asynchronous. Never clear a previous worker's stop flag.
+    this.state = new BigInt64Array(new SharedArrayBuffer(32));
     this.disabled = !this.local.isEnabled();
     Atomics.store(this.state, 2, BigInt(this.disabled));
     const workerData: WriterData = { file: this.file, identity: this.identity, state: this.state, timeout: this.timeout, options, bump: this.bump };
@@ -145,7 +149,6 @@ export class RequestWriter {
     this.local.assertWriteAllowed();
     this.restart = "used";
     this.stopped = false;
-    this.state.fill(0n);
     this.start();
   }
 
@@ -159,12 +162,20 @@ export class RequestWriter {
   assertWriteAllowed(): void { if (this.pressure) throw this.pressure; }
 
   committed(): void {
-    if (this.disabled) return;
-    const unseen = Atomics.add(this.state, 3, 1n);
-    if (!unseen) this.worker?.postMessage("commit");
-    // A stuck thread cannot keep the main connection from checking the WAL indefinitely.
-    if (unseen >= MAX_UNSEEN_COMMITS) {
-      this.died();
+    if (this.disabled || !this.worker) return;
+    const now = this.options.clock?.() ?? performance.now();
+    if (!Atomics.exchange(this.state, 3, 1n)) {
+      this.noticeAt = now;
+      this.worker.postMessage("commit");
+    } else if (!this.checking && now - this.noticeAt > NOTICE_WAIT_MS) {
+      // Recovery can open a write transaction. Let the commit hook unwind first.
+      this.checking = true;
+      const { worker, noticeAt } = this;
+      setImmediate(() => {
+        this.checking = false;
+        if (this.worker === worker && !this.disabled && this.noticeAt === noticeAt && Atomics.load(this.state, 3)
+          && this.local.exceedsWalLimit() && Atomics.load(this.state, 3)) this.died();
+      });
     }
   }
 
@@ -238,8 +249,9 @@ export class RequestWriter {
   // After a crash even identical refusals can follow one another. Check the exact ids
   // reserved under the writer lock, never search for a matching action or timestamp.
   private committedBatch(): boolean {
+    if (!this.sent) return false;
     let id = Number(Atomics.load(this.state, 1));
-    if (!this.sent || !id) return false;
+    if (!id) return false;
     if (id === -1) return true;
     const query = this.db.prepare(`SELECT 1 FROM action_ledger WHERE id=? AND at IS ? AND actor IS ? AND repo IS ?
       AND task_id IS ? AND run_id IS ? AND action IS ? AND outcome IS ? AND source IS ? AND detail IS ?`);
@@ -295,11 +307,15 @@ export class RequestWriter {
           worker.once("exit", () => resolve());
           worker.postMessage("close");
         })),
-        new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); }), // guard: bound shutdown before synchronous recovery
+        new Promise<void>(resolve => { timer = this.setTimer(resolve, CLOSE_WAIT_MS); }),
       ]);
     } finally {
       clearTimeout(timer);
-      this.stop();
+      // Don't follow a bounded drain with the main connection's full lock wait.
+      const wait = this.pending ? Number(this.db.prepare("PRAGMA busy_timeout").get()?.["timeout"]) : 0;
+      if (wait > this.timeout) this.db.exec(`PRAGMA busy_timeout = ${this.timeout}`);
+      try { this.stop(); }
+      finally { if (wait > this.timeout) this.db.exec(`PRAGMA busy_timeout = ${wait}`); }
     }
   }
 }

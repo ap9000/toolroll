@@ -7,7 +7,8 @@ import { WalBackpressureError, WalCheckpointer } from "./wal-checkpointer.js";
 
 const { file, identity, state, options, timeout, bump } = workerData as WriterData;
 const reply = (message: WriterReply) => parentPort!.postMessage(message);
-const disabled = () => Boolean(Atomics.load(state, 2) || Atomics.load(state, 0));
+const stopped = () => Boolean(Atomics.load(state, 0));
+const disabled = () => stopped() || Boolean(Atomics.load(state, 2));
 function checkFile() {
   const stat = statSync(file, { bigint: true });
   if (identity !== `${stat.dev}:${stat.ino}`) throw Error("The console database changed");
@@ -35,14 +36,17 @@ wal.markInitialDirty();
 
 // A refused main-thread write cannot run the recovery probe. Keep probing here until readers let go.
 function scheduleProbe() {
+  if (stopped()) return;
   retry ??= setTimeout(() => {
     retry = undefined;
+    if (stopped()) return;
     if (disabled()) wal.setDisabled(true);
     attempt();
   }, 100);
 }
 
 function attempt() {
+  if (stopped()) return;
   try { wal.assertWriteAllowed(); }
   catch (error) {
     if (!(error instanceof WalBackpressureError)) throw error;
@@ -50,10 +54,10 @@ function attempt() {
     return;
   }
   if (pressured) { pressured = false; reply("clear"); }
-  if (!pending || Atomics.load(state, 0)) return;
+  if (!pending || stopped()) return;
   try {
     db.exec("BEGIN IMMEDIATE");
-    if (Atomics.load(state, 0)) return db.exec("ROLLBACK");
+    if (stopped()) return db.exec("ROLLBACK");
     const first = writeBatch(db, pending, bump);
     Atomics.store(state, 1, BigInt(first));
     db.exec("COMMIT");
@@ -73,6 +77,7 @@ function attempt() {
 }
 
 parentPort!.on("message", (message: WriterMessage) => {
+  if (stopped() && message !== "close") return;
   if (disabled() === wal.isEnabled()) wal.setDisabled(disabled());
   if (message === "close") {
     clearTimeout(retry);
@@ -81,7 +86,7 @@ parentPort!.on("message", (message: WriterMessage) => {
     parentPort!.close();
   } else if (message === "commit") {
     Atomics.store(state, 3, 0n);
-    wal.onCommit();
+    if (!disabled()) wal.onCommit();
   } else if (message === "toggle") {
     if (wal.isEnabled()) wal.markInitialDirty();
     attempt();

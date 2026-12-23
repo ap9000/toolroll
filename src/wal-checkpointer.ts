@@ -208,6 +208,10 @@ export class WalCheckpointer {
     try { return statSync(this.walPath).size; } catch { return 0; }
   }
 
+  exceedsWalLimit(): boolean {
+    return this.walBytes() > 32 + this.maxWalFrames * this.frameBytes;
+  }
+
   private resetCycleTracking(): void {
     this.lastCheckpointSalt = null;
     this.checkpointedFrames = 0;
@@ -389,7 +393,7 @@ export class WalCheckpointer {
   }
 
   private armQuietTimer(): void {
-    if (this.disabled || this.closed || this.handleClosed()) return;
+    if (this.disabled || this.handedOff?.() || this.closed || this.handleClosed()) return;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -407,7 +411,7 @@ export class WalCheckpointer {
    * latency-sensitive commits/HTTP requests never wait inside SQLite's busy handler.
    */
   private schedulePressureEscalation(cause: WalCheckpointPressureInfo["cause"], delayMs = 0): void {
-    if (this.disabled || this.closed || this.handleClosed() || this.pressureTimer !== null) return;
+    if (this.disabled || this.handedOff?.() || this.closed || this.handleClosed() || this.pressureTimer !== null) return;
     this.pressureTimer = setTimeout(() => {
       this.pressureTimer = null;
       this.asyncScope.runInAsyncScope(() => {
@@ -440,6 +444,7 @@ export class WalCheckpointer {
       const stmt = mode === "TRUNCATE"
         ? (this.truncateStmt ??= this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)"))
         : (this.restartStmt ??= this.db.prepare("PRAGMA wal_checkpoint(RESTART)"));
+      if (this.handedOff?.()) return null;
       const row = stmt.get() as Record<string, unknown> | undefined;
       const rBusy = Number(row?.["busy"] ?? 0);
       const rLog = Number(row?.["log"] ?? this.lastCommittedLog);
@@ -612,6 +617,7 @@ export class WalCheckpointer {
     let busy = 0, log = 0, checkpointed = 0;
     try {
       const stmt = (this.checkpointStmt ??= this.db.prepare("PRAGMA wal_checkpoint(PASSIVE)"));
+      if (this.handedOff?.()) return;
       const row = stmt.get() as Record<string, unknown> | undefined;
       busy = Number(row?.["busy"] ?? 0);
       log = Number(row?.["log"] ?? 0);

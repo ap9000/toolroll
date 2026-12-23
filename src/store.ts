@@ -2347,7 +2347,7 @@ export class Store {
   attachRequestWriter(options: { busyTimeoutMs?: number; setTimer?: (run: () => void, ms: number) => NodeJS.Timeout } = {}): RequestWriter | null {
     if (this.cachedDatabaseFile === null || this.walCheckpointer === null) return null;
     return this.requestWriter ??= new RequestWriter(this.walDatabase, this.cachedDatabaseFile, this.openedFileIdentity,
-      this.walCheckpointer, this.walOptions, Math.min(ownWait(this.db), options.busyTimeoutMs ?? CONCURRENT_WRITER_WAIT_MS), WORKSPACE_BUMP, options.setTimer);
+      this.walCheckpointer, this.walOptions, Math.min(WRITE_WAIT_SLICE_MS, ownWait(this.db), options.busyTimeoutMs ?? CONCURRENT_WRITER_WAIT_MS), WORKSPACE_BUMP, options.setTimer);
   }
 
   /** Whether Node's batched WAL checkpointer is currently active on this Store. */
@@ -2377,6 +2377,7 @@ export class Store {
   close(): void {
     if (this.closed) return;
     try { this.requestWriter?.stop(); }
+    catch (error) { console.error("Could not save pending requests", error); }
     finally {
       this.closed = true;
       try { this.walCheckpointer?.close(); }

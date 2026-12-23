@@ -31,12 +31,12 @@ function replyFrom(worker: Worker, expected: string): Promise<void> {
   });
 }
 
-function consoleWorld(walCheckpoint: WalCheckpointOptions = {}) {
+function consoleWorld(walCheckpoint: WalCheckpointOptions = {}, writerOptions: { busyTimeoutMs?: number } = { busyTimeoutMs: 1 }) {
   const root = mkdtempSync(join(tmpdir(), "console-writes-"));
   const file = join(root, "orders.db");
   const store = openStore(file, { walCheckpoint });
   const timers = new EventEmitter();
-  store.attachRequestWriter({ busyTimeoutMs: 1, setTimer: (run, ms) => {
+  store.attachRequestWriter({ ...writerOptions, setTimer: (run, ms) => {
     timers.emit("waiting", run);
     return setTimeout(run, ms);
   } });
@@ -169,6 +169,48 @@ test("a busy timeout retries on the same thread and saves the refusal once", asy
   } finally { lock.close(); }
 });
 
+test("close keeps retrying a held lock until its limit, then reports it and keeps the batch", async () => {
+  const { store, file, server, advance, waiting } = consoleWorld({}, {});
+  const writer = store.requestWriter!;
+  const worker = writer.start()!;
+  await replyFrom(worker, "ready");
+  const wait = store.handle.prepare("PRAGMA busy_timeout").get();
+  const release = new Int32Array(new SharedArrayBuffer(4));
+  const lock = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const db = new (require("node:sqlite").DatabaseSync)(workerData.file);
+    db.exec("BEGIN IMMEDIATE");
+    parentPort.postMessage("locked");
+    Atomics.wait(workerData.release, 0, 0);
+    db.close();
+  `, { eval: true, env: {}, workerData: { file, release } });
+  const exited = once(lock, "exit");
+  try {
+    await once(lock, "message");
+    let busy = 0, retried!: () => void;
+    const retries = new Promise<void>(resolve => { retried = resolve; });
+    worker.on("message", reply => { if (reply === "busy" && ++busy === 4) retried(); });
+    writer.enqueue({ kind: "usage", id: "a", minute: "[1]", day: "[]", noted: "{}", at: Date.parse(advance()) });
+    const limit = waiting();
+    const closed = new Promise<Error | undefined>(resolve => server.close(resolve));
+    const expire = await limit;
+    await retries;
+    expect(writer.running).toBe(true);
+    expire();
+    expect(await closed).toMatchObject({ errcode: 5 });
+    expect(store.requestWriter).toBeNull();
+    expect(writer.running).toBe(false);
+    expect(writer.pendingUsage("a")).toBeDefined();
+    expect(store.handle.prepare("PRAGMA busy_timeout").get()).toEqual(wait);
+  } finally {
+    Atomics.store(release, 0, 1);
+    Atomics.notify(release, 0);
+    await exited;
+  }
+  await writer.drain();
+  expect(store.handle.prepare("SELECT minute FROM request_budget_usage WHERE token_id='a'").get()).toEqual({ minute: "[1]" });
+});
+
 test("signed-out and refused requests never wait behind pending saves", async () => {
   const { store, file, server, send, token, waiting } = consoleWorld();
   const bearer = token("read");
@@ -220,7 +262,9 @@ test("a stalled save permits the saved ledger page but no partial export", async
   } finally { lock.close(); }
 });
 
-test.each(["GET", "POST"])("a sign-out during the %s wait prevents ledger access", async method => {
+test.each([
+  ["GET", "/ledger?format=json"], ["POST", "/ledger/checkpoint"], ["POST", "/settings/data"], ["POST", "/settings/backups/now"],
+])("a sign-out during the wait refuses %s %s", async (method, path) => {
   const { store, server, password, waiting } = consoleWorld();
   const form = { "content-type": "application/x-www-form-urlencoded" };
   const login = await serverRequest(server, "/login", form, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }).toString() });
@@ -234,16 +278,40 @@ test.each(["GET", "POST"])("a sign-out during the %s wait prevents ledger access
   writer.enqueue({ kind: "prune", cutoff: 0 });
   try {
     const wait = waiting();
-    const page = serverRequest(server, method === "GET" ? "/ledger?format=json" : "/ledger/checkpoint",
+    const head = store.ledgerHeadId();
+    const page = serverRequest(server, path,
       { ...form, cookie }, { method, body: new URLSearchParams({ csrf: session.csrf }).toString() });
     expect(await Promise.race([wait, page])).toBeTypeOf("function");
     store.dropWebSession(session.idHash);
     writer.stop();
     const result = await page;
-    expect(result.status).toBe(303);
-    expect(result.headers.get("location")).toMatch(/^\/login/);
+    if (method === "GET") {
+      expect(result.status).toBe(303);
+      expect(result.headers.get("location")).toMatch(/^\/login/);
+    } else {
+      const rows = store.handle.prepare("SELECT outcome FROM action_ledger WHERE source='request' AND id > ? ORDER BY id LIMIT 3").all(head);
+      expect({ status: result.status, rows }).toEqual({ status: 401, rows: [{ outcome: "requested" }, { outcome: "refused" }] });
+    }
     expect(store.ledgerCheckpoints(1)).toEqual([]);
   } finally { writer.stop(); }
+});
+
+test("a terminal header on a ledger read gives the same answer after a save", async () => {
+  const { store, server, token, waiting } = consoleWorld();
+  const bearer = token("act");
+  const read = () => serverRequest(server, "/ledger?format=json", { authorization: "Bearer " + bearer, "x-toolroll-client": "terminal-remote" });
+  const writer = store.requestWriter!;
+  store.handle.prepare("UPDATE credential SET last_used_at=? WHERE kind='person'").run(new Date().toISOString());
+  expect(writer.pending).toBe(false);
+  expect((await read()).status).toBe(200);
+  const worker = writer.start()!;
+  worker.removeAllListeners("message");
+  writer.enqueue({ kind: "prune", cutoff: 0 });
+  const wait = waiting();
+  const page = read();
+  try { expect(await Promise.race([wait, page])).toBeTypeOf("function"); }
+  finally { writer.stop(); }
+  expect((await page).status).toBe(200);
 });
 
 test("an evicted token cannot spend its pending usage again", async () => {
@@ -308,6 +376,43 @@ test.each(["before", "after", "overflow"])("synchronous recovery writes each pai
   expect(store.ledgerHeadId()).toBe(head + 2 * count + 2);
 });
 
+test("a stopped worker cannot commit its held batch after replacement", async () => {
+  const { store } = consoleWorld();
+  const writer = store.requestWriter!;
+  const old = writer.start()!;
+  await replyFrom(old, "ready");
+  const usage = { kind: "usage" as const, id: "token", minute: "[1]", day: "[]", noted: "{}", at: 1 };
+  const row = { actor: "alex", at: new Date().toISOString(), source: "request" as const, action: "console request",
+    repo: null, taskId: null, runId: null };
+  // Hold the second batch just before the worker checks its stop flag. Let termination lag behind recovery.
+  const sent = replyFrom(old, "saved");
+  writer.enqueue({ kind: "prune", cutoff: 0 });
+  const post = vi.spyOn(old, "postMessage").mockImplementationOnce(() => {});
+  writer.enqueue(usage);
+  writer.enqueue({ kind: "refusal", rows: [{ ...row, outcome: "requested" }, { ...row, outcome: "refused" }] });
+  await sent;
+  const batch = post.mock.calls[0]![0];
+  post.mockRestore();
+  const terminate = vi.spyOn(old, "terminate").mockResolvedValue(0);
+  try {
+    old.emit("exit", 1);
+    expect(writer.running).toBe(true);
+    expect(writer.start()).not.toBe(old);
+    writer.enqueue({ ...usage, minute: "[1,2]", at: 2 });
+    await writer.drain();
+    const exited = once(old, "exit");
+    old.postMessage(batch);
+    old.postMessage("close");
+    await exited;
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE source='request' ORDER BY id LIMIT 3").all())
+      .toEqual([{ outcome: "requested" }, { outcome: "refused" }]);
+    expect(store.handle.prepare("SELECT minute FROM request_budget_usage WHERE token_id=?").get(usage.id)).toEqual({ minute: "[1,2]" });
+  } finally {
+    terminate.mockRestore();
+    await old.terminate();
+  }
+});
+
 test("a failed overflow retains the usage that filled the queue and rejects more evictions", async () => {
   const { store, file, token } = consoleWorld();
   const writer = store.requestWriter!;
@@ -339,28 +444,50 @@ test("a failed save closes the store and preserves SQLite's rollback reason", as
   const writer = store.attachRequestWriter()!;
   writer.stop();
   expect(() => writer.enqueue({ kind: "usage", id: "a", minute: "[]", day: "[]", noted: "{}", at: 1 })).toThrow("save refused");
-  expect(() => store.close()).toThrow("save refused");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    store.close();
+    store.close();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[1]).toMatchObject({ message: "save refused" });
+  } finally { log.mockRestore(); }
   expect(store.isClosed).toBe(true);
   expect(store.walCheckpointerActive()).toBe(false);
   expect(() => store.handle.prepare("SELECT 1").get()).toThrow();
-  store.close();
 });
 
-test("main replaces a stuck thread once, then takes checkpoints back", async () => {
-  const { store } = consoleWorld();
+test("only an unanswered notice and an oversized WAL replace the writer", async () => {
+  let now = 0;
+  const { store } = consoleWorld({ clock: () => now, maxFrames: 8, pressureFrames: 16, maxWalFrames: 32 });
   const writer = store.requestWriter!;
   const worker = writer.start()!;
   await replyFrom(worker, "ready");
   // Hold commit notices at the port, as if the thread were stuck in SQLite.
   const post = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(() => {});
-  const burst = (count: number) => { for (let i = 0; i < count; i++) store.setServiceCursor("burst", i, new Date()); };
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  const commit = (i: number) => store.setServiceCursor("burst", i, new Date(now));
   try {
-    burst(1024);
+    for (let i = 0; i < 5_000; i++) commit(i);
+    now = 5_000;
+    commit(5_000);
+    await turn();
     expect(writer.start()).toBe(worker);
-    burst(1);
+    now++;
+    commit(5_001);
+    expect(writer.start()).toBe(worker);
+    await turn();
     expect(writer.running).toBe(true);
-    expect(writer.start()).not.toBe(worker);
-    burst(1025);
+    const replacement = writer.start()!;
+    expect(replacement).not.toBe(worker);
+    await replyFrom(replacement, "ready");
+    store.handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    commit(5_002);
+    now += 5_001;
+    commit(5_003);
+    await turn();
+    expect(writer.start()).toBe(replacement);
+    store.handle.exec("CREATE TABLE burst AS SELECT randomblob(262144) AS payload");
+    await turn();
     expect(writer.running).toBe(false);
     expect(store.localCheckpointerActive()).toBe(true);
   } finally { post.mockRestore(); }
