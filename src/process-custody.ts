@@ -101,6 +101,13 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
   };
 }
 
+/** Only raised after a gated child exited and its custody cleanup committed. */
+export class AbortedHostLaunch extends Error {
+  constructor(readonly runId: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export type HostWitnessLaunch<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void | Promise<boolean> }> = {
   witness: number;
   spawned: T;
@@ -123,10 +130,12 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   const previousReserved = store.serviceCursor(`host-reserved:${runId}`);
   const witness = reserveHostedLaunch(store, runId, clock());
   let spawned: T | null = null;
+  let releasing = false;
   try {
     spawned = spawnHost();
     store.recordRunProcess(runId, spawned.pid, clock(), true, witness);
     await beforeRelease(spawned);
+    releasing = true;
     spawned.releaseGate();
     return { witness, spawned };
   } catch (error) {
@@ -137,6 +146,7 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
           store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
           store.recordRunProcessExits(runId, clock());
         });
+        if (!releasing) throw new AbortedHostLaunch(runId, error);
       }
     } else {
       const gatedAbort = (error as { abortGate?: () => Promise<boolean> } | null)?.abortGate;
@@ -144,12 +154,11 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
         // The gated child started, but identity probing failed before the gate opened. Wait for the
         // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
         if (await gatedAbort() === true) {
-          try {
-            store.transact(() => {
-              store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
-              store.finishUnspawnedProcess(witness, clock());
-            });
-          } catch { /* ignore */ }
+          store.transact(() => {
+            store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
+            store.finishUnspawnedProcess(witness, clock());
+          });
+          throw new AbortedHostLaunch(runId, error);
         }
       } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
         try {

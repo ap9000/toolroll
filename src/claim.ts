@@ -1077,7 +1077,8 @@ export type FailureClass =
   | "unknown";
 
 /** 1m, then 2m: indexed by strikes-1; the third strike stalls (MAX_STRIKES), so no later wait is ever read. */
-const BACKOFF_MS = [60_000, 120_000];
+export const FIRST_BACKOFF_MS = 60_000;
+const BACKOFF_MS = [FIRST_BACKOFF_MS, 120_000];
 export const MAX_STRIKES = 3;
 
 export type FailureDisposition =

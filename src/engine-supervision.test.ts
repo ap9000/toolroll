@@ -34,14 +34,15 @@ import {
   type RolePushEvent,
   type SpawnedEngine,
 } from "./engine-launch.js";
-import { acquire, reap } from "./claim.js";
+import { acquire, currentClaim, reap } from "./claim.js";
 import { addApprover, approve, propose } from "./scope.js";
 import type { Runner } from "./worktree.js";
 import { storeEvidence } from "./evidence.js";
-import { invokeAgent } from "./invoke.js";
+import { confirmRunHost, invokeAgent } from "./invoke.js";
 import { saveProviderKey } from "./keys.js";
 import {
   createRunHostDir,
+  discardAbortedHostPointer,
   inspectRunHost,
   listRunHostRecords,
   liveRunHostRuntimes,
@@ -74,7 +75,7 @@ import {
   type RunnerProcessRecord,
 } from "./runner-process.js";
 import { register } from "./runner.js";
-import { adoptStartupRunsForRepo } from "./operate.js";
+import { adoptStartupRunsForRepo, recoverFailedTurn } from "./operate.js";
 import { adoptableRunsOfRunner, openStore, rebindAdoptedRunClaim, retireCrashedRunHost } from "./store.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { requestTaskStop } from "./task-control.js";
@@ -1441,6 +1442,96 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       store.close();
     }
   }, 15_000);
+
+  test.each(["confirmed", "exited", "unknown"] as const)(
+    "a gated launch retries missing supervision and respects host custody (%s)", async ending => {
+      const repo = scratch();
+      const databaseFile = join(repo, "orders.db");
+      const store = openStore(databaseFile);
+      const start = new Date("2026-12-08T12:05:00.000Z");
+      let now = start;
+      const clock = () => now;
+      const runner = "gate-worker", token = "gate-token", id = "T-GATE", leaseId = "gate-lease";
+      const worktree = join(repo, "checkout"), branch = "task/gate";
+      mkdirSync(worktree, { mode: 0o700 });
+      try {
+        register(store, { name: runner, host: hostname(), capacity: 1, repos: [repo], now, newToken: () => token });
+        store.createTask({ id, title: "Retry a busy launch" }, now);
+        const taskRef = store.refFor("built-in", id).id;
+        store.placeTask(taskRef, repo);
+        expect(acquire(store, taskRef, runner, { now, token, newLeaseId: () => leaseId }).ok).toBe(true);
+        store.raw().prepare("UPDATE task SET state = 'running' WHERE id = ?").run(id);
+        store.saveWorktree({ path: worktree, repo, branch, runner, taskRef, createdAt: now.toISOString(),
+          leasedAt: now.toISOString(), releasedAt: null, verified: true });
+        const attempt = { taskRef, runner, branch, worktree, provider: "claude", model: "claude-sonnet-4-6",
+          ...bareLegacy("build", "claude", "claude-sonnet-4-6") };
+        const runId = store.startRun({ ...attempt, leaseId, now });
+        store.stampProviderStart(runId, now);
+        const launch = { runId, pid: fakePid(71), started: "proc:00000000-0000-0000-0000-000000000000:13", specDigest: "a".repeat(64) };
+        let requests = 0, opened = 0, aborted = 0;
+        const engine: EngineChannel = {
+          onEvent: () => () => {},
+          async request<T>() {
+            requests++;
+            const ready = { ...launch, status: "alive" };
+            const body = requests === 1 ? { runs: [] }
+              : requests === 2 || ending === "exited" ? { runs: [], failed: [{ runId, reason: "adoption busy", transient: true }] }
+              : { runs: [ending === "unknown" ? { ...ready, started: "different" } : ready] };
+            return { status: 200, body: body as T };
+          },
+        };
+        const hostDir = createRunHostDir(repo, runId);
+        const child = {
+          ...launch, specPath: runHostSpecPath(hostDir),
+          releaseGate: () => { opened++; }, abortGate: async () => { aborted++; return ending === "exited"; },
+        };
+        const record = { ...makeRecord(repo, runId, hostDir, child), taskRef, taskId: id, leaseId, branch, worktree };
+        const gated = launchWitnessedRunHost(store, runId, clock, () => child, async spawned => {
+          bindEngineLaunch(store, record, now);
+          writeRunHostRecord(repo, record);
+          await confirmRunHost(engine, spawned, {
+            clock, stopping: () => false, wait: async ms => { now = new Date(now.getTime() + ms); },
+          });
+        }, () => discardAbortedHostPointer(repo, store, record));
+        if (ending === "confirmed") {
+          await gated;
+          expect([requests, opened, aborted]).toEqual([3, 1, 0]);
+          return;
+        }
+        const error: unknown = await gated.catch((reason: unknown) => reason);
+        if (!(error instanceof Error)) throw Error("gate opened without confirmation");
+        expect(existsSync(runHostPointerPath(repo, runId))).toBe(ending === "unknown");
+        expect([opened, aborted]).toEqual([0, 1]);
+        await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true, write: () => {},
+          shouldStop: () => ending === "unknown" }, runId, error, { repo, runner, token, pool: repo, incarnation: "worker" });
+        if (ending === "unknown") {
+          expect(requests).toBe(3);
+          expect(store.serviceCursor(`host-reserved:${runId}`)).toBe(1);
+          expect(isEngineOwnedHost(store, runId)).toBe(true);
+          expect(hostedLeaseHeld(store, leaseId, now)).toBe(true);
+          expect(store.getRun(runId)?.outcome).toBeNull();
+          expect(currentClaim(store, taskRef, now)?.leaseId).toBe(leaseId);
+          expect(store.getWorktree(worktree)?.releasedAt).toBeNull();
+          return;
+        }
+        expect(error.message).toContain("adoption busy");
+        expect(requests).toBeGreaterThan(2);
+        expect(now.getTime() - start.getTime()).toBeLessThanOrEqual(10_000);
+        expect(isEngineOwnedHost(store, runId)).toBe(false);
+        expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+        expect(store.openRunProcessCount(runId, now)).toBe(0);
+        expect(currentClaim(store, taskRef, now)).toBeNull();
+        expect(store.getWorktree(worktree)).toMatchObject({ releasedAt: now.toISOString(), verified: false });
+        expect(store.getTask(id)?.state).toBe("queued");
+        expect(store.lookupRef(id)?.strikes).toBe(0);
+        expect(store.activeHold(taskRef, now)?.ownerKind).toBe("backoff");
+        now = new Date(now.getTime() + 60_000);
+        expect(store.activeHold(taskRef, now)).toBeNull();
+        expect(acquire(store, taskRef, runner, { now, token, newLeaseId: () => "next" }).ok).toBe(true);
+        expect(store.startRun({ ...attempt, leaseId: "next", now })).toBeGreaterThan(runId);
+      } finally { store.close(); }
+    },
+  );
 
   test("Round-2 R1-5: invokeAgent refuses to open start gate when reconcile 200 omits or misidentifies this host", async () => {
     const stateDir = scratch();

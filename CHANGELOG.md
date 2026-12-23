@@ -11,6 +11,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 Fixes for first tasks on slow computers, Linux checks that run side by side, and answers on the Task page.
 
 ### Fixed
+- On a busy computer, a task could show Running even though its agent never started. Toolroll now tries again
+  automatically.
 - First task: on a slow computer the start-up sign-in check could run out of time, and the task was filed without its
   Build card. Filing it now checks your sign-in once more first.
 - Linux: a good build is no longer marked as failed because another build's temporary folder went away while a check's

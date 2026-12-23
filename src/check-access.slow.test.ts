@@ -6,12 +6,15 @@
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { claudeProjectFolder, linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { run } from "./exec.js";
 import { fencedCheckoutCommands } from "./invoke.js";
 import { signInsAvailable } from "./check-access.js";
+import type { NetworkProfile } from "./egress.js";
 import { openStore, type Store } from "./store.js";
 import { outsideTempDir } from "../test/short-temp.js";
 
@@ -125,17 +128,31 @@ describe.skipIf(!FENCED)("check access in the fence", () => {
   });
 });
 
-const online = (() => { try { execFileSync("curl", ["-sS", "-o", "/dev/null", "--max-time", "5", "https://api.github.com"], { stdio: "ignore" }); return true; } catch { return false; } })();
-
-describe.skipIf(!FENCED || !online || !SIGN_INS)("a sign-ins check's network is exactly the project's", () => {
-  // Retry only TCP connection-refused on the local Linux relay while it finishes binding under load;
-  // HTTP 403 refusals from the egress proxy fail immediately without retry.
-  const reach = `curl -sS -o /dev/null --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused https://api.github.com && echo github-reached || echo github-refused`;
+describe.skipIf(!FENCED || !SIGN_INS)("a sign-ins check's network is exactly the project's", () => {
+  // The sandbox, the proxy and its allowlist are the real ones; only the lookup's answer and the service itself are the
+  // test's, so a computer's own network can't decide it. Retry only TCP connection-refused on the local Linux relay while
+  // it finishes binding under load; a refusal from the egress proxy fails at once, and its reason is in the message.
+  const reach = `curl -sS -p -D - -o /dev/null --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused http://api.github.com:443/ >&2 && echo github-reached || echo github-refused`;
   test("the services the sign-ins are for aren't reachable unless the check's network names their hosts", async () => {
-    const before = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", NOWHERE)("/bin/sh", ["-c", reach], { cwd: checkout });
-    expect(before.stdout.trim(), before.stderr).toBe("github-refused");
-    const after = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", { ...NOWHERE, hosts: ["api.github.com"] })("/bin/sh", ["-c", reach], { cwd: checkout });
-    expect(after.stdout.trim(), after.stderr).toBe("github-reached");
+    const asked: string[] = [];
+    const service = createServer((_, answer) => { answer.end("ok"); });
+    let served = 0;
+    service.on("request", () => { served++; });
+    await new Promise<void>(done => { service.listen(0, "127.0.0.1", done); });
+    const upstream = {
+      lookup: async (host: string) => { asked.push(host); return ["140.82.112.5"]; },
+      connect: async () => connect((service.address() as AddressInfo).port, "127.0.0.1"),
+    };
+    const check = (network: NetworkProfile) => fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", network, undefined, [], null, undefined, upstream)("/bin/sh", ["-c", reach], { cwd: checkout });
+    try {
+      const before = await check(NOWHERE);
+      expect(before.stdout.trim(), before.stderr).toBe("github-refused");
+      expect(before.stderr).toContain("api.github.com is not in this project's allowed network hosts");
+      expect({ asked, served }).toEqual({ asked: [], served: 0 });
+      const after = await check({ ...NOWHERE, hosts: ["api.github.com"] });
+      expect(after.stdout.trim(), after.stderr).toBe("github-reached");
+      expect({ asked, served }).toEqual({ asked: ["api.github.com"], served: 1 });
+    } finally { service.close(); }
   });
 });
 

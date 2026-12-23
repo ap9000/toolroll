@@ -647,8 +647,25 @@ pub struct HandoffResult {
     pub handed_off_launches: Vec<HandedOffLaunch>,
 }
 
+#[derive(Serialize)]
+struct ReconcileReport {
+    runs: Vec<TrackedRunSummary>,
+    failed: Vec<ReconcileFailure>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconcileFailure {
+    run_id: Option<i64>,
+    reason: String,
+    transient: bool,
+}
+
 enum SupervisorCmd {
-    Reconcile(oneshot::Sender<Result<Vec<TrackedRunSummary>, String>>),
+    Reconcile {
+        requested: Option<i64>,
+        reply: oneshot::Sender<Result<ReconcileReport, String>>,
+    },
     Handoff {
         req: HandoffRequest,
         reply: oneshot::Sender<Result<HandoffResult, (u16, String)>>,
@@ -880,7 +897,12 @@ impl SupervisionHandle {
     }
 
     pub async fn reconcile(&self) -> Result<Vec<TrackedRunSummary>, String> {
-        self.send_cmd(SupervisorCmd::Reconcile).await?
+        Ok(self.reconcile_report(None).await?.runs)
+    }
+
+    async fn reconcile_report(&self, requested: Option<i64>) -> Result<ReconcileReport, String> {
+        self.send_cmd(|reply| SupervisorCmd::Reconcile { requested, reply })
+            .await?
     }
 
     pub async fn handoff(&self) -> Result<Vec<i64>, String> {
@@ -1810,7 +1832,7 @@ impl RunHostSupervisor {
         mut stop_rx: watch::Receiver<bool>,
     ) {
         self.rearm_watches(false);
-        self.reconcile_run_hosts(None).await;
+        self.reconcile_run_hosts(None, None).await;
         let mut backstop = tokio::time::interval(self.ctx.config.safety_liveness_interval);
         backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let _ = backstop.tick().await;
@@ -1819,13 +1841,25 @@ impl RunHostSupervisor {
                 _ = stop_rx.changed() => { if *stop_rx.borrow() { break; } }
                 Some(dirty) = watch_rx.recv() => { self.handle_dirty(dirty).await; }
                 Some(cmd) = cmd_rx.recv() => match cmd {
-                    SupervisorCmd::Reconcile(reply) => {
+                    SupervisorCmd::Reconcile { requested, reply } => {
                         if self.handed_off {
                             let _ = reply.send(Err("supervisor has handed off".to_string()));
                         } else {
                             self.rearm_watches(false);
-                            self.reconcile_run_hosts(None).await;
-                            let _ = reply.send(Ok(self.ctx.list_runs()));
+                            let mut failed = self.reconcile_run_hosts(None, requested).await;
+                            let runs = self.ctx.list_runs();
+                            if let Some(id) = requested {
+                                if !runs.iter().any(|r| r.run_id == id)
+                                    && !failed.iter().any(|f| f.run_id == Some(id))
+                                {
+                                    failed.push(ReconcileFailure {
+                                        run_id: Some(id),
+                                        reason: "no supervision summary available".into(),
+                                        transient: true,
+                                    });
+                                }
+                            }
+                            let _ = reply.send(Ok(ReconcileReport { runs, failed }));
                         }
                     }
                     SupervisorCmd::Handoff { req, reply } => {
@@ -1834,7 +1868,7 @@ impl RunHostSupervisor {
                 },
                 _ = backstop.tick() => if !self.handed_off {
                     self.rearm_watches(false);
-                    self.reconcile_run_hosts(None).await;
+                    self.reconcile_run_hosts(None, None).await;
                 },
             }
         }
@@ -1855,7 +1889,7 @@ impl RunHostSupervisor {
             self.rearm_watches(true);
         }
         if dirty.run_hosts || dirty.rearm_watches {
-            self.reconcile_run_hosts(dirty.observed_at).await;
+            self.reconcile_run_hosts(dirty.observed_at, None).await;
         }
         if dirty.runner_processes {
             let _ = self
@@ -1910,7 +1944,12 @@ impl RunHostSupervisor {
         );
     }
 
-    async fn reconcile_run_hosts(&mut self, observed_at: Option<Instant>) {
+    async fn reconcile_run_hosts(
+        &mut self,
+        observed_at: Option<Instant>,
+        requested: Option<i64>,
+    ) -> Vec<ReconcileFailure> {
+        let mut failed = Vec::new();
         #[cfg(test)]
         self.ctx
             .reconcile_count
@@ -1931,7 +1970,14 @@ impl RunHostSupervisor {
                     self.record_storage_error(id, "run-hosts root vanished".to_string())
                         .await;
                 }
-                return;
+                if requested.is_some() {
+                    failed.push(ReconcileFailure {
+                        run_id: requested,
+                        reason: "run-hosts root missing".into(),
+                        transient: true,
+                    });
+                }
+                return failed;
             }
             Err(err) => {
                 let reason = err.to_string();
@@ -1954,7 +2000,11 @@ impl RunHostSupervisor {
                 {
                     self.storage_errors.record_emitted(None, reason, now);
                 }
-                return;
+                return vec![ReconcileFailure {
+                    run_id: requested,
+                    reason: err.to_string(),
+                    transient: false,
+                }];
             }
         };
         let mut ids: BTreeSet<i64> = match scan_run_host_ids(&root_dir) {
@@ -1980,6 +2030,11 @@ impl RunHostSupervisor {
                 {
                     self.storage_errors.record_emitted(None, reason, now);
                 }
+                failed.push(ReconcileFailure {
+                    run_id: None,
+                    reason: format!("scan run-hosts: {err}"),
+                    transient: true,
+                });
                 BTreeSet::new()
             }
         };
@@ -1993,9 +2048,15 @@ impl RunHostSupervisor {
                 })
                 .map(|(&id, _)| id),
         );
+        // The launch caller can name its run even when the directory scan missed the pointer.
+        // Inspect only against the durable binding, never an identity supplied by the caller.
+        ids.extend(requested);
         for run_id in ids {
-            self.reconcile_run(&root_dir, run_id, observed_at).await;
+            if let Err(failure) = self.reconcile_run(&root_dir, run_id, observed_at).await {
+                failed.push(failure);
+            }
         }
+        failed
     }
 
     /// Single host classification & reconciliation path for initial discovery and live updates.
@@ -2004,7 +2065,12 @@ impl RunHostSupervisor {
         root_dir: &PrivateDir,
         run_id: i64,
         observed_at: Option<Instant>,
-    ) {
+    ) -> Result<(), ReconcileFailure> {
+        let failure = |reason, transient| ReconcileFailure {
+            run_id: Some(run_id),
+            reason,
+            transient,
+        };
         let binding = match self.ctx.load_launch_binding(run_id).await {
             Ok(b) => b,
             Err(reason) => {
@@ -2013,10 +2079,10 @@ impl RunHostSupervisor {
                         || (t.summary.status == SupervisedStatus::UnsupportedVersion
                             && t.summary.host_gone == Some(true))
                 }) {
-                    return;
+                    return Ok(());
                 }
-                self.record_storage_error(run_id, reason).await;
-                return;
+                self.record_storage_error(run_id, reason.clone()).await;
+                return Err(failure(format!("read launch binding: {reason}"), true));
             }
         };
         let binding_lk = launch_cursor_key_from_binding(run_id, &binding);
@@ -2037,7 +2103,7 @@ impl RunHostSupervisor {
                 || (existing.summary.status == SupervisedStatus::UnsupportedVersion
                     && existing.summary.host_gone == Some(true))
             {
-                return;
+                return Ok(());
             }
         }
         let mut inspected =
@@ -2047,10 +2113,13 @@ impl RunHostSupervisor {
             host_dir_name,
         } = &inspected
         {
-            self.track_alive(record, host_dir_name).await;
-            let Some(t) = self.runs.get_mut(&run_id) else {
-                return;
-            };
+            self.track_alive(record, host_dir_name)
+                .await
+                .map_err(|reason| failure(reason, true))?;
+            let t = self
+                .runs
+                .get_mut(&run_id)
+                .ok_or_else(|| failure("host not tracked after adoption".into(), false))?;
             let first_watch = t.dir_watch.is_none();
             t.ensure_watches(&self.watcher, root_dir.path(), false);
             // A missing PID immediately queues another reconcile on macOS.
@@ -2072,6 +2141,9 @@ impl RunHostSupervisor {
         match inspected {
             InspectedRunHost::Alive { .. } => self.reconcile_alive(root_dir, run_id).await,
             InspectedRunHost::NoPointer => {
+                if !self.runs.contains_key(&run_id) {
+                    return Err(failure(format!("run-{run_id}.json missing"), true));
+                }
                 if self
                     .runs
                     .get(&run_id)
@@ -2085,7 +2157,11 @@ impl RunHostSupervisor {
                 }
             }
             InspectedRunHost::StorageError { reason } => {
-                self.record_storage_error(run_id, reason).await
+                self.record_storage_error(run_id, reason.clone()).await;
+                if !self.runs.contains_key(&run_id) {
+                    // Inspection includes binding and spec mismatches. Never retry those as busy.
+                    return Err(failure(reason, false));
+                }
             }
             InspectedRunHost::UnsupportedVersion {
                 record,
@@ -2101,7 +2177,7 @@ impl RunHostSupervisor {
                     if !host_gone {
                         t.ensure_pid_watch(&self.watcher);
                     }
-                    return;
+                    return Ok(());
                 }
                 let payload = json!({
                     "runId": run_id,
@@ -2111,8 +2187,7 @@ impl RunHostSupervisor {
                     "hostGone": host_gone,
                     "message": message,
                 });
-                if self
-                    .ctx
+                self.ctx
                     .emit_event(
                         "run_host.unsupported_version",
                         Some(record.task_ref),
@@ -2120,57 +2195,57 @@ impl RunHostSupervisor {
                         payload,
                     )
                     .await
-                    .is_ok()
-                {
-                    self.storage_errors.clear_dedup(Some(run_id));
-                    let lk = launch_cursor_key(&record);
-                    let t = self
-                        .runs
-                        .entry(run_id)
-                        .or_insert_with(|| TrackedRun::new(*record, host_dir_name, lk, 0));
-                    t.summary.host_gone = Some(host_gone);
-                    t.transition(
-                        &self.watcher,
-                        &self.ctx,
-                        SupervisedStatus::UnsupportedVersion,
-                        None,
-                        Some(message),
-                    );
-                    if !host_gone {
-                        t.ensure_pid_watch(&self.watcher);
-                    }
+                    .map_err(|e| failure(format!("record unsupported version: {e}"), false))?;
+                self.storage_errors.clear_dedup(Some(run_id));
+                let lk = launch_cursor_key(&record);
+                let t = self
+                    .runs
+                    .entry(run_id)
+                    .or_insert_with(|| TrackedRun::new(*record, host_dir_name, lk, 0));
+                t.summary.host_gone = Some(host_gone);
+                t.transition(
+                    &self.watcher,
+                    &self.ctx,
+                    SupervisedStatus::UnsupportedVersion,
+                    None,
+                    Some(message),
+                );
+                if !host_gone {
+                    t.ensure_pid_watch(&self.watcher);
                 }
-                return;
+                return Ok(());
             }
             InspectedRunHost::Exited {
                 record,
                 exit,
                 host_dir_name,
             } => {
-                self.finalize_terminal_run(
-                    root_dir,
-                    *record,
-                    host_dir_name,
-                    (Some(*exit), None),
-                    observed_at,
-                )
-                .await;
-                return;
+                return self
+                    .finalize_terminal_run(
+                        root_dir,
+                        *record,
+                        host_dir_name,
+                        (Some(*exit), None),
+                        observed_at,
+                    )
+                    .await
+                    .map_err(|e| failure(e, false));
             }
             InspectedRunHost::Crashed {
                 record,
                 host_dir_name,
                 reason,
             } => {
-                self.finalize_terminal_run(
-                    root_dir,
-                    *record,
-                    host_dir_name,
-                    (None, Some(reason)),
-                    observed_at,
-                )
-                .await;
-                return;
+                return self
+                    .finalize_terminal_run(
+                        root_dir,
+                        *record,
+                        host_dir_name,
+                        (None, Some(reason)),
+                        observed_at,
+                    )
+                    .await
+                    .map_err(|e| failure(e, false));
             }
         }
         // A repeated read error or a missing pointer can skip transition().
@@ -2180,9 +2255,14 @@ impl RunHostSupervisor {
                 t.unwatch(&self.watcher);
             }
         }
+        Ok(())
     }
 
-    async fn track_alive(&mut self, record: &RunHostRecord, host_dir_name: &str) {
+    async fn track_alive(
+        &mut self,
+        record: &RunHostRecord,
+        host_dir_name: &str,
+    ) -> Result<(), String> {
         let (run_id, lk) = (record.run_id, launch_cursor_key(record));
         if self.runs.get(&run_id).is_some_and(|t| t.launch_key != lk) {
             if let Some(mut old) = self.runs.remove(&run_id) {
@@ -2190,9 +2270,11 @@ impl RunHostSupervisor {
             }
         }
         if !self.runs.contains_key(&run_id) {
-            let Ok(cursor) = self.ctx.load_cursor::<PersistedCursor>(lk.clone()).await else {
-                return;
-            };
+            let cursor = self
+                .ctx
+                .load_cursor::<PersistedCursor>(lk.clone())
+                .await
+                .map_err(|e| format!("read host cursor: {e}"))?;
             let seed = cursor.as_ref().map(|c| c.host_seq).unwrap_or(0);
             let applied_seed = cursor.as_ref().map(|c| c.applied_seq).unwrap_or(0);
             let adopted = json!({
@@ -2200,8 +2282,7 @@ impl RunHostSupervisor {
                 "pid": record.pid, "started": record.started, "runtimeDist": record.runtime_dist,
                 "role": record.role, "provider": record.provider, "lastSeq": seed,
             });
-            if self
-                .ctx
+            self.ctx
                 .emit_event(
                     "run_host.adopted",
                     Some(record.task_ref),
@@ -2209,15 +2290,13 @@ impl RunHostSupervisor {
                     adopted,
                 )
                 .await
-                .is_err()
-            {
-                return;
-            }
+                .map_err(|e| format!("save run_host.adopted: {e}"))?;
             let mut t = TrackedRun::new(record.clone(), host_dir_name.to_owned(), lk, seed);
             t.summary.applied_seq = applied_seed;
             self.ctx.sync_summary(&mut t.summary);
             self.runs.insert(run_id, t);
         }
+        Ok(())
     }
 
     async fn reconcile_alive(&mut self, root_dir: &PrivateDir, run_id: i64) {
@@ -2378,12 +2457,14 @@ impl RunHostSupervisor {
         host_dir_name: String,
         outcome: (Option<RunHostExitRecord>, Option<String>),
         observed_at: Option<Instant>,
-    ) {
+    ) -> Result<(), String> {
         let (exit, crash_reason) = outcome;
         let (run_id, lk) = (record.run_id, launch_cursor_key(&record));
-        let Ok(existing) = self.ctx.load_cursor::<PersistedCursor>(lk.clone()).await else {
-            return;
-        };
+        let existing = self
+            .ctx
+            .load_cursor::<PersistedCursor>(lk.clone())
+            .await
+            .map_err(|e| format!("read terminal host cursor: {e}"))?;
         let committed_before = existing.as_ref().map(|c| c.host_seq).unwrap_or(0);
         let applied_before = existing.as_ref().map(|c| c.applied_seq).unwrap_or(0);
         let t = self.runs.entry(run_id).or_insert_with(|| {
@@ -2399,7 +2480,7 @@ impl RunHostSupervisor {
         let (status, exit_summary, detail) = match (&exit, &crash_reason) {
             (Some(e), _) => (SupervisedStatus::Exited, Some(ExitSummary::from(e)), None),
             (None, Some(r)) => (SupervisedStatus::Crashed, None, Some(r.clone())),
-            _ => return,
+            _ => return Err("missing terminal outcome".into()),
         };
         if existing.as_ref().is_some_and(|c| c.terminal) {
             self.storage_errors.clear_dedup(Some(run_id));
@@ -2407,7 +2488,7 @@ impl RunHostSupervisor {
             t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
             // Another engine already committed the terminal event in SQLite; wake local subscribers to replay it.
             self.ctx.wake_subscribers();
-            return;
+            return Ok(());
         }
         // Gap recovery: re-read events.jsonl from offset 0 starting at committed DB cursor.
         let (recovered_events, mut final_seq, next_offset, invalid_reason) = match root_dir
@@ -2435,14 +2516,14 @@ impl RunHostSupervisor {
                     if let Some(t) = self.runs.get_mut(&run_id) {
                         t.ensure_watches(&self.watcher, root_dir.path(), false);
                     }
-                    return;
+                    return Ok(());
                 }
                 (Vec::new(), committed_before, 0, Some(msg))
             }
             Err(err) => {
                 self.record_storage_error(run_id, format!("closeout events read: {err}"))
                     .await;
-                return;
+                return Ok(());
             }
         };
 
@@ -2488,7 +2569,7 @@ impl RunHostSupervisor {
                         if let Some(t) = self.runs.get_mut(&run_id) {
                             t.ensure_watches(&self.watcher, root_dir.path(), false);
                         }
-                        return;
+                        return Ok(());
                     }
                 }
                 terminal_gap = Some(EventGap {
@@ -2531,7 +2612,7 @@ impl RunHostSupervisor {
                 }),
             )
         };
-        if let Ok((committed_seq, events)) = self
+        let (committed_seq, events) = self
             .commit_run_batch(
                 &record,
                 &lk,
@@ -2539,28 +2620,28 @@ impl RunHostSupervisor {
                 Some((kind, payload, terminal_gap.clone())),
             )
             .await
-        {
-            if let Some(obs) = observed_at {
-                self.ctx
-                    .metrics
-                    .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
-            }
-            if let Some(t) = self.runs.get_mut(&run_id) {
-                t.gap_first_seen = None;
-                t.summary.last_seq = committed_seq.max(final_seq);
-                t.summary.event_gap = terminal_gap;
-                t.byte_offset = next_offset;
-                t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
-            }
-            if events.is_empty() {
-                // Another engine won the terminal commit inside the DB transaction; wake local subscribers to replay.
-                self.ctx.wake_subscribers();
-            } else {
-                for ev in events {
-                    let _ = self.ctx.event_tx.send(ev);
-                }
+            .map_err(|e| format!("save {kind}: {e}"))?;
+        if let Some(obs) = observed_at {
+            self.ctx
+                .metrics
+                .record_run_host_event_lag_ms(obs.elapsed().as_millis() as u64);
+        }
+        if let Some(t) = self.runs.get_mut(&run_id) {
+            t.gap_first_seen = None;
+            t.summary.last_seq = committed_seq.max(final_seq);
+            t.summary.event_gap = terminal_gap;
+            t.byte_offset = next_offset;
+            t.transition(&self.watcher, &self.ctx, status, exit_summary, detail);
+        }
+        if events.is_empty() {
+            // Another engine won the terminal commit inside the DB transaction; wake local subscribers to replay.
+            self.ctx.wake_subscribers();
+        } else {
+            for ev in events {
+                let _ = self.ctx.event_tx.send(ev);
             }
         }
+        Ok(())
     }
 
     async fn record_storage_error(&mut self, run_id: i64, reason: String) {
@@ -2949,8 +3030,12 @@ pub async fn handle_supervision_route(
             json!({ "runs": handle.list_runs().iter().map(|s| summary_for_role(role,s)).collect::<Vec<_>>() }),
         )),
         ("POST", "/v1/supervise/reconcile") if role == Role::Executor => {
-            Some(match handle.reconcile().await {
-                Ok(runs) => (200, json!({ "runs": runs })),
+            let requested = body
+                .get("runId")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0);
+            Some(match handle.reconcile_report(requested).await {
+                Ok(report) => ok_json(&report),
                 Err(e) if e.contains("handed off") => (503, json!({ "error": e })),
                 Err(e) => (500, json!({ "error": e })),
             })
@@ -4522,6 +4607,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconcile_reports_blocked_adoption_then_lists_the_live_host() {
+        let state_dir = scratch_state_dir("blocked-adoption");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let pid = std::process::id();
+        let started = format!("darwin:{BOOT_A}:1796723100:22");
+        probe.set_alive(pid, IdentityProvider::DarwinLibproc, &started);
+        let (_, name, digest) = setup_host_fixture(&state_dir, 601, pid, &started, 1);
+        record_bound_launch(&db, 601, &name, &digest, pid, &started).await;
+
+        // Block even the initial scan. Release only after the explicit request has replied.
+        let path = state_dir.join("orders.db");
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked.send(()).unwrap();
+            wait.recv().unwrap();
+            conn.execute_batch("COMMIT").unwrap();
+        });
+        ready.await.unwrap();
+        let cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        let (handle, task) =
+            RunHostSupervisor::spawn(cfg, db.clone(), metrics.clone(), probe).unwrap();
+        let reconcile = || {
+            handle_supervision_route(
+                Role::Executor,
+                "POST",
+                "/v1/supervise/reconcile",
+                json!({"runId": 601}),
+                &handle,
+            )
+        };
+        let (status, blocked) = reconcile().await.unwrap();
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let (_, retried) = reconcile().await.unwrap();
+        handle.shutdown();
+        task.await.unwrap();
+        db.shutdown();
+        std::fs::remove_dir_all(state_dir).unwrap();
+
+        assert!(metrics.snapshot().sqlite_busy_retries > 0);
+        assert_eq!(status, 200);
+        assert_eq!(blocked["runs"], json!([]));
+        assert_eq!(blocked["failed"][0]["runId"], 601, "{blocked}");
+        assert_eq!(blocked["failed"][0]["transient"], true);
+        assert!(blocked["failed"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("adopt"));
+        assert_eq!(retried["failed"], json!([]));
+        assert_eq!(retried["runs"][0]["runId"], 601);
+        assert_eq!(retried["runs"][0]["status"], "alive");
+    }
+
+    #[tokio::test]
     async fn repeated_event_errors_and_missing_pointers_release_run_watches() {
         fn watches(run: &TrackedRun) -> (bool, bool, bool) {
             (
@@ -4548,7 +4692,7 @@ mod tests {
         let (mut actor, _rx) =
             RunHostSupervisor::prepare(cfg, db.clone(), metrics, probe, 8).unwrap();
         for _ in 0..2 {
-            actor.reconcile_run(&root, 601, None).await;
+            actor.reconcile_run(&root, 601, None).await.unwrap();
             assert_eq!(
                 actor.runs[&601].summary.status,
                 SupervisedStatus::StorageError
@@ -4557,7 +4701,7 @@ mod tests {
         let repeated_error = watches(&actor.runs[&601]);
 
         host.write_atomic("events.jsonl", b"").unwrap();
-        actor.reconcile_run(&root, 601, None).await;
+        actor.reconcile_run(&root, 601, None).await.unwrap();
         assert_eq!(watches(&actor.runs[&601]), (true, true, true));
 
         // Closeout grace deliberately watches the damaged log until the pointer vanishes.
@@ -4569,10 +4713,10 @@ mod tests {
         });
         host.write_atomic("exit.json", exit.to_string().as_bytes())
             .unwrap();
-        actor.reconcile_run(&root, 601, None).await;
+        actor.reconcile_run(&root, 601, None).await.unwrap();
         assert_eq!(watches(&actor.runs[&601]), (true, true, false));
         std::fs::remove_file(root.path().join("run-601.json")).unwrap();
-        actor.reconcile_run(&root, 601, None).await;
+        actor.reconcile_run(&root, 601, None).await.unwrap();
         let missing_pointer = watches(&actor.runs[&601]);
         actor.watcher.shutdown();
         db.shutdown();

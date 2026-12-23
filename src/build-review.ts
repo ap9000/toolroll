@@ -45,6 +45,7 @@ import { run as execRun } from "./exec.js";
 import { legOf, makesNoPlan } from "./phase-routing.js";
 import { defaultEffortFor, type EffortLevel, type ProviderId } from "./provider.js";
 import { isEngineOwnedHost } from "./host-custody.js";
+import { AbortedHostLaunch } from "./process-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
@@ -2240,10 +2241,11 @@ async function runReviewer(store: Store, options: {
         handedOff = error instanceof RunHostHandedOff || reviewHostPending(store, options.reviewerRunId);
         // Keep the broker and checkout until recovery proves exit. An adopted
         // reviewer already has an owner waiting above this call.
-        if (!handedOff || error instanceof RunHostHandedOff || options.adoptRunHost || !repo) throw error;
+        const aborted = error instanceof AbortedHostLaunch && error.runId === options.reviewerRunId;
+        if ((!handedOff && !aborted) || error instanceof RunHostHandedOff || options.adoptRunHost || !repo) throw error;
         const { adoptStartupRunsForRepo } = await import("./operate.js");
         const recovery = await adoptStartupRunsForRepo(store, {
-          ...options, interruptedRun: options.reviewerRunId, repo,
+          ...options, ...(aborted && { abortedLaunch: error }), interruptedRun: options.reviewerRunId, repo,
           incarnation: reviewerRun?.watchIncarnation ?? randomBytes(16).toString("hex"),
           stateDir: dirname(store.databaseFile() ?? options.root), evidenceRoot: options.root, pool: options.root,
           shouldStop: () => store.workerShutdown !== undefined, shouldHandoff: options.shouldHandoff ?? (() => false),
@@ -2380,6 +2382,7 @@ async function runReviewer(store: Store, options: {
       protectedPaths,
     };
   } catch (error) {
+    if (error instanceof AbortedHostLaunch) throw error;
     if (handedOff || error instanceof RunHostHandedOff) {
       handedOff = true;
       throw error;
@@ -2482,6 +2485,7 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
     return { kind: "done", report: null };
   }
   if (options.shouldStop?.() === true) return { kind: "stop" };
+  if (store.serviceCursor(`review-launch-retry:${request.id}`) > clock().getTime()) return { kind: "done", report: null };
   const repo = request.repo!;
   const notReviewed = (words: string): AdmittedReview => {
     store.transact(() => {
@@ -2982,7 +2986,7 @@ export async function adoptReviewHost(
     if (error instanceof RunHostHandedOff) {
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
     }
-    if (reviewHostPending(store, run.id)) throw error; // The adopting worker already owns recovery.
+    if (error instanceof AbortedHostLaunch || reviewHostPending(store, run.id)) throw error; // The adopting worker already owns recovery.
     return settleUnexpectedError(store, request, clock, error);
   } finally {
     try { await ownedRemotes?.close(); } catch { /* ignore */ }
