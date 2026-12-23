@@ -20360,8 +20360,9 @@ export async function adoptStartupRunsForRepo(
         }
         const parent = store.getRun(runId)!;
         const retry = launch && !store.applicableStopFor(launch.runId);
-        // A launch this worker gave up only because it is restarting waits for nothing.
-        const pause = retry && store.workerShutdown === undefined && !args.shouldStop() && !args.shouldHandoff();
+        // Only a worker that is shutting down, and so takes no more work, skips the wait. An update's handoff can be
+        // on while work is still taken (a rollback): without the wait the same launch would start and stop in a loop.
+        const pause = retry && store.workerShutdown === undefined;
         const message = pause ? "Toolroll could not start the agent. The work is preserved." : "The attempt was interrupted. The work is preserved.";
         if (retry) {
           store.addRunNote(launch.runId, "Toolroll", launch.message, now);

@@ -1444,7 +1444,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     }
   }, 15_000);
 
-  test.each(["confirmed", "exited", "unknown"] as const)(
+  test.each(["confirmed", "exited", "updating", "restarting", "unknown"] as const)(
     "a gated launch retries missing supervision and respects host custody (%s)", async ending => {
       const repo = scratch();
       const databaseFile = join(repo, "orders.db");
@@ -1469,6 +1469,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         const runId = store.startRun({ ...attempt, leaseId, now });
         store.stampProviderStart(runId, now);
         const launch = { runId, pid: fakePid(71), started: "proc:00000000-0000-0000-0000-000000000000:13", specDigest: "a".repeat(64) };
+        const exits = ending !== "confirmed" && ending !== "unknown";
         let requests = 0, opened = 0, aborted = 0;
         const engine: EngineChannel = {
           onEvent: () => () => {},
@@ -1476,7 +1477,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
             requests++;
             const ready = { ...launch, status: "alive" };
             const body = requests === 1 ? { runs: [] }
-              : requests === 2 || ending === "exited" ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy", transient: true }] }
+              : requests === 2 || exits ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy", transient: true }] }
               : { runs: [ending === "unknown" ? { ...ready, started: "different" } : ready] };
             return { status: 200, body: body as T };
           },
@@ -1484,7 +1485,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         const hostDir = createRunHostDir(repo, runId);
         const child = {
           ...launch, specPath: runHostSpecPath(hostDir),
-          releaseGate: () => { opened++; }, abortGate: async () => { aborted++; return ending === "exited"; },
+          releaseGate: () => { opened++; }, abortGate: async () => { aborted++; return exits; },
         };
         const record = { ...makeRecord(repo, runId, hostDir, child), taskRef, taskId: id, leaseId, branch, worktree };
         const gated = launchWitnessedRunHost(store, runId, clock, () => child, async spawned => {
@@ -1503,8 +1504,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         if (!(error instanceof Error)) throw Error("gate opened without confirmation");
         expect(existsSync(runHostPointerPath(repo, runId))).toBe(ending === "unknown");
         expect([opened, aborted]).toEqual([0, 1]);
+        if (ending === "restarting") store.workerShutdown = { handoff: false };
         await recoverFailedTurn({ store, databaseFile, clock, evidenceRoot: repo, json: true, write: () => {},
-          shouldStop: () => ending === "unknown" }, runId, error, { repo, runner, token, pool: repo, incarnation: "worker" });
+          shouldStop: () => ending === "unknown", shouldHandoff: () => ending === "updating" }, runId, error, { repo, runner, token, pool: repo, incarnation: "worker" });
         if (ending === "unknown") {
           expect(requests).toBe(3);
           expect(store.serviceCursor(`host-reserved:${runId}`)).toBe(1);
@@ -1525,8 +1527,11 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         expect(store.getWorktree(worktree)).toMatchObject({ releasedAt: now.toISOString(), verified: false });
         expect(store.getTask(id)?.state).toBe("queued");
         expect(store.lookupRef(id)?.strikes).toBe(0);
-        expect(store.activeHold(taskRef, now)?.ownerKind).toBe("backoff");
-        now = new Date(now.getTime() + 60_000);
+        if (ending !== "restarting") {
+          // An update's handoff still waits: work can be taken while it is on.
+          expect(store.activeHold(taskRef, now)?.ownerKind).toBe("backoff");
+          now = new Date(now.getTime() + 60_000);
+        }
         expect(store.activeHold(taskRef, now)).toBeNull();
         expect(acquire(store, taskRef, runner, { now, token, newLeaseId: () => "next" }).ok).toBe(true);
         expect(store.startRun({ ...attempt, leaseId: "next", now })).toBeGreaterThan(runId);
