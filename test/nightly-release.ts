@@ -30,7 +30,10 @@ try {
   const { rehearseMain } = await import("./main-release-rehearsal.js");
   await rehearseMain(realpathSync(process.cwd()), sha, attempt => {
     // A missing or unreadable handshake would start an ordinary full release check.
-    assert.equal(parseHandshake(attempt.stdin)?.mode, "deploy");
+    const handshake = parseHandshake(attempt.stdin);
+    assert.equal(handshake?.mode, "deploy");
+    // Never the upgrade path: it installs old releases from npm, on a Node version they accept (upgrade-path.yml).
+    assert.deepEqual(handshake.owed, ["build", "rehearsal"]);
     const childEnv = { ...env, ...rust };
     assertIsolated(childEnv, { root, homes });
     const ran = spawnSync(process.execPath, ["scripts/release-check.mjs", "--full"], {
