@@ -8,11 +8,15 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## 0.9.210 — 2026-12-23
 
-A maintenance release: Toolroll works the same as 0.9.209.
+Fixes for first tasks on slow computers, Linux checks that run side by side, and answers on the Task page.
 
 ### Fixed
-- `toolroll release` accepts a version-only pull request whose Mac checks were skipped, once it has confirmed that the
-  commit underneath passed them.
+- First task: on a slow computer the start-up sign-in check could run out of time, and the task was filed without its
+  Build card. Filing it now checks your sign-in once more first.
+- Linux: a good build is no longer marked as failed because another build's temporary folder went away while a check's
+  sandbox was being set up. Setup is tried again for up to 10 seconds; what the sandbox blocks is unchanged.
+- Task page: after you answer a question, "has your answer" shows even when a live update removes the question first.
+- After a restart, a run that finishes while Toolroll is taking it over is no longer missed.
 
 ## 0.9.209 — 2026-12-22
 
