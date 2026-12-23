@@ -36,8 +36,12 @@ export function deploymentGate(store: Store, input: { runId: number; evidenceRoo
   // Main already held the approved commit. With no earlier build, only the coordinator's fresh proof qualifies it.
   const checkedMain = built === undefined && run.outcome === "no-change" && run.baseRevision === head &&
     scope?.candidate === head && scope.approvedDigest === scope.digest && run.scopeDigest === scope.digest &&
-    mainReleaseProofProblem(store, ref.externalId, scope, input.now) === null;
+    scope.releaseCheck?.purpose === "main-release";
   if (run.role !== "builder" || !(run.outcome === "built" || regated || checkedMain)) return refuse(`Run ${input.runId} is not a built candidate at ${head.slice(0, 7)}.`);
+  if (checkedMain) {
+    const problem = mainReleaseProofProblem(store, ref.externalId, scope, input.now);
+    if (problem !== null) return refuse(`This release can't deploy: ${problem}.`);
+  }
   if (scope === null || scope.approvedDigest !== scope.digest || scope.digest !== run.scopeDigest) return refuse("The run's signed scope is no longer the approved one.");
   // A put-away task (v145, task-tidy.md) deploys nothing: restore it first.
   if (refArchived(store, run.taskRef)) return refuse("This task is put away. Restore it before deploying.");

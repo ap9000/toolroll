@@ -85,8 +85,10 @@ function scriptGate(f: ReleaseFixture, runId: number, head: string, now = LATER)
 
 function bothRefuse(runId: number, words: RegExp, now = LATER) {
   const f = fixture(), head = f.store.getRun(runId)!.headRevision!;
-  expect(deploymentGate(f.store, { runId, evidenceRoot: evidenceRoot(f), now })).toMatchObject({ ok: false, message: expect.stringMatching(words) });
-  expect(() => scriptGate(f, runId, head, now)).toThrow(words);
+  const result = deploymentGate(f.store, { runId, evidenceRoot: evidenceRoot(f), now });
+  if (result.ok) expect.fail("Deployment should have been refused");
+  expect.soft(result.message).toMatch(words);
+  expect(() => scriptGate(f, runId, head, now)).toThrow(new Error(result.message));
 }
 
 const notBuilt = /is not a built candidate at/;
@@ -153,9 +155,9 @@ describe("the deploy check's coverage", () => {
     if (kind === "regate") builtRun(f.store, f.taskId, f.approved);
     const { runId } = sealedDeployCheck();
     const scope = () => f.store.getScope(f.taskId);
-    const refuseProof = (words: RegExp, now = LATER) => bothRefuse(runId, kind === "regate" ? words : notBuilt, now);
+    const refuseProof = (words: RegExp, now = LATER) => bothRefuse(runId, words, now);
     // No proof recorded: refused, by both gates.
-    refuseProof(/deploys a release from main alone: the release commit's proof isn't recorded/);
+    refuseProof(kind === "regate" ? /deploys a release from main alone: the release commit's proof isn't recorded/ : /the release commit's proof isn't recorded/);
     expect(candidateRule(f.store, f.taskId, scope(), LATER)).toMatch(/proof isn't recorded/);
     // A proof from before the approval, or of another commit: refused.
     recordMainReleaseProof(f.store, { taskId: f.taskId, version: VERSION, proof: proof(f.approved, purpose.approvedTree), now: EARLIER });
@@ -192,6 +194,19 @@ describe("the deploy check's coverage", () => {
     // A fresh proof cannot qualify a run stamped for different terms.
     f.store.handle.prepare("UPDATE run SET scope_digest = ? WHERE id = ?").run("f".repeat(64), runId);
     bothRefuse(runId, kind === "regate" ? /signed scope is no longer the approved one/ : notBuilt);
+  });
+
+  test.each(["null", "[]", "42", "proof date", "approval date"])("both proof readers refuse damaged records (%s)", damage => {
+    const purpose = mainRelease();
+    const { store, taskId, approved, repo } = fixture();
+    const scope = store.getScope(taskId)!;
+    const detail = damage.endsWith("date") ? JSON.stringify(proof(approved, purpose.approvedTree)) : damage;
+    store.recordAction({ at: damage === "proof date" ? "invalid" : LATER.toISOString(), actor: "toolroll release", repo, taskId,
+      runId: null, action: "main release proved", outcome: VERSION, source: "work", detail });
+    if (damage === "approval date") scope.approvedAt = "invalid";
+    const problem = mainReleaseProofProblem(store, taskId, scope, LATER);
+    expect(problem).toMatch(/can't be read/);
+    expect(candidateRule(store, taskId, scope, LATER)).toBe(problem);
   });
 
   test("a branch release never deploys on a deploy check's coverage", () => {
