@@ -1306,7 +1306,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
           }
           // Work knows its exact inputs at the handler, including the very first visit.
-          const ahead = workRoute ? null : await prefetchChrome(route, url, who);
+          const ahead = workRoute || route.retired ? null : await prefetchChrome(route, url, who);
           // The live anchor: the revision this page's data stands for, read before the page reads anything (a
           // validator's own revision, else a snapshot's, else the cursor now). Never newer than the data; a later
           // snapshot one behind lowers it below.
@@ -1365,14 +1365,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Request acceptance is separate from durable work completion. Never
       // persist a body, query string, token, password, or arbitrary URL.
       const entry = { at: clock().toISOString(), actor: who.name, ...target, source: "request" as const, ...(who.via === "bearer" && who.token !== undefined ? { detail: `API token: ${who.token}` } : {}) };
-      store.recordAction({ ...entry, outcome: "requested" });
+      // Commit each entry with its cursor. A savepoint keeps the audit even if the owner lapsed,
+      // and the cursor trigger still wakes live views without a second signal from transact().
+      const audit = (row: Parameters<typeof store.recordAction>[0]) => store.savepoint(() => store.recordAction(row));
+      audit({ ...entry, outcome: "requested" });
       try {
         await projectAuthority.run({ actor: who.name, repo: target.repo }, run);
         const createdTask = requestContext.getStore()?.createdTask;
         const placement = createdTask === undefined ? null : store.lookupRef(createdTask);
-        store.recordAction({ ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" });
+        audit({ ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" });
       } catch (error) {
-        store.recordAction({ ...entry, at: clock().toISOString(), outcome: "error" });
+        audit({ ...entry, at: clock().toISOString(), outcome: "error" });
         throw error;
       }
     })));
