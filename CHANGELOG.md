@@ -6,6 +6,14 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.210 — 2026-12-23
+
+A maintenance release: Toolroll works the same as 0.9.209.
+
+### Fixed
+- `toolroll release` accepts a version-only pull request whose Mac checks were skipped, once it has confirmed that the
+  commit underneath passed them.
+
 ## 0.9.209 — 2026-12-22
 
 Direct Chat can rewind and fork, and Pages open inside Canvas.
