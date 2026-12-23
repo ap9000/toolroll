@@ -92,7 +92,7 @@ import { askedPages, outsideWorkReads, pageReaderOf, pageReadsOf, prefetchedPage
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
-import { enterRehearsal } from "./rehearsal.js";
+import { enterRehearsal, inRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
@@ -274,6 +274,7 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+isDatabaseBusy,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
 localOwnerBinding,
@@ -826,6 +827,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return { ...summary, card: teamProposalCardData(store, actor, proposal, snapshot, decision, clock(), teamChatProvider) };
     }) } };
   };
+  const proofWrites = new Set(["ledger.checkpoint", "settings.data-send", "settings.backups-now-send"]);
   // v112: one request budget per server for person API tokens, shared by every route a token signs in at (request-budget.ts).
   const requestBudget = new RequestBudget({ store, ...(options.requestBudgetClock === undefined ? {} : { clock: options.requestBudgetClock }) });
   // Unproved password attempts share a source budget. Only successful proof spends an account budget.
@@ -936,10 +938,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The engine API's upkeep rides this tick (engine-api.ts: a Flexible thread's answers past their deadlines; nothing
     // while Flexible is off). Its handlers exist before the first tick: they are made while this server is built.
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
-    const flushBudget = () => { try { requestBudget.flush(); } catch { /* the next admit refuses if the database is unwell */ } if (options.rehearsal !== true) engineHandlers.upkeep(); };
+    const flushBudget = () => {
+      try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
+      if (!leadClosing && options.rehearsal !== true) engineHandlers.upkeep();
+    };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
-    server.on("close", () => { clearInterval(timer); flushBudget(); });
+    server.once("close", () => { clearInterval(timer); flushBudget(); });
   }
   const servedPort = (): number | null => {
     const address = server.address();
@@ -1232,6 +1237,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
+      // Only caller and scope are conclusive here. Project resolution can answer, so it must follow the audit.
+      const bearerPolicy = isWriteMethod && who.via === "bearer" && matchedRoute?.stage === "console"
+        ? evaluateRoutePolicy(matchedRoute, routePrincipalOf(who), () => true) : null;
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
         // path and admits this kind of caller. Undeclared addresses retain the legacy instance-access refusal
@@ -1246,8 +1254,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           request.resume();
           return refuseLocalOwner(response, who, method, url, request.headers.accept);
         }
-        const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
+        const policy = bearerPolicy ?? evaluateRoutePolicy(route, routePrincipalOf(who),
           source => projectRequestAllowed(route, source, url, who, request, response, body));
+        if (bearerPolicy?.ok && !projectRequestAllowed(route, route.project, url, who, request, response, body)) return;
         if (!policy.ok) {
           if (policy.reason === "project") return;
           request.resume();
@@ -1368,15 +1377,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Commit each entry with its cursor. A savepoint keeps the audit even if the owner lapsed,
       // and the cursor trigger still wakes live views without a second signal from transact().
       const audit = (row: Parameters<typeof store.recordAction>[0]) => store.savepoint(() => store.recordAction(row));
-      audit({ ...entry, outcome: "requested" });
+      const requested = { ...entry, outcome: "requested" };
+      const defer = writer && bearerPolicy && !bearerPolicy.ok && bearerPolicy.reason !== "project";
+      if (!defer) {
+        try { audit(requested); }
+        catch (error) {
+          if (isDatabaseBusy(error) && matchedRoute && proofWrites.has(matchedRoute.id)) {
+            return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+          }
+          throw error;
+        }
+      }
+      let result: Parameters<typeof store.recordAction>[0];
       try {
         await projectAuthority.run({ actor: who.name, repo: target.repo }, run);
         const createdTask = requestContext.getStore()?.createdTask;
         const placement = createdTask === undefined ? null : store.lookupRef(createdTask);
-        audit({ ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" });
+        result = { ...entry, ...(placement === null ? {} : { repo: placement.repo, taskId: placement.externalId }), at: clock().toISOString(), outcome: response.statusCode >= 500 ? "error" : response.statusCode >= 400 ? "refused" : "accepted" };
+        if (!defer) audit(result);
       } catch (error) {
+        if (defer) audit(requested);
         audit({ ...entry, at: clock().toISOString(), outcome: "error" });
         throw error;
+      }
+      if (defer) {
+        try { writer.enqueue({ kind: "refusal", rows: [requested, result] }); }
+        catch (error) { console.error("Could not save request refusal", error); }
       }
     })));
     return respond(response, 405, "text/plain; charset=utf-8", "no such method here");
@@ -1507,18 +1533,23 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
     if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands" && route.id !== "ledger") return dispatchConsole(route, context);
+    return dispatchConsole(route, { ...context, proveWork: workProof(context) });
+  }
+
+  function workProof({ route, url, who, request, response, project, posted }: HandlerContext): () => boolean {
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
-    const proveWork = (): boolean => {
+    return (): boolean => {
       const deny = () => { respond(response, 403, "application/json", JSON.stringify({ error: "Your access changed. Sign in again." })); return false; };
-      const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+      const remote = REMOTE_TUI_READ_ROUTES.has(route.id) && isRemoteTerminalRequest(request);
       const account = store.accountOf(who.name);
       if (who.via === "cookie") {
         const current = rereadBrowser(handlerRuntime, request, who);
         const hash = sessions.hashOf(who.session);
         const saved = hash === null ? null : store.webSession(hash);
         if (!current || !saved || saved.keyEpoch !== who.session.keyEpoch || saved.keyHash !== who.session.keyHash) {
-          redirect(response, loginHref(url.pathname + url.search));
+          if (route.method === "GET") redirect(response, loginHref(url.pathname + url.search));
+          else respond(response, 401, "text/plain; charset=utf-8", "authenticate first");
           return false;
         }
         if (saved.project !== session?.project || saved.projectRevision !== session.revision
@@ -1538,11 +1569,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         || (project !== null && !visible(project)) || url.href !== address || identities.generation() !== generation) return deny();
       if (route.id === "home" && project !== null && !sidebarProjects().some(one => one.path === project)) return deny();
       const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
-        source => projectRequestAllowed(route, source, url, who, request, response, null));
+        source => projectRequestAllowed(route, source, url, who, request, response, route.method === "GET" ? null : posted));
       if (policy.ok) return true;
       return response.writableEnded ? false : deny();
     };
-    return dispatchConsole(route, { ...context, proveWork });
   }
 
   /**
@@ -2786,7 +2816,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.walCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.localCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
               return;
             }
             for (const repo of managedRepos()) {
@@ -2863,7 +2893,18 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
-      .then(() => { const closing = closeServer(error => callback?.(error ?? terminalClosing.problem ?? undefined)); server.closeAllConnections?.(); return closing; }).catch(error => {
+      .then(() => new Promise<Error | undefined>(resolve => { closeServer(resolve); server.closeAllConnections?.(); }))
+      .then(async error => {
+        try { await writer?.close(); }
+        catch (problem) {
+          if (!error || (error as NodeJS.ErrnoException).code === "ERR_SERVER_NOT_RUNNING") {
+            error = problem instanceof Error ? problem : Error("Could not save pending requests.");
+          }
+        } finally {
+          if (writer && store.requestWriter === writer) store.requestWriter = null;
+        }
+        callback?.(error ?? terminalClosing.problem ?? undefined);
+      }).catch(error => {
       if (callback) callback(error instanceof Error ? error : Error('Coding session shutdown failed.'));
       else server.emit('error', error);
     });
@@ -3082,12 +3123,26 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
-  function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
-    const { who, response } = ctx;
+  async function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
+    const { who, response, url } = ctx;
     if (!holdsRole(route, who, name => store.isInstanceOperator(name))) {
       ctx.request.resume();
       const refusal = route.roleRefusal!;
-      return Promise.resolve("message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body));
+      return "message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body);
+    }
+    if (writer?.pending) {
+      const proof = proofWrites.has(route.id) || route.id === "ledger.export" || route.id === "task.evidence"
+        || (route.id === "ledger" && url.searchParams.get("format") === "csv");
+      if (proof || ["ledger", "metrics", "settings.monitoring", "settings.sessions"].includes(route.id)
+        || (route.id === "people.page" && url.searchParams.has("person"))
+        || (route.id === "task.page" && url.searchParams.get("tab") === "record")) {
+        const prove = ctx.proveWork ?? workProof(ctx);
+        const saved = await writer.waitForSave();
+        if (!outsideWorkReads(prove)) return;
+        if (!holdsRole(route, who, name => store.isInstanceOperator(name))) return refuse(response, who, 403, "Your access changed. Sign in again.");
+        if (!saved && proof) return respond(response, 503, "text/plain; charset=utf-8", "Try again shortly.");
+        ctx.now = clock();
+      }
     }
     if (who.via === "cookie") markLocalActivity();
     return registry.console(route, ctx);
@@ -3148,6 +3203,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
     return mintApprovalNonce(name, taskId, digest);
   }
+  const writer = inRehearsal() ? null : store.attachRequestWriter();
+  if (options.backgroundChecks) writer?.start();
   return Object.assign(server, { mintSignInLink, mintLocalLink, keyEpoch, closeCoding });
 }
 

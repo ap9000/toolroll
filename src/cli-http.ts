@@ -141,6 +141,11 @@ export async function handleCliHttp(request: IncomingMessage, response: ServerRe
   if (missing !== undefined) return reject(403, 'missing-file', 'Send every input file\'s contents in files; remote commands cannot read a server file.');
   if (Object.keys(parsed.files).some(path => !paths.includes(path))) return reject(400, 'invalid-request', 'Each file must name a declared input file argument.');
   if (!longPollBounded(parsed.argv)) return reject(400, 'wait-too-long', `A remote task wait holds the server for at most ${CLI_WAIT_SECONDS} seconds; give --timeout ${CLI_WAIT_SECONDS} or less.`);
+  // runOperateAs proves the token and project again before reading the audit.
+  const writer = options.store.requestWriter;
+  if (row.invocation === "audit" && writer?.pending && !await writer.waitForSave()) {
+    return reject(503, "audit-unavailable", "Try again shortly.");
+  }
   let run: RunOperateAs | null;
   try { run = await options.run(); } catch { run = null; }
   if (run === null) return reject(501, 'remote-unavailable', 'This server cannot run remote commands yet. Update it, or use --local.');

@@ -24,6 +24,7 @@ import {
   WAL_CHECKPOINT_MAX_FRAMES,
   WAL_CHECKPOINT_QUIET_MS,
   WalBackpressureError,
+  WalCheckpointer,
   type Database,
   type WalCheckpointInfo,
   type WalCheckpointPressureInfo,
@@ -942,6 +943,25 @@ describe("batched WAL checkpointing", () => {
         store.close();
       }
     }
+  });
+
+  test("armed timers yield to a handover before the toggle message arrives", () => {
+    vi.useFakeTimers();
+    const file = tempDb();
+    openStore(file).close();
+    const db = new DatabaseSync(file);
+    const events: WalCheckpointInfo[] = [];
+    let handedOff = false;
+    const wal = new WalCheckpointer(db, file, 4096, { maxFrames: 1, pressureFrames: 2, maxWalFrames: 100,
+      onCheckpoint: event => events.push(event) }, () => handedOff);
+    try {
+      db.exec("CREATE TABLE burst AS SELECT randomblob(32768) AS payload");
+      wal.onCommit();
+      expect(events.map(event => event.mode)).toEqual(["PASSIVE"]);
+      handedOff = true;
+      vi.advanceTimersByTime(WAL_CHECKPOINT_QUIET_MS);
+      expect(events.map(event => event.mode)).toEqual(["PASSIVE"]);
+    } finally { wal.close(); db.close(); }
   });
 
   test("#649: a thread opened while the engine owned checkpointing takes it back when the engine goes", () => {

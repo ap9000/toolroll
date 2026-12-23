@@ -15,6 +15,7 @@
  */
 import type { ApiTokenRow, Database, Store } from "./store.js";
 import type { TokenAccess } from "./api-tokens.js";
+import { saveUsage, type UsageSave } from "./request-writer.js";
 import { sourceKey } from "./source-key.js";
 
 
@@ -191,7 +192,9 @@ export class RequestBudget {
           usage.noted[window] = now + retryAfter * 1000;
           usage.dirty = true;
           this.save(token.id, usage, now);
-          this.store.recordAction({ at: new Date(now).toISOString(), actor: token.account, repo: null, taskId: null, runId: null, action: "remote request limit reached", outcome: "refused", source: route, detail: `token ${token.name}: ${limit}` });
+          const row = { at: new Date(now).toISOString(), actor: token.account, repo: null, taskId: null, runId: null, action: "remote request limit reached", outcome: "refused", source: route, detail: `token ${token.name}: ${limit}` };
+          if (this.store.requestWriter) this.store.requestWriter.enqueue({ kind: "limit", row });
+          else this.store.recordAction(row);
         }
         return { ok: false, status: 429, limit, retryAfter };
       }
@@ -213,13 +216,16 @@ export class RequestBudget {
     this.lastFlush = now;
     for (const [id, usage] of this.usage) if (usage.dirty) this.save(id, usage, now);
     // Saved rows whose every count has expired are no use to anyone.
-    this.store.handle.prepare("DELETE FROM request_budget_usage WHERE saved_at <= ?").run(now - DAY - MINUTE);
+    const cutoff = now - DAY - MINUTE;
+    if (this.store.requestWriter) this.store.requestWriter.enqueue({ kind: "prune", cutoff });
+    else this.store.handle.prepare("DELETE FROM request_budget_usage WHERE saved_at <= ?").run(cutoff);
   }
 
   private save(id: string, usage: Usage, now: number): void {
-    this.store.handle.prepare(`INSERT INTO request_budget_usage (token_id, minute, day, noted, saved_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(token_id) DO UPDATE SET minute = excluded.minute, day = excluded.day, noted = excluded.noted, saved_at = excluded.saved_at`)
-      .run(id, JSON.stringify(usage.minute), JSON.stringify([...usage.day]), JSON.stringify(usage.noted), now);
+    const job: UsageSave = { kind: "usage", id, minute: JSON.stringify(usage.minute),
+      day: JSON.stringify([...usage.day]), noted: JSON.stringify(usage.noted), at: now };
+    if (this.store.requestWriter) this.store.requestWriter.enqueue(job);
+    else saveUsage(this.store.handle, job);
     usage.dirty = false;
   }
 
@@ -227,7 +233,8 @@ export class RequestBudget {
   private load(id: string, now: number): Usage {
     let usage = this.usage.get(id);
     if (usage !== undefined) { this.usage.delete(id); this.usage.set(id, usage); return usage; }
-    const row = this.store.handle.prepare("SELECT minute, day, noted FROM request_budget_usage WHERE token_id = ?").get(id);
+    // An evicted token may return before its latest snapshot reaches disk.
+    const row = this.store.requestWriter?.pendingUsage(id) ?? this.store.handle.prepare("SELECT minute, day, noted FROM request_budget_usage WHERE token_id = ?").get(id);
     if (row === undefined) usage = { minute: [], day: new Map(), noted: { minute: 0, day: 0 }, dirty: false };
     else {
       const minute: unknown = JSON.parse(String(row["minute"])), day: unknown = JSON.parse(String(row["day"])), noted: unknown = JSON.parse(String(row["noted"]));
@@ -238,12 +245,12 @@ export class RequestBudget {
       const kept = noted as { minute: number; day: number };
       usage = { minute: [...minute].sort((a, b) => a - b), day: new Map(day as [number, number][]), noted: { minute: kept.minute, day: kept.day }, dirty: false };
     }
-    this.usage.set(id, usage);
-    while (this.usage.size > this.tracked) {
+    if (this.usage.size >= this.tracked) {
       const [oldest, entry] = this.usage.entries().next().value as [string, Usage];
       if (entry.dirty) this.save(oldest, entry, now);
       this.usage.delete(oldest);
     }
+    this.usage.set(id, usage);
     return usage;
   }
 }
