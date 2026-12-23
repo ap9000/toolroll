@@ -1939,8 +1939,9 @@ async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Da
   if (["main", "master"].includes(branch)) throw new Stop("usage", "Release a branch with an open pull request, not main.");
   await oneRuntime(adapters);
   const github = await adapters.repo.github();
-  await checkReleaseBranch(adapters.github.main, github, branch);
+  // The checkout's own Git settings are judged first (sync refuses a poisoned one); only then is anything asked for it.
   await adapters.repo.sync(branch);
+  await checkReleaseBranch(adapters.github.main, github, branch);
   const sha = await adapters.repo.remoteHead(branch);
   if (sha === null) throw new Stop("no-branch", `${branch} is not on ${github}: push it first.`);
   const pr = await adapters.github.pullRequest(github, branch);
