@@ -106,11 +106,10 @@ export class RequestWriter {
     const workerData: WriterData = { file: this.file, identity: this.identity, state: this.state, timeout: this.timeout, options, bump: this.bump };
     const source = import.meta.url.endsWith(".ts");
     const { PATH, HOME, TMPDIR } = process.env;
-    const config = { workerData, env: source ? { PATH, HOME, TMPDIR } : {} };
     try {
       const worker = source
-        ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./request-writer-thread.ts", import.meta.url).href)}); });`, { ...config, eval: true })
-        : new Worker(new URL("./request-writer-thread.js", import.meta.url), config);
+        ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./request-writer-thread.ts", import.meta.url).href)}); });`, { eval: true, workerData, env: { PATH, HOME, TMPDIR } })
+        : new Worker(new URL("./request-writer-thread.js", import.meta.url), { workerData, env: {} });
       this.worker = worker;
       this.local.setDisabled(true);
       worker.on("message", (reply: WriterReply) => {
