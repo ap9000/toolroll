@@ -86,6 +86,7 @@ const NOT_RELEASE_PR = "${{ !(github.event_name == 'pull_request' && startsWith(
 const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.build_binaries == 'false') }}";
 /** verify-install.yml: runs on manual dispatch or automatically after Publish succeeds on a v* tag push. */
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
+const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   [`\${{ ${NOT_PR} }}`]: event => event.kind !== "pull_request",
@@ -101,6 +102,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
+  [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   // GitHub's startsWith ignores case.
   [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
   // tui-bundle.yml: binaries run unless a release-* PR has zero KIND_SPECS binary input changes.
@@ -528,6 +530,7 @@ describe("the CI workflows", () => {
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
+      `nightly.yml: release-rehearsal ${MAIN_ONLY}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
@@ -902,6 +905,14 @@ describe("the CI workflows", () => {
     const nightly = workflow("nightly.yml");
     expect(nightly.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     const ran = executed({ kind: "schedule" });
+    const rehearsal = nightly.jobs["release-rehearsal"]!;
+    expect(rehearsal).toMatchObject({ name: "nightly · release rehearsal", "runs-on": "macos-latest", "timeout-minutes": 15,
+      permissions: { contents: "read" }, if: MAIN_ONLY });
+    expect(rehearsal.permissions).toEqual({ contents: "read" });
+    expect(rehearsal.steps?.[0]?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
+    expect(JSON.stringify(rehearsal)).not.toMatch(/secrets\.|github\.token|continue-on-error/);
+    expect(runsOf(rehearsal)).toContainEqual(expect.stringContaining("cargo build --locked -p toolroll-engine --profile ci"));
+    expect(runsOf(rehearsal).at(-1)).toContain("node --import tsx test/nightly-release.ts");
     // Every required ci.yml check (the journeys are the release check's, on a Mac, not the nightly's).
     const ciRequired = REQUIRED_PR_CHECKS.filter(name => REQUIRED_PR_CHECKS_WORKFLOW[name] === CI);
     expect(ciRequired).toEqual(REQUIRED_PR_CHECKS.filter(name => !JOURNEY_CHECKS.includes(name)));
@@ -910,7 +921,7 @@ describe("the CI workflows", () => {
     expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
     for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
-      .toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...shardNames("24").filter(name => !name.includes("macos shard")), ...macosShardNames("24", SHARDS.darwin), ...shardNames("22").filter(name => !name.includes("macos shard")), ...macosShardNames("22", SHARDS.darwin)].filter(name => name.includes("macos shard") || name.includes("darwin-arm64")).sort());
+      .toEqual(["nightly · release rehearsal", "engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24", SHARDS.darwin), ...macosShardNames("22", SHARDS.darwin)].sort());
     expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
       .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");

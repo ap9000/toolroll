@@ -275,7 +275,7 @@ import type { CheckReport } from "../src/contracts/release-check.js";
 export const EVIDENCE = (f: ReleaseFixture) => join(f.dir, "evidence");
 
 /** Main already holds the candidate. Seal the check between the handoff and the worker's normal settlement. */
-export function startNoChangeRun(f: ReleaseFixture, root: string, head = f.approved, base = head) {
+export function startNoChangeRun(f: Pick<ReleaseFixture, "store" | "taskId" | "repo" | "approved">, root: string, head = f.approved, base = head) {
   const { store, repo, taskId } = f;
   const taskRef = store.refFor("built-in", taskId).id;
   const runner = "release-runner", branch = "main", now = RELEASE_NOW;

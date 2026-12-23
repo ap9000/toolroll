@@ -21,6 +21,21 @@ const read = async (w: NightlyWorld, budget = 600_000) => readGithubNightly(w.st
 const watched = (w: NightlyWorld) => w.store.handle.prepare("SELECT gh_run FROM github_nightly_watch WHERE repo = ? ORDER BY gh_run").all(w.repo).map(row => Number(row["gh_run"]));
 
 describe("every run and attempt is read, and nothing read later erases a failure", () => {
+  test("a failed release rehearsal holds deployment until another nightly passes it on main", async () => {
+    const w = (world = nightlyWorld());
+    const job = "nightly · release rehearsal";
+    const hold = () => nightlyDebtHold(w.store, { repo: w.repo, taskId: "release", candidate: "c".repeat(40), phase: "deploy", release: true, now: T0 });
+    w.gh.job(w.gh.run(1, { at: ago(3) }), 1, job, "failure");
+    w.gh.job(w.gh.run(2, { at: ago(2) }), 1, `nightly / ${job}`, "success");
+    await read(w);
+    expect(openLanes(w.store, w.repo)).toEqual([laneIdOf(".github/workflows/nightly.yml", job)]);
+    expect(hold()).not.toBeNull();
+    expect(nightlyNeedsYou(w.store, () => true)).toMatchObject([{ title: expect.stringContaining(job) }]);
+    w.gh.job(w.gh.run(3, { at: ago(1) }), 1, job, "success");
+    await read(w);
+    expect(hold()).toBeNull();
+  });
+
   test("a failure followed by a cancelled run is still open", async () => {
     const w = (world = nightlyWorld());
     w.gh.job(w.gh.run(1, { at: ago(2) }), 1, LANE_UBUNTU, "failure");
@@ -176,7 +191,7 @@ describe("turning it on, renaming and retiring lanes are a person's steps", () =
     expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: false, reason: "person-only" });
     expect(await cli(["--github", "--lane-retire", UBUNTU, "--as", "alex", "--token", w.password])).toBe(2);
     expect(await cli(["--github", "--as", "alex", "--token", w.password])).toBe(0);
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, command: "release nightly", github: "acme/app", lanes: 9 });
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, command: "release nightly", github: "acme/app", lanes: 10 });
   });
 
   test("a renamed job keeps its lane's open debt only by a person's alias; a lane a required check names can't retire", async () => {

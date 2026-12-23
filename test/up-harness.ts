@@ -26,7 +26,7 @@ export interface UpFixture {
   cleanup: () => void;
 }
 
-export async function createUpFixture(): Promise<UpFixture> {
+export async function createUpFixture(forMs = 1200): Promise<UpFixture> {
   const port = await freePort();
   const base = mkdtempSync(join(tmpdir(), "so-up-"));
   const repo = join(base, "project");
@@ -43,7 +43,7 @@ export async function createUpFixture(): Promise<UpFixture> {
     db,
     lines: [],
     up: (extra = [], targetPort = fixture.port, onOutput) =>
-      runOperate("up", ["--repo", fixture.repo, "--port", String(targetPort), "--for", "1200", "--json", ...extra], line => {
+      runOperate("up", ["--repo", fixture.repo, "--port", String(targetPort), "--for", String(forMs), "--json", ...extra], line => {
         fixture.lines.push(line);
         onOutput?.(line);
       }, { databaseFile: fixture.db }),
