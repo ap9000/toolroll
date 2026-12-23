@@ -4,9 +4,15 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## Unreleased
+## 0.9.212 — 2026-12-23
 
-- Toolroll now tells you to use the next version number if a release branch already had a pull request.
+Toolroll stays quick when several projects work at once.
+
+### Fixed
+- With several projects open, Toolroll could stop for seconds while each one waited for a busy database. They no
+  longer hold each other up.
+- Slack, Discord and Teams no longer say they stopped, or wait up to 30 seconds to reconnect, because the database was
+  busy for a moment.
 
 ## 0.9.211 — 2026-12-23
 
