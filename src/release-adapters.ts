@@ -19,7 +19,8 @@ import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, typ
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAdapter, MainProtection, PullRequest, ReleaseAdapters } from "./release.js";
-import { PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
+import { readReleaseFiles } from "./release-files.js";
+import { needsReleaseFiles, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
 import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
 import { activeUpdateWork } from "./update-gate.js";
@@ -39,7 +40,7 @@ import { macosCases, skipCoverage, skippedCases, uncoveredWords } from "./fenced
 import { runCheckStamp } from "./store.js";
 import { runtimeVersionAt } from "./toolroll-update.js";
 import { noteCiRunning, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
-import { autoPublishHeld, holdAutoPublish, liftCiHold, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, releaseAutoApproves, sealAutoGreen, type CiObservation } from "./release-auto.js";
+import { autoPublishHeld, holdAutoPublish, liftCiHold, releaseCheckPr, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, releaseAutoApproves, sealAutoGreen, type CiObservation } from "./release-auto.js";
 import { proveCarry, type BuildRunner } from "./release-carry.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deploymentGate } from "./deploy-gate.js";
@@ -279,11 +280,15 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   /** gh for every CI and merge-base read (auto-approve-green.md): found only in the system's own folders, never the
    * caller's PATH (a test hands its own). */
   const ciGh = options.tools?.gh ?? releaseTools("").gh;
-  const observeCi = async (sha: string): Promise<CiObservation> => {
+  const releaseFiles = (repo: string, pr: number, head: string, merge: string | null) =>
+    readReleaseFiles(githubJson(reads, ciGh), repo, pr, head, merge);
+  const observeCi = async (sha: string, pr?: number): Promise<CiObservation> => {
     const observedAt = (options.now ?? (() => new Date()))().toISOString();
     const runs = (await readCheckRuns(reads, ciGh, releaseRepo().slug, sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflow: one.workflow ?? null, workflowPath: one.workflowPath ?? null,
       ...(one.beforeTests === undefined ? {} : { beforeTests: one.beforeTests }) }));
-    return { head: sha, observedAt, runs, complete: await readSuitesComplete(reads, ciGh, releaseRepo().slug, sha) };
+    const files = pr !== undefined && needsReleaseFiles(runs) ? await releaseFiles(releaseRepo().slug, pr, sha, null) : undefined;
+    return { head: sha, observedAt, runs, complete: await readSuitesComplete(reads, ciGh, releaseRepo().slug, sha),
+      ...(files === undefined ? {} : { releaseFiles: files }) };
   };
   const database = options.database ?? databasePath(process.env, homedir());
   let recorded: ReleaseRepo | null = options.releaseRepo ?? null;
@@ -406,7 +411,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   };
 
   const release = storeReleaseAdapter(() => openStore(database), store => store.close(), options.now ?? (() => new Date()), undefined,
-    { observe: sha => observeCi(sha), mergeBase: (base, sha) => readMergeBase(reads, ciGh, releaseRepo().slug, base, sha),
+    { observe: observeCi, mergeBase: (base, sha) => readMergeBase(reads, ciGh, releaseRepo().slug, base, sha),
       upToDateRequired: () => readUpToDateRequired(reads, ciGh, releaseRepo().slug), evidenceRoot: join(dirname(database), "evidence"),
       macosCases: sha => macosCasesOf(run, ciGh, releaseRepo().slug, sha),
       // A successful Actions job authenticates the job, not the candidate-writable JSON it uploads. Until the
@@ -596,6 +601,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
       },
       // Every attempt (filter=all), with its app, check suite and commit: the release judges each job by its latest attempt.
       async checks(repo, sha, options) { return readCheckRuns(reads, ciGh, repo, sha, options); },
+      releaseFiles,
       async complete(repo, sha) { return readSuitesComplete(reads, ciGh, repo, sha); },
       async mainHead(repo) { return readMainHead(reads, ciGh, repo); },
       async contains(repo, sha, ancestor) { return readContains(reads, ciGh, repo, sha, ancestor); },
@@ -987,6 +993,8 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
 /** The plane's automatic release approval through a store (release-auto.ts): what `toolroll release` asks. It hands the
  * plane ids only; the plane reads CI itself (`observe`) right before it seals. */
 function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now: () => Date, auto: AutoObservers): NonNullable<NonNullable<ReleaseAdapters["release"]>["auto"]> {
+  const observe = (taskId: string, candidate: string) =>
+    auto.observe(candidate, withStore(store => releaseCheckPr(store, taskId, candidate)));
   const reportProblem = () => auto.reportsProtected === true ? null
     : "CI test reports aren't protected from candidate writes, so a person must approve this release";
   return {
@@ -1019,7 +1027,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
       let ci: CiObservation | null = null, problem = "";
       // A short network failure is asked again a few times; GitHub not answering is never a pass.
       for (let attempt = 0; attempt < 3 && ci === null; attempt++) {
-        try { ci = await auto.observe(input.candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
+        try { ci = await observe(input.taskId, input.candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
       }
       if (ci === null) {
         const why = `GitHub CI on ${input.candidate.slice(0, 7)} couldn't be read (${problem})`;
@@ -1039,7 +1047,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
       // The plane reads CI itself; a short network failure is asked again a few times, and unreadable is never a pass.
       let ci: CiObservation | null = null, problem = "";
       for (let attempt = 0; attempt < 3 && ci === null; attempt++) {
-        try { ci = await auto.observe(candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
+        try { ci = await observe(taskId, candidate); } catch (error) { problem = String((error as Error)?.message ?? error).slice(0, 200); }
       }
       if (ci === null) return { ok: false as const, why: `GitHub CI on ${candidate.slice(0, 7)} couldn't be read (${problem})` };
       const observed = ci;
@@ -1057,7 +1065,7 @@ export type AutoObservers = {
   /** The plane's executor policy, never a report field or project setting. Unknown refuses. Production currently
    * cannot establish this; synthetic observers may supply protected execution to exercise the remaining gates. */
   reportsProtected?: boolean;
-  observe: (sha: string) => Promise<CiObservation>;
+  observe: (sha: string, pr?: number) => Promise<CiObservation>;
   /** GitHub's merge base of `sha` with the branch `base` of the recorded repository. */
   mergeBase: (base: string, sha: string) => Promise<string>;
   /** Whether main's protection holds for the account that merges (readMainProtection); null when unreadable. */

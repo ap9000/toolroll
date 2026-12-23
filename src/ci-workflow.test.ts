@@ -18,7 +18,7 @@ import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mj
 import { laneVerdict, NATIVE_JOBS, NATIVE_WORKFLOW, standingRun } from "../scripts/ci-native-wait.mjs";
 import { parseRequired, PROOF_EVENTS, proofProblem } from "../scripts/release-verify.mjs";
 import { binaryInputsChanged, KIND_SPECS } from "../scripts/package-reuse.mjs";
-import { ADVISORY_PR_CHECKS, prChecksVerdict, RELEASE_TAG_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, type CheckRun } from "./release.js";
+import { ADVISORY_PR_CHECKS, prChecksVerdict, RELEASE_FILE_SKIPS, RELEASE_TAG_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, type CheckRun } from "./release.js";
 import { GIT_FLOOR_WORDS } from "./git-floor.js";
 
 type Step = { uses?: string; with?: Record<string, unknown>; name?: string; run?: string; if?: unknown; env?: Record<string, unknown>; id?: string; "continue-on-error"?: unknown };
@@ -28,7 +28,7 @@ type Job = {
 };
 type Workflow = { file: string; on: Record<string, unknown>; jobs: Record<string, Job>; permissions?: unknown };
 /** An event, as the workflows see it: a pull request (its changed paths and branch), a push, the schedule, a dispatch. */
-type Event = { kind: "pull_request"; paths: string[]; branch: string } | { kind: "push"; branch?: string; tag?: string } | { kind: "schedule" } | { kind: "workflow_dispatch" };
+type Event = { kind: "pull_request"; paths: string[]; branch: string; macProven?: boolean } | { kind: "push"; branch?: string; tag?: string } | { kind: "schedule" } | { kind: "workflow_dispatch" };
 
 /** ci.yml's macOS shards: two on a pull request (GitHub runs at most 5 macOS jobs at once per account), five when
  * main-push.yml or nightly.yml calls it. The expression is the one ci.yml writes; anything else is a list as written. */
@@ -69,7 +69,7 @@ const DOCS_ONLY_LANE = "${{ always() && !(needs.scope.result == 'success' && nee
 const LANE = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only')) }}";
 const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') }}";
 // ci.yml's macOS engine build and macOS shards: also left out on a pull request whose scope proved reuse (its join verifies
-// reuse) or proved it only modifies release files (its join proves that again). Static tests take reuse as unproven.
+// reuse) or proved both the release files and the Mac check on the base. The join checks both again.
 const MACOS_CI = "${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}";
 const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}";
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
@@ -96,7 +96,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   // ci.yml area lanes (static tests treat base proof as unproven, as UNPROVEN does for main-push.yml).
   [LANE_CI]: event => event.kind !== "pull_request" || areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run,
   [MACOS_CI]: event => event.kind !== "pull_request" || (areaLanes({ event: "pull_request", headRef: event.branch, entries: event.paths.map(path => ({ status: "M", paths: [path] })) }).run
-    && !releaseFilesOnly({ event: "pull_request", entries: event.paths.map(path => ({ status: "M", paths: [path] })), contents: VERSION_ONLY_CONTENTS }).only),
+    && !(event.macProven && releaseFilesOnly({ event: "pull_request", entries: event.paths.map(path => ({ status: "M", paths: [path] })), contents: VERSION_ONLY_CONTENTS }).only)),
   // upgrade-path.yml: the release check's own rule over the event's paths; it runs unless the rule said skip.
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
@@ -301,20 +301,20 @@ describe("the CI workflows", () => {
     // The newest Node's SQLite checks run on every pull request, on the newest patch release, and are never required.
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(LATEST)).toBe(false);
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
-    // A release candidate's pull request runs everything but Node 22 (nightly), and its package.json change runs the install
-    // smoke and the workbench bundle, but not their advisory macOS legs or the package build (RELEASE_PR_SKIPS): those
-    // report skipped, each one a release leaves out, so the 5 macOS test shards and their engine build are the only macOS jobs it runs.
-    const candidate = release(["package.json", "CHANGELOG.md"]);
-    // It only modifies release files, so ci.yml also leaves its macOS engine build and macOS shards out; the required
-    // "node 24 · macos-latest" join still runs and proves that again.
+    const changeOnly = release(["package.json", "CHANGELOG.md"]);
+    expect(reported(changeOnly).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort())
+      .toEqual(["engine · darwin-arm64", ...macosShardNames("24", PR_MACOS)].sort());
+    const candidate = { ...changeOnly, macProven: true };
     const releaseFilesSkipped = ["engine · darwin-arm64", skippedMacosShardsName];
+    const jobs = workflow("ci.yml").jobs;
+    expect(RELEASE_FILE_SKIPS).toEqual([jobs["engine-macos"]!.name, jobs["macos-shard"]!.name]);
+    expect(RELEASE_FILE_SKIPS.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);
     const releaseFilesNotRun = [...releaseFilesSkipped, ...macosShardNames("24", PR_MACOS)];
     expect(executed(candidate)).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].filter(name => !RELEASE_PR_SKIPS.includes(name) && !releaseFilesNotRun.includes(name)).sort());
     expect(reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22")).map(one => one.name).sort()).toEqual(["install smoke · macos-latest", SKIPPED_BUILD, "workbench bundle · macos-latest", ...releaseFilesSkipped].sort());
     for (const one of reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22") && !releaseFilesSkipped.includes(one.name))) expect(ADVISORY_PR_CHECKS[one.name], one.name).toBe(one.workflow);
-    // A non-Rust release-* PR runs only engine · darwin-arm64 and the 5 macOS shards; a release-* PR touching Rust
-    // binary inputs also runs workbench bundle's two Darwin builds so publish.yml reuses every binary on tag push.
     expect(reported(candidate).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort()).toEqual([]);
+    // A release that touches Rust inputs also runs both Darwin builds for the workbench.
     const withWorkbench = release(["package.json", "CHANGELOG.md", "tui/crates/toolroll-tui/src/app.rs"]);
     expect(reported(withWorkbench).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort()).toEqual([
       "engine · darwin-arm64",
@@ -450,7 +450,7 @@ describe("the CI workflows", () => {
     // The decision is the trusted base revision's classifier over the pull request's own diff, its untrusted inputs
     // passed through the environment (never into the script's text).
     const scope = ci.jobs["scope"]!;
-    expect(scope.outputs).toEqual({ areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}", release_files: "${{ steps.decide.outputs.release_files }}" });
+    expect(scope.outputs).toEqual({ areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}", release_files: "${{ steps.mac.outputs.release_files }}" });
     expect(scope.steps?.find(step => step.uses?.startsWith("actions/checkout@") && step.with?.["ref"] === "${{ env.TESTED_SHA }}")?.with?.["fetch-depth"]).toBe(0);
     const decide = scope.steps?.find(step => step.id === "decide");
     expect(decide?.env).toEqual({ EVENT: "${{ github.event_name }}", HEAD_REF: "${{ github.head_ref }}", BASE_SHA: "${{ github.event.pull_request.base.sha }}" });
@@ -1293,7 +1293,7 @@ describe("release-from-main part B: CI reuse workflow contract (scripts/ci-reuse
     for (const file of ["ci.yml", "native-lanes.yml"]) {
       const scope = workflow(file).jobs["scope"]!;
       expect(scope.permissions, file).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
-      expect(scope.outputs, file).toEqual(file === "ci.yml" ? { areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}", release_files: "${{ steps.decide.outputs.release_files }}" } : { areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}" });
+      expect(scope.outputs, file).toEqual(file === "ci.yml" ? { areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}", release_files: "${{ steps.mac.outputs.release_files }}" } : { areas: "${{ steps.decide.outputs.areas }}", reuse: "${{ steps.reuse.outputs.reuse }}" });
       const reuse = scope.steps?.find(step => step.id === "reuse");
       expect(reuse?.run, file).toContain("reuser=.trusted-base/scripts/ci-reuse.mjs");
       expect(reuse?.run, file).not.toContain("reuser=scripts/ci-reuse.mjs");
@@ -1327,7 +1327,7 @@ describe("release-from-main part B: CI reuse workflow contract (scripts/ci-reuse
       expect(reuseStep?.env?.["CHECK"], id).toBe(checkName);
       expect(reuseStep?.run, id).toBe('node .trusted-base/scripts/ci-reuse.mjs verify --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --check "$CHECK" --workflow .github/workflows/ci.yml');
     }
-    // Release candidate (Node 22) never reuses: every release-* PR runs Node 22 on its exact head.
+    // The nightly Node 22 workflow never reuses CI.
     expect(JSON.stringify(workflow("release-candidate.yml"))).not.toContain("ci-reuse.mjs");
   });
 });
@@ -1393,7 +1393,7 @@ describe("bare-scope scripts", () => {
 /** Contents standing for a version-only change, for checks that know only which paths changed. */
 const VERSION_ONLY_CONTENTS = { "package.json": { before: "{}", after: "{}" }, "package-lock.json": { before: "{}", after: "{}" } };
 
-describe("ci-scope.mjs: release_files, the version/changelog-only pull requests whose macOS engine build and shards ci.yml leaves out", () => {
+describe("ci-scope.mjs: release_files identifies changes eligible for a Mac base check", () => {
   const m = (...paths: string[]) => paths.map(path => ({ status: "M", paths: [path] }));
   const contents = VERSION_ONLY_CONTENTS;
   test("only in-place modifications of package.json, package-lock.json and CHANGELOG.md count, on any pull request branch", () => {
@@ -1444,11 +1444,76 @@ describe("ci-scope.mjs: release_files, the version/changelog-only pull requests 
       const decide = (head: string) => spawnSync(process.execPath, [join(process.cwd(), "scripts/ci-scope.mjs"), "decide", "--event", "pull_request", "--head-ref", "release-1", "--base", base, "--head", head, "--root", dir], { encoding: "utf8" }).stdout.trim().split(String.fromCharCode(10));
       write("package.json", pkg("0.9.2")); write("package-lock.json", lock("0.9.2")); write("CHANGELOG.md", "# Changelog\n\n## 0.9.2\n");
       git("commit", "-qam", "bump");
-      expect(decide(git("rev-parse", "HEAD"))).toContain("release_files=true");
+      const head = git("rev-parse", "HEAD");
+      expect(decide(head)).toContain("release_files=true");
       git("checkout", "-q", "-b", "script", base);
       write("package.json", pkg("0.9.1", "vitest run --shard"));
       git("commit", "-qam", "script");
-      expect(decide(git("rev-parse", "HEAD"))).toContain("release_files=false");
+      const other = git("rev-parse", "HEAD");
+      expect(decide(other)).toContain("release_files=false");
+
+      const jobs = workflow("ci.yml").jobs, steps = jobs["macos"]!.steps!;
+      const decideStep = jobs["scope"]!.steps!.find(step => step.id === "decide")!;
+      const mac = jobs["scope"]!.steps!.find(step => step.id === "mac")!;
+      const again = steps.find(step => step.name === "Release files only, proven again")!;
+      expect(mac.if).toBe("${{ steps.decide.outputs.release_files == 'true' && steps.reuse.outputs.reuse != 'true' }}");
+      expect(again.if).toBe(RELEASE_FILES_STEP);
+      for (const step of [mac, again]) {
+        expect(step.env).toMatchObject({ EVENT: "${{ github.event_name }}", BASE_REF: "${{ github.event.pull_request.base.ref }}",
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}", GITHUB_TOKEN: "${{ github.token }}" });
+        expect(step.run).toContain("node .trusted-base/scripts/ci-reuse.mjs verify-mac-base");
+      }
+      const shards = steps.find(step => step.name === "Every shard passed")!;
+      expect(shards.if).toBe(NOT_REUSE_OR_RELEASE_FILES_STEP);
+      expect(steps.at(-1)!.if).toBe(NOT_REUSE_OR_RELEASE_FILES_STEP);
+      // Run the actual shell steps with a local Git history and only a main-push result available.
+      const trusted = ".trusted-base/scripts";
+      mkdirSync(join(dir, trusted), { recursive: true });
+      for (const name of ["deploy-git", "release-verify", "upgrade-rule"]) {
+        write(`${trusted}/${name}.mjs`, readFileSync(`scripts/${name}.mjs`, "utf8"));
+      }
+      write("fetch.mjs", `globalThis.fetch = async url => {
+        const { BASE_SHA, RESULT, GITHUB_REPOSITORY: full_name } = process.env;
+        const run = { id: 7, path: ".github/workflows/main-push.yml", event: "push", head_sha: BASE_SHA, head_branch: "main",
+          status: "completed", run_attempt: 1, repository: { full_name }, head_repository: { full_name } };
+        if (RESULT === "error") throw new Error("unavailable");
+        if (url.includes("/actions/runs?head_sha=" + BASE_SHA)) return Response.json({ total_count: 1, workflow_runs: [run] });
+        if (url.includes("/actions/runs/7/attempts/1/jobs?")) return Response.json({ total_count: 1, jobs: [
+          { id: 8, run_id: 7, head_sha: BASE_SHA, status: "completed", conclusion: RESULT, name: "main · full CI / node 24 · macos-latest" }] });
+        throw new Error("no PR proof");
+      };`);
+      const run = (step: Step, result: string, from = base, tested = head) => {
+        write("output", "");
+        return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run!], { cwd: dir, encoding: "utf8",
+          env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: dir, XDG_CONFIG_HOME: dir, GITHUB_WORKSPACE: dir, GITHUB_OUTPUT: "output",
+            GITHUB_STEP_SUMMARY: "summary", EVENT: "pull_request", HEAD_REF: "release-1", BASE_REF: "main", BASE_SHA: from, TESTED_SHA: tested,
+            GITHUB_REPOSITORY: "ap9000/toolroll", GITHUB_TOKEN: "synthetic", NODE_OPTIONS: "--import=./fetch.mjs", RESULT: result, SHARDS: result } });
+      };
+      const scope = (result: string, from = base) => {
+        const ran = run(mac, result, from);
+        expect(ran.status, ran.stderr).toBe(0);
+        return readFileSync(join(dir, "output"), "utf8").trim();
+      };
+      write(`${trusted}/ci-scope.mjs`, "console.log('release_files=true'); process.exit(1);");
+      expect(run(decideStep, "success").status).toBe(0);
+      expect(readFileSync(join(dir, "output"), "utf8").trim()).toBe("areas=run\nrelease_files=false");
+      write(`${trusted}/ci-scope.mjs`, readFileSync("scripts/ci-scope.mjs", "utf8"));
+      write(`${trusted}/ci-reuse.mjs`, "process.exit(2);"); // A base without the command.
+      expect(scope("success")).toBe("release_files=false");
+      expect(run(jobs["scope"]!.steps!.find(step => step.id === "reuse")!, "error").status).toBe(0);
+      expect(readFileSync(join(dir, "output"), "utf8").trim()).toBe("reuse=false");
+      write(`${trusted}/ci-reuse.mjs`, readFileSync("scripts/ci-reuse.mjs", "utf8"));
+      expect(scope("success")).toBe("release_files=true");
+      expect(run(again, "success").status).toBe(0);
+      expect(run(again, "success", base, other).status).toBe(1);
+      expect(scope("success", other)).toBe("release_files=false");
+      expect(run(again, "success", other).status).toBe(1);
+      for (const result of ["skipped", "failure", "error"]) {
+        expect(scope(result)).toBe("release_files=false");
+        expect(run(again, result).status).toBe(1);
+      }
+      expect(run(shards, "skipped").status).toBe(1);
+      expect(run(shards, "success").status).toBe(0);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

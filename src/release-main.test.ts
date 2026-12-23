@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readReleaseFiles } from "./release-files.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -323,6 +325,144 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
   };
   const pr = (number: number, fields: Record<string, unknown>, own = true) => ({ number, state: "closed", merged_at: null, merge_commit_sha: null,
     base: { ref: "main", repo: { full_name: REPO } }, head: { ref: "release-0.9.119", sha: HEAD, repo: { full_name: own ? REPO : "someone/toolroll" } }, ...fields });
+
+  test("the Mac skips need a version-only diff on the tested head before filing, deployment and tagging", async () => {
+    const root = `repos/${REPO}`, oldTree = "8".repeat(40);
+    const manifest = (version: string) => ({ version, scripts: { test: "vitest" }, dependencies: { x: "1" } });
+    const lock = (version: string) => ({ version, packages: { "": { version }, "node_modules/x": { version: "1" } } });
+    const fixture = () => {
+      const answers: Record<string, unknown> = {};
+      const entry = (path: string, value: unknown) => {
+        const bytes = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+        const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+        answers[`${root}/git/blobs/${sha}`] = { sha, size: bytes.length, encoding: "base64", content: bytes.toString("base64") };
+        return { path, type: "blob", mode: "100644", sha };
+      };
+      const files = (version: string) => [entry("package.json", manifest(version)), entry("package-lock.json", lock(version)), entry("CHANGELOG.md", version)];
+      const before = files("1.0.0"), after = files("1.0.1");
+      const pull = { ...pr(PROOF.pr, { merge_commit_sha: M }), merged: true, base: { sha: LATER, ref: "main", repo: { full_name: REPO } } };
+      const squash = { sha: M, parents: [{ sha: PARENT }] };
+      const compare = { base_commit: { sha: PARENT }, merge_base_commit: { sha: PARENT } };
+      const listing = { sha: TREE, truncated: false, tree: after };
+      Object.assign(answers, {
+        [`${root}/pulls/${PROOF.pr}`]: pull,
+        [`${root}/git/commits/${M}`]: squash,
+        [`${root}/compare/${PARENT}...${HEAD}?per_page=1`]: compare,
+        [`${root}/git/commits/${PARENT}`]: { sha: PARENT, tree: { sha: oldTree } },
+        [`${root}/git/commits/${HEAD}`]: { sha: HEAD, tree: { sha: TREE } },
+        [`${root}/git/trees/${oldTree}`]: { sha: oldTree, truncated: false, tree: before },
+        [`${root}/git/trees/${TREE}`]: listing,
+      });
+      const page = "per_page=100&page=1";
+      const repository = { full_name: REPO };
+      const run = { id: 80, head_sha: PARENT, head_branch: "main", event: "push", path: ".github/workflows/main-push.yml",
+        repository, head_repository: repository, status: "completed", run_attempt: 1 };
+      const mac = "node 24 · macos-latest";
+      const job = { id: 81, run_id: run.id, head_sha: PARENT, name: "main · full CI / " + mac, status: "completed", conclusion: "success" };
+      const baseRuns = `${root}/actions/runs?head_sha=${PARENT}&${page}`;
+      const jobs = { total_count: 1, jobs: [job] };
+      answers[baseRuns] = { total_count: 1, workflow_runs: [run] };
+      answers[`${root}/actions/runs/80/attempts/1/jobs?${page}`] = jobs;
+      const throughPull = () => {
+        delete answers[baseRuns];
+        const branch = "earlier", number = 519, head = { sha: OTHER, ref: branch, repo: repository };
+        const earlier = pr(number, { head, merged_at: "2026-11-24T10:00:00Z", merge_commit_sha: PARENT });
+        answers[`${root}/git/commits/${PARENT}`] = { sha: PARENT, tree: { sha: oldTree }, parents: [{ sha: LATER }] };
+        answers[`${root}/git/commits/${OTHER}`] = { sha: OTHER, tree: { sha: oldTree } };
+        answers[`${root}/commits/${PARENT}/pulls?${page}`] = [earlier];
+        answers[`${root}/compare/${OTHER}...${PARENT}`] = { base_commit: head, ahead_by: 1, merge_base_commit: { sha: LATER }, commits: [{ sha: PARENT }] };
+        answers[`${root}/pulls?state=all&head=ap9000%3Aearlier&${page}`] = [earlier];
+        answers[`${root}/issues/${number}/timeline?${page}`] = [];
+        answers[`${root}/actions/runs?head_sha=${OTHER}&${page}`] = { total_count: 1, workflow_runs: [
+          { ...run, head_sha: OTHER, head_branch: branch, event: "pull_request", path: ".github/workflows/ci.yml", pull_requests: [] },
+        ] };
+        Object.assign(job, { name: mac, head_sha: OTHER, completed_at: "2026-11-24T09:00:00Z" });
+      };
+      const { s, adapters } = world();
+      s.firstParent = [{ ok: true, after: [LATER] }];
+      for (const check of s.headChecks) check.workflow = 1;
+      s.headChecks.push(...["engine · darwin-arm64", "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5"]
+        .map((name, i): CheckRun => ({ id: 70 + i, name, app: "github-actions", suite: 1, workflow: 1, workflowPath: ".github/workflows/ci.yml", status: "completed", conclusion: "skipped" })));
+      const reads: string[] = [];
+      const api = githubJson(ghWith(answers, reads), "/usr/bin/gh");
+      adapters.github.releaseFiles = (...args) => readReleaseFiles(api, ...args);
+      return { s, adapters, answers, before, after, entry, listing, squash, pull, compare, api, reads, baseRuns, job, jobs, throughPull };
+    };
+    const good = fixture();
+    expect(await runRelease(options(stateDir()), good.adapters)).toMatchObject({ ok: true });
+    expect(good.s.tags.get("v0.9.119")).toBe(M);
+    const rerun = fixture();
+    rerun.s.headChecks.push(...rerun.s.headChecks.filter(run => run.conclusion === "skipped")
+      .map(run => ({ ...run, id: run.id! + 10, conclusion: "success" })));
+    expect(await runRelease(options(stateDir()), rerun.adapters)).toMatchObject({ ok: true });
+    expect(rerun.reads).toEqual([]);
+
+    const open = fixture();
+    open.throughPull();
+    Object.assign(open.pull, { state: "open", merged: false, merge_commit_sha: null });
+    open.pull.base.sha = PARENT;
+    expect(await readReleaseFiles(open.api, REPO, PROOF.pr, HEAD, null)).toEqual({ only: true, base: PARENT, head: HEAD, pr: PROOF.pr });
+    open.pull.base.sha = LATER;
+    open.answers[`${root}/compare/${LATER}...${HEAD}?per_page=1`] = { ...open.compare, base_commit: { sha: LATER } };
+    expect(await readReleaseFiles(open.api, REPO, PROOF.pr, HEAD, null)).toMatchObject({ only: false });
+
+    const refusals: Record<string, (f: ReturnType<typeof fixture>) => void> = {
+      "no Mac proof": f => { delete f.answers[f.baseRuns]; },
+      "skipped Mac check": f => { f.throughPull(); f.job.conclusion = "skipped"; },
+      "failed Mac check": f => { f.job.conclusion = "failure"; },
+      "missing Mac check": f => { f.jobs.total_count = 0; f.jobs.jobs = []; },
+      "two parents": f => { f.squash.parents.push({ sha: OTHER }); },
+      "fork": f => { f.pull.head.repo.full_name = "someone/toolroll"; },
+      "non-main base": f => { f.pull.base.ref = "other"; },
+      "tampered blob": f => {
+        const blob = f.answers[`${root}/git/blobs/${f.after[0]!.sha}`] as { content: string };
+        blob.content = Buffer.from(JSON.stringify(manifest("1.0.2"))).toString("base64");
+      },
+      "unknown base": f => { f.squash.parents = []; },
+      "wrong merge base": f => { f.compare.merge_base_commit.sha = OTHER; },
+      "wrong PR head": f => { f.pull.head.sha = OTHER; },
+      "missing head": f => { delete f.answers[`${root}/git/commits/${HEAD}`]; },
+      "missing base": f => { delete f.answers[`${root}/git/commits/${PARENT}`]; },
+      "truncated diff": f => { f.listing.truncated = true; },
+      "missing blob": f => { delete f.answers[`${root}/git/blobs/${f.before[1]!.sha}`]; },
+      "invalid JSON": f => { f.after[0] = f.entry("package.json", "{"); },
+      "duplicate key": f => { f.after[0] = f.entry("package.json", JSON.stringify(manifest("1.0.1")).replace("{", '{"scripts":{},')); },
+      "formatting alone": f => { f.listing.tree = [f.entry("package.json", JSON.stringify(manifest("1.0.0"), null, 2)), ...f.before.slice(1)]; },
+      "script": f => { f.after[0] = f.entry("package.json", { ...manifest("1.0.1"), scripts: { test: "other" } }); },
+      "dependency": f => { f.after[0] = f.entry("package.json", { ...manifest("1.0.1"), dependencies: { x: "2" } }); },
+      "invalid root version": f => { const changed = lock("1.0.1"); f.after[1] = f.entry("package-lock.json", { ...changed, packages: { ...changed.packages, "": { version: {} } } }); },
+      "locked dependency": f => { const changed = lock("1.0.1"); changed.packages["node_modules/x"].version = "2"; f.after[1] = f.entry("package-lock.json", changed); },
+      "addition": f => { f.before.pop(); },
+      "deletion": f => { f.after.pop(); },
+      "rename": f => { f.after[2]!.path = "notes.md"; },
+      "mode": f => { f.after[0]!.mode = "100755"; },
+      "symlink": f => { f.after[2]!.mode = "120000"; },
+      "extra code": f => { f.before.push(f.entry("index.js", "a")); f.after.push(f.entry("index.js", "b")); },
+      "empty": f => { f.listing.tree = f.before; },
+      "changelog only": f => { f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "docs only": f => { f.before[2]!.path = f.after[2]!.path = "README.md"; f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "web only": f => { f.before[2]!.path = f.after[2]!.path = "src"; f.before[2]!.type = f.after[2]!.type = "tree"; f.listing.tree = [...f.before.slice(0, 2), f.after[2]!]; },
+      "read throws": f => { f.adapters.github.releaseFiles = async () => { throw new Error("unavailable"); }; },
+    };
+    for (const [name, spoil] of Object.entries(refusals)) {
+      const f = fixture();
+      spoil(f);
+      const result = await runRelease(options(stateDir()), f.adapters);
+      expect(result, name).toMatchObject({ ok: false, reason: "ci-failed", message: expect.stringMatching(/skipped: a release needs it run on this exact commit\)\. .+/) });
+      if (name.includes("Mac")) expect(result, name).toMatchObject({ message: expect.stringContaining("Run the Mac jobs. fffffff hasn't passed node 24 · macos-latest") });
+      expect(f.s.filed, name).toHaveLength(0);
+    }
+    for (const step of ["deploy", "tag"]) {
+      const f = fixture();
+      const prove = f.adapters.github.main!.prove.bind(f.adapters.github.main);
+      f.adapters.github.main!.prove = async (...args) => {
+        if (f.s.calls.includes(step === "deploy" ? "complete" : "switchLinks")) f.listing.truncated = true;
+        return prove(...args);
+      };
+      expect(await runRelease(options(stateDir()), f.adapters)).toMatchObject({ ok: false, reason: "ci-failed", step });
+      expect(f.s.tags.size).toBe(0);
+    }
+  });
 
   test("the release pull request: this repository's own branch into main, the newest merged one; a fork's never counts", async () => {
     const pulls = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent("ap9000:release-0.9.119")}&per_page=100`;
