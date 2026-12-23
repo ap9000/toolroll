@@ -2,7 +2,7 @@
 // server builds pages with: the browser bundle reads these values and must pull in nothing else.
 /**
  * One behaviour the app runs for the page on screen instead of a page script string (docs/plans/task-page-in-app.md).
- * `answer`: a question's inline answer (render-tasks.ts decisionAnswerScript). `region`: a server-drawn region kept
+ * `answer`: a question's inline answer (browser/work/answer.ts). `region`: a server-drawn region kept
  * current from a build's own fragment (chrome.ts regionScript), `/r/<run>?fragment=check|peek`. `result`: reviewing the
  * result the page shows (result-review.ts RESULT_REVIEW_SCRIPT with render-results.ts reviewEvidenceScript).
  * `hub-anchor`: the Settings overview forwarding an old anchor to its page (settings-groups-ui.ts HUB_ANCHOR_SCRIPT).

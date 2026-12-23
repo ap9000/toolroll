@@ -1,9 +1,7 @@
 // @vitest-environment happy-dom
 /**
- * Answering a question on its own page, in both forms a page can get it (docs/plans/task-page-in-app.md §5): the page
- * script string a document ships (`decisionAnswerScript`) and the app's version (`answerWork`). One table runs against
- * both, so they cannot drift: the urlencoded POST to the form's own action, the landed-page check, the card-local
- * receipt. The cases below the table are the app's alone: its listener ends when the page is replaced.
+ * Answering a question in place: the urlencoded POST to the form's own action, the landed-page check,
+ * receipt delivery and the lifetime of the page's listener.
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { answerWork } from "./answer.js";
@@ -75,6 +73,18 @@ describe.each([asApp])("answering a question in place: $name", form => {
     expect(String(posts(calls)[0]?.init.body)).toContain("note=because");
     expect(told).toEqual(["Drop it"]);
     expect(document.querySelector("[data-decision-id]")).not.toBeNull();
+  });
+
+  test("the original task hears the answer once even if a live read removed the card", async () => {
+    begin(() => Promise.resolve(answer("/d/7")), `<main data-task-page="one">${PAGE(7)}</main>`);
+    const heard: string[] = [];
+    document.querySelector("main")!.addEventListener("decision-answered", event => { heard.push((event as CustomEvent<string>).detail); });
+    const button = document.querySelector("button")!;
+    button.setAttribute("data-answer", "Keep and backfill");
+    button.form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: button }));
+    document.querySelector("[data-decision-id]")!.remove();
+    await flush();
+    expect(heard).toEqual(["Keep and backfill"]);
   });
 
   test("a successful answer swaps only the card for the receipt; typed input survives", async () => {

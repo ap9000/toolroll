@@ -83,15 +83,6 @@ jobs:
       # on its deterministic resources (critical-path bytes and requests, test/perf/speed-ceilings.json); its timings are
       # reported, never gated here. Playwright isn't a dependency (scripts/e2e-kit.mjs loadPlaywright finds npx's
       # copy): pinned, with its Chromium, as the journeys install it. It runs whether or not the wire budgets passed.
-      - name: Playwright's system dependencies, waiting for apt's lock
-        if: ${{ !cancelled() }}
-        timeout-minutes: 9
-        run: |
-          # guard: bound apt waits for the actual dpkg lock, at most 180 seconds
-          printf 'DPkg::Lock::Timeout "180";\nAcquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout >/dev/null
-          # guard: bound dependency installation (a stalled mirror read times out after 20 s and retries) within the step's nine minutes
-          timeout 500 npx -y playwright@1.64.1 install-deps chromium
-      # Only browser downloads retry here; system dependencies have already finished installing.
       # The pinned Chromium build, cached by Playwright's version: the install below finds it and downloads nothing.
       - name: Playwright's Chromium, cached by version
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -99,6 +90,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ms-playwright-${{ runner.os }}-${{ runner.arch }}-1.64.1
       - name: Playwright's Chromium, with bounded retries
+        id: chromium
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
@@ -106,6 +98,53 @@ jobs:
             timeout 140 npx -y playwright@1.64.1 install chromium && exit 0
             echo "::warning::Playwright install: attempt $attempt failed, retrying"; sleep 10
           done
+          exit 1
+      - name: Playwright's system dependencies, only if Chromium needs them
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        timeout-minutes: 9
+        shell: bash
+        run: |
+          # Resolve the pinned CLI as the runner. Never run npm as root.
+          shopt -s nullglob
+          node_bin=$(command -v node) || { echo "::error::Node.js is missing"; exit 1; }
+          pw_version=1.64.1
+          pw_cli=
+          for cli in "$HOME"/.npm/_npx/*/node_modules/playwright/cli.js; do
+            if [[ -r "$cli" && $("$node_bin" -p 'require(process.argv[1]).version' "${cli%/*}/package.json") == "$pw_version" ]]; then
+              pw_cli=$cli
+              break
+            fi
+          done
+          [[ -n "$pw_cli" ]] || { echo "::error::Playwright $pw_version CLI is missing from the npm cache"; exit 1; }
+          printf '<h1>Chromium</h1>' > "$RUNNER_TEMP/probe.html"
+          works() {
+            local libs shells font
+            shells=("$HOME"/.cache/ms-playwright/chromium_headless_shell-*/*/{chrome-headless-shell,headless_shell})
+            (( ${#shells[@]} )) || return 1
+            libs=$(ldd "${shells[@]}") || return 1
+            if [[ "$libs" == *"not found"* ]]; then echo "$libs" >&2; return 1; fi
+            font=$(timeout -s KILL 5 fc-match -f '%{file}' sans-serif) || return 1
+            [[ -f "$font" && -r "$font" && -s "$font" ]] || return 1
+            timeout -k 5 20 "$node_bin" "$pw_cli" screenshot --browser chromium "$RUNNER_TEMP/probe.html" "$RUNNER_TEMP/probe.png" && test -s "$RUNNER_TEMP/probe.png"
+          }
+          works && exit 0
+          printf 'DPkg::Lock::Timeout "180";\nDpkg::Use-Pty "false";\nAcquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout >/dev/null
+          # Without a PTY, dpkg stays in timeout's group. Kill the whole group as root.
+          # Keep partial downloads across mirrors. 2 × (195 + 25) + 3 × (5 + 25) = 530 s.
+          for attempt in 1 2; do
+            if ! sudo timeout -s KILL 195 "$node_bin" "$pw_cli" install-deps chromium; then
+              echo "::warning::Chromium dependency install $attempt failed"
+              sudo timeout -s KILL 25 env DEBIAN_FRONTEND=noninteractive dpkg --configure -a || echo "::warning::dpkg recovery failed"
+            fi
+            works && exit 0
+            if (( attempt == 1 )); then
+              for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.{list,sources} /etc/apt/*mirror* /etc/apt/mirrors/*; do
+                [[ -f "$file" ]] || continue
+                sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' "$file"
+              done
+            fi
+          done
+          echo "::error::Chromium still lacks a library or font, or cannot render a page after both Ubuntu mirrors"
           exit 1
       - name: Phone speed budget
         if: ${{ !cancelled() }}
