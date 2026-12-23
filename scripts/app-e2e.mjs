@@ -997,6 +997,8 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
 
 /** Press a key with nothing focused (shortcuts sleep in text fields), counting the posts it makes. */
 async function pressKey(key) {
+  // WorkspaceApp installs shortcuts before its later effect queues workspace-rendered, even on a slow load.
+  await untilHydrated(page);
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
@@ -1013,6 +1015,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
     "test/greet.test.js": ["import test from 'node:test';", "import assert from 'node:assert/strict';", "import { greet } from '../src/greet.js';", "", "test('greets', () => assert.equal(greet('Ada'), 'Hello, Ada'));", ""].join("\n"),
   }, conclusion: "Added greet(name) to src/greet.js, with a test." } });
   // ? lists the shortcuts from the one table; Escape closes it.
+  await watchHydration(page);
   await gotoSettled(page, `${base}/tasks`);
   await pressKey("Shift+?");
   const list = await page.locator(".kbd-help").innerText();
@@ -1028,15 +1031,17 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
   if (!id) throw new Error(`filing didn't open the task: ${page.url()}`);
   await plannerDrafted(id, "the planner's plan", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${id}`);
   await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
-  // A page asking for a password carries no shortcuts (the sensitivity contract): a presses nothing here, and the
-  // password is typed at the Approve control. Keys work on every page without one.
+  // Wait for the approval workspace too. A shortcut must never submit the password form.
   const first = await pressKey("a");
   if (first.length > 0) throw new Error(`a posted on a password page: ${first.join(", ")}`);
   await approveOnPage(id);
   await builtAndChecked(id);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
+  await untilHydrated(page);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
   // a: presses the one completion (Finish task or Accept result), one request.
@@ -2424,8 +2429,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const on = await context.newPage();
       const name = `${viewport.width}-${colorScheme}`;
       const errors = [];
-      on.on("pageerror", error => errors.push(error.message));
-      on.on("console", msg => { if (msg.type() === "error" && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()); });
+      on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) errors.push(error.message); });
+      on.on("console", msg => { if (msg.type() === "error" && !/Failed to load resource/.test(msg.text()) && !SKIPPED_FADE.test(msg.text())) errors.push(msg.text()); });
       try {
         await watchHydration(on);
         await on.goto(`${fixture.base}/login`);
@@ -4143,8 +4148,8 @@ await journey("pages", SCRIPTED, "The demo lead: type a request, approve, see it
       context.setDefaultTimeout(30_000);
       const visitor = await context.newPage();
       const errors = [];
-      visitor.on("pageerror", error => errors.push(String(error)));
-      visitor.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
+      visitor.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) errors.push(String(error)); });
+      visitor.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text()) && !SKIPPED_FADE.test(message.text())) errors.push(message.text()); });
       try {
         await visitor.goto(`${started.url}/login`);
         await visitor.fill('input[name="name"]', started.login.name); await visitor.fill('input[name="token"]', password);
@@ -5660,7 +5665,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) failures.push(String(error)); });
     on.on("request", request => { if (request.url().includes("canvas-image.invalid")) failures.push("Remote image requested"); });
     on.on("console", event => {
-      if (event.type() !== "error") return;
+      if (event.type() !== "error" || SKIPPED_FADE.test(event.text())) return;
       if (event.location().url === install.base + "/engine/canvas/pages/checkout" && /Failed to load resource:.*409/.test(event.text())) return;
       failures.push(event.text());
     });
