@@ -18,7 +18,11 @@ export function deploymentCandidate(store, { runId, head, evidenceRoot, now, rel
   const built = run ? store.runsFor(run.taskRef).find(one => one.id < runId && one.role === 'builder' && one.outcome === 'built') : undefined;
   const regated = run?.outcome === 'no-change' && built?.headRevision === head &&
     (scope?.candidate === head || ((scope?.candidate ?? null) !== null && built.scopeDigest === run.scopeDigest));
-  requireFact(run?.role === 'builder' && (run.outcome === 'built' || regated) && run.headRevision === head,
+  // Main already held the approved commit. With no earlier build, only the coordinator's fresh proof qualifies it.
+  const checkedMain = built === undefined && run?.outcome === 'no-change' && run.baseRevision === head &&
+    scope?.candidate === head && scope.approvedDigest === scope.digest && run.scopeDigest === scope.digest &&
+    mainReleaseProofProblem(store, ref.externalId, scope, now) === null;
+  requireFact(run?.role === 'builder' && (run.outcome === 'built' || regated || checkedMain) && run.headRevision === head,
     `Run ${runId} is not a built candidate at ${head.slice(0, 7)}.`);
   requireFact(scope && scope.approvedDigest === scope.digest && scope.digest === run.scopeDigest,
     "The run's signed scope is no longer the approved one.");
