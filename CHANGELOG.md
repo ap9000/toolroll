@@ -7,6 +7,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 ## Unreleased
 
 ### Changed
+- The console answers requests refused for sign-in type or token scope before saving them to the Audit log.
+  A crash can lose pending refusals. Accepted actions keep their existing safeguards.
 - Settings → Models presets now use Claude Opus and Sonnet 5.6 and GPT-6.3 Astra. Saved choices stay as they are.
 - New Direct Chats default to Opus 5.6 or GPT-6.3 Astra. Claude short names follow the installed CLI.
 
