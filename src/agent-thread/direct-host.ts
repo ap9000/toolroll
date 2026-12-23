@@ -1348,7 +1348,7 @@ export class DirectChatHost {
       // The turn prepares its own tools (chat-turn.ts) for this chat's project and person, from Toolroll's records.
       tools: { turnId: input.turnId, threadId: input.thread.id, person: input.thread.owner, repo: input.thread.repo },
       untrusted: [input.cwd, ...(input.thread.gitDir === null ? [] : [input.thread.gitDir]), ...(input.home === null ? [] : [input.home])],
-      databaseFile, ...(this.store.walCheckpointerActive() ? {} : { disableCheckpointer: true }), stateRoot: this.stateRoot, owned, notice: input.notice,
+      databaseFile, ...(this.store.localCheckpointerActive() ? {} : { disableCheckpointer: true }), stateRoot: this.stateRoot, owned, notice: input.notice,
     };
     mkdirSync(dirname(input.specPath), { recursive: true, mode: 0o700 });
     writeFileSync(input.ownedPath, JSON.stringify(owned), { mode: 0o600, flag: "wx" });
@@ -1367,7 +1367,7 @@ export class DirectChatHost {
     const spec: AcpTurnSpec = {
       version: 1, provider: input.provider, model: input.thread.modelId, prompt: input.prompt, cwd: input.cwd,
       launch: input.attestation.launch, argv: [...ACP_AGENTS[input.provider].argv], expect: input.attestation.agent, authMethod: ACP_AGENTS[input.provider].authMethod ?? null,
-      attestationId: input.attestation.id, runner: input.attestation.runner, databaseFile, ...(this.store.walCheckpointerActive() ? {} : { disableCheckpointer: true }), stateRoot: this.stateRoot,
+      attestationId: input.attestation.id, runner: input.attestation.runner, databaseFile, ...(this.store.localCheckpointerActive() ? {} : { disableCheckpointer: true }), stateRoot: this.stateRoot,
       fence: { fence: input.plan.launch.fence, fenceGrants: input.plan.launch.fenceGrants },
       network: { open: input.plan.policy.mode === "open", hosts: [...input.plan.policy.hosts], loopback: input.plan.policy.loopback }, socketRoots: input.plan.socketRoots,
       env,

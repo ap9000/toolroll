@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
-  resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataSource,
+  resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
 } from "./pages.js";
 import { gitIn } from "../test/warm-pool.js";
 import { applyLine, pageParts } from "./contracts/canvas-page.js";
@@ -12,7 +12,7 @@ import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
 import { createRoadmapItem } from "./roadmap.js";
-import { openStore } from "./store.js";
+import { openStore, recordCiChecks } from "./store.js";
 
 const T0 = new Date("2026-12-21T12:00:00.000Z");
 const dirs: string[] = [];
@@ -139,6 +139,39 @@ describe("live data-binding contract", () => {
     expect("rows" in tasks && tasks.rows.map(r => r["title"])).toEqual(["Adjust spacing"]);
     expect(resolvePageDataBinding(store, { source: "tasks_runs", project: "/elsewhere" }, { ...scope, repos: [repo] })).toMatchObject({ ok: false, status: 404 });
     expect(resolvePageDataBinding(store, { source: "secrets" as PageDataSource }, scope)).toMatchObject({ ok: false, status: 400 });
+  });
+
+  test("a reader limited to one project sees its CI, tasks and spend, never another project's or work with no project", () => {
+    const { base, repo, store } = world();
+    const other = join(base, "other");
+    store.upsertProject(other, "Other", T0);
+    // Both projects publish to one GitHub repository, so only the task behind each pull request tells them apart.
+    for (const [n, id, at] of [[1, "mine", repo], [2, "theirs", other], [3, "loose", null]] as const) {
+      store.createTask({ id, title: id }, T0);
+      const ref = Number(store.lookupRef(id)?.id ?? store.handle.prepare("INSERT INTO task_ref(external_id) VALUES(?)").run(id).lastInsertRowid);
+      store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(at, ref);
+      const run = Number(store.handle.prepare("INSERT INTO run(task_ref, lease_id, runner, branch, worktree, started_at) VALUES(?, ?, 'r', ?, ?, 't')").run(ref, "l" + n, id, id).lastInsertRowid);
+      store.handle.prepare("INSERT INTO run_spend(run, microusd, source, billing, priced_at) VALUES(?, NULL, 'unpriced', 'api-key', 't')").run(run);
+      store.handle.prepare("INSERT INTO publication(run, task_ref, github_repo, remote, base, head, head_sha, body_hash, draft, state, pr_number, created_at, updated_at)"
+        + " VALUES(?, ?, 'acme/mono', 'origin', 'main', ?, ?, 'h', 0, 'opened', ?, 't', 't')").run(run, ref, id, "sha" + n, n);
+      recordCiChecks(store, "acme/mono", n, "sha" + n, [{ name: "unit", workflow: null, state: "passed", startedAt: null, completedAt: null, url: null }], T0);
+    }
+    recordCiChecks(store, "acme/mono", 4, "sha4", [{ name: "unit", workflow: null, state: "failed", startedAt: null, completedAt: null, url: null }], T0);
+    const seen = (scope: Partial<PageDataScope>, project?: string) => {
+      const read = (source: PageDataSource, field: string) => {
+        const result = resolvePageDataBinding(store, { source, ...(project ? { project } : {}) }, { repos: [repo], person: "alex", now: T0, ...scope });
+        if (!("rows" in result)) throw new Error(result.error);
+        return result.rows.map(row => String(row[field])).sort((a, b) => a.localeCompare(b));
+      };
+      return { ci: read("pr_ci_budgets", "pr"), tasks: read("tasks_runs", "task"), spend: read("spend_tokens", "repo") };
+    };
+    const mine = { ci: ["1"], tasks: ["mine"], spend: [repo] };
+    expect(seen({})).toEqual(mine);
+    expect(seen({ includeUnscoped: false }, repo)).toEqual(mine);
+    expect(seen({ repos: [] })).toEqual({ ci: [], tasks: [], spend: [] });
+    // Work with no project stays visible to someone who may see it, and other projects stay out of this project's page.
+    expect(seen({ repos: [repo, other], includeUnscoped: true }, repo)).toEqual({ ci: ["1", "3"], tasks: ["loose", "mine"], spend: [repo, "null"] });
+    expect(seen({ repos: null })).toEqual({ ci: ["1", "2", "3", "4"], tasks: ["loose", "mine", "theirs"], spend: [other, repo, "null"] });
   });
 });
 
