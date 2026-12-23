@@ -19,6 +19,7 @@ Direct Chat can rewind and fork, and Pages open inside Canvas.
 - Search finds your Direct Chat messages, replies and titles.
 - Pages open inside Canvas and attach to a Direct Chat or a task, on the web, Mac and iPhone. Compare their A/B/C
   options and pick one there.
+- An account limited to certain projects sees only those projects' checks, tasks and spend in Pages data.
 - Gemini Helium in Direct Chat and Settings → Models, with Low, Medium, High and Extra High effort. It replaces
   Gemini 4 Hydrogen as the fast Gemini; chats saved on Hydrogen keep working.
 - The Roadmap is a ranked queue. The Lead proposes a new order or a batch to start as a card, and nothing moves until
@@ -29,6 +30,10 @@ Direct Chat can rewind and fork, and Pages open inside Canvas.
   own effort.
 - Claude Opus and Sonnet 5.6 and GPT-6.3 Astra are the default models. Saved choices stay as they are.
 - New Direct Chats default to Opus 5.6 or GPT-6.3 Astra. Claude short names follow the installed CLI.
+- The console saves to its database fewer times for each action, and repeat calls with the same API token don't wait
+  for a save.
+- The console answers requests refused for sign-in type or token scope before saving them to the Audit log.
+  A crash can lose pending refusals. Accepted actions keep their existing safeguards.
 
 ### Fixed
 - Lead and fleet chat discard replies that fail Claude’s format check. No tool calls from those replies run.

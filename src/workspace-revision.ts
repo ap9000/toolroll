@@ -81,9 +81,9 @@ const WITNESS_WRITES: ReadonlyMap<string, WitnessLocator> = new Map([
 export function witnessLocator(sql: string): WitnessLocator | null {
   return WITNESS_WRITES.get(sql.replace(/\s+/g, ' ').trim()) ?? null;
 }
-const BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+export const WORKSPACE_BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
-const BUMP_RETURNING = `${BUMP} RETURNING value`;
+const BUMP_RETURNING = `${WORKSPACE_BUMP} RETURNING value`;
 const WORKSPACE_WRITE_LOG = Symbol('toolroll.workspaceWriteLog');
 const WRITE_LOG_MAX = 256;
 const TASK_STATE_COLS: ReadonlySet<string> = new Set(['state', 'updated_at']);
@@ -238,7 +238,7 @@ export function trackWorkspaceWrites(db: Database): Database {
   const total = (): number => Number((totals ??= db.prepare('SELECT total_changes() AS n')).get()?.['n'] ?? 0);
   const bump = (placement = placed): number | null => {
     if (placement) {
-      try { db.exec(`${BUMP};${PLACEMENT_BUMP}`); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+      try { db.exec(`${WORKSPACE_BUMP};${PLACEMENT_BUMP}`); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
       return null;
     }
     try {
@@ -246,7 +246,7 @@ export function trackWorkspaceWrites(db: Database): Database {
       const value = Number(row?.['value']);
       return Number.isSafeInteger(value) ? value : null;
     } catch {
-      try { db.exec(BUMP); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+      try { db.exec(WORKSPACE_BUMP); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
       return null;
     }
   };
