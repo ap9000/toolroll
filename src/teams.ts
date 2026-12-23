@@ -4,7 +4,7 @@ import { adapterPolicy } from "./server/route-policy.js";
  * has no client-initiated socket, so inbound activities arrive over HTTPS
  * and everything else runs from the database like the other channels. */
 import { randomBytes } from "node:crypto";
-import { abortablePause, busyError, workChatQueue } from "./chat-follow.js";
+import { abortablePause, busyError, leaseHeld, workChatQueue } from "./chat-follow.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ChatState } from "./chat-delivery-state.js";
 import { chatObject as object } from "./chat-delivery.js";
@@ -69,7 +69,7 @@ export async function followTeams(
   const pause = abortablePause(options.signal);
   while (!options.signal.aborted) {
     const credentials = loadTeamsCredentials(options.dir);
-    if (!credentials || !state.lease(credentials.installation, owner, new Date())) { await pause(2000); continue; }
+    if (!credentials || !leaseHeld(() => state.lease(credentials.installation, owner, new Date()))) { await pause(2000); continue; }
     let alive = true;
     const same = () => {
       const current = loadTeamsCredentials(options.dir);

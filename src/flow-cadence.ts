@@ -13,7 +13,7 @@ import { advanceFlows, type FlowAdvance } from "./flow-engine.js";
 import { runFlowTriggers, type TriggerIo, type TriggerPass } from "./flow-triggers.js";
 import { watchFlowReplies, type ReplyWatch, type ReplyWatchIo } from "./flow-replies.js";
 import { runFlowSteps, type StepIo, type StepPass } from "./flow-steps.js";
-import { awaitWriter, projectTurn } from "./loop-yield.js";
+import { projectTurn, writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { briefly, type Store } from "./store.js";
 import { gitOf, type Git } from "./landed-cleanup.js";
 import { NO_YOUIYOUX_PASS, runYouiyoux, type YouiyouxPass } from "./youiyoux-intake.js";
@@ -64,11 +64,13 @@ export async function flowHousekeeping(store: Store, repo: string, clock: () => 
 }
 
 /** A trigger, reply or script may have yielded since the last lock probe. Wait once before moving
- * cards, then never pay a busy timeout per card if a writer takes the lock back. The next beat
+ * cards, then never pay a busy timeout per card if a writer takes the lock back. A database busy past
+ * `waitMs` lets this round go quietly: the check or pass that asked has done its own work. The next beat
  * revisits any unfinished moves, each still guarded by its own visit and transaction. */
-export async function moveCardsOnBeat(store: Store, repo: string, clock: () => Date, root: string | undefined): Promise<FlowAdvance> {
+export async function moveCardsOnBeat(store: Store, repo: string, clock: () => Date, root: string | undefined,
+  waitMs: number = WRITER_WAIT_MS): Promise<FlowAdvance> {
   await projectTurn();
-  await awaitWriter(store);
+  if (!(await writerFree(store, waitMs))) return { moved: 0, filed: [], problems: [] };
   return briefly(store, () => moveCards(store, repo, clock(), root), 0);
 }
 

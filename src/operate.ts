@@ -8237,7 +8237,13 @@ async function runWatchLoop(args: {
       await turn();
       // Dispatch stall sweep: enqueue one attention notification per episode when an approved, queued, unclaimed task
       // stays skipped >10 min with a free builder, and bump wake so leads observe `"stalled"`.
-      const stalled = loopLag.during("followUps:stalls", () => briefly(store, () => noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] }), 0));
+      let stalled: ReturnType<typeof noteStalledDispatch> = [];
+      try { stalled = loopLag.during("followUps:stalls", () => briefly(store, () => noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] }), 0)); }
+      catch (error) {
+        // Busy: the next beat looks again. The rest of this pass still runs.
+        if (!isDatabaseBusy(error)) throw error;
+        markWriterBusy(store);
+      }
       if (stalled.length > 0) progress(`watch: ${stalled.length} stalled task(s) — ${stalled.map(one => `${one.taskId} (${one.reason})`).join(", ")}`);
       await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
       await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
