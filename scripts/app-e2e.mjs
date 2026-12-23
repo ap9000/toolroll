@@ -2871,17 +2871,36 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   const heard = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", heard);
   try {
-    // Its receipt replaces the form, and the page's next read then moves the question into the conversation, so the
-    // receipt can come and go between two polls (#648): the page itself records it the moment it is shown.
-    await page.evaluate(() => {
-      window.__toldSeen = false;
-      const look = () => { const told = document.querySelector(".so-question-told"); if (told !== null && told.getClientRects().length > 0) window.__toldSeen = true; };
-      new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true });
-      look();
-    });
-    await card(page).locator("form.decide-inline button").first().click();
-    await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
-    await until("the card to say the agent has the answer", async () => page.evaluate(() => window.__toldSeen === true), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
+    // Let the real POST follow its redirect, but keep the response from the submit handler until the live
+    // update has removed the whole card. Other fetches, including the live read, pass straight through.
+    const gate = await page.evaluateHandle(path => {
+      const original = window.fetch;
+      const { promise, resolve } = Promise.withResolvers();
+      const hold = { landed: false, release: () => { window.fetch = original; resolve(); } };
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (init?.method === "POST" && new URL(input, location.href).pathname === path) {
+          hold.landed = true;
+          await promise;
+        }
+        return response;
+      };
+      return hold;
+    }, `/d/${asked.id}/answer`);
+    const task = page.locator(`[data-task-page="${id}"]`);
+    const told = task.locator(".so-question-told");
+    try {
+      await card(page).locator("form.decide-inline button").first().click();
+      await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      await until("the live update to remove the question while the answer response waits", async () =>
+        await gate.evaluate(hold => hold.landed) && await task.isVisible() && await card(page).count() === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      if (await told.count() !== 0) throw new Error("The task confirmed the answer before its response arrived");
+    } finally {
+      await gate.evaluate(hold => hold.release());
+      await gate.dispose();
+    }
+    await until("the card to say the agent has the answer", async () => await told.count() === 1 && await told.isVisible()
+      && /has your answer\s+Keep the sign$/.test(await told.innerText()), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
     await shot("task-question-answered");
     await until("the answer form to leave the page", async () => (await card(page).locator("form.decide-inline").count()) === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     if (!(await same(page)) || !at(page, `/t/${id}`)) throw new Error(`answering the question loaded a page: ${page.url()}`);
