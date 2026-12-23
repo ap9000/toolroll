@@ -829,17 +829,19 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
       step = `waiting for a page outside /login after ${first}`;
       await page.waitForURL(url => !url.pathname.startsWith("/login"), { timeout: 30_000 });
     } catch (error) {
-      // Read only visible page labels. The delivery script contains the key, and a Playwright log can include URLs.
-      const shown = await page.evaluate(() => {
+      // Read only visible page labels: the delivery script contains the key. A page whose next load never answers can't be
+      // read at all, so this look is bounded and never hides the failure itself.
+      const label = page.waitForFunction(() => {
         const refusal = document.querySelector('form[action="/login"]') && document.querySelector(".k-refusal [role=alert]");
         return {
           path: location.pathname, title: document.title,
           formError: refusal?.checkVisibility({ visibilityProperty: true }) ? refusal.innerText.trim() : null,
           deliveryPage: document.querySelector("body > p")?.innerText.startsWith("Opening Toolroll") === true,
         };
-      }).catch(() => ({ path: where(), page: "unavailable" }));
-      const detail = JSON.stringify(shown).replaceAll(passwords[who], "[redacted]").replace(/[a-f0-9]{64}/gi, "[redacted]");
-      throw new Error(`Sign-in for ${who} failed while ${step} (${error.name}): ${detail}`);
+      }, null, { timeout: 5_000 });
+      const shown = await label.then(one => one.jsonValue()).catch(() => ({ path: where(), page: "unavailable" }));
+      const secret = passwords[who], clean = text => (secret ? text.replaceAll(secret, "[redacted]") : text).replace(/[a-f0-9]{64}/gi, "[redacted]");
+      throw new Error(clean(`Sign-in for ${who} failed while ${step} (${error.name}: ${String(error.message).split("\n")[0]}): ${JSON.stringify(shown)}`));
     }
     openPages.push(page);
     return page;

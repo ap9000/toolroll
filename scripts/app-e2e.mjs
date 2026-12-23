@@ -1031,6 +1031,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
   if (!id) throw new Error(`filing didn't open the task: ${page.url()}`);
   await plannerDrafted(id, "the planner's plan", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${id}`);
   await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
   // Wait for the approval workspace too. A shortcut must never submit the password form.
@@ -1038,6 +1039,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   if (first.length > 0) throw new Error(`a posted on a password page: ${first.join(", ")}`);
   await approveOnPage(id);
   await builtAndChecked(id);
+  await watchHydration(page);
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
   await untilHydrated(page);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
