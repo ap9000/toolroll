@@ -4,7 +4,9 @@
  * result; the deploy gates accept it only when the coordinator's proof of exactly the approved commit was recorded
  * after the approval; a branch release never deploys on it.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { rehearseMain } from "../test/main-release-rehearsal.js";
@@ -94,7 +96,13 @@ describe("the deploy check's coverage", () => {
   test("the release rehearsal reaches publication only through completion and both deployment gates", async () => {
     const f = unapproved.use();
     try {
-      const events = await rehearseMain(f.repo, f.approved, attempt => {
+      const git = (...args: string[]) => execFileSync("git", ["-C", f.repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+      // As in Toolroll's own repository, whose upgrade path would otherwise be owed.
+      mkdirSync(join(f.repo, "scripts"), { recursive: true });
+      writeFileSync(join(f.repo, "scripts", "upgrade-path.mjs"), "");
+      git("add", "scripts/upgrade-path.mjs");
+      git("commit", "-q", "-m", "upgrade path");
+      const events = await rehearseMain(f.repo, git("rev-parse", "HEAD"), attempt => {
         const handshake = parseHandshake(attempt.stdin);
         expect(handshake).toMatchObject({ mode: "deploy", owed: ["build", "rehearsal"] });
         const report = { version: 1, nonce: attempt.nonce, mode: "deploy", planDigest: null, exitCode: 0, parts: deployParts(), units: null, journeys: [], upgrades: null };

@@ -43,6 +43,15 @@ export async function rehearseMain(repo: string, sha: string, check: Parameters<
     store.setProjectCheckAccess(repo, "unsandboxed", actor, now(), { may: "widen" });
     store.setVerifyCommand({ repo, command: "node scripts/release-check.mjs --full", timeoutMs: 14 * 60_000, approvedBy: actor }, now());
 
+    // Every installation has a release on its record, and its candidate is judged by what changed since. Without one the
+    // deploy check also owes the upgrade path: old releases from npm, which its own workflow runs (upgrade-path.yml).
+    const at = now().toISOString();
+    const last = Number(store.handle.prepare(`INSERT INTO release_authority (repo, generation, version, pr, branch, base, anchor_task, anchor_digest, approved_sha, approved_tree, tip_sha, tip_task,
+      policy_json, policy_digest, verify_command, verify_digest, access_digest, state, expires_at, created_at) VALUES (?,1,'0.0.0',1,'release-0.0.0','main','last-release','d',?,?,?,'last-release','{}','p',1,'v','a','merged',?,?)`)
+      .run(repo, sha, tree, sha, at, at).lastInsertRowid);
+    store.handle.prepare("INSERT INTO release_operation (id, authority, kind, task_id, candidate, epoch, state, external_ref, reserved_at, finished_at) VALUES ('last-release', ?, 'merge', 'last-release', ?, 1, 'succeeded', ?, ?, ?)")
+      .run(last, sha, sha, at, at);
+
     const old = join(dir, "old", "dist"), next = join(dir, "new", "dist");
     let services = old, links = old, tag: string | null = null, published = false;
     let brew: HomebrewState = { kind: "missing" };
