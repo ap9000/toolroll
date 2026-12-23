@@ -6,7 +6,7 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
-## 0.9.209 — 2026-12-23
+## 0.9.209 — 2026-12-22
 
 Direct Chat can rewind and fork, and Pages open inside Canvas.
 
