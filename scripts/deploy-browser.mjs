@@ -22,7 +22,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { deployStateDir, loadNames, stagedRuntimePaths } from "./deploy-paths.mjs";
+import { deployStateDir, loadNames, requireHostEngine, stagedRuntimePaths } from "./deploy-paths.mjs";
 import { blobAt, extractTree, headOf, trackedChanges } from "./deploy-git.mjs";
 import { loadCodingDeploymentRuntime } from "./deploy-coding.mjs";
 import { recoverOnExit } from "./deploy-recovery.mjs";
@@ -222,6 +222,7 @@ function stage() {
   // filters the repository's attributes name.
   if (gitDirGiven === undefined) requireTrue(trackedChanges(source, candidateHead, SAFE_GIT_ENV).length === 0, "The candidate checkout has tracked changes.");
   if (!releaseMode) requireTrue(existsSync(join(source, "dist")), "The candidate has no dist; the native gate builds it.");
+  const built = cleanBuildOf(candidateHead);
   mkdirSync(stageDir, { recursive: true, mode: 0o700 });
   // Spotlight leaves staged runtimes alone (src/never-index.ts).
   try { writeFileSync(join(dirname(stageDir), ".metadata_never_index"), "", { flag: "a" }); } catch { /* only Spotlight minds */ }
@@ -230,7 +231,7 @@ function stage() {
   // the worktree's mutable node_modules.
   // No lifecycle scripts: packing must not run anything from the checkout.
   // Under the release: packed from the clean build of the extracted commit, never from the checkout.
-  const packFrom = releaseMode ? cleanBuildOf(candidateHead).scratch : source;
+  const packFrom = releaseMode ? built.scratch : source;
   const packed = execFileSync("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", stageDir], { cwd: packFrom, encoding: "utf8", env: NPM_ENV }).trim().split("\n").pop();
   const runtime = join(stageDir, "runtime");
   const self = join(runtime, "node_modules", packageName);
@@ -239,7 +240,6 @@ function stage() {
   // npm pack normalises package.json; the runtime carries the checkout's exact bytes.
   copyFileSync(join(packageRoot, "package.json"), join(self, "package.json"));
   writeFileSync(join(runtime, "package.json"), JSON.stringify({ name: `${packageName}-installed`, private: true, candidate: candidateHead, dependencies: { [packageName]: `file:../${packed}` } }, null, 2));
-  const built = cleanBuildOf(candidateHead);
   for (const dep of built.dependencies) cpSync(join(built.scratch, dep), join(runtime, dep), { recursive: true, dereference: true, errorOnExist: false });
   const proof = proveStaged();
   return { packed, packageSha256: sha(readFileSync(join(stageDir, packed))), distFiles: proof.distFiles };
@@ -256,7 +256,6 @@ const productionDependencies = root => execFileSync("npm", ["ls", "--omit=dev", 
  * dependency is checked against the commit's lockfile. Proved when staged and
  * again before every later phase, once per process. */
 let cleanBuild = null;
-process.on("exit", () => { if (cleanBuild?.scratch) rmSync(cleanBuild.scratch, { recursive: true, force: true }); });
 /** A clean checkout of the commit, its dependencies installed from the
  * committed lockfile (npm verifies every package against the lockfile's
  * integrity hash), and dist built there. Nothing from the worktree's
@@ -266,6 +265,7 @@ function cleanBuildOf(commit) {
   // npm ls prints real paths; macOS's temp folder is behind a symlink (/var → /private/var), and a scratch path in the
   // symlinked form matched no dependency, staging none and proving "none" equal to "none".
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "so-deploy-")));
+  process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
   requireTrue(/^[0-9a-f]{40}$/.test(commit), "The candidate commit isn't a full SHA.");
   if (releaseMode) {
     // The release already wrote the commit's files, byte for byte, with no filter or attribute applied.
@@ -278,6 +278,7 @@ function cleanBuildOf(commit) {
   const env = NPM_ENV;
   execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--silent"], { cwd: scratch, stdio: ["ignore", "ignore", "inherit"], env });
   execFileSync("npm", ["run", "build", "--silent"], { cwd: scratch, stdio: ["ignore", "ignore", "inherit"], env });
+  requireHostEngine(scratch);
   const files = list(join(scratch, "dist"));
   const bytes = new Map(files.map(f => [f, readFileSync(join(scratch, "dist", f))]));
   const dependencies = productionDependencies(scratch);

@@ -173,13 +173,13 @@ import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, wai
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
-import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, handBackServiceStoppedReview, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { acceptComputerPeer } from "./computer-use/peer.js";
@@ -262,7 +262,7 @@ import {
   NO_AGENT_TITLE,
   scopeApprovedForDispatch,
 } from "./dispatch.js";
-import { dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
+import { clearDetachedProject, dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDetachedProject, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
 import { warmWorkspaceRenderer } from "./workspace-ssr.js";
@@ -320,7 +320,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
+  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, SYNC_MAX_AGE_MS, finalize,
   type AcquireResult, type FenceResult,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -2892,9 +2892,13 @@ async function tickCommand(
   let base = explicitBase;
   if (base === undefined) {
     const head = await git("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
-    if (head.code !== 0 || head.stdout.trim() === "") return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    if (head.code !== 0 || head.stdout.trim() === "") {
+      if (!housekeepingOnly) recordDetachedProject(store, repo, runner, targetTaskRef, clock(), passStartedAt);
+      return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    }
     base = head.stdout.trim();
   }
+  clearDetachedProject(store, repo, passStartedAt, clock());
 
   // Start commit for new checkouts (fresh-start.ts): resolved lazily once per pass, only when a lease is about to
   // happen (idle ticks make no network call). Explicit `--base` skips remote-main resolution completely. Inside `watch`
@@ -12058,6 +12062,7 @@ function showTask(positional: readonly string[], context: Context): number {
   // Accepted (or complete): the person's own check is done, so the frozen "an operator must accept it" lines no longer say
   // anything true (the page leaves them out the same way, render-results.ts).
   const checkedByPerson = detail.proofAccepted || shared?.headline === "Complete";
+  const branchExplained = detail.dispatch?.code === "project-detached" && shared?.sentence === detail.dispatch.detail;
   const shownReasons = checkedByPerson ? detail.proofReasons.filter(reason => manualReviewCriterionOf(reason) === null) : detail.proofReasons;
   const shownMatrix = checkedByPerson ? detail.proofMatrix.map(row => ({ ...row, detail: row.detail.filter(line => manualReviewCriterionOf(line) === null) })) : detail.proofMatrix;
   return succeed(write, json, "task show", detail, () => [
@@ -12127,8 +12132,10 @@ function showTask(positional: readonly string[], context: Context): number {
     ...(detail.claim === null ? [] : [`  claimed by ${detail.claim.runner} until ${detail.claim.expiresAt}`]),
     // A detail that already starts with its summary (a sign-in's own sentence) is said once.
     // Complete work dispatches nothing more: its dispatch reading (a proof diagnostic) would only contradict its status.
-    ...(detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
-    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips.map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
+    ...(branchExplained || detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
+    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips
+      .filter(one => one.reason !== "project-detached")
+      .map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
     ...(detail.control.kind === "none"
       ? []
       : detail.control.kind === "stop"
@@ -19712,6 +19719,7 @@ export async function adoptStartupRunsForRepo(
   store: Store,
   args: {
     interruptedRun?: number;
+    abortedLaunch?: AbortedHostLaunch;
     stateDir: string;
     repo: string;
     waitingForFolder?: () => boolean;
@@ -19818,6 +19826,7 @@ export async function adoptStartupRunsForRepo(
     const stopping = () => store.isClosed || args.shouldStop() || args.shouldHandoff();
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
+    let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
     const interruptAttempt = args.interruptedRun !== undefined || children.length > 0 || root.outcome !== null
       || (root.role === "planner" && store.isCommitteePlanTask(row.task_id));
     const claimless = !!row.claimless;
@@ -20295,6 +20304,11 @@ export async function adoptStartupRunsForRepo(
       const ids = store.ownedRunsOf(runId).filter(id => store.getRun(id)?.outcome === null ||
         ((isEngineOwnedHost(store, id) || (interruptAttempt && pointers.has(id))) && !store.serviceCursor(`host-quiescent:${id}`)));
       if (!ids.length) return true;
+      // A committed abort needs no host replay. Still check the whole attempt, including
+      // siblings and any newer binding, and prove ownership and occupancy at hand-back.
+      const launch = aborted && ids.includes(aborted.runId) ? aborted : null;
+      const cleanAbort = launch !== null && ids.every(id =>
+        store.serviceCursor(`host-quiescent:${id}`) || (!pointers.has(id) && !isEngineOwnedHost(store, id)));
       if (crashed) {
         if (!ownsAttempt()) return true;
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
@@ -20303,14 +20317,19 @@ export async function adoptStartupRunsForRepo(
           if (replay.kind !== "crashed") { crashed = undefined; return false; }
           crashReason = replay.reason;
         }
-      } else {
+      } else if (!cleanAbort) {
         const drained = await Promise.all(ids.map(id => job(id, true)));
         if (!drained.every(Boolean)) return true;
       }
-      // Finish a proven Stop even during shutdown, never through an update gate.
-      const bound = await rebindClaimWithBackoff();
-      if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
-      if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+      // An aborted launch can finish even during shutdown, never through an update gate.
+      if (cleanAbort) {
+        if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+        if (!ownsAttempt(true)) return true;
+      } else {
+        const bound = await rebindClaimWithBackoff();
+        if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
+        if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+      }
       const now = args.clock();
       const finished = store.transact(() => {
         if (!ownsAttempt()) return false;
@@ -20340,7 +20359,22 @@ export async function adoptStartupRunsForRepo(
           if (retired.action !== "noop") return true;
         }
         const parent = store.getRun(runId)!;
-        const message = "The attempt was interrupted. The work is preserved.";
+        const retry = launch && !store.applicableStopFor(launch.runId);
+        // Only a worker that is shutting down, and so takes no more work, skips the wait. An update's handoff can be
+        // on while work is still taken (a rollback): without the wait the same launch would start and stop in a loop.
+        const pause = retry && store.workerShutdown === undefined;
+        const message = pause ? "Toolroll could not start the agent. The work is preserved." : "The attempt was interrupted. The work is preserved.";
+        if (retry) {
+          store.addRunNote(launch.runId, "Toolroll", launch.message, now);
+          // Reviewers have their own request and attempt allowance, independent of task claims.
+          if (claimless && parent.role === "reviewer" && parent.parentRun !== null) {
+            const request = db.prepare("SELECT id FROM review_request WHERE reviewer_run=? AND consumed_reason='dispatched'").get(runId);
+            if (request && handBackServiceStoppedReview(store, runId, Number(request.id), parent.parentRun, now)) {
+              if (pause) store.setServiceCursor(`review-launch-retry:${request.id}`, now.getTime() + FIRST_BACKOFF_MS, now);
+              return true;
+            }
+          }
+        }
         if (parent.outcome === null) {
           if (parent.role === "reviewer" || parent.leaseId === "unclaimed") handBackRunForSwitch(store, runId, message, now);
           else finalize(store, row.lease_id, { kind: "hand-back", runId, taskId: row.task_id, message, now });
@@ -20348,6 +20382,12 @@ export async function adoptStartupRunsForRepo(
           for (const id of ids) if (store.getRun(id)?.outcome === null) store.finishRun(id, { outcome: "failed", reason: "interrupted", now, stopSettlement: "interrupted" });
           if (current && latest.released_at === null) release(store, row.lease_id, now);
           store.settleRunStop(runId, "interrupted", now);
+        }
+        // Ordinary retryable-infra charges a strike. Nothing started behind this gate.
+        if (pause && current && !released) {
+          store.holdOwned({ taskRef: root.taskRef, ownerKind: "backoff", ownerId: `launch:${root.taskRef}`,
+            reason: "Toolroll could not start the agent. It will try again in a minute.",
+            until: new Date(now.getTime() + FIRST_BACKOFF_MS) }, now);
         }
         // A reaped lease cannot win finalize's release. Only repair the stranded
         // task if this was still its last claim, never a successor's checkout.
@@ -20392,17 +20432,26 @@ export async function adoptStartupRunsForRepo(
       // A replay that just stalled gets a pause before its next try.
       if (crashed) await new Promise(resolveWait => setTimeout(resolveWait, crashReplayRetryMs));
       if (!interruptAttempt && !crashed) {
-        try { if (!await job(runId, false, first)) return; } catch (error) { if (!stopping()) noteProblem(describe(error)); }
+        try { if (!await job(runId, false, first)) return; } catch (error) {
+          if (error instanceof AbortedHostLaunch) {
+            aborted = error;
+            // A follow-up turn may have replaced and then removed the pointer seen at startup.
+            pointers.delete(error.runId);
+          } else if (!stopping()) noteProblem(describe(error));
+        }
       }
-      while (!stopping()) {
+      // Give an already exited gated launch one hand-back even if shutdown requested the abort.
+      if (store.isClosed || (!aborted && stopping())) return;
+      do {
         try {
           if (await endAttempt()) return;
         } catch (error) {
           if (store.isClosed) return;
           noteProblem(describe(error));
         }
+        if (stopping()) return;
         await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
-      }
+      } while (!stopping());
     })().finally(() => clearInterval(renewal)));
   }));
   return { carried, tasks };
@@ -21490,13 +21539,17 @@ function workerStopping(store: Store, hard: boolean): void {
 
 // A transport error can leave a detached turn behind. Drain only this attempt,
 // without adopting any other build lane or replaying the provider call.
-async function recoverFailedTurn(context: Context, runId: number, error: unknown,
+export async function recoverFailedTurn(
+  context: Pick<Context, "store" | "databaseFile" | "clock" | "evidenceRoot" | "shouldStop" | "shouldHandoff" | "hostProbe" | "json" | "write">,
+  runId: number, error: unknown,
   owner: Pick<Parameters<typeof adoptStartupRunsForRepo>[1], "runner" | "token" | "repo" | "pool" | "incarnation">) {
   if (error instanceof RunHostHandedOff) return;
   const { store, databaseFile, clock, evidenceRoot } = context;
-  if (!store.ownedRunsOf(runId).some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
+  const ids = store.ownedRunsOf(runId);
+  const aborted = error instanceof AbortedHostLaunch && ids.includes(error.runId);
+  if (!aborted && !ids.some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
   const recovery = await adoptStartupRunsForRepo(store, {
-    ...owner, interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
+    ...owner, ...(aborted && { abortedLaunch: error }), interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
     shouldStop: context.shouldStop ?? (() => false), shouldHandoff: context.shouldHandoff ?? (() => false),
     ...(context.hostProbe && { hostProbe: context.hostProbe }), progress: line => { if (!context.json) context.write(line); },
   });

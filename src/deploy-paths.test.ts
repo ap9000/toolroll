@@ -1,13 +1,26 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { deployStateDir, loadNames, stagedPackageName, stagedRuntimePaths } from '../scripts/deploy-paths.mjs';
+import { deployStateDir, loadNames, requireHostEngine, stagedPackageName, stagedRuntimePaths } from '../scripts/deploy-paths.mjs';
 import * as names from './names.js';
 
 const roots: string[] = [];
 const root = () => { const made = mkdtempSync(join(tmpdir(), 'toolroll-deploy-paths-')); roots.push(made); return made; };
 afterEach(() => { for (const one of roots.splice(0)) rmSync(one, { recursive: true, force: true }); });
+
+test('deploy-browser refuses a clean build missing its own regular host engine', () => {
+  const scratch = root(), dir = join(scratch, 'dist', 'engine', `${process.platform}-${process.arch}`);
+  const engine = join(dir, 'toolroll-engine');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(scratch, 'dist', 'cli.js'), 'built');
+  expect(() => requireHostEngine(scratch)).toThrow(/the build left no engine/);
+  symlinkSync(join(scratch, 'dist', 'cli.js'), engine);
+  expect(() => requireHostEngine(scratch)).toThrow(/the build left no engine/);
+  rmSync(engine);
+  writeFileSync(engine, 'built');
+  expect(() => requireHostEngine(scratch)).not.toThrow();
+});
 
 test('deploy-browser takes the state folder that holds orders.db, as the plane does', async () => {
   const built = await loadNames(resolve('dist'));

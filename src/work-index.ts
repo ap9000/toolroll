@@ -37,7 +37,7 @@ import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } fr
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
-import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
+import { agentlessCommand, DETACHED_PROJECT, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
 import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
@@ -159,7 +159,8 @@ const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earli
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
 const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'decision-queue', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
-  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked', 'launch-blocked'];
+  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'project-detached', 'storage-blocked', 'launch-blocked'];
+const DETACHED = `EXISTS(SELECT 1 FROM dispatch_skip WHERE task_ref=f.ref_id AND reason='project-detached' AND ended_at IS NULL)`;
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
 /** A recorded send-back supersedes every result of this version in the same project, even if its successor is later cancelled. */
@@ -432,6 +433,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     -- Plane-enforced quiet (release-quiet.ts): a build or research waits while a release check runs on this Mac.
     WHEN ${RELEASE_CHECK_RUNNING_SQL} THEN 'release-check-quiet'
     WHEN deliverable='report' THEN 'scouting-ready'
+    WHEN ${DETACHED} THEN 'project-detached'
     ELSE 'queued' END code
   FROM checked f
 ), claimed AS MATERIALIZED (
@@ -518,7 +520,9 @@ function registerValidators(store: Store): string {
   const withFindings = findings ? projection : projection.replace(HELD_FINDINGS, '0');
   // Nor, on an older database without build_review, any pending automatic review.
   const reviews = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='build_review'").get() !== undefined;
-  const read = reviews ? withFindings : withFindings.replace(REVIEW_PENDING, '0').replace(SENT_BACK_REVIEW, 'NULL');
+  const withReviews = reviews ? withFindings : withFindings.replace(REVIEW_PENDING, '0').replace(SENT_BACK_REVIEW, 'NULL');
+  const skips = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch_skip'").get() !== undefined;
+  const read = skips ? withReviews : withReviews.replace(DETACHED, '0');
   registered.set(db, read);
   return read;
 }
@@ -1322,6 +1326,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     if (words !== null) { label = words.title; detail = words.sentence; }
   }
   if (code === 'running' && n(row, 'version_count') > 1) label = 'Building again';
+  if (code === 'project-detached') detail = DETACHED_PROJECT.detail;
   // Replaced, never "Cancelled": the successor is one tap away.
   const replacement = code === 'cancelled' ? s(row, 'replaced_by') : null;
   const successor = replacement !== null && (canSeeTask?.(replacement) ?? false) ? replacement : null;
@@ -1387,6 +1392,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     ...(lead === null ? {} : { lead, ...(leadName === undefined ? {} : { leadName }) }) });
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
   label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
+  if (code === 'project-detached') label = DETACHED_PROJECT.summary;
   detail = code === 'agent-not-installed' ? notInstalledWords(s(row, 'missing_agent') ?? '')?.sentence ?? shared.sentence : shared.sentence;
   if (parentWaitLabel !== null) detail = parentWaitWords(parentWaitLabel);
   // A person paused retries; use the workbench's words in CLI and engine rows too.
