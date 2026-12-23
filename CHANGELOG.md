@@ -6,6 +6,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+- Toolroll now tells you to use the next version number if a release branch already had a pull request.
+
 ## 0.9.211 — 2026-12-23
 
 Fixes for first tasks on slow computers, Linux checks that run side by side, and answers on the Task page.
