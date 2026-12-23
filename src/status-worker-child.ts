@@ -56,7 +56,7 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
     const { provider } = job;
     const probe = statusProbe({
       ...source, untrusted: () => job.extra, env, deadline, signal: stop.signal,
-      group: (pid, cwd) => send({ kind: "group", pid, cwd }),
+      group: (pid, cwd, timedOut = false) => send({ kind: "group", pid, cwd, timedOut }),
       admit: () => admit(job, store), unchanged,
     });
     const result = await probe(binary, job.args);

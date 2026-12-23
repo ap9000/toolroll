@@ -1618,6 +1618,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   let localSignIn: { at: number; signedIn: boolean; states: Record<"claude" | "codex", ProviderConnection["state"] | "unverified"> } | null = null;
   let localSignInChecking: Promise<void> | null = null;
+  let filingRetry = false;
   let checkedBoth = false;
   /** Every supported agent on this computer, as the last detection saw them (agent-detect.ts): what the welcome and the
    * engine's agents read show. Null until the first detection answers. */
@@ -1641,24 +1642,33 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return value;
   }
   /** Ask this computer's agent CLIs again (no model, nothing spent); `bypassCache` skips their 30-second cache. */
-  function checkLocalAgents(bypassCache = false, startup = false): Promise<void> {
+  function checkLocalAgents(bypassCache = false, reason?: "startup" | "filing"): Promise<void> {
     if (localSignInChecking !== null) return localSignInChecking;
     const before = observation;
-    const ask = (again: boolean) => {
-      checkedBoth = again;
-      return Promise.all(LOCAL_AGENTS.map(one => connectionCheck(one, again).catch(() => null)));
-    };
-    // Only initial detection has the first task's two-check budget. Keep its second look for a
-    // command that ran out of time, never for a refusal, crash or a cached display answer.
-    localSignInChecking = ask(bypassCache)
-      .then(first => first.some(one => one && SIGNED_IN_STATES.has(one.state)) ? first
-        : Promise.all(first.map(async (value, i) => {
-          if (value?.state !== "unverified") return value;
+    const filing = reason === "filing";
+    filingRetry = false;
+    checkedBoth = bypassCache;
+    const ask = (provider: LocalAgent, fresh: boolean) => connectionCheck(provider, fresh).catch(() => null);
+    // Settings may have checked again since detection. A sign-in must be verified here before it can choose models.
+    const initial = filing ? Promise.resolve(LOCAL_AGENTS.map(connectionKnown))
+      : Promise.all(LOCAL_AGENTS.map(one => ask(one, bypassCache)));
+    localSignInChecking = initial
+      .then(first => {
+        const signedIn = first.some(one => one && SIGNED_IN_STATES.has(one.state));
+        if (signedIn && !filing) return first;
+        return Promise.all(first.map(async (value, i) => {
+          if (!value || (filing && !observed.has(value))) return value;
           const provider = LOCAL_AGENTS[i]!;
-          if (status.display(value)?.failed && !(startup && (observed.get(value) ?? 0) > before
-            && await status.retryableTimeout(value, provider))) return value;
-          return connectionCheck(provider, true).catch(() => null);
-        })))
+          if (signedIn) return SIGNED_IN_STATES.has(value.state) ? ask(provider, true) : value;
+          if (value.state !== "unverified" || (filing && !value.timedOut)) return value;
+          // A failed worker may only be replaced after a live timeout and after its command has exited.
+          if (status.display(value)?.failed) {
+            if (!filing && (reason !== "startup" || (observed.get(value) ?? 0) <= before)) return value;
+            if (!await status.retryableTimeout(value, provider)) return value;
+          }
+          return ask(provider, true);
+        }));
+      })
       .then(async answers => {
         const at = clock().getTime();
         const current = answers.map(value => value && (observed.get(value) ?? 0) > before ? value.state : "unverified" as const);
@@ -1669,6 +1679,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // Claude Code's and Codex's own answers are published as soon as they are read, as before: the detection of every
         // other agent can take longer than a person's Check again waits (8 s), and the rows must not keep the last answer.
         localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
+        filingRetry = !filing && !localSignIn.signedIn && options.leadByDefault === true && !store.isDemo()
+          && answers.some(value => value?.timedOut && (observed.get(value) ?? 0) > before);
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
         // policy and door, only while no models were ever chosen here, never touching the lead (one turned off stays
@@ -1724,12 +1736,19 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
     return checkLocalAgents(again);
   }
-  /** The check under way, if one is, waited for at most `maxMs` (the first task's filing: tasks.ts). */
-  function localAgentsSettled(maxMs: number): Promise<void> {
-    const checking = localSignInChecking;
-    if (checking === null) return Promise.resolve();
+  /** Joining detection and sharing its one follow-up use the same filing deadline. */
+  async function localAgentsSettled(maxMs: number): Promise<void> {
+    if (!localSignInChecking && !filingRetry) return;
+    const deadline = Date.now() + maxMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return Promise.race([checking, new Promise<void>(done => { timer = setTimeout(done, maxMs); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    const limit = new Promise<void>(done => { timer = setTimeout(done, maxMs); timer.unref?.(); });
+    try {
+      if (localSignInChecking) await Promise.race([localSignInChecking, limit]);
+      if (Date.now() < deadline && firstTaskRouted(store) === null) {
+        const next = localSignInChecking ?? (filingRetry && checkLocalAgents(false, "filing"));
+        if (next) await Promise.race([next, limit]);
+      }
+    } finally { clearTimeout(timer); }
   }
   /** The last answer only (docs/plans/get-side-effects.md): this computer is asked again by the background checks or a
    * person's Check now, never because a page was opened. */
@@ -1762,7 +1781,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Reconcile any saved direct-API price pin matching a known-superseded wrong fallback (idempotent, writes once).
   reconcileStaleChatPricePin(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
-  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents(false, true);
+  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents(false, "startup");
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
   function leadWords(): string | null {
     const config = store.getChatConfig();

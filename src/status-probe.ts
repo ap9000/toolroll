@@ -298,7 +298,7 @@ function endGroup(pgid: number, signal: NodeJS.Signals): void {
  * Run one status command, bounded: `file` (an absolute path) in a process group of its own with exactly `env`. At the
  * deadline the group gets SIGTERM, then SIGKILL; when the command exits, whatever its group still holds is ended.
  */
-export function runBoundedStatus(file: string, args: readonly string[], options: { env: Record<string, string>; cwd: string; timeoutMs: number; maxBuffer?: number; group?: ((pid: number, cwd: string) => void) | undefined; signal?: AbortSignal | undefined }): Promise<ExecResult> {
+export function runBoundedStatus(file: string, args: readonly string[], options: { env: Record<string, string>; cwd: string; timeoutMs: number; maxBuffer?: number; group?: ((pid: number, cwd: string, timedOut?: boolean) => void) | undefined; signal?: AbortSignal | undefined }): Promise<ExecResult> {
   const cap = options.maxBuffer ?? STATUS_MAX_BUFFER;
   return new Promise(done => {
     let stdout = "", stderr = "", timedOut = false, settled = false, code: number | null = null;
@@ -333,7 +333,7 @@ export function runBoundedStatus(file: string, args: readonly string[], options:
       code = exitCode;
       end("SIGKILL");
       options.signal?.removeEventListener("abort", abort);
-      options.group?.(0, options.cwd);
+      options.group?.(0, options.cwd, timedOut);
     });
     child.once("close", () => finish({ code: timedOut ? 124 : code ?? -1, stdout, stderr, timedOut, notFound: false }));
     timers.push(setTimeout(() => {
@@ -386,7 +386,8 @@ export function prepareCommand(file: string, env: Env, untrusted: readonly strin
 /** The worker and the in-process checker use the same launch path and refusal codes. */
 export function statusProbe(options: StatusProbeOptions & {
   deadline?: number;
-  group?: (pid: number, cwd: string) => void;
+  /** The command's group as it starts, then 0 once it is reaped, and whether its deadline ended it. */
+  group?: (pid: number, cwd: string, timedOut?: boolean) => void;
   signal?: AbortSignal;
   admit?: () => Promise<boolean>;
   unchanged?: (before: string[]) => Promise<boolean>;
