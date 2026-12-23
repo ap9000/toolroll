@@ -7,12 +7,12 @@ import { afterEach, describe, expect, test } from "vitest";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { openStore, type Store } from "../store.js";
+import { openStore, recordCiChecks, type Store } from "../store.js";
 
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 const T0 = new Date("2026-10-27T12:00:00.000Z");
 
-type World = { root: string; repo: string; other: string; store: Store; cookie: string; csrf: string;
+type World = { root: string; repo: string; other: string; store: Store; token: string; cookie: string; csrf: string;
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
@@ -55,7 +55,7 @@ async function openWorld(): Promise<World> {
   const home = await send("/projects", { cookie });
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)?.[1] ?? "";
   if (!csrf) throw new Error("no csrf");
-  return { root, repo, other, store, cookie, csrf, send,
+  return { root, repo, other, store, token: op.token, cookie, csrf, send,
     async close() {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
@@ -167,5 +167,35 @@ describe("Pages HTTP API", () => {
 
     const canvas = await w.send("/canvas", { cookie: w.cookie });
     expect([200, 302, 303]).toContain(canvas.status);
+  });
+
+  test("an account limited to one project gets no other project's CI and no work without a project", async () => {
+    const w = await openWorld(); worlds.push(w);
+    const pat = addApprover(w.store, "pat", T0, { name: "alex", token: w.token });
+    if (!pat.ok) throw new Error("addApprover failed");
+    expect(w.store.setAccountProjects("pat", [w.repo], "alex", T0)).toEqual({ ok: true });
+    for (const [n, id, repo] of [[1, "mine", w.repo], [2, "theirs", w.other], [3, "loose", null]] as const) {
+      w.store.createTask({ id, title: id }, T0);
+      const ref = w.store.lookupRef(id)?.id ?? Number(w.store.handle.prepare("INSERT INTO task_ref(external_id) VALUES(?)").run(id).lastInsertRowid);
+      w.store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, ref);
+      const run = Number(w.store.handle.prepare("INSERT INTO run(task_ref, lease_id, runner, branch, worktree, started_at) VALUES(?, ?, 'r', ?, ?, 't')").run(ref, id, id, id).lastInsertRowid);
+      w.store.createPublicationIntent({ run, taskRef: ref, githubRepo: "acme/mono", remote: "origin", base: "main", head: id, headSha: "sha" + n, bodyHash: "h", draft: false }, T0);
+      w.store.handle.prepare("UPDATE publication SET pr_number = ? WHERE run = ?").run(n, run);
+      recordCiChecks(w.store, "acme/mono", n, "sha" + n, [{ name: "unit", workflow: null, state: "passed", startedAt: null, completedAt: null, url: null }], T0);
+    }
+    const login = await w.send("/login", { "content-type": "application/x-www-form-urlencoded" }, "POST", new URLSearchParams({ name: "pat", token: pat.token }).toString());
+    const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+    const read = async (as: string, base: string, source: string, field: string) => {
+      const got = await w.send(base + "/data?repo=" + encodeURIComponent(w.repo) + "&source=" + source, { cookie: as });
+      expect(got.status, got.body).toBe(200);
+      return JSON.parse(got.body).rows.map((row: Record<string, unknown>) => row[field]).sort();
+    };
+    for (const base of ["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"]) {
+      expect(await read(cookie, base, "pr_ci_budgets", "pr"), base).toEqual([1]);
+      expect(await read(cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
+      // Someone with every project still sees work that has none, but not another project's on this one's page.
+      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual([1, 3]);
+      expect(await read(w.cookie, base, "tasks_runs", "task"), base).toEqual(["loose", "mine"]);
+    }
   });
 });

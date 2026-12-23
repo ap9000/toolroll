@@ -503,6 +503,7 @@ export type PageDataBinding = { source: PageDataSource; project?: string | null;
 export type PageDataScope = {
   /** Repos the reader may see; null = unrestricted. */
   repos: readonly string[] | null;
+  /** Whether work with no project shows too. Left out, only an unrestricted reader sees it. */
   includeUnscoped?: boolean;
   person: string;
   now: Date;
@@ -514,13 +515,14 @@ export function resolvePageDataBinding(store: Store, binding: PageDataBinding, s
   if (binding.project != null && scope.repos !== null && !scope.repos.includes(binding.project)) return fail(404, "not-found", "No such project.");
   const limit = Math.max(1, Math.min(100, Math.floor(binding.limit ?? 20)));
   const repos = binding.project != null ? [binding.project] : scope.repos;
+  const includeUnscoped = scope.includeUnscoped ?? scope.repos === null;
   const inRepos = (column: string, unscoped: boolean) => repos === null ? { sql: "1", params: [] as string[] }
     : { sql: "(" + column + " IN (SELECT value FROM json_each(?))" + (unscoped ? " OR " + column + " IS NULL" : "") + ")", params: [JSON.stringify(repos)] };
   const rows = (sql: string, params: unknown[]) => store.handle.prepare(sql).all(...(params as never[])) as Record<string, unknown>[];
   let out: Record<string, unknown>[];
   switch (binding.source) {
     case "roadmap_items": {
-      const access: RoadmapViewerAccess = { person: scope.person, repos: scope.repos, includeUnscoped: scope.includeUnscoped ?? true, canEdit: false };
+      const access: RoadmapViewerAccess = { person: scope.person, repos: scope.repos, includeUnscoped, canEdit: false };
       const boardId = binding.filter?.["board"] ?? "global";
       const board = readRoadmapBoard(store, access, scope.now, { boardId, ...(binding.project != null ? { repo: binding.project } : {}), perColumnLimit: limit });
       if (board === null) return fail(404, "not-found", "No such roadmap board.");
@@ -528,20 +530,25 @@ export function resolvePageDataBinding(store: Store, binding: PageDataBinding, s
       break;
     }
     case "tasks_runs": {
-      const f = inRepos("r.repo", true);
+      const f = inRepos("r.repo", includeUnscoped);
       out = rows("SELECT r.id AS ref, r.external_id AS task, r.repo, t.title, t.state, t.updated_at AS updatedAt,"
         + " (SELECT COUNT(*) FROM run WHERE run.task_ref = r.id) AS runs"
         + " FROM task_ref r JOIN task t ON t.id = r.external_id WHERE " + f.sql + " ORDER BY t.updated_at DESC, r.id DESC LIMIT ?", [...f.params, limit]);
       break;
     }
     case "pr_ci_budgets": {
+      // A check names only its GitHub repository, which several projects can share: the task that opened the pull
+      // request says whose it is. One no task opened has no project, so only an unrestricted read shows it.
+      const f = inRepos("tr.repo", includeUnscoped);
+      const mine = repos === null ? "" : " WHERE (github_repo, pr_number) IN (SELECT p.github_repo, p.pr_number FROM publication p"
+        + " JOIN task_ref tr ON tr.id = p.task_ref WHERE p.pr_number IS NOT NULL AND " + f.sql + ")";
       out = rows("SELECT github_repo AS githubRepo, pr_number AS pr, head_sha AS headSha, COUNT(*) AS checks,"
         + " SUM(state = 'passed') AS passed, SUM(state = 'failed') AS failed, SUM(state IN ('queued','running')) AS pending, MAX(observed_at) AS observedAt"
-        + " FROM ci_check GROUP BY github_repo, pr_number, head_sha ORDER BY observedAt DESC LIMIT ?", [limit]);
+        + " FROM ci_check" + mine + " GROUP BY github_repo, pr_number, head_sha ORDER BY observedAt DESC LIMIT ?", [...f.params, limit]);
       break;
     }
     case "spend_tokens": {
-      const f = inRepos("tr.repo", true);
+      const f = inRepos("tr.repo", includeUnscoped);
       out = rows("SELECT s.run, tr.repo, s.microusd, s.source, s.billing, s.priced_at AS pricedAt FROM run_spend s"
         + " JOIN run ON run.id = s.run JOIN task_ref tr ON tr.id = run.task_ref WHERE " + f.sql + " ORDER BY s.priced_at DESC, s.run DESC LIMIT ?", [...f.params, limit]);
       break;
