@@ -9,6 +9,8 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
+import type { StatusAnswer } from "./status-executor.js";
+import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { loadPtySpawn, TerminalHost } from "./live-terminal.js";
 
@@ -18,6 +20,7 @@ const calls = vi.hoisted(() => ({
   leaked: false,
   nativeStarts: 0,
   onAdmit: () => {},
+  onTimeout: () => {},
   local: new Int32Array(5),
   instrument(target: Record<string, unknown>, count: (index: number) => void, folder: () => string) {
     for (const [i, name] of ["accessSync", "lstatSync", "spawnSync", "statSync", "realpathSync"].entries()) {
@@ -55,6 +58,21 @@ vi.mock("node:child_process", async original => {
         }
         return access(...args);
       };
+      // Fire the command's deadline on its first output, before the console clock expires.
+      const cp = require("node:child_process"), spawn = cp.spawn;
+      cp.spawn = (...args) => {
+        const child = spawn(...args);
+        if (fs.existsSync(bin + "/early")) {
+          const schedule = globalThis.setTimeout;
+          globalThis.setTimeout = (expire, ms) => {
+            globalThis.setTimeout = schedule;
+            const timer = schedule(expire, ms);
+            child.stdout.once("data", () => { clearTimeout(timer); expire(); });
+            return timer;
+          };
+        }
+        return child;
+      };
       syncBuiltinESMExports();
     `;
     // Exercise the same built entry as an installed console. Vitest's ensure-build verifies it before
@@ -66,6 +84,7 @@ vi.mock("node:child_process", async original => {
       if (message && typeof message === "object" && "kind" in message) {
         if (message.kind === "started") calls.nativeStarts++;
         if (message.kind === "admit") calls.onAdmit();
+        if (message.kind === "result" && "answer" in message && (message.answer as StatusAnswer | null)?.value.timedOut) calls.onTimeout();
       }
       if (JSON.stringify(message).includes("private-status-output")) calls.leaked = true;
     });
@@ -119,6 +138,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   calls.leaked = false;
   calls.nativeStarts = 0;
   calls.onAdmit = () => {};
+  calls.onTimeout = () => {};
   now = Date.now();
   store = openStore(join(dir, "state", "orders.db"));
   expect(addApprover(store, "alex", new Date(now)).ok).toBe(true);
@@ -312,6 +332,59 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
   expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["auth status --json", "auth status --json"]);
   offLoop("startup after timeout");
+});
+
+test("filing retries after the worker reaps both timed-out commands before the console timer", async () => {
+  const repo = join(dir, "shop");
+  mkdirSync(repo);
+  const early = join(calls.bin, "early");
+  writeFileSync(early, "");
+  stub("claude", `#!/bin/sh
+if [ -f '${dir}/last' ]; then
+  read -r last < '${dir}/last'
+  if kill -0 "$last" 2>/dev/null; then exit 1; fi
+fi
+echo $$ > '${dir}/last'
+echo "$*" >> '${dir}/runs'
+if [ -f '${early}' ]; then exec /usr/bin/tail -f '${dir}/runs'; fi
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+`);
+  let timeouts = 0;
+  calls.onTimeout = () => {
+    // First result arrives early. The second crosses the deadline between group exit and result.
+    if (++timeouts === 2) vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + BACKGROUND_STATUS_TIMEOUT_MS);
+  };
+  server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
+  try {
+    await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(timeouts).toBe(2);
+    expect(store.phaseConfig("installation", "build")).toBeNull();
+    rmSync(early);
+    await post("/tasks/add", { repo, title: "Fix the typo in the README" });
+    expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
+    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(Array(3).fill("auth status --json"));
+  } finally { vi.restoreAllMocks(); }
+});
+
+test("a command that crashed is never run again because its diagnosis outlasted the deadline", async () => {
+  const repo = join(dir, "shop");
+  mkdirSync(repo);
+  // The command itself holds the folder checks that follow it, so the deadline passes after it has exited.
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+printf 1 > '${calls.bin}/block'
+exit 126
+`);
+  const runs = () => readFileSync(join(dir, "runs"), "utf8").trim().split("\n");
+  server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
+  await blocked();
+  // A second attempt would stop at the same held check, before it ran the command.
+  rmSync(join(calls.bin, "waiting"));
+  await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(existsSync(join(calls.bin, "waiting"))).toBe(false);
+  release();
+  await post("/tasks/add", { repo, title: "Fix the typo in the README" });
+  expect(runs()).toHaveLength(1);
 });
 
 test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async () => {

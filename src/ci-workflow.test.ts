@@ -243,17 +243,50 @@ describe("the CI workflows", () => {
       expect(run, file).toContain("bwrap --version");
       expect(run, file).not.toMatch(/\|\| true\s*$/);
     }
-    // PR #469: all browser-install retries lost to another apt process holding dpkg's frontend lock.
-    // System dependencies finish first, with apt itself waiting for the lock (no check-then-install race).
-    const journeySteps = workflow("journeys.yml").jobs["journeys-core"]!.steps!;
-    const deps = journeySteps.find(step => (step.run ?? "").includes("install-deps chromium"))!;
-    expect(deps.run).toContain(`printf 'DPkg::Lock::Timeout "180";\\nAcquire::Retries "3";\\nAcquire::http::Timeout "20";\\nAcquire::https::Timeout "20";\\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout`);
-    expect(deps.run).toMatch(/timeout 500 npx -y playwright@[0-9.]+ install-deps chromium/);
+    // The browser download uses no apt lock. Check the libraries, a font and rendering before using apt.
+    const browserJobs = [workflow("journeys.yml").jobs["journeys-core"]!, workflow("journeys-app.yml").jobs.journeys!, workflow("wire-budgets.yml").jobs.wire!];
+    const depsSteps = browserJobs.map(job => {
+      const steps = job.steps!;
+      const browser = steps.find(step => step.id === "chromium")!;
+      const pin = /playwright@([0-9.]+) install chromium/.exec(browser.run!)![1]!;
+      expect(browser.run).toMatch(/for attempt in 1 2 3; do\n\s+timeout 140 npx -y playwright@[0-9.]+ install chromium && exit 0/);
+      expect(browser.run!.trim().endsWith("exit 1")).toBe(true);
+      const deps = steps.find(step => step.run?.includes("install-deps chromium"))!;
+      expect(steps.indexOf(browser)).toBeLessThan(steps.indexOf(deps));
+      expect(deps.run).toContain(`pw_version=${pin}`);
+      return deps;
+    });
+    const deps = depsSteps[0]!;
+    for (const step of depsSteps) expect(step).toEqual(deps);
     expect((deps as { "timeout-minutes"?: number })["timeout-minutes"]).toBe(9);
-    const playwright = journeySteps.find(step => /playwright@[0-9.]+ install chromium/.test(step.run ?? ""))!;
-    expect(journeySteps.indexOf(deps)).toBeLessThan(journeySteps.indexOf(playwright));
-    expect(playwright.run).toMatch(/for attempt in 1 2 3; do\n\s+timeout 140 npx -y playwright@[0-9.]+ install chromium && exit 0/);
-    expect(playwright.run!.trim().endsWith("exit 1")).toBe(true);
+    const run = deps.run!;
+    expect(run).toContain('for cli in "$HOME"/.npm/_npx/*/node_modules/playwright/cli.js; do');
+    expect(run).toContain('"${cli%/*}/package.json") == "$pw_version" ]]');
+    expect(run).toMatch(/\[\[ -n "\$pw_cli" \]\] \|\| \{ echo "::error::[^\n]+; exit 1; \}/);
+    expect(run).toContain('timeout -k 5 20 "$node_bin" "$pw_cli" screenshot --browser chromium');
+    // A runner-owned timeout cannot kill apt. TERM can also leave apt behind if the CLI exits first.
+    const retry = run.slice(run.indexOf("for attempt in 1 2; do")).split("\n");
+    expect(retry.slice(0, 7).map(line => line.trim())).toEqual([
+      "for attempt in 1 2; do",
+      'if ! sudo timeout -s KILL 195 "$node_bin" "$pw_cli" install-deps chromium; then',
+      expect.stringMatching(/^echo "::warning::/),
+      expect.stringMatching(/^sudo timeout -s KILL 25 env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \|\| echo "::warning::/),
+      "fi",
+      "works && exit 0",
+      "if (( attempt == 1 )); then",
+    ]);
+    expect(run).not.toMatch(/sudo .*\b(?:npm|npx)\b/);
+    expect(run).toContain('libs=$(ldd "${shells[@]}") || return 1');
+    expect(run).toMatch(/"not found".*return 1/);
+    expect(run).toContain(`font=$(timeout -s KILL 5 fc-match -f '%{file}' sans-serif) || return 1`);
+    expect(run).toContain('[[ -f "$font" && -r "$font" && -s "$font" ]] || return 1');
+    expect(run).toContain('&& test -s "$RUNNER_TEMP/probe.png"');
+    expect(run).toContain(String.raw`printf 'DPkg::Lock::Timeout "180";\nDpkg::Use-Pty "false";\nAcquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout`);
+    expect(run).toMatch(/works && exit 0\nprintf 'DPkg[\s\S]*for attempt in 1 2; do/);
+    expect(run).toContain("/etc/apt/sources.list.d/*.{list,sources} /etc/apt/*mirror* /etc/apt/mirrors/*");
+    expect(run).toContain("sudo sed -i 's/azure\\.archive\\.ubuntu\\.com/archive.ubuntu.com/g'");
+    expect(run).not.toMatch(/\b(clean|autoclean|rm)\b/);
+    expect(run.trim()).toMatch(/echo "::error::[^\n]+\nexit 1$/);
     for (const one of workflows) for (const job of Object.values(one.jobs)) {
       expect(runsOf(job).join("\n"), one.file).not.toMatch(/playwright[^\n]*install[^\n]*--with-deps/);
     }

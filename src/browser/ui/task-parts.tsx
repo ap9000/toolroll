@@ -452,7 +452,12 @@ export function AnswerReceipt({ open }: { open: BrowserDecisionCard | undefined 
   const asking = useRef(open);
   useEffect(() => { if (open !== undefined) asking.current = open; }, [open]);
   useEffect(() => {
-    const heard = (event: Event): void => setTaken({ who: asking.current?.agent ?? "The agent", told: (event as CustomEvent<string>).detail });
+    const heard = (event: Event): void => {
+      const question = asking.current;
+      const task = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-task-page]") : null;
+      if (!question || task?.dataset.taskPage !== question.taskId) return;
+      setTaken({ who: question.agent ?? "The agent", told: (event as CustomEvent<string>).detail });
+    };
     document.addEventListener("decision-answered", heard);
     return () => document.removeEventListener("decision-answered", heard);
   }, []);

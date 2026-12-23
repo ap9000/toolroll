@@ -588,6 +588,12 @@ impl TrackedRun {
         }
     }
 
+    fn ensure_pid_watch(&mut self, watcher: &RunHostWatcher) {
+        if !self.pid_watched {
+            self.pid_watched = watcher.watch_pid(self.record.pid).is_ok();
+        }
+    }
+
     fn unwatch(&mut self, watcher: &RunHostWatcher) {
         for slot in [&mut self.dir_watch, &mut self.events_watch] {
             if let Some(w) = slot.take() {
@@ -1743,10 +1749,27 @@ impl RunHostSupervisor {
         probe: Arc<dyn ProcessProbe>,
         broadcast_cap: usize,
     ) -> Result<(SupervisionHandle, tokio::task::JoinHandle<()>), String> {
-        let (watcher, watch_rx) = RunHostWatcher::spawn()?;
+        let (mut actor, watch_rx) = Self::prepare(config, db, metrics, probe, broadcast_cap)?;
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
-        let (event_tx, _) = broadcast::channel(broadcast_cap);
         let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = SupervisionHandle {
+            ctx: actor.ctx.clone(),
+            cmd_tx,
+            stop_tx,
+        };
+        let task = tokio::spawn(async move { actor.run(watch_rx, cmd_rx, stop_rx).await });
+        Ok((handle, task))
+    }
+
+    fn prepare(
+        config: SupervisorConfig,
+        db: Arc<EngineDb>,
+        metrics: Arc<EngineMetrics>,
+        probe: Arc<dyn ProcessProbe>,
+        broadcast_cap: usize,
+    ) -> Result<(Self, WatchReceiver), String> {
+        let (watcher, watch_rx) = RunHostWatcher::spawn()?;
+        let (event_tx, _) = broadcast::channel(broadcast_cap);
         let instance_id = format!(
             "{}:{}",
             std::process::id(),
@@ -1766,12 +1789,7 @@ impl RunHostSupervisor {
             #[cfg(test)]
             reconcile_count: AtomicU64::new(0),
         });
-        let handle = SupervisionHandle {
-            ctx: ctx.clone(),
-            cmd_tx,
-            stop_tx,
-        };
-        let mut actor = Self {
+        let actor = Self {
             ctx,
             watcher,
             runs: HashMap::new(),
@@ -1782,8 +1800,7 @@ impl RunHostSupervisor {
             handed_off: false,
             handed_off_launches: HashMap::new(),
         };
-        let task = tokio::spawn(async move { actor.run(watch_rx, cmd_rx, stop_rx).await });
-        Ok((handle, task))
+        Ok((actor, watch_rx))
     }
 
     async fn run(
@@ -2023,7 +2040,37 @@ impl RunHostSupervisor {
                 return;
             }
         }
-        match inspect_run_host_in(root_dir, run_id, &binding, self.ctx.probe.as_ref()) {
+        let mut inspected =
+            inspect_run_host_in(root_dir, run_id, &binding, self.ctx.probe.as_ref());
+        if let InspectedRunHost::Alive {
+            record,
+            host_dir_name,
+        } = &inspected
+        {
+            self.track_alive(record, host_dir_name).await;
+            let Some(t) = self.runs.get_mut(&run_id) else {
+                return;
+            };
+            let first_watch = t.dir_watch.is_none();
+            t.ensure_watches(&self.watcher, root_dir.path(), false);
+            // A missing PID immediately queues another reconcile on macOS.
+            // After a read error, wait for recovery before watching it again.
+            if t.summary.status == SupervisedStatus::Alive {
+                t.ensure_pid_watch(&self.watcher);
+            }
+            // Adoption can wait for the database. An exit renamed into place
+            // during that wait predates both watches and produces no new hint.
+            if first_watch {
+                inspected =
+                    inspect_run_host_in(root_dir, run_id, &binding, self.ctx.probe.as_ref());
+                // Let the confirmed state arm only the watches it needs.
+                if !matches!(inspected, InspectedRunHost::Alive { .. }) {
+                    t.unwatch(&self.watcher);
+                }
+            }
+        }
+        match inspected {
+            InspectedRunHost::Alive { .. } => self.reconcile_alive(root_dir, run_id).await,
             InspectedRunHost::NoPointer => {
                 if self
                     .runs
@@ -2046,12 +2093,14 @@ impl RunHostSupervisor {
                 message,
                 host_gone,
             } => {
-                let unchanged = self.runs.get(&run_id).is_some_and(|t| {
+                if let Some(t) = self.runs.get_mut(&run_id).filter(|t| {
                     t.summary.status == SupervisedStatus::UnsupportedVersion
                         && t.summary.host_gone == Some(host_gone)
                         && t.summary.detail.as_deref() == Some(message.as_str())
-                });
-                if unchanged {
+                }) {
+                    if !host_gone {
+                        t.ensure_pid_watch(&self.watcher);
+                    }
                     return;
                 }
                 let payload = json!({
@@ -2075,7 +2124,6 @@ impl RunHostSupervisor {
                 {
                     self.storage_errors.clear_dedup(Some(run_id));
                     let lk = launch_cursor_key(&record);
-                    let pid = record.pid;
                     let t = self
                         .runs
                         .entry(run_id)
@@ -2088,16 +2136,11 @@ impl RunHostSupervisor {
                         None,
                         Some(message),
                     );
-                    if !host_gone && !t.pid_watched {
-                        t.pid_watched = self.watcher.watch_pid(pid).is_ok();
+                    if !host_gone {
+                        t.ensure_pid_watch(&self.watcher);
                     }
                 }
-            }
-            InspectedRunHost::Alive {
-                record,
-                host_dir_name,
-            } => {
-                self.reconcile_alive(root_dir, *record, host_dir_name).await;
+                return;
             }
             InspectedRunHost::Exited {
                 record,
@@ -2112,6 +2155,7 @@ impl RunHostSupervisor {
                     observed_at,
                 )
                 .await;
+                return;
             }
             InspectedRunHost::Crashed {
                 record,
@@ -2126,17 +2170,20 @@ impl RunHostSupervisor {
                     observed_at,
                 )
                 .await;
+                return;
+            }
+        }
+        // A repeated read error or a missing pointer can skip transition().
+        // Closeout grace and unsupported versions manage their own watches.
+        if let Some(t) = self.runs.get_mut(&run_id) {
+            if t.summary.status != SupervisedStatus::Alive {
+                t.unwatch(&self.watcher);
             }
         }
     }
 
-    async fn reconcile_alive(
-        &mut self,
-        root_dir: &PrivateDir,
-        record: RunHostRecord,
-        host_dir_name: String,
-    ) {
-        let (run_id, lk) = (record.run_id, launch_cursor_key(&record));
+    async fn track_alive(&mut self, record: &RunHostRecord, host_dir_name: &str) {
+        let (run_id, lk) = (record.run_id, launch_cursor_key(record));
         if self.runs.get(&run_id).is_some_and(|t| t.launch_key != lk) {
             if let Some(mut old) = self.runs.remove(&run_id) {
                 old.unwatch(&self.watcher);
@@ -2166,11 +2213,14 @@ impl RunHostSupervisor {
             {
                 return;
             }
-            let mut t = TrackedRun::new(record, host_dir_name, lk, seed);
+            let mut t = TrackedRun::new(record.clone(), host_dir_name.to_owned(), lk, seed);
             t.summary.applied_seq = applied_seed;
             self.ctx.sync_summary(&mut t.summary);
             self.runs.insert(run_id, t);
         }
+    }
+
+    async fn reconcile_alive(&mut self, root_dir: &PrivateDir, run_id: i64) {
         let read_res = {
             let Some(t) = self.runs.get_mut(&run_id) else {
                 return;
@@ -2192,10 +2242,7 @@ impl RunHostSupervisor {
                 if let Some(t) = self.runs.get_mut(&run_id) {
                     t.summary.status = SupervisedStatus::Alive;
                     t.summary.detail = None;
-                    t.ensure_watches(&self.watcher, root_dir.path(), false);
-                    if !t.pid_watched {
-                        t.pid_watched = self.watcher.watch_pid(t.record.pid).is_ok();
-                    }
+                    t.ensure_pid_watch(&self.watcher);
                     self.ctx.sync_summary(&mut t.summary);
                 }
                 if read.events.is_empty() {
@@ -4475,6 +4522,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_event_errors_and_missing_pointers_release_run_watches() {
+        fn watches(run: &TrackedRun) -> (bool, bool, bool) {
+            (
+                run.dir_watch.is_some(),
+                run.events_watch.is_some(),
+                run.pid_watched,
+            )
+        }
+
+        let state_dir = scratch_state_dir("storage-watches");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        let pid = std::process::id();
+        let started = format!("darwin:{BOOT_A}:1796723100:22");
+        probe.set_alive(pid, IdentityProvider::DarwinLibproc, &started);
+        let (_, name, digest) = setup_host_fixture(&state_dir, 601, pid, &started, 1);
+        record_bound_launch(&db, 601, &name, &digest, pid, &started).await;
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&name).unwrap();
+        host.write_atomic("events.jsonl", b"invalid\n").unwrap();
+        // Drive the actor directly so no queued watch hint can race these checks.
+        let cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        let (mut actor, _rx) =
+            RunHostSupervisor::prepare(cfg, db.clone(), metrics, probe, 8).unwrap();
+        for _ in 0..2 {
+            actor.reconcile_run(&root, 601, None).await;
+            assert_eq!(
+                actor.runs[&601].summary.status,
+                SupervisedStatus::StorageError
+            );
+        }
+        let repeated_error = watches(&actor.runs[&601]);
+
+        host.write_atomic("events.jsonl", b"").unwrap();
+        actor.reconcile_run(&root, 601, None).await;
+        assert_eq!(watches(&actor.runs[&601]), (true, true, true));
+
+        // Closeout grace deliberately watches the damaged log until the pointer vanishes.
+        let exit = json!({
+            "v": 1, "runId": 601, "hostPid": pid, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false, "stdout": "", "stderr": "",
+            "lastSeq": 1, "finishedAt": "2026-12-08T00:00:04.000Z",
+        });
+        host.write_atomic("exit.json", exit.to_string().as_bytes())
+            .unwrap();
+        actor.reconcile_run(&root, 601, None).await;
+        assert_eq!(watches(&actor.runs[&601]), (true, true, false));
+        std::fs::remove_file(root.path().join("run-601.json")).unwrap();
+        actor.reconcile_run(&root, 601, None).await;
+        let missing_pointer = watches(&actor.runs[&601]);
+        actor.watcher.shutdown();
+        db.shutdown();
+        std::fs::remove_dir_all(state_dir).unwrap();
+        assert_eq!(
+            [repeated_error, missing_pointer],
+            [(false, false, false); 2]
+        );
+    }
+
+    #[tokio::test]
     async fn persistent_event_log_error_dedups_rate_limits_per_host_and_does_not_retrigger_reconcile(
     ) {
         let state_dir = scratch_state_dir("storage-err-loop");
@@ -5187,6 +5296,74 @@ mod tests {
         db_b.shutdown();
         db_a.shutdown();
         let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[tokio::test]
+    async fn adoption_finds_exit_published_between_inspection_and_watch_registration() {
+        let state_dir = scratch_state_dir("adopt-exit");
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = open_test_db(&state_dir, metrics.clone()).await;
+        let probe = Arc::new(FakeProbe::new(Some(BOOT_A)));
+        // Keep the watched PID alive: no process-exit hint can rescue a missed rename.
+        let pid = std::process::id();
+        let started = format!("darwin:{BOOT_A}:1796723100:22");
+        probe.set_alive(pid, IdentityProvider::DarwinLibproc, &started);
+        let (_, name, digest) = setup_host_fixture(&state_dir, 962, pid, &started, 1);
+        record_bound_launch(&db, 962, &name, &digest, pid, &started).await;
+        let root = PrivateDir::open_root(&state_dir, RUN_HOSTS_DIR).unwrap();
+        let host = root.open_subdir(&name).unwrap();
+        let exit = json!({
+            "v": 1, "runId": 962, "hostPid": pid, "hostStarted": started,
+            "specDigest": digest, "code": 0, "timedOut": false, "notFound": false,
+            "stopped": false, "stoppedByPlane": false, "stdout": "ok", "stderr": "",
+            "lastSeq": 1, "finishedAt": "2026-12-08T00:00:04.000Z",
+        });
+        // Hold the writer until run_host.adopted is queued. Inspection already
+        // returned Alive, but no per-host watch can have been installed yet.
+        let (entered, held) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let writer = db.clone();
+        let blocker = tokio::spawn(async move {
+            writer
+                .write_immediate(WritePriority::P0, move |_| {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(10))
+                        .map_err(|e| e.to_string())
+                })
+                .await
+        });
+        held.await.unwrap();
+        let mut cfg = SupervisorConfig::new(state_dir.clone(), test_machine());
+        cfg.safety_liveness_interval = Duration::from_secs(60);
+        let (handle, task) = RunHostSupervisor::spawn(cfg, db.clone(), metrics, probe).unwrap();
+        let mut rx = handle.subscribe();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while db.metrics().snapshot().writer_queue_depth == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let event = r#"{"v":1,"seq":1,"at":"2026-12-08T00:00:03.000Z","kind":"exited","code":0,"timedOut":false,"notFound":false,"stopped":false,"stoppedByPlane":false}"#;
+        host.write_atomic("events.jsonl", format!("{event}\n").as_bytes())
+            .unwrap();
+        host.write_atomic("exit.json", exit.to_string().as_bytes())
+            .unwrap();
+        release.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+        next_event_matching(&mut rx, |ev| ev.kind == "run_host.event").await;
+        assert_eq!(
+            handle.read_run_exit(962).await.unwrap().unwrap().stdout,
+            "ok"
+        );
+        let (events, summary, _, ingested) =
+            handle.read_run_events_with_state(962, 0).await.unwrap();
+        assert_eq!((events.len(), ingested), (1, 1));
+        assert_eq!(summary.unwrap().status, SupervisedStatus::Exited);
+        handle.shutdown();
+        task.await.unwrap();
+        db.shutdown();
+        std::fs::remove_dir_all(state_dir).unwrap();
     }
 
     #[tokio::test]
