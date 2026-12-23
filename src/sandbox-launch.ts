@@ -14,10 +14,7 @@ import { SANDBOX_LAUNCH_SPEC, shellQuote, withRuntimeTemp, type SandboxLaunchSpe
 import { isLinuxSandboxTools, sandboxToolExclusions, verifyLinuxSandboxTools, type LinuxSandboxTools, type ToolExclusions } from "./sandbox-tools.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
-
-const REFUSED = 126;
-/** The status a launch stopped before it ran ends with (128 + SIGTERM). */
-const STOPPED = 143;
+import { launchDecision, REFUSED, SETUP_MS, setupFailure, STOPPED, type Retry } from "./sandbox-setup-retry.js";
 
 /** The runtime's options naming each program by its checked path: none is looked up by name. */
 const pathsOf = (tools: LinuxSandboxTools) => ({ bwrapPath: tools.bwrap.real, socatPath: tools.socat.real, seccompConfig: { applyPath: tools.seccomp.real } });
@@ -81,11 +78,15 @@ async function main(): Promise<number> {
     else withRuntimeTemp(undefined, () => undefined);
     // The command first says it started, on a descriptor of its own (3), before anything of the launch runs. A sandbox
     // whose setup failed (bubblewrap couldn't mount over a path another launch removed after the runtime looked)
-    // never ran the launch, so it is set up again from a fresh look, a few times; one that started is never re-run.
+    // never ran the launch, so it is set up again from a fresh look. One that started is never re-run.
     const started = `printf 1 >&3 || exit 125; exec 3>&-; exec ${shellQuote([spec.file, ...spec.args])}`;
-    for (let attempt = 1; ; attempt++) {
-      // Stopped during setup or between attempts: nothing starts.
+    const setupStart = performance.now();
+    const elapsed = () => performance.now() - setupStart;
+    let previous: Retry | undefined;
+    for (;;) {
+      // Both the backoff and rebuilding the command can use up the retry budget or receive a stop.
       if (stopping) return STOPPED;
+      if (previous && elapsed() >= SETUP_MS) break;
       const gone = missing(tools, exclusions);
       if (gone !== null) throw new Error(`the sandbox can't be made here: ${gone}`);
       const command = await wrapCommandWithSandboxLinux({
@@ -115,6 +116,7 @@ async function main(): Promise<number> {
         throw new Error("the sandbox runtime returned a command without its sandbox, its PID namespace, its seccomp filter or the programs it was handed");
       }
       if (stopping) return STOPPED;
+      if (previous && elapsed() >= SETUP_MS) break;
       const run = spawn("/bin/sh", ["-c", command], { stdio: ["inherit", "inherit", "pipe", "pipe"], env: launchEnv });
       child = run;
       let ran = false;
@@ -128,15 +130,20 @@ async function main(): Promise<number> {
         run.on("error", () => done(REFUSED));
         run.on("close", (code, signal) => done(code ?? (signal === null ? 1 : 128 + (({ SIGKILL: 9, SIGTERM: 15, SIGINT: 2, SIGHUP: 1 } as Record<string, number>)[signal] ?? 1))));
       });
-      if (!ran && stopping) return STOPPED;
-      if (ran || attempt >= 3) {
-        if (!ran) for (const one of held) process.stderr.write(one);
-        return status;
+      const next = launchDecision({ ran, stopping, status, stderr: Buffer.concat(held).toString() }, previous, elapsed());
+      if ("code" in next) {
+        if (next.stderr) process.stderr.write(next.stderr);
+        return next.code;
       }
+      child = null;
+      previous = next;
       try { cleanupBwrapMountPoints(); } catch { /* the next look is fresh either way */ }
-      await new Promise(done => setTimeout(done, 50 * attempt));
+      await new Promise(done => setTimeout(done, next.delayMs));
     }
+    process.stderr.write(setupFailure(previous.stderr));
+    return REFUSED;
   } catch (error) {
+    if (child === null && stopping) return STOPPED;
     if (child === null) { process.stderr.write(`toolroll sandbox: nothing was started: ${shownText(error instanceof Error ? error.message : String(error))}\n`); return REFUSED; }
     return 1;
   } finally {
