@@ -36,9 +36,10 @@ function consoleWorld(walCheckpoint: WalCheckpointOptions = {}, writerOptions: {
   const file = join(root, "orders.db");
   const store = openStore(file, { walCheckpoint });
   const timers = new EventEmitter();
-  store.attachRequestWriter({ ...writerOptions, setTimer: (run, ms) => {
+  // A wait's limit never passes by the clock: a test ends the wait itself, with the function waiting() gives it.
+  store.attachRequestWriter({ ...writerOptions, setTimer: run => {
     timers.emit("waiting", run);
-    return setTimeout(run, ms);
+    return {} as NodeJS.Timeout;
   } });
   const at = new Date();
   const alex = addApprover(store, "alex", at);
