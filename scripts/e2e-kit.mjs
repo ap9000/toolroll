@@ -324,9 +324,9 @@ export async function kitSave(page, form, { password = null, button = null, time
  * sam), a registered runner, Claude as every phase, `npm test` as the
  * project's check; the console and the worker started; alex signed in.
  */
-/** A cross-page fade the browser skipped mid-navigation (it reports the skip as an InvalidStateError). It is cosmetic:
- * the page itself loaded, and the shell settles these where it can (browser-shell.ts, app.tsx; serve.ts explains why a
- * page can't always). Every other browser error still fails "No browser errors on any page". */
+/** Chromium can skip a cross-page fade when the next page opts out. The workspace settles the promises it receives
+ * (browser-shell.ts, app.tsx), but a page such as the key's delivery page runs only its own script (mutation-key.ts).
+ * It is cosmetic: only this skip is ignored, and every other browser error still fails "No browser errors on any page". */
 export const SKIPPED_FADE = /Transition was aborted because of invalid state/;
 /** The check every run ends with. */
 export const BROWSER_CHECK = "No browser errors on any page";
@@ -813,15 +813,34 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   async function signIn(who, viewport = { width: 1440, height: 900 }, colorScheme = "light") {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme });
     const page = await context.newPage();
-    const where = () => { try { return new URL(page.url()).pathname; } catch { return page.url(); } };
+    const where = () => { try { return new URL(page.url()).pathname; } catch { return "(unknown path)"; } };
     page.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) problems.push(`${who} on ${where()}: ${String(error)}`); });
     page.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text()) && !SKIPPED_FADE.test(message.text())) problems.push(`${who} on ${where()}: ${message.text()}`); });
-    await page.goto(`${base}/login`);
-    await page.fill('input[name="name"]', who);
-    await page.fill('input[name="token"]', passwords[who]);
-    await Promise.all([page.waitForNavigation(), page.press('input[name="token"]', "Enter")]);
-    // A protected loopback install answers with the key's one delivery page, which stores it and moves on by itself.
-    await page.waitForURL(url => !url.pathname.startsWith("/login"), { timeout: 30_000 });
+    let step = "opening /login";
+    try {
+      await page.goto(`${base}/login`);
+      step = "filling the sign-in form";
+      await page.fill('input[name="name"]', who);
+      await page.fill('input[name="token"]', passwords[who]);
+      step = "submitting the sign-in form";
+      const [response] = await Promise.all([page.waitForNavigation(), page.press('input[name="token"]', "Enter")]);
+      // A protected loopback install answers with the key's one delivery page, which stores it and moves on by itself.
+      const first = response ? `${response.request().method()} HTTP ${response.status()}` : "a same-document navigation";
+      step = `waiting for a page outside /login after ${first}`;
+      await page.waitForURL(url => !url.pathname.startsWith("/login"), { timeout: 30_000 });
+    } catch (error) {
+      // Read only visible page labels. The delivery script contains the key, and a Playwright log can include URLs.
+      const shown = await page.evaluate(() => {
+        const refusal = document.querySelector('form[action="/login"]') && document.querySelector(".k-refusal [role=alert]");
+        return {
+          path: location.pathname, title: document.title,
+          formError: refusal?.checkVisibility({ visibilityProperty: true }) ? refusal.innerText.trim() : null,
+          deliveryPage: document.querySelector("body > p")?.innerText.startsWith("Opening Toolroll") === true,
+        };
+      }).catch(() => ({ path: where(), page: "unavailable" }));
+      const detail = JSON.stringify(shown).replaceAll(passwords[who], "[redacted]").replace(/[a-f0-9]{64}/gi, "[redacted]");
+      throw new Error(`Sign-in for ${who} failed while ${step} (${error.name}): ${detail}`);
+    }
     openPages.push(page);
     return page;
   }
