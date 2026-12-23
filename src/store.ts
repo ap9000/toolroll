@@ -77,7 +77,7 @@ import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
 import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
-import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
+import { instrumentDatabase, measureWriteWait, recordWalCommit, throughRequestReads } from "./sqlite-telemetry.js";
 import { registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
 import { trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
@@ -2211,7 +2211,7 @@ function walLeadingStatement(sql: string): string {
   return text;
 }
 
-function isWalWriteStatement(sql: string): boolean {
+export function isWalWriteStatement(sql: string): boolean {
   const body = walLeadingStatement(sql);
   return WAL_WRITE_VERB.test(body) && !WAL_TEMP_ONLY_VERB.test(body);
 }
@@ -2489,7 +2489,13 @@ class WalCheckpointer {
     throw new WalBackpressureError(this.lastCommittedLog, this.walBytes());
   }
 
+  /** Lift backpressure if the readers have gone. Never refuses: a savepoint may only read, and its writes are checked. */
+  clearIfBlocked(): void {
+    try { this.assertWriteAllowed(); } catch (error) { if (!(error instanceof WalBackpressureError)) throw error; }
+  }
+
   onCommit(): void {
+    recordWalCommit();
     if (this.disabled || this.closed || this.handleClosed()) return;
     const now = this.clock();
     if (!this.dirty) {
@@ -3675,6 +3681,8 @@ export class Store {
   // Recovery eligibility uses a savepoint for a consistent read; settlement nests
   // its exact recheck/write here so an outer failure still rolls back both records.
   savepoint<T>(body: () => T): T {
+    // Once the savepoint is open, a full WAL can no longer be cleared before the first write.
+    if (!this.transacting) this.walCheckpointer?.clearIfBlocked();
     const name = `sp_${this.savepointCounter++}`;
     this.db.exec(`SAVEPOINT ${name}`);
     try {
@@ -5729,7 +5737,11 @@ export class Store {
 
   /** Kept at most once a minute: a busy script doesn't write on every request. */
   touchApiToken(id: string, now: Date): void {
-    this.runSql("UPDATE credential SET last_used_at = ? WHERE id = ? AND kind = 'person' AND (last_used_at IS NULL OR last_used_at < ?)", now.toISOString(), id, new Date(now.getTime() - 60_000).toISOString());
+    const cutoff = new Date(now.getTime() - 60_000).toISOString();
+    const due = "id = ? AND kind = 'person' AND (last_used_at IS NULL OR last_used_at < ?)";
+    // Skip the write lock on repeat requests. Another process can still touch it after this read.
+    if (this.getOne(`SELECT 1 FROM credential WHERE ${due}`, id, cutoff) === undefined) return;
+    this.runSql(`UPDATE credential SET last_used_at = ? WHERE ${due}`, now.toISOString(), id, cutoff);
   }
 
   revokeApiToken(id: string, by: string, now: Date, why = "revoked"): boolean {
