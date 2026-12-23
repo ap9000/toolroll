@@ -23,13 +23,15 @@
  * Exit 0 only when all of that held; anything else names the step. It never touches the live service or database.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:net";
 import { pathToFileURL } from "node:url";
 import { assertIsolated, isolatedEnvironment } from "./isolated-env.mjs";
 import { openDeploymentDatabase, snapshot } from "./deploy-phases.mjs";
+import { requireHostEngine } from "./deploy-paths.mjs";
+import { PLATFORMS } from "./tui-build.mjs";
 
 /** The person's folders that stay unreadable even where a wider read is allowed (Toolroll's state, every secret). */
 export const SECRET_FOLDERS = [".toolroll", ".standing-orders", ".config", ".ssh", ".gnupg", ".aws", ".claude", ".codex", ".gemini", ".docker", ".kube", ".netrc", ".npmrc",
@@ -71,9 +73,10 @@ const realOr = path => { try { return realpathSync(path); } catch { return null;
  * writes only inside `root` (a build also into the checkout, never its .git); no network, or (`port`) only the
  * rehearsal's own loopback port. Accident-proofing for a person-approved candidate, never a sandbox against hostile
  * code (AGENTS.md).
- * @param {{ root: string, checkout?: string | null, home?: string, port?: number | null, build?: boolean, node?: string }} where
+ * @param {{ root: string, checkout?: string | null, home?: string, port?: number | null, build?: boolean, node?: string,
+ *   rust?: { toolchain: string, registry: string, developer: string } }} where
  */
-export function fenceProfile({ root, checkout = null, home = homedir(), port = null, build = false, node = process.execPath }) {
+export function fenceProfile({ root, checkout = null, home = homedir(), port = null, build = false, node = process.execPath, rust }) {
   const realRoot = realpathSync(root);
   const reads = [realRoot, ...SYSTEM_READS];
   const ownCode = [];
@@ -89,6 +92,17 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
   }
   const nodeHome = dirname(dirname(realpathSync(node)));
   reads.push(nodeHome);
+  // Ordinary reads, before the secret-folder denial. Never give these the checkout's exception.
+  if (build && rust) {
+    for (const path of [rust.toolchain, rust.registry, rust.developer]) {
+      if (realpathSync(path) !== path) throw new Error("A Rust build folder moved before the build could start.");
+      reads.push(path);
+    }
+  }
+  // A custom Cargo home can be under an existing read (for example /usr/local).
+  // In that case exclude everything but the registry, even from that wider read.
+  const cargoHome = build && rust ? dirname(rust.registry) : null;
+  const hideCargo = cargoHome !== null && reads.some(dir => cargoHome === dir || cargoHome.startsWith(dir + "/"));
   const writes = [realRoot, ...(build && checkout !== null ? [realpathSync(checkout)] : [])];
   return [
     "(version 1)",
@@ -106,6 +120,7 @@ export function fenceProfile({ root, checkout = null, home = homedir(), port = n
       // …and the folders above it by metadata alone (Node's realpath lstats each one): that each exists, never what is in it.
       `(allow file-read-metadata ${[...new Set(ownCode.flatMap(ancestorsOf))].map(one => `(literal ${sbString(one)})`).join(" ")})`,
     ]),
+    ...(hideCargo ? [`(deny file-read-data (require-all (subpath ${sbString(cargoHome)}) (require-not (subpath ${sbString(rust.registry)}))))`] : []),
     // Writes: the throwaway folder (and, building, the checkout but never its Git directory).
     "(deny file-write*)",
     `(allow file-write* ${writes.map(one => `(subpath ${sbString(one)})`).join(" ")} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/") (literal "/dev/dtracehelper"))`,
@@ -208,12 +223,22 @@ function firstEnvelope(child, timeoutMs) {
 
 /** A throwaway computer in `world` (inside `root`), built from nothing, and the check that refuses a spawn when anything
  * of the person's would reach it (assertIsolated throws, naming every problem). */
-function throwaway({ root, world, home, set = {} }) {
+function throwaway({ root, world, home, set = {}, rust }) {
   mkdirSync(world, { recursive: true, mode: 0o700 });
   // Its approved tools come from node's own folder and the system's, never from the caller's PATH.
   const outer = { ...process.env, PATH: [dirname(realpathSync(process.execPath)), "/usr/bin", "/bin"].join(":") };
   const made = isolatedEnvironment({ root: world, owner: root, outer, set: { TOOLROLL_NO_PLAN_PROBE: "1", TOOLROLL_NO_TASK_CLASSIFIER: "1", ...set } });
-  return () => { assertIsolated(made.env, { root, homes: [realpathSync(home)] }); return made.env; };
+  if (rust) {
+    const cargo = join(world, "cargo");
+    mkdirSync(cargo, { mode: 0o700 });
+    symlinkSync(rust.registry, join(cargo, "registry"));
+    Object.assign(made.env, {
+      PATH: [join(rust.toolchain, "bin"), join(rust.developer, "usr/bin"), made.env.PATH].join(":"),
+      TOOLROLL_DEPLOY_TOOLCHAIN: rust.toolchain, CARGO_HOME: cargo, CARGO_TARGET_DIR: join(world, "target"),
+      CARGO_NET_OFFLINE: "true", DEVELOPER_DIR: rust.developer, SDKROOT: join(rust.developer, "SDKs/MacOSX.sdk"),
+    });
+  }
+  return () => { assertIsolated(made.env, { root, homes: [realpathSync(home)], deployBuild: rust }); return made.env; };
 }
 
 /** Write a fence profile into `root` and wrap argv in it; outside macOS, refuse. */
@@ -238,21 +263,51 @@ function removeLeft(root, paths) {
   return problems;
 }
 
+const fetchCrates = "Run `cd tui && cargo fetch --locked`";
+
+/** Only the numeric pin comes from the checkout. Resolve the outer homes, then refuse redirected grants below them. */
+function rustInputs(checkout, home, platform, outer, clt) {
+  const spec = PLATFORMS[`${platform}-${process.arch}`];
+  if (platform !== "darwin" || !spec) throw new Error(`the deploy check's fence needs macOS (sandbox-exec); this is ${platform}-${process.arch}`);
+  const pin = join(realpathSync(checkout), "tui/rust-toolchain.toml");
+  const lines = realOr(pin) === pin && lstatSync(pin).isFile()
+    ? readFileSync(pin, "utf8").split(/\r?\n/).filter(line => /^\s*channel\s*=/.test(line)) : [];
+  const channel = lines.length === 1 && /^\s*channel\s*=\s*"(\d+\.\d+\.\d+)"\s*(?:#.*)?$/.exec(lines[0])?.[1];
+  if (!channel) throw new Error("Set the Rust channel in tui/rust-toolchain.toml to an exact version such as 1.90.0.");
+  const name = `${channel}-${spec.target}`;
+  const rustup = realOr(outer.RUSTUP_HOME || join(home, ".rustup"));
+  const cargo = realOr(outer.CARGO_HOME || join(home, ".cargo"));
+  const toolchain = rustup && join(rustup, "toolchains", name);
+  const registry = cargo && join(cargo, "registry");
+  const directory = path => path && realOr(path) === path && lstatSync(path).isDirectory();
+  if (!directory(toolchain) || !directory(join(toolchain, "bin")) ||
+      !["cargo", "rustc"].every(tool => lstatSync(join(toolchain, "bin", tool), { throwIfNoEntry: false })?.isFile())) {
+    throw new Error(`Run \`rustup toolchain install ${name}\` to install the missing Rust toolchain.`);
+  }
+  if (!directory(registry)) throw new Error(`${fetchCrates} to populate the missing Cargo registry.`);
+  const developer = realOr(clt);
+  if (!directory(developer) || !directory(join(developer, "usr/bin")) || !realOr(join(developer, "SDKs/MacOSX.sdk"))?.startsWith(developer + "/")) {
+    throw new Error("Run `xcode-select --install` to install the missing Command Line Tools.");
+  }
+  return { toolchain, registry, developer };
+}
+
 /**
- * The release commit's build, inside a throwaway computer and the fence (no network, reads only of the checkout, node
- * and the system, writes only into the checkout and the throwaway folder): `npm run build`, its scripts and every
+ * The release commit's build, inside a throwaway computer and the fence (no network, reads of the checkout, node,
+ * the system and offline Rust inputs, writes only into the checkout and the throwaway folder): `npm run build`, its scripts and every
  * dependency they load included. `{ ok, why }`.
  */
 export function buildInFence({ checkout, copy }, io = {}) {
   const platform = io.platform ?? process.platform, run = io.spawnSync ?? spawnSync, home = io.home ?? homedir();
   const root = realpathSync(dirname(copy)), world = join(root, "build-world");
   try {
-    const checked = throwaway({ root, world, home });
-    const inFence = fenceFor(platform, root, "build-fence", { checkout, home, build: true });
+    const rust = rustInputs(checkout, home, platform, io.outer ?? process.env, io.clt ?? "/Library/Developer/CommandLineTools");
+    const checked = throwaway({ root, world, home, rust });
+    const inFence = fenceFor(platform, root, "build-fence", { checkout, home, build: true, rust });
     // Its own process group (outside the fence, so this process can still stop it): anything the build leaves running
     // is found and stopped, and fails the build (Codex confirmation: background children were never proven gone).
     const [cmd, ...args] = ["/usr/bin/perl", "-e", "setpgrp(0,0); exec @ARGV or die", ...inFence(["npm", "run", "build"])];
-    const built = run(cmd, args, { cwd: realpathSync(checkout), env: checked(), encoding: "utf8", timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "inherit", "inherit"] });
+    const built = run(cmd, args, { cwd: realpathSync(checkout), env: checked(), encoding: "utf8", timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "inherit", "pipe"] });
     const signal = io.kill ?? ((pid, sig) => process.kill(pid, sig));
     let left = false;
     if (typeof built.pid === "number" && built.pid > 0) {
@@ -260,9 +315,13 @@ export function buildInFence({ checkout, copy }, io = {}) {
       try { signal(-built.pid, 0); left = true; } catch (error) { left = error?.code !== "ESRCH"; }
       if (left) { try { signal(-built.pid, "SIGKILL"); } catch { /* gone meanwhile */ } }
     }
+    const offline = built.status !== 0 && /--offline was specified|offline mode \(`?--offline|no matching package named .* found[\s\S]*crates\.io/i.test(built.stderr ?? "");
+    if (built.stderr && !offline) process.stderr.write(built.stderr);
     if (built.error !== undefined) return { ok: false, why: `the build couldn't start: ${built.error.message}` };
     if (left) return { ok: false, why: "the build left processes running; they were stopped" };
+    if (offline) return { ok: false, why: `${fetchCrates} to download the crates missing from the offline registry.` };
     if (built.status !== 0) return { ok: false, why: `the build exited ${built.status}` };
+    requireHostEngine(checkout, platform);
     return { ok: true };
   } catch (error) {
     return { ok: false, why: String(error?.message ?? error) };

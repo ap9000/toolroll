@@ -5,7 +5,7 @@
  * notification wait, then every process stopped and the copy gone.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -18,6 +18,104 @@ import { openStore } from "./store.js";
 
 const REAL_MAC = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") && !INSIDE_FENCE;
 const table = (name: string, count: number, hash: string) => ({ name, columns: ["id"], count, hash });
+
+/** Stand-in Rust inputs outside the throwaway world, shared by the profile and real Seatbelt cases. */
+function buildFixture() {
+  const box = realpathSync(mkdtempSync(join(tmpdir(), "so-build-fence-")));
+  const checkout = join(box, "checkout"), home = join(box, "home"), root = join(box, "copy");
+  const copy = join(root, "orders.db"), pin = join(checkout, "tui/rust-toolchain.toml");
+  const name = `1.90.0-${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`;
+  const outer = { RUSTUP_HOME: join(home, "rustup"), CARGO_HOME: join(home, "cargo") };
+  const toolchain = join(outer.RUSTUP_HOME, "toolchains", name), registry = join(outer.CARGO_HOME, "registry");
+  const developer = join(box, "CommandLineTools"), engine = `dist/engine/darwin-${process.arch}/toolroll-engine`;
+  for (const dir of [root, join(checkout, "tui"), join(toolchain, "bin"), registry, join(developer, "usr/bin"), join(developer, "SDKs/MacOSX.sdk"), join(home, ".ssh")]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  writeFileSync(copy, "");
+  writeFileSync(pin, '[toolchain]\nchannel = "1.90.0"\n');
+  for (const tool of ["cargo", "rustc"]) writeFileSync(join(toolchain, "bin", tool), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(registry, "crate"), "cached");
+  writeFileSync(join(outer.CARGO_HOME, "credentials.toml"), "private");
+  writeFileSync(join(home, ".ssh/key"), "private");
+  const io = { platform: "darwin" as const, home, outer, clt: developer };
+  return { box, checkout, home, root, copy, pin, engine, name, io, rust: { toolchain, registry, developer } };
+}
+
+describe("offline deploy build", () => {
+  test("only the build reads the pinned toolchain, registry and Command Line Tools, with no more writes or network", () => {
+    const f = buildFixture();
+    const { root, checkout, home, rust } = f;
+    const { toolchain, registry, developer } = rust;
+    const base = { root, checkout, home };
+    for (const options of [base, { ...base, port: 41234 }]) {
+      expect(fenceProfile({ ...options, rust })).toBe(fenceProfile(options));
+      for (const dir of Object.values(rust)) expect(fenceProfile(options)).not.toContain(dir);
+    }
+    const wide = fenceProfile({ ...base, root: home, build: true, rust });
+    expect(wide).toContain(`(deny file-read-data (require-all (subpath "${f.io.outer.CARGO_HOME}") (require-not (subpath "${registry}"))))`);
+    const world = join(root, "build-world");
+    const spawnSync = (_command: string, _args: string[], { env }: { env: Record<string, string> }) => {
+      const profile = readFileSync(join(root, "build-fence.sb"), "utf8");
+      const extra = [toolchain, registry, developer].map(dir => ` (subpath "${dir}")`).join("");
+      const ordinary = fenceProfile({ ...base, build: true });
+      expect(profile).toBe(ordinary.replace(' (literal "/")', extra + ' (literal "/")'));
+      expect(profile).not.toContain(`(subpath "${f.io.outer.CARGO_HOME}")`);
+      expect(profile.indexOf(extra)).toBeLessThan(profile.indexOf("(deny file-read*"));
+      expect(env["PATH"]!.split(":")).toEqual([join(toolchain, "bin"), join(developer, "usr/bin"), join(world, "bin"), join(world, "tools")]);
+      expect(env).toMatchObject({ TOOLROLL_DEPLOY_TOOLCHAIN: toolchain, CARGO_HOME: join(world, "cargo"),
+        CARGO_TARGET_DIR: join(world, "target"), CARGO_NET_OFFLINE: "true", DEVELOPER_DIR: developer, SDKROOT: join(developer, "SDKs/MacOSX.sdk") });
+      expect(realpathSync(join(env["CARGO_HOME"]!, "registry"))).toBe(registry);
+      expect(readdirSync(env["CARGO_HOME"]!)).toEqual(["registry"]);
+      mkdirSync(env["CARGO_TARGET_DIR"]!);
+      mkdirSync(join(checkout, f.engine, ".."), { recursive: true });
+      writeFileSync(join(checkout, f.engine), "built");
+      return { status: 0 };
+    };
+    expect(buildInFence(f, { ...f.io, spawnSync })).toEqual({ ok: true });
+    expect(existsSync(world)).toBe(false);
+    expect(readFileSync(join(registry, "crate"), "utf8")).toBe("cached");
+  });
+
+  test("the channel must be an exact numeric version before it can name a folder", () => {
+    const f = buildFixture();
+    for (const channel of ["../.ssh", "stable", "1.90", "1.90.0/../../secret", "1.90.0-beta"]) {
+      writeFileSync(f.pin, `[toolchain]\nchannel = "${channel}"\n`);
+      expect(buildInFence(f, { ...f.io, spawnSync: () => ({ status: 0 }) })).toMatchObject({ ok: false, why: expect.stringMatching(/channel.*exact version/) });
+    }
+  });
+
+  test("missing offline inputs say how to install them", () => {
+    const f = buildFixture();
+    const io = { ...f.io, spawnSync: () => ({ status: 101, stderr: "error: failed to download a crate\nattempting to make an HTTP request, but --offline was specified" }) };
+    expect(buildInFence(f, io)).toEqual({ ok: false, why: "Run `cd tui && cargo fetch --locked` to download the crates missing from the offline registry." });
+    for (const [dir, why] of [
+      [f.rust.developer, "Run `xcode-select --install` to install the missing Command Line Tools."],
+      [f.rust.registry, "Run `cd tui && cargo fetch --locked` to populate the missing Cargo registry."],
+      [f.rust.toolchain, `Run \`rustup toolchain install ${f.name}\` to install the missing Rust toolchain.`],
+    ] as const) {
+      rmSync(dir, { recursive: true });
+      expect(buildInFence(f, io)).toEqual({ ok: false, why });
+    }
+  });
+
+  test("a registry link cannot grant access to the cargo home", () => {
+    const f = buildFixture();
+    rmSync(f.rust.registry, { recursive: true });
+    symlinkSync(f.io.outer.CARGO_HOME, f.rust.registry);
+    expect(buildInFence(f, { ...f.io, spawnSync: () => ({ status: 0 }) })).toMatchObject({ ok: false, why: expect.stringMatching(/registry/) });
+  });
+
+  test.each(["missing", "symlink"])("exit zero with a %s host engine still fails", kind => {
+    const f = buildFixture();
+    if (kind === "symlink") {
+      mkdirSync(join(f.checkout, f.engine, ".."), { recursive: true });
+      symlinkSync(f.pin, join(f.checkout, f.engine));
+    }
+    expect(buildInFence(f, { ...f.io, spawnSync: () => ({ status: 0 }) })).toMatchObject({
+      ok: false, why: expect.stringContaining(`the build left no engine at ${f.engine}`),
+    });
+  });
+});
 
 describe("deploy check rules", () => {
   test("the upgraded copy keeps history: same schema keeps every row, a new one changes history only by the update rules", () => {
@@ -132,6 +230,13 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
     expect(read(join(checkout, "dist", "store.js")).status).toBe(0);
     expect(read(join(checkout, "node_modules", "pkg", "index.js")).status).toBe(0);
     expect(read(join(home, ".config", "standing-orders", "orders.db")).status).not.toBe(0);
+
+    // Simulate an outer Cargo home inside a location the profile already reads.
+    const f = buildFixture();
+    writeFileSync(profile, fenceProfile({ root: f.home, home: f.home, build: true, rust: f.rust }));
+    expect(read(join(f.rust.registry, "crate")).status).toBe(0);
+    expect(read(join(f.io.outer.CARGO_HOME, "credentials.toml")).status).not.toBe(0);
+    expect(read(join(f.home, ".ssh/key")).status).not.toBe(0);
   });
 
   test("the fence refuses the network, other loopback ports, reads and writes outside; its own port and folder work", async () => {
@@ -170,18 +275,26 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
 
   test("the build runs inside the fence: it writes its output, and a build that writes outside its checkout fails", () => {
     const make = (script: string) => {
-      const box = realpathSync(mkdtempSync(join(tmpdir(), "so-build-fence-")));
-      const checkout = join(box, "checkout"), copyDir = join(box, "copy");
-      mkdirSync(checkout); mkdirSync(copyDir, { mode: 0o700 });
-      writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", scripts: { build: script } }));
-      writeFileSync(join(copyDir, "orders.db"), "");
-      return { box, checkout, copy: join(copyDir, "orders.db") };
+      const f = buildFixture();
+      writeFileSync(join(f.checkout, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", scripts: { build: script } }));
+      return f;
     };
-    const good = make(`node -e "require('fs').mkdirSync('dist',{recursive:true}); require('fs').writeFileSync('dist/out.txt','built')"`);
-    expect(buildInFence({ checkout: good.checkout, copy: good.copy })).toEqual({ ok: true });
+    const good = make("node build.cjs");
+    writeFileSync(join(good.checkout, "build.cjs"), `
+      const fs = require("node:fs"), path = require("node:path");
+      for (const file of [process.env.TOOLROLL_DEPLOY_TOOLCHAIN + "/bin/cargo", process.env.CARGO_HOME + "/registry/crate"]) fs.readFileSync(file);
+      for (const file of ${JSON.stringify([join(good.io.outer.CARGO_HOME, "credentials.toml"), join(good.home, ".ssh/key")])}) {
+        try { fs.readFileSync(file); throw Error("read a secret"); } catch (e) { if (e.code !== "EPERM") throw e; }
+      }
+      try { fs.writeFileSync(process.env.CARGO_HOME + "/registry/crate", "x"); throw Error("wrote the registry"); } catch (e) { if (e.code !== "EPERM") throw e; }
+      fs.mkdirSync(path.dirname("${good.engine}"), { recursive: true });
+      fs.writeFileSync("${good.engine}", "engine");
+      fs.writeFileSync("dist/out.txt", "built");
+    `);
+    expect(buildInFence(good, good.io)).toEqual({ ok: true });
     expect(existsSync(join(good.checkout, "dist", "out.txt"))).toBe(true);
     const bad = make(`node -e "require('fs').writeFileSync('../escaped.txt','x')"`);
-    expect(buildInFence({ checkout: bad.checkout, copy: bad.copy })).toMatchObject({ ok: false });
+    expect(buildInFence(bad, bad.io)).toMatchObject({ ok: false });
     expect(existsSync(join(bad.box, "escaped.txt"))).toBe(false);
   });
 

@@ -262,7 +262,7 @@ import {
   NO_AGENT_TITLE,
   scopeApprovedForDispatch,
 } from "./dispatch.js";
-import { dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
+import { clearDetachedProject, dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDetachedProject, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
 import { warmWorkspaceRenderer } from "./workspace-ssr.js";
@@ -2892,9 +2892,13 @@ async function tickCommand(
   let base = explicitBase;
   if (base === undefined) {
     const head = await git("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
-    if (head.code !== 0 || head.stdout.trim() === "") return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    if (head.code !== 0 || head.stdout.trim() === "") {
+      if (!housekeepingOnly) recordDetachedProject(store, repo, runner, targetTaskRef, clock(), passStartedAt);
+      return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    }
     base = head.stdout.trim();
   }
+  clearDetachedProject(store, repo, passStartedAt, clock());
 
   // Start commit for new checkouts (fresh-start.ts): resolved lazily once per pass, only when a lease is about to
   // happen (idle ticks make no network call). Explicit `--base` skips remote-main resolution completely. Inside `watch`
@@ -12058,6 +12062,7 @@ function showTask(positional: readonly string[], context: Context): number {
   // Accepted (or complete): the person's own check is done, so the frozen "an operator must accept it" lines no longer say
   // anything true (the page leaves them out the same way, render-results.ts).
   const checkedByPerson = detail.proofAccepted || shared?.headline === "Complete";
+  const branchExplained = detail.dispatch?.code === "project-detached" && shared?.sentence === detail.dispatch.detail;
   const shownReasons = checkedByPerson ? detail.proofReasons.filter(reason => manualReviewCriterionOf(reason) === null) : detail.proofReasons;
   const shownMatrix = checkedByPerson ? detail.proofMatrix.map(row => ({ ...row, detail: row.detail.filter(line => manualReviewCriterionOf(line) === null) })) : detail.proofMatrix;
   return succeed(write, json, "task show", detail, () => [
@@ -12127,8 +12132,10 @@ function showTask(positional: readonly string[], context: Context): number {
     ...(detail.claim === null ? [] : [`  claimed by ${detail.claim.runner} until ${detail.claim.expiresAt}`]),
     // A detail that already starts with its summary (a sign-in's own sentence) is said once.
     // Complete work dispatches nothing more: its dispatch reading (a proof diagnostic) would only contradict its status.
-    ...(detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
-    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips.map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
+    ...(branchExplained || detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
+    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips
+      .filter(one => one.reason !== "project-detached")
+      .map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
     ...(detail.control.kind === "none"
       ? []
       : detail.control.kind === "stop"

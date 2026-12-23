@@ -17,6 +17,8 @@ Fixes for first tasks on slow computers, Linux checks that run side by side, and
   sandbox was being set up. Setup is tried again for up to 10 seconds; what the sandbox blocks is unchanged.
 - Task page: after you answer a question, "has your answer" shows even when a live update removes the question first.
 - After a restart, a run that finishes while Toolroll is taking it over is no longer missed.
+- The Task page now explains when a project has no branch checked out. Switch to a branch and the task starts
+  automatically.
 
 ## 0.9.209 — 2026-12-22
 

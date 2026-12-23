@@ -289,9 +289,9 @@ export function validOverrides(set, { root, tmp = null }) {
  *     openers, gh and `security` (STAND_IN_ONLY) nowhere else.
  * Run it on the exact environment a process starts with, after every spread and override.
  * @param {Record<string, string | undefined>} env
- * @param {{ root: string, homes?: string[], names?: string[] | null }} where
+ * @param {{ root: string, homes?: string[], names?: string[] | null, deployBuild?: { toolchain: string, developer: string } }} where
  */
-export function assertIsolated(env, { root, homes = personHomes(), names = null }) {
+export function assertIsolated(env, { root, homes = personHomes(), names = null, deployBuild }) {
   const base = real(root);
   const problems = [];
   if (!env.HOME || !inside(real(env.HOME), base)) problems.push(`HOME is ${env.HOME ?? "unset"}, outside ${base}`);
@@ -306,7 +306,17 @@ export function assertIsolated(env, { root, homes = personHomes(), names = null 
     else if (startupHook(name, value)) problems.push(`${name} is a startup hook`);
     else if (names !== null && !names.includes(name)) problems.push(`${name} isn't a name this child may get`);
   }
-  for (const folder of String(env.PATH ?? "").split(delimiter)) {
+  const folders = String(env.PATH ?? "").split(delimiter);
+  // Only the offline deploy build has these two read-only tool folders in its fence.
+  if (deployBuild) {
+    for (const bin of [join(deployBuild.toolchain, "bin"), join(deployBuild.developer, "usr/bin")]) {
+      if (folders.shift() !== bin || realpathSync(bin) !== bin) problems.push(`expected deploy tool folder ${bin} on PATH`);
+    }
+    for (const name of ["CARGO_HOME", "CARGO_TARGET_DIR"]) {
+      if (!env[name] || !inside(real(env[name]), base)) problems.push(`${name} must be inside the world`);
+    }
+  }
+  for (const folder of folders) {
     if (folder === "" || !isAbsolute(folder)) { problems.push(`PATH has ${folder === "" ? "an empty" : "a relative"} entry (${folder || "the working folder"})`); continue; }
     if (!inside(real(folder), base)) { problems.push(`PATH entry ${folder} is not a folder of the world`); continue; }
     let entries;

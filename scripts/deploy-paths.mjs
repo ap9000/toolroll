@@ -1,11 +1,20 @@
 // Where deploy-browser finds the installation, under the product's current
 // name or an older one (src/names.ts). Nothing here moves a folder.
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The candidate's own names module (dist/names.js). */
 export const loadNames = dist => import(pathToFileURL(join(dist, "names.js")).href);
+
+/** Both deployment builds must supply their own host binary, with no links in its path. */
+export function requireHostEngine(root, platform = process.platform) {
+  const relative = join("dist", "engine", `${platform}-${process.arch}`, "toolroll-engine");
+  const file = join(realpathSync(root), relative);
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) {
+    throw new Error(`the build left no engine at ${relative} (a regular file is required).`);
+  }
+}
 
 /** The state folder under ~/.config (or $XDG_CONFIG_HOME): the one holding
  * orders.db, else the first that exists — the plane's own namedFolder. */
