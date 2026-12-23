@@ -11,7 +11,7 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, shortWriterWait, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { run as exec, type ExecResult } from "./exec.js";
@@ -177,6 +177,32 @@ describe("overlapping flow passes", () => {
     release();
     expect(await first).toBe("ran");
     expect(await alone("steps", repo, "idle", async () => "ran")).toBe("ran");
+  });
+
+  test("a competing writer gets a turn before card moves can stack a second of lock waits", async () => {
+    shortWriterWait(store);
+    const now = new Date();
+    const flow = store.createFlow({ repo, name: "Incoming", by: "owner", definitionJson: JSON.stringify(validateFlowDefinition({
+      version: 1, start: "in", stages: [{ id: "in", title: "Inbox", kind: "inbox" }],
+    })) }, now);
+    const cards = Array.from({ length: 5 }, () => {
+      const card = store.addFlowCard({ flow, title: "Next", description: null, stage: "in", by: "owner", byKind: "person" }, now);
+      store.updateFlowCard(card, { waiting: "Moved back to inbox" }, now);
+      return card;
+    });
+    const other = openStore(db);
+    try {
+      other.handle.exec("BEGIN IMMEDIATE");
+      const start = performance.now();
+      const released = new Promise<number>(resolve => setImmediate(() => {
+        other.handle.exec("ROLLBACK");
+        resolve(performance.now() - start);
+      }));
+      const pass = await flowHousekeeping(store, repo, () => now, { ...io(idle), controlLoop: true }, () => false);
+      expect(await released).toBeLessThan(1_000);
+      expect(pass.flows.problems).toEqual([]);
+      expect(cards.every(id => store.getFlowCard(id)?.waiting === null)).toBe(true);
+    } finally { other.close(); }
   });
 
   test("passes started together run a card's check once and move it once, then the next zone's work is filed once", async () => {

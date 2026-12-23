@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { briefly, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
+import { startReviewSlots } from "./build-review.js";
+import { ChatState } from "./chat-delivery-state.js";
 import { WorktreePool, worktreePath } from "./worktree.js";
 
 let root: string, file: string, store: Store, other: Store;
@@ -44,6 +46,28 @@ test("with another connection holding the write lock, the control loop's writes 
   // The lock free again: the same writes go through, and the short wait stays the connection's own.
   expect(store.sealLedger()).toBeGreaterThan(0);
   expect(Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"])).toBe(250);
+});
+
+test("an empty review beat needs no write lock even if another writer arrived after the probe", () => {
+  shortWriterWait(store);
+  const slots = startReviewSlots(store);
+  other.handle.exec("BEGIN IMMEDIATE");
+  expect(slots.start({ runner: "builder", token: "local", repos: [root], root, clock: () => new Date() })).toBe(0);
+});
+
+test("chat followers on the project loops never queue behind a competing writer or assume custody", () => {
+  shortWriterWait(store);
+  const chat = new ChatState(store, "slack");
+  const now = new Date();
+  other.handle.exec("BEGIN IMMEDIATE");
+  const start = performance.now();
+  for (let i = 0; i < 9; i++) {
+    expect(() => chat.lease("local", String(i), now)).toThrow(expect.objectContaining({ errcode: 5 }));
+  }
+  expect(performance.now() - start).toBeLessThan(1_000);
+  other.handle.exec("ROLLBACK");
+  expect(chat.lease("local", "holder", now)).toBe(true);
+  expect(chat.lease("local", "other", now)).toBe(false);
 });
 
 test("a checkout's reservation takes no SQLite write lock: a stalled writer elsewhere doesn't hold it", async () => {

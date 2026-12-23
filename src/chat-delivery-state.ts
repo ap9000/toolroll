@@ -1,6 +1,7 @@
 /** Durable chat receipts on the shared chat core: what each app's chats sent us and what we plan to send them. */
 import { randomBytes } from "node:crypto";
-import { CONFIRM_TTL_MS, LEAD_ASK_TTL_MS } from "./store.js";
+import { duringWorker } from "./loop-lag.js";
+import { briefly, CONFIRM_TTL_MS, LEAD_ASK_TTL_MS } from "./store.js";
 import { ChatCore, chatHash, type ChatBinding, type ChatProvider } from "./chat-core.js";
 import { ChatMessages } from "./chat-messages.js";
 import { unsentPart } from "./chat-message-states.js";
@@ -78,7 +79,9 @@ export class ChatState extends ChatMessages {
 
   /** The 60-second lease the Slack, Discord and Teams workers renew. */
   lease(installation: string, owner: string, now: Date): boolean {
-    return this.acquire(installation, owner, 60_000, now).ok;
+    // Every project tries to follow the same installation. A busy attempt must reach the
+    // follower's retry path immediately (and must never look like a successful renewal).
+    return duringWorker(`chat:${this.provider}:lease`, () => briefly(this.store, () => this.acquire(installation, owner, 60_000, now).ok, 0));
   }
 
   /** Save a received event with its body (contracts/chat-content.ts), versioned. False: it was already here. */
