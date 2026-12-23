@@ -16,6 +16,9 @@ import { saveDiscordCredentials } from "./discord-api.js";
 import { followTeams } from "./teams.js";
 import { saveTeamsCredentials, teamsIdentity } from "./teams-api.js";
 import { moveCardsOnBeat } from "./flow-cadence.js";
+import { addCardToFlow, advanceFlows } from "./flow-engine.js";
+import { flowFromSteps } from "./flows.js";
+import { addApprover } from "./scope.js";
 import { WorktreePool, worktreePath } from "./worktree.js";
 
 let root: string, file: string, store: Store, other: Store;
@@ -102,6 +105,24 @@ test("a card move that finds the database busy lets the round go without failing
   shortWriterWait(store);
   other.handle.exec("BEGIN IMMEDIATE");
   expect(await moveCardsOnBeat(store, root, () => new Date(), undefined, 0)).toEqual({ moved: 0, filed: [], problems: [] });
+});
+
+test("a finished card and its notice are saved together: when the notice can't be written, the next pass does both", () => {
+  const now = new Date();
+  if (!addApprover(store, "alex", now).ok) throw new Error("bootstrap");
+  const drawing = flowFromSteps([{ title: "Build it", kind: "task", instructions: "Fix it" }], null);
+  const flow = store.createFlow({ repo: root, name: "Fixes", by: "alex", definitionJson: JSON.stringify(drawing) }, now);
+  const added = addCardToFlow(store, store.getFlow(flow)!, { title: "Rounding", description: null, stage: drawing.stages.find(one => one.kind === "done")!.id }, "alex", now);
+  if (!added.ok) throw new Error(added.message);
+  const card = store.activeFlowCards(root)[0]!;
+  const notices = () => store.handle.prepare("SELECT subject FROM notification WHERE dedupe_key LIKE 'flow-card:%:done:%'").all().length;
+  // The database refuses the second write, as a writer taking the lock between the two would.
+  store.handle.exec("CREATE TEMP TRIGGER busy BEFORE INSERT ON notification BEGIN SELECT RAISE(ABORT, 'busy'); END");
+  expect(advanceFlows(store, root, now).problems).toHaveLength(1);
+  store.handle.exec("DROP TRIGGER busy");
+  expect([store.getFlowCard(card.id)?.state, notices()]).toEqual(["active", 0]);
+  advanceFlows(store, root, now);
+  expect([store.getFlowCard(card.id)?.state, notices()]).toEqual(["done", 1]);
 });
 
 test("a checkout's reservation takes no SQLite write lock: a stalled writer elsewhere doesn't hold it", async () => {
