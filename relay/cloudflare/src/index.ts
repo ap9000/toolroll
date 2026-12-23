@@ -160,7 +160,8 @@ export class MachineRoomDO extends DurableObject<Env> {
     if (stored === null) return null;
     const cached = this.mem.get(this.key(stored));
     if (cached === undefined) {
-      this.mem.set(this.key(stored), { att: stored, flushedAt: Date.now() });
+      // Never flushed by this instance: the frame that woke it is written back, or the room forgets it on going to sleep.
+      this.mem.set(this.key(stored), { att: stored, flushedAt: 0 });
       return stored;
     }
     if (stored.closed) cached.att.closed = true;
