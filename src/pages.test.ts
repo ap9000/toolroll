@@ -161,17 +161,17 @@ describe("live data-binding contract", () => {
       const read = (source: PageDataSource, field: string) => {
         const result = resolvePageDataBinding(store, { source, ...(project ? { project } : {}) }, { repos: [repo], person: "alex", now: T0, ...scope });
         if (!("rows" in result)) throw new Error(result.error);
-        return result.rows.map(row => row[field]).sort();
+        return result.rows.map(row => String(row[field])).sort((a, b) => a.localeCompare(b));
       };
       return { ci: read("pr_ci_budgets", "pr"), tasks: read("tasks_runs", "task"), spend: read("spend_tokens", "repo") };
     };
-    const mine = { ci: [1], tasks: ["mine"], spend: [repo] };
+    const mine = { ci: ["1"], tasks: ["mine"], spend: [repo] };
     expect(seen({})).toEqual(mine);
     expect(seen({ includeUnscoped: false }, repo)).toEqual(mine);
     expect(seen({ repos: [] })).toEqual({ ci: [], tasks: [], spend: [] });
     // Work with no project stays visible to someone who may see it, and other projects stay out of this project's page.
-    expect(seen({ repos: [repo, other], includeUnscoped: true }, repo)).toEqual({ ci: [1, 3], tasks: ["loose", "mine"], spend: [repo, null].sort() });
-    expect(seen({ repos: null })).toEqual({ ci: [1, 2, 3, 4], tasks: ["loose", "mine", "theirs"], spend: [repo, other, null].sort() });
+    expect(seen({ repos: [repo, other], includeUnscoped: true }, repo)).toEqual({ ci: ["1", "3"], tasks: ["loose", "mine"], spend: [repo, "null"] });
+    expect(seen({ repos: null })).toEqual({ ci: ["1", "2", "3", "4"], tasks: ["loose", "mine", "theirs"], spend: [other, repo, "null"] });
   });
 });
 

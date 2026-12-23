@@ -188,13 +188,13 @@ describe("Pages HTTP API", () => {
     const read = async (as: string, base: string, source: string, field: string) => {
       const got = await w.send(base + "/data?repo=" + encodeURIComponent(w.repo) + "&source=" + source, { cookie: as });
       expect(got.status, got.body).toBe(200);
-      return JSON.parse(got.body).rows.map((row: Record<string, unknown>) => row[field]).sort();
+      return JSON.parse(got.body).rows.map((row: Record<string, unknown>) => String(row[field])).sort((a: string, b: string) => a.localeCompare(b));
     };
     for (const base of ["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"]) {
-      expect(await read(cookie, base, "pr_ci_budgets", "pr"), base).toEqual([1]);
+      expect(await read(cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1"]);
       expect(await read(cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
       // Someone with every project still sees work that has none, but not another project's on this one's page.
-      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual([1, 3]);
+      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1", "3"]);
       expect(await read(w.cookie, base, "tasks_runs", "task"), base).toEqual(["loose", "mine"]);
     }
   });
