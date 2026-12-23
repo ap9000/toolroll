@@ -498,11 +498,11 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
     const { s, adapters } = branchWorld();
     const rows = [pr(s.pr.number, { state: "open" })];
     adapters.github.main = mainReads(ghWith({ [history]: rows }), "/usr/bin/gh");
-    const deploy = adapters.toolroll.deploy;
-    adapters.toolroll.deploy = async input => {
+    const { toolroll } = adapters;
+    adapters.toolroll = { ...toolroll, deploy: async input => {
       rows.push(pr(521, {}));
-      return deploy(input);
-    };
+      return toolroll.deploy(input);
+    } };
     expect(await runRelease({ branch: PROOF.branch, checkout: "/rv", stateDir: stateDir() }, adapters))
       .toMatchObject({ ok: false, step: "merge", reason: "version", message: expect.stringMatching(used) });
     expect(s.calls).not.toContain("merge");
