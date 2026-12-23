@@ -112,6 +112,24 @@ describe("hibernation (R1)", () => {
     expect(await daemon.closed).toMatchObject({ code: CLOSE.timeout, reason: "heartbeat_timeout" });
   });
 
+  test("a daemon whose room sleeps between heartbeats stays connected: the heartbeat that wakes it is the one it remembers", async () => {
+    const w = await worker({ timing: { daemonSilenceMs: 1500 } });
+    const m = await register(w);
+    const daemon = await connectDaemon(w, m);
+    const opened = Date.now();
+    let closed = false;
+    void daemon.closed.then(() => { closed = true; });
+    // Past twice the silence limit, with heartbeats well inside it and the room put to sleep after each one. The limit
+    // never falls on a heartbeat, so its alarm always finds a room that has to read what the last one saved.
+    for (let beat = 1; beat <= 8 && !closed; beat += 1) {
+      await clockPasses(opened + beat * 400);
+      daemon.heartbeat(Date.now());
+      expect((await daemon.envelope()).op).toBe(RelayOp.HEARTBEAT_ACK);
+      await w.mf.unsafeEvictDurableObject(w.scriptName, "MachineRoomDO", { name: m.machineId, webSockets: "hibernate" });
+    }
+    expect(closed).toBe(false);
+  });
+
   test("with no sockets left, only the far housekeeping alarm remains", async () => {
     const w = await worker({ timing: { phoneFirstFrameMs: 300, phoneIdleMs: 600, daemonSilenceMs: 600 } });
     const m = await register(w);
