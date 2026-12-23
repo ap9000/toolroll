@@ -17,16 +17,20 @@ export const BIN_PATH = join(REPO_ROOT, "dist", "bin.js");
 
 const AGENT_VARS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "GOOSE_TERMINAL", "AIDER_CHAT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_BY_BUN"];
 
+/** Handed out already in this process, and perhaps not listened on yet. */
+const handed = new Set<number>();
 export async function freePort(): Promise<number> {
   const listen = (s: Server, port: number, host: string) => new Promise<number | null>(res => {
     s.once("error", () => res(null));
     s.listen({ port, host, exclusive: true }, () => res((s.address() as { port: number }).port));
   });
   for (let i = 0; i < 64; i++) {
+    const tried = testPort();
+    if (handed.has(tried)) continue;
     const s4 = createServer();
-    const port = await listen(s4, testPort(), "127.0.0.1");
+    const port = await listen(s4, tried, "127.0.0.1");
     await new Promise<void>(r => (s4.listening ? s4.close(() => r()) : r()));
-    if (port !== null) return port;
+    if (port !== null) { handed.add(port); return port; }
   }
   throw new Error("unable to find a free loopback port");
 }

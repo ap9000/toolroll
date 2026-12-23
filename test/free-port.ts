@@ -17,8 +17,7 @@ import { join } from "node:path";
  */
 const TEST_PORTS = { first: 20_000, last: 32_767 } as const;
 export const testPort = (): number => randomInt(TEST_PORTS.first, TEST_PORTS.last + 1);
-// test/temp-root.ts gives all forks one directory and removes it at teardown. Claim
-// while the sockets are still bound, and keep the claim across file and worker exits.
+// test/temp-root.ts gives all forks one directory and removes it at teardown. A claim outlives its file and worker.
 const root = tmpdir();
 function claim(port: number): boolean {
   try {
@@ -47,19 +46,21 @@ export async function freePorts<N extends number>(count: N): Promise<Ports<N>> {
   try {
     for (let tries = 0; ports.length < count; tries++) {
       if (tries > count + 200) throw new Error(`no ${count} free loopback ports could be found`);
-      const v4 = createServer();
-      held.push(v4);
-      const port = await listen(v4, testPort(), "127.0.0.1");
-      if (typeof port !== "number") {
-        if (port.code === "EADDRINUSE") continue;
-        throw port;
+      // Claimed before it is tried, so a number another worker was given is never held here, even for a moment.
+      const port = testPort();
+      if (!claim(port)) continue;
+      const v4 = createServer(), v6 = createServer();
+      held.push(v4, v6);
+      const got = await listen(v4, port, "127.0.0.1");
+      if (typeof got !== "number") {
+        // In use, or in a block Windows keeps for itself (EACCES): choose another.
+        if (got.code === "EADDRINUSE" || got.code === "EACCES") continue;
+        throw got;
       }
-      const v6 = createServer();
-      held.push(v6);
       const also = await listen(v6, port, "::1");
       // No IPv6 loopback here (some containers): only the IPv4 one matters. Taken on ::1: choose another.
       if (typeof also !== "number" && also.code !== "EADDRNOTAVAIL" && also.code !== "EAFNOSUPPORT") continue;
-      if (claim(port)) ports.push(port);
+      ports.push(port);
     }
   } finally {
     await Promise.all(held.map(close));
