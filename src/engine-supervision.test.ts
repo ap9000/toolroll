@@ -889,10 +889,11 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         ...bareLegacy("review", "claude", "claude-sonnet-4-6"),
         now,
       });
+      let waited = 0; // The engine's silence uses up the launch's patience on the test's clock.
       const failReconcileEngine: EngineChannel = {
         async request<T>(method: "GET" | "POST" | "DELETE", path: string): Promise<{ status: number; body: T }> {
           if (method === "POST" && path.endsWith("/launch")) return { status: 200, body: { ok: true } as T };
-          if (method === "POST" && path === "/v1/supervise/reconcile") return { status: 503, body: { error: "engine unavailable" } as T };
+          if (method === "POST" && path === "/v1/supervise/reconcile") { waited += 10_000; return { status: 503, body: { error: "engine unavailable" } as T }; }
           return { status: 404, body: {} as T };
         },
         onEvent() { return () => {}; },
@@ -905,7 +906,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
           keyHome: home,
-          clock: () => now,
+          clock: () => new Date(now.getTime() + waited),
           hostProbe: probe,
           versionProbe: async () => ({ code: 0, stdout: "0.57.0\n" }),
         },
@@ -1475,7 +1476,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
             requests++;
             const ready = { ...launch, status: "alive" };
             const body = requests === 1 ? { runs: [] }
-              : requests === 2 || ending === "exited" ? { runs: [], failed: [{ runId, reason: "adoption busy", transient: true }] }
+              : requests === 2 || ending === "exited" ? { runs: [{ ...ready, pid: fakePid(70), status: "exited" }], failed: [{ runId, reason: "adoption busy", transient: true }] }
               : { runs: [ending === "unknown" ? { ...ready, started: "different" } : ready] };
             return { status: 200, body: body as T };
           },
@@ -1587,6 +1588,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           ...bareLegacy("review", "claude", "claude-sonnet-4-6"), now,
         });
         let registeredBody: Record<string, unknown> = {};
+        let waited = 0;
         const engine: EngineChannel = {
           async request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; body: T }> {
             if (method === "POST" && path.endsWith("/launch")) {
@@ -1594,6 +1596,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
               return { status: 200, body: { ok: true } as T };
             }
             if (method === "POST" && path === "/v1/supervise/reconcile") {
+              waited += 10_000;
               return { status: 200, body: { runs: c.reconcileRuns(runId, registeredBody) } as T };
             }
             return { status: 404, body: {} as T };
@@ -1608,7 +1611,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
           {
             keyHome: home,
-            clock: () => now,
+            clock: () => new Date(now.getTime() + waited),
             hostProbe: probe,
             versionProbe: async () => ({ code: 0, stdout: "0.57.0\n" }),
           },

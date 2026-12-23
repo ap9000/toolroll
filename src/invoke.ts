@@ -3093,14 +3093,16 @@ export async function confirmRunHost(
     if (response.status === 200) {
       const run = forRun(response.body?.runs);
       const failed = forRun(response.body?.failed);
-      if (run && (run.status !== "alive" || run.pid !== pid
+      // A run the engine couldn't read may still be listed as its earlier, ended host: ask again before comparing.
+      if (failed) {
+        last = failure(String(failed.reason));
+        if (failed.transient === false) throw last;
+      } else if (run && (run.status !== "alive" || run.pid !== pid
         || typeof run.started !== "string" || run.started !== started
         || typeof run.specDigest !== "string" || run.specDigest !== specDigest)) {
         throw failure(`host identity or status mismatch (status=${String(run.status)}, pid=${String(run.pid)})`);
-      }
-      if (run && !failed) return;
-      last = failure(String(failed?.reason ?? "run absent from supervised set"));
-      if (failed?.transient === false) throw last;
+      } else if (run) return;
+      else last = failure("run absent from supervised set");
     } else {
       last = Error(`Could not arm supervision for run #${runId}: ${response.body?.error ?? `status ${response.status}`}`);
       if (response.status < 500 || response.body?.error === "supervisor has handed off") throw last;

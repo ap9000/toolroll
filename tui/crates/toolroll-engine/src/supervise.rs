@@ -2079,7 +2079,8 @@ impl RunHostSupervisor {
                         || (t.summary.status == SupervisedStatus::UnsupportedVersion
                             && t.summary.host_gone == Some(true))
                 }) {
-                    return Ok(());
+                    // An earlier host of this run ended; a newer launch may be the one that couldn't be read.
+                    return Err(failure(format!("read launch binding: {reason}"), true));
                 }
                 self.record_storage_error(run_id, reason.clone()).await;
                 return Err(failure(format!("read launch binding: {reason}"), true));

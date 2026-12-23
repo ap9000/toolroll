@@ -20360,14 +20360,16 @@ export async function adoptStartupRunsForRepo(
         }
         const parent = store.getRun(runId)!;
         const retry = launch && !store.applicableStopFor(launch.runId);
-        const message = retry ? "Toolroll could not start the agent. The work is preserved." : "The attempt was interrupted. The work is preserved.";
+        // A launch this worker gave up only because it is restarting waits for nothing.
+        const pause = retry && store.workerShutdown === undefined && !args.shouldStop() && !args.shouldHandoff();
+        const message = pause ? "Toolroll could not start the agent. The work is preserved." : "The attempt was interrupted. The work is preserved.";
         if (retry) {
           store.addRunNote(launch.runId, "Toolroll", launch.message, now);
           // Reviewers have their own request and attempt allowance, independent of task claims.
           if (claimless && parent.role === "reviewer" && parent.parentRun !== null) {
             const request = db.prepare("SELECT id FROM review_request WHERE reviewer_run=? AND consumed_reason='dispatched'").get(runId);
             if (request && handBackServiceStoppedReview(store, runId, Number(request.id), parent.parentRun, now)) {
-              store.setServiceCursor(`review-launch-retry:${request.id}`, now.getTime() + FIRST_BACKOFF_MS, now);
+              if (pause) store.setServiceCursor(`review-launch-retry:${request.id}`, now.getTime() + FIRST_BACKOFF_MS, now);
               return true;
             }
           }
@@ -20381,7 +20383,7 @@ export async function adoptStartupRunsForRepo(
           store.settleRunStop(runId, "interrupted", now);
         }
         // Ordinary retryable-infra charges a strike. Nothing started behind this gate.
-        if (retry && current && !released) {
+        if (pause && current && !released) {
           store.holdOwned({ taskRef: root.taskRef, ownerKind: "backoff", ownerId: `launch:${root.taskRef}`,
             reason: "Toolroll could not start the agent. It will try again in a minute.",
             until: new Date(now.getTime() + FIRST_BACKOFF_MS) }, now);
