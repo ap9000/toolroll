@@ -1,19 +1,22 @@
+import { randomInt } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Ports a test listens on, chosen by the system at run time: each is bound on 127.0.0.1 with port 0, its assigned
- * number read back, and released just before it is handed out, so no two test files share a fixed or pid-derived
- * number (a CI run failed with EADDRINUSE that way). 4180, a real console's port, is never handed out, and no number
- * is handed out twice in one test run. Where the computer has an IPv6 loopback the number must also be free on ::1.
+ * Ports a test listens on, chosen at run time from numbers the system never gives out by itself: each is tried at random,
+ * bound on 127.0.0.1, and released just before it is handed out, so no two test files share a fixed or pid-derived
+ * number. No number is handed out twice in one test run. Where the computer has an IPv6 loopback the number must also be
+ * free on ::1.
  *
- * The race this leaves, stated: between the release here and the test's own bind, a non-participating process can be given the
- * same number by the system (it hands ephemeral ports out at random from tens of thousands, so this is rare, not
- * impossible). Where the test only needs something to hold a port, it binds port 0 itself instead (listenedPort);
- * freePorts is for a number the test must pass to `up` or `serve` before they bind it.
+ * Never port 0 here. The system would choose from the range it also uses for every outgoing connection and every other
+ * port 0 (Linux 32768-60999, macOS 49152-65535), so another test's request could take the number between the release
+ * here and the test's own bind: EADDRINUSE on CI, 2026-12-23. Where a test only needs something to hold a port, it binds
+ * port 0 itself and keeps it (listenedPort); freePorts is for a number the test must pass to `up` or `serve` first.
  */
+const TEST_PORTS = { first: 20_000, last: 32_767 } as const;
+export const testPort = (): number => randomInt(TEST_PORTS.first, TEST_PORTS.last + 1);
 // test/temp-root.ts gives all forks one directory and removes it at teardown. Claim
 // while the sockets are still bound, and keep the claim across file and worker exits.
 const root = tmpdir();
@@ -26,7 +29,6 @@ function claim(port: number): boolean {
     throw error;
   }
 }
-const REFUSED = new Set([4180]);
 
 const listen = (server: Server, port: number, host: string): Promise<number | NodeJS.ErrnoException> =>
   new Promise(resolve => {
@@ -47,9 +49,11 @@ export async function freePorts<N extends number>(count: N): Promise<Ports<N>> {
       if (tries > count + 200) throw new Error(`no ${count} free loopback ports could be found`);
       const v4 = createServer();
       held.push(v4);
-      const port = await listen(v4, 0, "127.0.0.1");
-      if (typeof port !== "number") throw port;
-      if (REFUSED.has(port)) continue;
+      const port = await listen(v4, testPort(), "127.0.0.1");
+      if (typeof port !== "number") {
+        if (port.code === "EADDRINUSE") continue;
+        throw port;
+      }
       const v6 = createServer();
       held.push(v6);
       const also = await listen(v6, port, "::1");
