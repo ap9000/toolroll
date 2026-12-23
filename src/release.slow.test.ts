@@ -1,9 +1,11 @@
+import * as autoApproval from "../test/auto-approve-world.js";
+import { holdApprovalForCi, liftCiHold } from "./release-auto.js";
 import { retriedInside } from "./check-failure.js";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openStore, recordReleaseStep, releaseProgressFor } from "./store.js";
-import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
+import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, needsReleaseFiles, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
 import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type World } from "../test/release-world.js";
 
 const state = <T>(s: T): T => s;
@@ -1344,6 +1346,43 @@ function autoWorld(options: { setting?: boolean; authorize?: string; approve?: s
 }
 
 describe("toolroll release: approve automatically when checks pass", () => {
+  test.each(["same base", "different base"])("Mac skips at the CI hold and automatic approval use the task's PR and sealed base: %s", kind => {
+    const pkg = (version: string) => JSON.stringify({ name: "fixture-app", version });
+    const f = autoApproval.open({ files: { "package.json": pkg("0.9.70") }, candidate: { "package.json": pkg("0.9.71") } });
+    const ci = autoApproval.green(f.approved);
+    const proof = { only: true as const, pr: 240, base: f.base, head: f.approved };
+    const checks = ci.runs.map(run => ({ ...run, workflow: 1 }));
+    const runs = [...checks, { ...checks[0]!, id: 2000, name: "engine · darwin-arm64", conclusion: "skipped" }];
+    const task = { taskId: f.taskId, candidate: f.approved, now: autoApproval.LATER };
+    holdApprovalForCi(f.store, task);
+    const lift = (pr: number) => liftCiHold(f.store, { ...task, ask: false, ci: { ...ci, runs, releaseFiles: { ...proof, pr } } });
+    expect(lift(241)).toMatchObject({ ok: false, why: expect.stringContaining("skipped") });
+    expect(lift(proof.pr)).toEqual({ ok: true });
+    expect(autoApproval.authorize(f).ok).toBe(true);
+    const base = kind === "same base" ? f.base : OTHER;
+    const result = autoApproval.seal(f, autoApproval.check(f), { ...ci, runs, releaseFiles: { ...proof, base } });
+    expect(result).toMatchObject(kind === "same base" ? { ok: true } : { ok: false, why: expect.stringContaining("skipped") });
+  });
+
+  test.each([false, true])("branch release rechecks a Mac skip through merge and publication (automatic %s)", async automatic => {
+    const { s, adapters } = autoWorld({ setting: automatic });
+    const checks = adapters.github.checks.bind(adapters.github);
+    adapters.github.checks = async (...args) => {
+      const runs = await checks(...args);
+      if (args[1] === SHA) {
+        for (const run of runs) run.workflow = 1;
+        runs.push({ ...runs[0]!, id: 700, name: "engine · darwin-arm64", conclusion: "skipped" });
+      }
+      return runs;
+    };
+    adapters.github.releaseFiles = async (_repo, pr, head, merge) => {
+      if (pr !== s.pr.number || head !== SHA || merge !== (s.calls.includes("merge") ? MERGE : null)) throw new Error("wrong pull request");
+      return { only: true, pr, base: s.main, head };
+    };
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: true });
+    expect(s.tags.get("v0.9.52")).toBe(MERGE);
+  });
+
   test("no person approves: auto-check lets the check run, auto-green seals after it passed, and the owner is told", async () => {
     const dir = stateDir();
     const { s, adapters, plane } = autoWorld();
@@ -1604,8 +1643,62 @@ describe("toolroll release: approve automatically when checks pass", () => {
       expect(prChecksVerdict([...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed", failures: [] });
       const first = REQUIRED_PR_CHECKS[0]!, earlier: CheckRun = { ...all().find(one => one.name === first)!, id: 50, conclusion: "skipped" };
       expect(prChecksVerdict([earlier, ...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });
-      // Only that nightly-only workflow's skips are let through: an extra job skipped in any other workflow (or a Node 22
-      // name reported by one) still refuses the release.
+      // GitHub reports the skipped matrix once, before expanding it. Put the join last.
+      const join = "node 24 · macos-latest";
+      const mac = ["engine · darwin-arm64", "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5"]
+        .map((name, i): CheckRun => ({ id: 600 + i, name, status: "completed", conclusion: "skipped", app: "github-actions",
+          head: SHA, suite: 5, workflow: 1, workflowPath: CI_YML }));
+      const proof = { only: true as const, pr: 694, base: OTHER, head: SHA };
+      const options = { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles: proof };
+      const candidate = [...mac, ...node22, ...all()];
+      expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, options)).toEqual({ state: "passed", failures: [] });
+      expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }).state).toBe("failed");
+      for (const releaseFiles of [{ ...proof, head: OTHER }, { ...proof, base: "" }, { only: false as const, why: "not version-only" }]) {
+        expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles }).state).toBe("failed");
+      }
+      for (const skip of mac) {
+        const withSkip = (change: Partial<CheckRun>) => prChecksVerdict([{ ...skip, ...change }, ...all()], SHA, REQUIRED_PR_CHECKS, options);
+        expect(withSkip({ workflowPath: CI_YML + "@refs/pull/694/merge" }).state).toBe("passed");
+        for (const change of [{ app: "other" }, { head: OTHER }, { workflowPath: null }, { workflowPath: RC_YML },
+          { workflowPath: ".github/workflows/else.yml" }, { workflowPath: CI_YML + "@evil.yml" }, { suite: null },
+          { name: "node 24 · macos shard 1/5" }, { name: skip.name + " extra" }, { conclusion: "failure" }]) {
+          expect(withSkip(change).state, JSON.stringify(change)).toBe("failed");
+        }
+        expect(prChecksVerdict([skip, ...all()], SHA, [...REQUIRED_PR_CHECKS, skip.name],
+          { ...options, workflow: { ...REQUIRED_PR_CHECKS_WORKFLOW, [skip.name]: CI_YML } }).state).toBe("failed");
+      }
+      const withoutJoin = all().filter(run => run.name !== join);
+      expect(prChecksVerdict([...mac, ...withoutJoin], SHA, REQUIRED_PR_CHECKS, options).state).toBe("failed");
+      expect(prChecksVerdict([...mac, ...all()], SHA, REQUIRED_PR_CHECKS.filter(name => name !== join), options).state).toBe("failed");
+      for (const workflow of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const runs = candidate.map(run => run.workflow === 1 ? { ...run, workflow } : run);
+        expect(prChecksVerdict(runs, SHA, REQUIRED_PR_CHECKS, options).state, String(workflow)).toBe("failed");
+      }
+      for (const change of [{ suite: 4 }, { workflow: 3 }, { conclusion: "skipped" },
+        { conclusion: "failure" }, { head: OTHER }, { app: "other" }, { workflowPath: RC_YML }]) {
+        const runs = all(name => name === join ? change : {});
+        expect(prChecksVerdict([...mac, ...runs], SHA, REQUIRED_PR_CHECKS, options).state, JSON.stringify(change)).toBe("failed");
+      }
+      // A previous success in the same suite is no help when the latest attempt hasn't finished.
+      const waiting = (runs: CheckRun[], status: string) => {
+        expect(needsReleaseFiles(runs)).toBe(false);
+        expect(prChecksVerdict(runs, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }))
+          .toMatchObject({ state: "pending", waiting: expect.arrayContaining([`${join} (${status})`]) });
+      };
+      waiting([...mac, ...all(name => name === join ? { status: "in_progress" } : {})], "in_progress");
+      for (const status of ["queued", "in_progress"]) {
+        const rerun = { ...all().find(run => run.name === join)!, id: 800, status, conclusion: null };
+        waiting([rerun, ...candidate], status);
+        expect(prChecksVerdict([rerun, ...candidate], SHA, REQUIRED_PR_CHECKS, options))
+          .toEqual({ state: "pending", waiting: [`${join} (${status})`] });
+      }
+      waiting([...mac, ...withoutJoin, { ...mac[0]!, name: "Linux shard", id: 802, status: "in_progress", conclusion: null }], "not started");
+      waiting([...mac, ...withoutJoin.filter(run => run.name !== "node 24 · ubuntu-latest")], "not started");
+      expect(prChecksVerdict([...mac, ...withoutJoin, { ...node22[0]!, id: 802, status: "queued", conclusion: null }], SHA, REQUIRED_PR_CHECKS, options).state).toBe("failed");
+      expect(needsReleaseFiles([{ ...mac[0]!, id: 803, conclusion: "success" }, mac[0]!, ...all()])).toBe(false);
+      expect(needsReleaseFiles([{ ...mac[0]!, suite: 4 }, ...all()])).toBe(false);
+      expect(needsReleaseFiles(candidate)).toBe(true);
+      // An extra skip in another workflow still refuses the release, even with a Node 22 name.
       expect(prChecksVerdict([...all(), { ...node22[0]!, workflowPath: CI_YML, workflow: 1, suite: 5 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
         .toMatchObject({ state: "failed", failed: [expect.stringContaining("(skipped: a release needs it run on this exact commit)")] });
       expect(prChecksVerdict([...all(), { ...node22[0]!, name: "Windows Job Object containment · c2 × 20", workflowPath: ".github/workflows/windows.yml", workflow: 9, suite: 9 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))

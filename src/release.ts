@@ -17,8 +17,7 @@
  * final JSON names; an interrupted one is recovered from its saved stage (--phase recover) before anything else. link
  * points both CLI names at that runtime's bin.js, putting them back if either doesn't answer, and goes on only when
  * the console, worker and both names run the gated commit. ci waits for every
- * reported pull-request check on that same commit to pass, with every required check present: pending, missing,
- * skipped or failed never merges. merge
+ * reported pull-request check on that same commit to pass or have an allowed skip. Every required check must pass. merge
  * squash-merges with the head pinned to the gated commit, tree proves main's new commit has exactly the gated tree,
  * and only then tag pushes the version tag, whose macOS matrix must pass before npm publication (publish.yml). publish
  * waits for npm, the GitHub release and the macOS checks; homebrew updates the tap's formula and merges it (after its checks, when the tap runs any).
@@ -81,13 +80,22 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "journeys · flows (scripted)": ".github/workflows/journeys.yml",
   "journeys · roadmap (scripted)": ".github/workflows/journeys.yml",
 };
+/** GitHub keeps the literal matrix name when the job is skipped before expansion. */
+export const RELEASE_FILE_SKIPS: readonly string[] = Object.freeze([
+  "engine · darwin-arm64",
+  "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5",
+]);
+const MAC_JOIN = "node 24 · macos-latest";
+const CI_WORKFLOW = ".github/workflows/ci.yml";
+
+export type ReleaseFilesProof = { only: true; pr: number; base: string; head: string } | { only: false; why: string };
+/** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
+export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
 /**
  * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
  * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
  * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
  */
-/** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
-export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
   // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
   ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
@@ -402,6 +410,8 @@ export type ReleaseAdapters = {
     pullRequest(repo: string, branch: string): Promise<PullRequest | null>;
     /** `tag`: a release tag's push binds its workflow file too (only that exact tag's push). */
     checks(repo: string, sha: string, options?: { tag?: string }): Promise<CheckRun[]>;
+    /** Prove the version change and the Mac check on the merge base. After a squash, use its parent. */
+    releaseFiles?(repo: string, pr: number, head: string, merge: string | null): Promise<ReleaseFilesProof>;
     /** Whether GitHub's check history of this commit can be read whole (fewer check suites than the check-runs
      * endpoint's ceiling). Absent or false: an automatic release fails closed; a person's is unaffected. */
     complete?(repo: string, sha: string): Promise<boolean>;
@@ -1124,7 +1134,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (j.auto?.state !== "approved") return;
       const read = await adapters.github.checks(j.github, j.candidate.sha);
       const whole = adapters.github.complete === undefined ? false : await adapters.github.complete(j.github, j.candidate.sha);
-      const verdict = whole ? prChecksVerdict(read, j.candidate.sha, REQUIRED_PR_CHECKS, { auto: true, workflow: REQUIRED_PR_CHECKS_WORKFLOW }) : { state: "failed" as const, failed: ["GitHub's check history of this commit can't be read whole"] };
+      const verdict = whole ? await releaseChecks(adapters.github, j.github, j.pr, j.candidate.sha, j.merge?.sha ?? null, { runs: read, auto: true }) : { state: "failed" as const, failed: ["GitHub's check history of this commit can't be read whole"] };
       if (verdict.state === "passed") { await liftCiHold(false, `The release cannot continue before ${before}`); return; }
       if (before === "the tag") {
         // Already merged: nothing to revoke. It isn't tagged or published, and a person decides — durably, in the plane.
@@ -1186,7 +1196,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (!placed.ok) throw new Stop("drift", `${short} is no longer on main's history (${placed.why}): main was rewritten or the commit removed. ${nothing}.`);
       // Every other check GitHub reported on the tested head (node 26 · SQLite, say), judged as a person's release
       // judges them: the required ones from their own workflows, advisory ones left out, anything else must pass.
-      const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.main!.head), j.main!.head, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+      const verdict = await releaseChecks(adapters.github, j.github, j.pr, proven.head, proven.sha);
       if (verdict.state !== "passed") throw new Stop("ci-failed", mainProofWords(j.packageVersion, short, `the checks on pull request #${j.pr}'s head ${j.main!.head.slice(0, 7)} aren't all passing: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`, nothing));
       if (j.task.scopeDigest !== null) await rel?.proved?.({ taskId: j.task.id, version: j.packageVersion, proof: { sha: j.candidate.sha, tree: j.candidate.tree, pr: j.pr, head: j.main!.head, branch: j.main!.branch } });
       if (placed.after.join() !== j.main!.after.join()) { j.main = { ...j.main!, after: placed.after }; save(); }
@@ -1279,7 +1289,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       let runs: CheckRun[];
       try { runs = await adapters.github.checks(j.github, j.candidate.sha); }
       catch (error) { if (transientNetworkError(error)) return false; throw error; }
-      const verdict = prChecksVerdict(runs, j.candidate.sha, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+      const verdict = await releaseChecks(adapters.github, j.github, j.pr, j.candidate.sha, null, { runs });
       await noteCi(runs, verdict);
       // Red: waited for within the step's limit (a rerun, once, for the runner's own failure); never a stop by itself.
       if (verdict.state === "failed") { await ciRed(runs, verdict); return false; }
@@ -1739,7 +1749,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         case "ci": {
           await waitFor("ci", `the pull request checks on ${j.candidate.sha.slice(0, 7)}`, async () => {
             await pinned();
-            const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.candidate.sha), j.candidate.sha, REQUIRED_PR_CHECKS, { ...autoCap(), workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+            const verdict = await releaseChecks(adapters.github, j.github, j.pr, j.candidate.sha, null, autoCap());
             if (verdict.state === "failed") await ciFailedAfterDeploy(`Pull request checks failed on ${j.candidate.sha.slice(0, 7)}: ${verdict.failed.join(", ")}`);
             return verdict.state === "passed" ? true : null;
           });
@@ -1771,8 +1781,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             // Every release merges only where GitHub itself refuses a branch behind main.
             await mainProtection(adapters, j, j.auto?.state === "approved", "Nothing was merged");
             // The checks again, at the moment of merging: a rerun that failed since must not merge.
-            const verdict = prChecksVerdict(await adapters.github.checks(j.github, j.candidate.sha), j.candidate.sha, REQUIRED_PR_CHECKS, { ...autoCap(), workflow: REQUIRED_PR_CHECKS_WORKFLOW });
-            if (verdict.state !== "passed") await ciFailedAfterDeploy(`Pull request checks are no longer all passing on ${j.candidate.sha.slice(0, 7)}`);
+            const verdict = await releaseChecks(adapters.github, j.github, j.pr, j.candidate.sha, null, autoCap());
+            if (verdict.state !== "passed") await ciFailedAfterDeploy(`Pull request checks are no longer all passing on ${j.candidate.sha.slice(0, 7)}: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`);
             // GitHub's nightly lane debt (a bounded read), before main's last read so it doesn't widen that window; the
             // reservation below checks the stored debt again in its own transaction.
             await nightlyHolds("merge");
@@ -1982,7 +1992,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   if (!placed.ok) throw new Stop("proof", mainProofWords(version, short, `it isn't on main's history (${placed.why})`, nothing));
   // Every other check GitHub reported on the tested head (node 26 · SQLite, say) passing too, judged as a person's
   // release judges them.
-  const verdict = prChecksVerdict(await adapters.github.checks(github, proven.head), proven.head, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+  const verdict = await releaseChecks(adapters.github, github, proven.pr, proven.head, proven.sha);
   if (verdict.state !== "passed") throw new Stop("ci-failed", mainProofWords(version, short, `the checks on pull request #${proven.pr}'s head ${proven.head.slice(0, 7)} aren't all passing: ${(verdict.state === "failed" ? verdict.failed : verdict.waiting).join(", ")}`, nothing));
   // The checkout reads the release commit's own files (fetched from the recorded remote, read through hardened Git).
   await adapters.repo.sync(releaseBranchFor(version));
@@ -2107,6 +2117,7 @@ async function earlyChecks(adapters: ReleaseAdapters, j: ReleaseJournal, wait: <
         unread = true;
         return null;
       }
+      // Required checks only here. None can use the Mac skip exception.
       const verdict = prChecksVerdict(runs.filter(run => required.includes(run.name)), j.candidate.sha, required, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
       await options.seen?.(runs, verdict);
       failing = verdict.state === "failed" ? verdict.failed : null;
@@ -2142,6 +2153,68 @@ function networkWords(error: unknown): string {
   return transientFailure(String((error as Error)?.message ?? error))?.words ?? "a network failure";
 }
 
+function standingChecks(valid: readonly CheckRun[]): Set<CheckRun> {
+  // Supersession by trusted workflow identity (GitHub's workflow-run API, read by the adapter): a newer run of the same
+  // workflow on this commit replaces the older ones — its jobs are the current ones. A suite whose workflow isn't known
+  // is its own workflow (nothing supersedes it), and another app's suites stand on their own.
+  const workflowOf = (run: CheckRun): string => run.app === "github-actions" && typeof run.workflow === "number" ? `w:${run.workflow}` : `s:${run.app ?? ""}:${run.suite ?? ""}`;
+  const current = new Map<string, number | null>();
+  for (const run of valid) { const key = workflowOf(run), suite = run.suite ?? null; const was = current.get(key); if (was === undefined || (suite !== null && (was === null || suite > was))) current.set(key, suite); }
+  // Jobs: a workflow and a name, every attempt in every suite of it; judged by the latest attempt in the current suite.
+  const groups = new Map<string, CheckRun[]>();
+  for (const run of valid) { const key = JSON.stringify([workflowOf(run), run.name]); groups.set(key, [...(groups.get(key) ?? []), run]); }
+  // The attempt each current job stands on (its latest in the current run); every other attempt on the commit is
+  // history, whatever its job is called now.
+  const standing = new Set<CheckRun>();
+  for (const attempts of groups.values()) {
+    const ordered = [...attempts].sort((a, b) => a.id! - b.id!);
+    const now = current.get(workflowOf(ordered[0]!)) ?? null;
+    const live = ordered.filter(one => (one.suite ?? null) === now);
+    // A job only an older run had (the newer run no longer has it, or calls it something else) doesn't stand for a
+    // required check; its failures are still history below.
+    if (live.length === 0) continue;
+    standing.add(live.at(-1)!);
+  }
+  return standing;
+}
+
+function macSkip(run: CheckRun): boolean {
+  return run.status === "completed" && run.conclusion === "skipped" && RELEASE_FILE_SKIPS.includes(run.name)
+    && run.app === "github-actions" && workflowIs(run.workflowPath, CI_WORKFLOW)
+    && Number.isSafeInteger(run.suite) && (run.suite ?? 0) > 0 && Number.isSafeInteger(run.workflow) && (run.workflow ?? 0) > 0;
+}
+
+function sameMacRun(skip: CheckRun, join: CheckRun): boolean {
+  return join.app === "github-actions" && workflowIs(join.workflowPath, CI_WORKFLOW)
+    && join.suite === skip.suite && join.workflow === skip.workflow && join.head === skip.head;
+}
+
+/** Only read the diff for a current skip after its own join passes. */
+export function needsReleaseFiles(runs: readonly CheckRun[]): boolean {
+  if (!runs.some(macSkip)) return false;
+  const standing = [...standingChecks(runs)];
+  const joins = standing.filter(run => run.name === MAC_JOIN);
+  const join = joins[0];
+  return joins.length === 1 && join?.status === "completed" && join.conclusion === "success"
+    && standing.some(run => macSkip(run) && sameMacRun(run, join));
+}
+
+/** All full PR verdicts use the same proof, read afresh at this boundary. No proof survives in a journal. */
+async function releaseChecks(github: ReleaseAdapters["github"], repo: string, pr: number, head: string, merge: string | null,
+  options: { auto?: true; runs?: readonly CheckRun[] } = {}) {
+  const runs = options.runs ?? await github.checks(repo, head);
+  let releaseFiles: ReleaseFilesProof | undefined;
+  if (needsReleaseFiles(runs) && github.releaseFiles !== undefined) {
+    try {
+      releaseFiles = await github.releaseFiles(repo, pr, head, merge);
+      if (releaseFiles.only && releaseFiles.pr !== pr) releaseFiles = { only: false, why: `Check the base and head of pull request #${pr}` };
+    } catch {
+      releaseFiles = { only: false, why: `Couldn't read pull request #${pr}'s changes. Check GitHub access and retry` };
+    }
+  }
+  return prChecksVerdict(runs, head, REQUIRED_PR_CHECKS, { ...(options.auto ? { auto: true } : {}), workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles });
+}
+
 /**
  * The pull request's checks on exactly `head`, every attempt (the adapter asks GitHub for all of them, filter=all):
  * each reported attempt must be filed under `head` with a check-run id; a required check counts only from GitHub
@@ -2152,7 +2225,7 @@ function networkWords(error: unknown): string {
  * infrastructure), and at most INFRA_RERUNS_PER_CANDIDATE of them on the commit; any other earlier failure — a test,
  * a typecheck, or one nothing explains — fails the verdict, so a person decides. The failures it tolerated are returned.
  */
-export function prChecksVerdict(runs: readonly CheckRun[], head: string, required: readonly string[], options: { auto?: true; workflow?: string | Readonly<Record<string, string>> } = {}):
+export function prChecksVerdict(runs: readonly CheckRun[], head: string, required: readonly string[], options: { auto?: true; releaseFiles?: ReleaseFilesProof | undefined; workflow?: string | Readonly<Record<string, string>> } = {}):
   { state: "passed"; failures: CheckFailure[] } | { state: "pending"; waiting: string[] } | { state: "failed"; failed: string[];
     /** Every failure, when each is a current job's latest attempt that concluded unsuccessfully (that attempt, so a
      * caller can read GitHub's job record of it); absent when any failure is something else (a binding, a workflow, a
@@ -2178,37 +2251,40 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     if (run.app === "github-actions" && (typeof run.suite !== "number" || !Number.isSafeInteger(run.suite))) { failed.push(`${run.name} (no workflow run)`); continue; }
     valid.push(run);
   }
-  // Supersession by trusted workflow identity (GitHub's workflow-run API, read by the adapter): a newer run of the same
-  // workflow on this commit replaces the older ones — its jobs are the current ones. A suite whose workflow isn't known
-  // is its own workflow (nothing supersedes it), and another app's suites stand on their own.
-  const workflowOf = (run: CheckRun): string => run.app === "github-actions" && typeof run.workflow === "number" ? `w:${run.workflow}` : `s:${run.app ?? ""}:${run.suite ?? ""}`;
-  const current = new Map<string, number | null>();
-  for (const run of valid) { const key = workflowOf(run), suite = run.suite ?? null; const was = current.get(key); if (was === undefined || (suite !== null && (was === null || suite > was))) current.set(key, suite); }
-  // Jobs: a workflow and a name, every attempt in every suite of it; judged by the latest attempt in the current suite.
-  const groups = new Map<string, CheckRun[]>();
-  for (const run of valid) { const key = JSON.stringify([workflowOf(run), run.name]); groups.set(key, [...(groups.get(key) ?? []), run]); }
-  const judged = new Set<string>();
-  // The attempt each current job stands on (its latest in the current run); every other attempt on the commit is
-  // history, whatever its job is called now.
-  const standing = new Set<CheckRun>();
-  for (const attempts of groups.values()) {
-    const ordered = [...attempts].sort((a, b) => a.id! - b.id!);
-    const now = current.get(workflowOf(ordered[0]!)) ?? null;
-    const live = ordered.filter(one => (one.suite ?? null) === now);
-    // A job only an older run had (the newer run no longer has it, or calls it something else) doesn't stand for a
-    // required check; its failures are still history below.
-    if (live.length === 0) continue;
-    const latest = live.at(-1)!, name = latest.name;
-    judged.add(name);
-    standing.add(latest);
+  const standing = standingChecks(valid);
+  const current = [...standing];
+  const judged = new Set(current.map(run => run.name));
+  // A skip needs the join that actually stands, regardless of API order or earlier successful attempts.
+  const joins = current.filter(run => run.name === MAC_JOIN);
+  const macJoin = required.includes(MAC_JOIN) && joins.length === 1 ? joins[0] : undefined;
+  const ciMissing = REQUIRED_PR_CHECKS.some(name => name !== MAC_JOIN && REQUIRED_PR_CHECKS_WORKFLOW[name] === CI_WORKFLOW
+    && required.includes(name) && !judged.has(name));
+  for (const latest of standing) {
+    const name = latest.name;
     if (latest.status !== "completed") { waiting.push(`${name} (${latest.status})`); continue; }
-    // A skipped check is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a merge, a
-    // release never does, so a release needs every lane it was shown executed on its exact head. The one exception is
-    // the nightly-only Node 22 workflow (release-candidate.yml), which skips every job on every pull request by design
-    // (#657): a skip from it, for a job no release requires, says nothing about this commit.
     if (latest.conclusion === "skipped") {
-      if (!required.includes(name) && latest.app === "github-actions" && workflowIs(latest.workflowPath, NIGHTLY_ONLY_WORKFLOW)) continue;
-      failed.push(`${name} (skipped: a release needs it run on this exact commit)`);
+      const optional = !required.includes(name) && latest.app === "github-actions";
+      const skipped = `${name} (skipped: a release needs it run on this exact commit)`;
+      if (optional && macSkip(latest)) {
+        // Let the normal waiting list report the join while this suite is still starting or running.
+        if (required.includes(MAC_JOIN) && joins.length === 0
+          && (ciMissing || current.some(run => run.suite === latest.suite && run.status !== "completed"))) continue;
+        const matching = macJoin && sameMacRun(latest, macJoin) ? macJoin : undefined;
+        if (matching && matching.status !== "completed") continue;
+        if (matching?.conclusion !== "success") {
+          failed.push(`${skipped}. Check ${MAC_JOIN} in the same CI run. It must finish successfully`);
+          continue;
+        }
+        const proof = options.releaseFiles;
+        if (proof?.only !== true || proof.head !== head || !/^[0-9a-f]{40}$/.test(head)
+          || !/^[0-9a-f]{40}$/.test(proof.base) || proof.base === head || !Number.isSafeInteger(proof.pr) || proof.pr < 1) {
+          failed.push(`${skipped}. ${proof?.only === false ? proof.why : "Check the pull request's base and head and retry the version-only comparison"}`);
+        }
+        continue;
+      }
+      // Nightly-only Node 22 jobs skip every PR. Neither Mac job above belongs to that workflow.
+      if (optional && !RELEASE_FILE_SKIPS.includes(name) && workflowIs(latest.workflowPath, NIGHTLY_ONLY_WORKFLOW)) continue;
+      failed.push(skipped);
       continue;
     }
     if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); failedAttempts.push(latest); continue; }

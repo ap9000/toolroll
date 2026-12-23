@@ -138,6 +138,10 @@
     "scripts/proof-preflight.mjs",
     "scripts/restart-certification.mjs",
     "scripts/release-verify.mjs",
+    "scripts/ci-reuse.mjs",
+    "scripts/ci-scope.mjs",
+    "scripts/upgrade-rule.mjs",
+    "scripts/deploy-git.mjs",
     "scripts/launchd-certification.mjs",
     "scripts/fixtures/restart-service.mjs",
     "THIRD_PARTY_NOTICES.md"

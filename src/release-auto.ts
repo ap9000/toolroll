@@ -21,7 +21,7 @@ import { readVerifiedCommit, verifiedView, type VerifiedView } from "./commit-ex
 import { EVAL_HOOK_FILES, evalHookProblem, LEARNING_HOOK_FILES, learningHookProblem, storeRewriteProblem } from "./eval-hooks.js";
 import { isTestPath, mightName, testImportProblem, testInfrastructure, type TestInfrastructure } from "./test-infra.js";
 import { chatControlHref } from "./chat-controls.js";
-import { INFRA_RERUNS_PER_CANDIDATE, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type CheckFailure } from "./release.js";
+import { INFRA_RERUNS_PER_CANDIDATE, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type ReleaseFilesProof, type CheckFailure } from "./release.js";
 import { releaseCheckStanding } from "./check-failure.js";
 import { CARRY_RULES, rulePath } from "./release-carry.js";
 import { AUTO_EVIDENCE_ACTION, AUTO_WITHDRAWN_ACTION, LIVE_RELEASE_STATES, RELEASE_APPROVAL_ACTION, releaseAuthorityOfTask, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
@@ -46,6 +46,8 @@ type ObservedCheckRun = { id: number | null; name: string; status: string; concl
   beforeTests?: boolean | null };
 /** The plane's own look at GitHub CI for one commit (release-adapters.ts makes it, right before the seal). */
 export type CiObservation = { head: string; observedAt: string; runs: readonly ObservedCheckRun[];
+  /** Read by the plane from the PR named in the task's scope, outside the write transaction. */
+  releaseFiles?: ReleaseFilesProof;
   /** Whether the history is whole (fewer check suites than GitHub's check-runs ceiling): false or absent refuses. */
   complete?: boolean };
 
@@ -241,7 +243,7 @@ type CiFailure = CheckFailure;
  * shows it ended before any workflow step ran), at most INFRA_RERUNS_PER_CANDIDATE of them. The tolerated failures are
  * returned for the evidence.
  */
-function ciVerdict(observation: CiObservation, candidate: string, now: Date): { ok: true; failures: CiFailure[] } | { ok: false; problem: string } {
+function ciVerdict(observation: CiObservation, candidate: string, now: Date, checking?: { pr: number; base: string | null }): { ok: true; failures: CiFailure[] } | { ok: false; problem: string } {
   const no = (problem: string) => ({ ok: false as const, problem });
   if (observation.head !== candidate) return no(`CI was read for ${observation.head.slice(0, 7)}, not ${candidate.slice(0, 7)}`);
   const at = Date.parse(observation.observedAt);
@@ -249,7 +251,11 @@ function ciVerdict(observation: CiObservation, candidate: string, now: Date): { 
   if (observation.complete !== true) return no("GitHub's check history of this commit can't be read whole");
   const other = observation.runs.find(run => run.app !== "github-actions");
   if (other !== undefined) return no(`${other.name} was reported by ${other.app ?? "an unknown app"}, not GitHub Actions`);
-  const verdict = prChecksVerdict(observation.runs, candidate, REQUIRED_PR_CHECKS, { auto: true, workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+  // An automatic approval must also match the comparison base sealed before the check ran.
+  const files = observation.releaseFiles;
+  const releaseFiles = files?.only && (files.pr !== checking?.pr || files.base !== checking?.base)
+    ? { only: false as const, why: "Check the release pull request and its original base before approving" } : files;
+  const verdict = prChecksVerdict(observation.runs, candidate, REQUIRED_PR_CHECKS, { auto: true, workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles });
   if (verdict.state === "failed") return no(verdict.failed.join(", "));
   if (verdict.state === "pending") return no(`not finished: ${verdict.waiting.join(", ")}`);
   return { ok: true, failures: verdict.failures };
@@ -460,7 +466,7 @@ export function sealAutoGreen(store: Store, input: {
     // GitHub's nightly lane debt (evals-nightly.md, part A2): dormant while automatic approval is refused, held here too.
     const nightly = nightlyDebtHold(store, { repo: facts.repo, taskId: input.taskId, candidate: input.candidate, phase: "auto", release: true, now: input.now });
     if (nightly !== null) return refuse(nightly.why);
-    const ci = ciVerdict(input.ci, input.candidate, input.now);
+    const ci = ciVerdict(input.ci, input.candidate, input.now, { pr: facts.pr, base });
     if (!ci.ok) return refuse(`CI: ${ci.problem}`);
     const observed = input.ci.runs.map(one => ({ id: one.id!, name: one.name, suite: one.suite ?? null }));
     sealWith(store, "auto-green", input.taskId, facts.by, facts.repo, {
@@ -560,6 +566,13 @@ export function holdApprovalForCi(store: Store, input: { taskId: string; candida
   recordCiRow(store, input, RELEASE_CI_HELD_ACTION);
 }
 
+/** Branch releases can have signed carry terms or just a release check purpose. Read it again at the write. */
+export function releaseCheckPr(store: Store, taskId: string, candidate: string): number | undefined {
+  const scope = store.getScope(taskId);
+  if (scope?.candidate !== candidate || scope.termsProblem != null) return undefined;
+  return scope.releaseTerms?.pr ?? scope.releaseCheck?.pr;
+}
+
 /**
  * Lift a release's CI hold (an older coordinator's) or end its "CI still running" note on the plane's own reading of
  * GitHub CI (never the coordinator's word): fresh, whole, every run GitHub Actions, on exactly the held candidate, and
@@ -579,7 +592,10 @@ export function liftCiHold(store: Store, input: { taskId: string; candidate: str
     if (ci.complete !== true) return refuse("GitHub's check history of this commit can't be read whole");
     const other = ci.runs.find(run => run.app !== "github-actions");
     if (other !== undefined) return refuse(`${other.name} was reported by ${other.app ?? "an unknown app"}, not GitHub Actions`);
-    const verdict = prChecksVerdict(ci.runs, input.candidate, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+    const files = ci.releaseFiles;
+    const releaseFiles = files?.only && files.pr !== releaseCheckPr(store, input.taskId, input.candidate)
+      ? { only: false as const, why: "Check the release task's pull request and retry" } : files;
+    const verdict = prChecksVerdict(ci.runs, input.candidate, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles });
     if (verdict.state === "failed") return refuse(`CI failed: ${verdict.failed.join(", ")}`);
     if (verdict.state === "pending") return refuse(`CI hasn't finished: ${verdict.waiting.join(", ")}`);
     const ref = store.lookupRef(input.taskId);
