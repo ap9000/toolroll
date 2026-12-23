@@ -154,10 +154,11 @@ The summary reports observed concurrency and waits.
 
 ## CI
 
-The matrix is in `docs/plans/test-matrix.md`. Every pull request runs
-`.github/workflows/ci.yml`: the full suite on Ubuntu with Node 24 in six
-shards, and on macOS its macOS lane (every file that can behave differently on
-a Mac, plus a smoke set; `scripts/ci-shards.mjs` LANES) in three, joined by the
+The matrix is in `docs/plans/test-matrix.md`. A full pull request run of
+`.github/workflows/ci.yml` divides the Node 24 suite into twelve Ubuntu
+shards and the Mac tests into two shards. The Mac tests cover files that
+can behave differently on a Mac plus a smoke test set
+(`scripts/ci-shards.mjs` LANES). The shards report to the
 required `node 24 · ubuntu-latest` and `node 24 · macos-latest` checks (the
 nightly runs every file on macOS too). Shards are balanced by each file's
 measured time (`test/timings.json`; refresh it with `node scripts/ci-timings.mjs
@@ -187,9 +188,9 @@ loosened to go green.
 that changes what gets packed or installed (package.json, install.sh, the bin,
 the demo; every `release-*` pull request), nightly and by hand. A `release-*`
 pull request skips the advisory macOS legs of `install-smoke.yml`, `rust.yml`
-and `tui-bundle.yml` and its package build (the tag's `publish.yml` runs that
-build), so its 5 required macOS test shards don't queue behind them (GitHub
-runs 5 macOS jobs at once); those three run in full every night on main. It
+and `tui-bundle.yml` to leave room for the Mac test shards. The workbench
+package build runs when binary inputs change. All three workflows run in
+full every night on main. The install smoke test
 packs the build, installs the tarball with `npm i -g` and with install.sh into scratch prefixes
 under a throwaway HOME, and runs `toolroll --version`, `toolroll help` and
 `toolroll demo` start to stop. Run it locally with
@@ -207,19 +208,33 @@ area lanes: Linux cgroup
 containment, the Linux fence, Windows Job Object containment and the git
 2.41/2.47 lanes. A documentation-only pull request (only Markdown under
 `docs/`, `CHANGELOG.md` or `README.md`, added or modified; see
-`scripts/ci-scope.mjs`) skips the area lanes. Node 22, the engines floor,
-runs in `release-candidate.yml` on a pull request from a `release-*` branch
-(and in the nightly); on any other pull request its jobs are skipped. Main's
-protection reads a skipped job as passing, so ordinary pull requests merge;
-`toolroll release` never accepts a skipped check, so a release needs every
-lane executed on its exact head, and main's protection must require every
-one of `REQUIRED_PR_CHECKS`. The hosted unit shards run with
+`scripts/ci-scope.mjs`) or a web-only change can skip the area lanes.
+Node 22 runs nightly, so Toolroll accepts its skipped jobs on pull requests.
+Main's protection accepts skipped jobs for a merge.
+For a release, every check in `REQUIRED_PR_CHECKS` must be required by main
+and succeed on the exact head.
+
+For release files, `ci.yml` skips the Mac engine build and shards only if
+the PR's base on main is the merge base and that commit passed
+`node 24 · macos-latest`. The proof comes from the base's squash-merged PR
+or a full CI run on a push to main. If scope can't prove it, the Mac jobs
+run. If scope skips them, the required Mac join checks the diff and base
+again. A missing or failed proof then fails the join.
+
+`toolroll release` independently checks the base and the version change,
+even when CI reused results. Only the latest attempt of each job counts.
+Both optional Mac skips must come from the same run of `ci.yml` as the
+successful join. Toolroll waits for that join before reading the diff.
+Only in-place version changes in `package.json` or `package-lock.json` and optional edits to
+`CHANGELOG.md` qualify. After a squash, the parent is the base.
+
+The hosted unit shards run with
 `TOOLROLL_REQUIRE_NATIVE` (linux or darwin), so a native fence attack runs or
 fails, and the shards' verifier refuses a skip that only a native probe
 allows. A push to main (`main-push.yml`) typechecks and builds, and runs
 `ci.yml` whole only when it can't prove the merge commit is a tested pull
 request's head tree. Release tags run no tests: `publish.yml`'s release proof
-(`scripts/release-proof.mjs`) reads GitHub's record that the tagged tree
+(`scripts/release-verify.mjs`) reads GitHub's record that the tagged tree
 passed every required check on its pull request before npm publication.
 `nightly.yml` runs everything on main every night. Only the jobs listed in
 `src/ci-workflow.test.ts` carry an `if:`, and that test holds the workflows

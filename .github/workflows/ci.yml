@@ -3,27 +3,22 @@ name: CI
 # Every pull request (docs/plans/test-matrix.md, docs/plans/ci-speed.md): the full unit suite on Ubuntu with Node 24 in
 # twelve timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
 # set; scripts/ci-shards.mjs LANES) on macOS in two on a pull request and five when main-push.yml or nightly.yml calls it, each joined by one required job per OS, plus the area lanes: Linux cgroup containment, the Linux fence,
-# Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes. Node 22 (the engines floor) runs before each release instead, in
-# release-candidate.yml; nightly.yml runs everything on main every night; main-push.yml runs this whole workflow on a
+# Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes.
+# Nightly runs everything on main, including Node 22. main-push.yml runs this whole workflow on a
 # push to main whose merge commit it can't prove tested (it calls it, so its runs never stand in for these).
 #
 # Every job tests the candidate itself: the pull request's head commit (the pushed commit when called), never the merge
 # commit GitHub would synthesize, because that head is what `toolroll release` and auto-approve trust. A step proves
-# the checkout is that commit and prints it. That the head also contains main's head (so the tested tree is the tree
-# that merges) is the release gate's check, not CI's (docs/plans/eval-harness.md, phase 1 D).
+# the checkout is that commit and prints it. The release gate checks that the head includes main.
+# CI also checks this before reusing a result from the base.
 #
-# Conditions: GitHub reports a job skipped by `if:` as passing a required check in main's protection, and
-# `toolroll release` never accepts a skipped check (src/release.ts prChecksVerdict). So only two kinds of job carry an
-# `if:`: the shards' joins, which always run (a failed shard fails them), and the area lanes, which are skipped only
-# when the trusted base revision's scripts/ci-scope.mjs found a documentation-only pull request (and run whenever that
-# decision failed or is anything else). A release's pull request (a release-* branch) is never documentation-only, so
-# its lanes always run. `toolroll release` waits for the job names by exact name (src/release.ts REQUIRED_PR_CHECKS),
-# and src/ci-workflow.test.ts holds this file to that list.
+# Main's protection accepts skipped jobs. `toolroll release` requires every REQUIRED_PR_CHECKS job to succeed
+# on the exact head (src/release.ts). A docs-only or web-only skip of a required lane still blocks release.
+# src/ci-workflow.test.ts holds the job names and conditions to the release rules.
 #
-# The macOS engine build and the macOS shards are also left out of a pull request whose scope
-# proved reuse from main, or proved (release_files, scripts/ci-scope.mjs) that it only modifies package.json,
-# package-lock.json or CHANGELOG.md; the required macOS join still runs then and concludes success only after proving
-# the same again from .trusted-base. Neither of those two jobs is a required check.
+# Scope can skip the Mac build and shards for proven CI reuse or for release files on a Mac-tested base.
+# The join repeats the proof, so each green join traces back to code tested on a Mac.
+# Toolroll also checks the base, the version change and the successful join in the same run.
 
 on:
   pull_request:
@@ -635,9 +630,7 @@ jobs:
         shell: bash
         run: echo "Reused from proven base commit; the required join job independently proves this check."
 
-  # The required macOS check, joined exactly as the Linux one: it always runs, and fails unless every
-  # macOS shard passed and together they ran every test file of the tested commit once, judged by the trusted base
-  # revision's verifier (or, on a reusable docs/version PR, independently verified by `.trusted-base/scripts/ci-reuse.mjs`).
+  # The required Mac check verifies the shards or repeats the trusted base's proof for reuse or release files.
   # `toolroll release` waits for it (REQUIRED_PR_CHECKS) and refuses to merge while main's protection doesn't require it.
   macos:
     name: node 24 · macos-latest
@@ -687,15 +680,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CHECK: node 24 · macos-latest
         run: node .trusted-base/scripts/ci-reuse.mjs verify --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --check "$CHECK" --workflow .github/workflows/ci.yml
-      # Its macOS engine build and shards were left out (scope: release_files): the trusted base revision's classifier
-      # decides again here, from this checkout's own diff, and this required check passes only if it agrees. A base
-      # without that decision fails here rather than passing unproven.
       - name: Release files only, proven again
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true' }}
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           classifier=.trusted-base/scripts/ci-scope.mjs
@@ -703,7 +695,8 @@ jobs:
           verdict="$(node "$classifier" decide --event "$EVENT" --head-ref "$HEAD_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --root "$GITHUB_WORKSPACE")"
           echo "$verdict"
           printf '%s\n' "$verdict" | grep -qx 'release_files=true' || { echo "the trusted classifier doesn't find a release-files-only pull request" >&2; exit 1; }
-          echo "Only package.json, package-lock.json or CHANGELOG.md changed: the macOS engine build and shards were left out, and this check passes on the trusted classifier's decision." | tee -a "$GITHUB_STEP_SUMMARY"
+          node .trusted-base/scripts/ci-reuse.mjs verify-mac-base --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE"
+          echo "Only release files changed. The base commit passed the Mac check." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}
         with:
@@ -826,7 +819,7 @@ jobs:
     outputs:
       areas: ${{ steps.decide.outputs.areas }}
       reuse: ${{ steps.reuse.outputs.reuse }}
-      release_files: ${{ steps.decide.outputs.release_files }}
+      release_files: ${{ steps.mac.outputs.release_files }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -861,7 +854,9 @@ jobs:
             echo "areas=run" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          node "$classifier" decide --event "$EVENT" --head-ref "$HEAD_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --root "$GITHUB_WORKSPACE" | tee -a "$GITHUB_OUTPUT"
+          if ! node "$classifier" decide --event "$EVENT" --head-ref "$HEAD_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --root "$GITHUB_WORKSPACE" | tee -a "$GITHUB_OUTPUT"; then
+            printf '%s\n' areas=run release_files=false > "$GITHUB_OUTPUT"
+          fi
       - name: Reusable docs or version-only change
         id: reuse
         shell: bash
@@ -886,7 +881,25 @@ jobs:
             echo "reuse=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          node "$reuser" decide --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --checks "$REUSE_CHECKS" | tee -a "$GITHUB_OUTPUT"
+          if ! node "$reuser" decide --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --checks "$REUSE_CHECKS" | tee -a "$GITHUB_OUTPUT"; then
+            echo "reuse=false" > "$GITHUB_OUTPUT"
+          fi
+      - name: Check the Mac result on the base commit
+        id: mac
+        if: ${{ steps.decide.outputs.release_files == 'true' && steps.reuse.outputs.reuse != 'true' }}
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # An older base may not have this command yet. Any error runs the Mac jobs.
+          if node .trusted-base/scripts/ci-reuse.mjs verify-mac-base --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE"; then
+            echo "release_files=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_files=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # The root lanes (docs/plans/trusted-release-reports.md, H1): Linux cgroup containment, the Linux fence and Windows Job
   # Object containment need root, so a candidate's code has root there. They run in native-lanes.yml, a workflow run of
