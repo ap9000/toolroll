@@ -1648,7 +1648,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const filing = reason === "filing";
     filingRetry = false;
     checkedBoth = bypassCache;
-    const ask = (provider: LocalAgent, fresh: boolean) => connectionCheck(provider, fresh).catch(() => null);
+    const ask = (provider: LocalAgent, again: boolean) => connectionCheck(provider, again).catch(() => null);
     // Settings may have checked again since detection. A sign-in must be verified here before it can choose models.
     const initial = filing ? Promise.resolve(LOCAL_AGENTS.map(connectionKnown))
       : Promise.all(LOCAL_AGENTS.map(one => ask(one, bypassCache)));
