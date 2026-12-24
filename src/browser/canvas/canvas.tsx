@@ -11,7 +11,8 @@ import { threadWhen } from "../views/when.js";
 import { Changes, section } from "./changes.js";
 import { pageLink, Preview } from "./markdown.js";
 import { move, usePane } from "./pane.js";
-import { api, draftKey, read, recover, savedText, Writing } from "./writing.js";
+import { draftKey, pageRequest } from "./page-drafts.js";
+import { api, read, recover, savedText, Writing } from "./writing.js";
 import { snapshot } from "./snapshot.js";
 export { NewPage } from "./writing.js";
 
@@ -281,8 +282,8 @@ function Page({source,summary,initial,context,back}: {
         return;
       }
       if (latest && data.page.frontmatter.chosen_option !== key) {
-        const response = await fetch(api + "/" + encodeURIComponent(slug), {
-          method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
+        const response = await pageRequest(api + "/" + encodeURIComponent(slug), {
+          method:"POST", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
           body:JSON.stringify({project,chosenOption:key,status:"decided",expectedDigest:data.page.digest,rationale:"Chose option " + key + " in Canvas."}),
         });
         const result = await response.json();

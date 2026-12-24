@@ -339,6 +339,11 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
 await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concurrent changes", [], async () => {
   const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
   mkdirSync(folder, { recursive: true });
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Canvas project returned " + opened.status);
   const { project } = await json("/engine/canvas/pages?repo=" + encodeURIComponent(repo));
   const pane = page.locator("[data-canvas-pane]");
   const button = name => pane.getByRole("button", { name, exact: true });
@@ -357,6 +362,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
         await page.screenshot({ path: join(folder, ["canvas-write", state, width, colorScheme].join("-") + ".png") });
       };
       await page.goto(base + "/library?kind=page&project=" + project.id);
+      await untilHydrated(page);
       await page.getByRole("button", { name: "New page", exact: true }).click();
       await title.waitFor();
       await capture("empty");
@@ -371,12 +377,16 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       created.push(join(repo, "docs", "pages", slug + ".md"));
       path = "/canvas/" + slug + "?project=" + project.id;
       await page.goto(base + path);
+      await untilHydrated(page);
       await button("Edit").click();
       await title.fill("Receipts");
       const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(32);
       await body.fill(mine);
-      page.once("dialog", dialog => dialog.accept());
-      await page.reload();
+      const prompts = [];
+      const leave = dialog => { prompts.push(dialog.type()); return dialog.accept(); };
+      page.on("dialog", leave);
+      try { await page.reload(); } finally { page.off("dialog", leave); }
+      if (prompts.join() !== "beforeunload") throw Error("Expected one leave prompt, got " + prompts.join());
       await body.waitFor();
       if (await body.inputValue() !== mine || await title.inputValue() !== "Receipts") throw Error("Lost page draft");
       await capture("editing");
@@ -395,8 +405,12 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await capture("changes");
       await button("Edit").click();
       await body.fill("Print the receipt.");
-      page.once("dialog", dialog => dialog.dismiss());
-      await page.keyboard.press("Escape");
+      const discard = page.waitForEvent("dialog");
+      const escape = page.keyboard.press("Escape");
+      const prompt = await discard;
+      await prompt.dismiss();
+      await escape;
+      if (prompt.type() !== "confirm" || prompt.message() !== "Discard your unsaved changes?") throw Error("Missing discard prompt");
       if (await body.inputValue() !== "Print the receipt.") throw Error("Cancel dropped the draft");
       const file = join(repo, "docs", "pages", slug + ".md");
       const theirs = readFileSync(file, "utf8").replace("Email the receipt.", "Send a link.").replace(/^updated_by:.*$/m, "updated_by: Assistant");
@@ -413,6 +427,34 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await button("Save").click();
       await button("Edit").waitFor();
     }
+    const shared = await signIn("sam");
+    try {
+      await watchHydration(shared);
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      const view = shared.locator("[data-canvas-pane]");
+      const edit = view.getByRole("button", { name: "Edit", exact: true });
+      const markdown = view.getByLabel("Markdown", { exact: true });
+      await edit.click();
+      await markdown.fill("Check the refund amount privately.");
+      const stores = () => shared.evaluate(() => [sessionStorage, localStorage].map(store =>
+        Object.keys(store).filter(key => key.startsWith("toolroll.page.")).length).join());
+      if (await stores() !== "1,0") throw Error("Expected one draft in this tab only");
+      await shared.getByRole("button", { name: "Account", exact: true }).click();
+      const prompts = [];
+      shared.on("dialog", dialog => { prompts.push(dialog.type()); return dialog.accept(); });
+      await shared.locator(".k-menu").getByRole("button", { name: "Sign out", exact: true }).click();
+      await shared.waitForURL(base + "/login");
+      if (prompts.join() !== "confirm" || await stores() !== "0,0") throw Error("Sign out must ask once and remove all page drafts");
+      await shared.fill('input[name="name"]', "alex");
+      await shared.fill('input[name="token"]', w.passwords.alex);
+      await shared.press('input[name="token"]', "Enter");
+      await shared.waitForURL(url => !url.pathname.startsWith("/login"));
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      await edit.click();
+      if (await markdown.inputValue() !== "Send a link or print the receipt.") throw Error("Another account inherited the draft");
+    } finally { await shared.context().close(); }
     sql("UPDATE approver SET role='viewer' WHERE name='sam'");
     const reader = await signIn("sam");
     try {

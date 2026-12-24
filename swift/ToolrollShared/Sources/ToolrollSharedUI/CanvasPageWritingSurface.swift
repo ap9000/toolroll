@@ -6,13 +6,15 @@ import AppKit
 import UIKit
 #endif
 
-private struct PageDraft: Codable {
-    var edit: CanvasPageEdit
-    var earlier: String?
-}
+@MainActor private let removeLegacy: Void = {
+    let defaults = UserDefaults.standard
+    for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("toolroll.page.") {
+        defaults.removeObject(forKey: key)
+    }
+}()
 
 public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
-    private let storage: String
+    private let storage: CanvasPageDraftStore?
     private let save: @MainActor (CanvasPageEdit) async throws -> CanvasPageDetail
     private let latest: @MainActor (String) async throws -> CanvasPageDetail
     private let cancel: () -> Void
@@ -20,22 +22,23 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
     private let preview: (String) -> Preview
     private let changes: (CanvasPageDetail) -> Changes
     @State private var base: CanvasPageDetail?
-    @State private var draft: PageDraft
+    @State private var draft: CanvasPageDraft
     @State private var showingPreview = false
     @State private var busy = false
     @State private var confirming = false
+    @State private var storageFailed = false
     @State private var message: String?
     @FocusState private var focus: Field?
     private enum Field { case title, body }
 
-    public init(project: String, owner: String, original: CanvasPageDetail?,
+    public init(project: String, owner: String, original: CanvasPageDetail?, storage: CanvasPageDraftStore? = nil,
                 save: @escaping @MainActor (CanvasPageEdit) async throws -> CanvasPageDetail,
                 latest: @escaping @MainActor (String) async throws -> CanvasPageDetail,
                 cancel: @escaping () -> Void, saved: @escaping (CanvasPageDetail) -> Void,
                 @ViewBuilder preview: @escaping (String) -> Preview,
                 @ViewBuilder changes: @escaping (CanvasPageDetail) -> Changes) {
-        let key = "toolroll.page.\(owner).\(project).\(original?.page.slug ?? "")"
-        storage = key
+        if storage != nil { _ = removeLegacy }
+        self.storage = storage
         _base = State(initialValue: original)
         self.save = save
         self.latest = latest
@@ -43,18 +46,14 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         self.saved = saved
         self.preview = preview
         self.changes = changes
-        if let data = UserDefaults.standard.data(forKey: key),
-           let old = try? JSONDecoder().decode(PageDraft.self, from: data),
-           old.edit.project == project, old.edit.owner == owner,
-           (original == nil ? old.edit.expectedDigest == nil : old.edit.slug == original?.page.slug && old.edit.expectedDigest != nil),
-           old.edit.title.utf16.count <= 200, old.edit.body.utf8.count <= 256 * 1024 {
+        if let old = storage?.load(owner: owner, project: project, slug: original?.page.slug) {
             _draft = State(initialValue: old)
         } else {
             let edit = CanvasPageEdit(project: project, owner: owner,
                 slug: original?.page.slug ?? "page-" + UUID().uuidString.lowercased(),
                 title: original?.page.frontmatter.title ?? "", body: original?.page.body ?? "",
                 expectedDigest: original?.page.digest)
-            _draft = State(initialValue: PageDraft(edit: edit))
+            _draft = State(initialValue: CanvasPageDraft(edit: edit))
         }
     }
 
@@ -70,15 +69,20 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
 
     private func clear() {
         // A different window may already have continued the draft.
-        guard let data = UserDefaults.standard.data(forKey: storage),
-              let current = try? JSONDecoder().decode(PageDraft.self, from: data),
-              current.edit == draft.edit else { return }
-        UserDefaults.standard.removeObject(forKey: storage)
+        let edit = draft.edit
+        let slug = edit.expectedDigest == nil ? nil : edit.slug
+        guard storage?.load(owner: edit.owner, project: edit.project, slug: slug) == draft else { return }
+        storage?.remove(owner: edit.owner, project: edit.project, slug: slug)
     }
 
     private func persist() {
-        if !dirty { UserDefaults.standard.removeObject(forKey: storage) }
-        else if let data = try? JSONEncoder().encode(draft) { UserDefaults.standard.set(data, forKey: storage) }
+        let edit = draft.edit
+        if !dirty {
+            storage?.remove(owner: edit.owner, project: edit.project, slug: edit.expectedDigest == nil ? nil : edit.slug)
+        } else {
+            do { try storage?.save(draft); storageFailed = false }
+            catch { storageFailed = true }
+        }
     }
 
     private func field(_ path: WritableKeyPath<CanvasPageEdit, String>) -> Binding<String> {
@@ -129,6 +133,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
                 }
             }
             .buttonStyle(.borderless).lineLimit(1).frame(minHeight: 44)
+            if storageFailed && dirty { Text("Can’t keep a draft on this device. Copy your text before leaving.").font(.callout) }
             if let message { Text(message).font(.callout) }
             if let earlier = draft.earlier, !conflict {
                 Button("Copy earlier draft") { copy(earlier) }.frame(minHeight: 44)
@@ -179,7 +184,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         #endif
         .onAppear { focus = base == nil ? .title : .body }
         .confirmationDialog("Keep your draft?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Keep draft", action: cancel)
+            if storage != nil && !storageFailed { Button("Keep draft", action: cancel) }
             Button("Discard", role: .destructive) {
                 clear()
                 cancel()
@@ -217,7 +222,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
 
     private func rebase() {
         guard let base else { return }
-        draft = PageDraft(edit: CanvasPageEdit(project: base.project.id, owner: draft.edit.owner, slug: base.page.slug,
+        draft = CanvasPageDraft(edit: CanvasPageEdit(project: base.project.id, owner: draft.edit.owner, slug: base.page.slug,
             title: base.page.frontmatter.title, body: base.page.body, expectedDigest: base.page.digest), earlier: mine)
         message = nil
         persist()

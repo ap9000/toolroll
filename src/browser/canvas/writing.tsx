@@ -4,6 +4,7 @@ import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
 import { keyed } from "../mutation-key.js";
 import { loadDocument } from "../navigate.js";
+import { draftKey, draftsEnded, pageRequest, readPageDraft, storePageDraft } from "./page-drafts.js";
 import { Changes } from "./changes.js";
 import { pageLink, Preview } from "./markdown.js";
 
@@ -12,7 +13,7 @@ export const api = "/engine/canvas/pages";
 export async function read(slug: string, project: string, base = false): Promise<PageRead> {
   const query = new URLSearchParams({project});
   if (base) query.set("base","head");
-  const response = await fetch(api + "/" + encodeURIComponent(slug) + "?" + query, {cache:"no-store", redirect:"error"});
+  const response = await pageRequest(api + "/" + encodeURIComponent(slug) + "?" + query, {cache:"no-store"});
   if (!response.ok) throw new Error("Page unavailable", { cause: response.status });
   return response.json();
 }
@@ -25,13 +26,9 @@ export const savedText = (p: PageRecord) => documentText(fromPage(p));
 const fits = (t:Text) => typeof t.title === "string" && t.title.length <= 200 &&
   typeof t.body === "string" && new TextEncoder().encode(t.body).length <= limit;
 
-export function draftKey(owner:string, project:string, slug = "") {
-  return ["toolroll.page",owner,project,slug].join(".");
-}
-
 export function recover(key:string, slug?:string): Draft | null {
   try {
-    const data = JSON.parse(localStorage.getItem(key) ?? "null");
+    const data = readPageDraft(key);
     if (data && typeof data.slug === "string" && fits(data) && (!data.mine || fits(data.mine)) &&
         (slug ? typeof data.digest === "string" && data.slug === slug && /^[a-f0-9]{64}$/.test(data.digest) :
           /^page-[a-f0-9]{32}$/.test(data.slug) && data.digest === null)) return data;
@@ -62,6 +59,18 @@ export function Writing({owner,project,original,cancel,saved}: {
   const valid = !busy && !conflict && title && (!current || title !== current.frontmatter.title || draft.body !== current.body);
   const ref = useRef<HTMLTextAreaElement>(null);
 
+  useLayoutEffect(() => {
+    const end = () => { mounted.current = false; cancel(); };
+    const restored = (event:PageTransitionEvent) => {
+      if (event.persisted && dirty && !recover(storage,original?.page.slug)) end();
+    };
+    window.addEventListener(draftsEnded,end);
+    window.addEventListener("pageshow",restored);
+    return () => {
+      window.removeEventListener(draftsEnded,end);
+      window.removeEventListener("pageshow",restored);
+    };
+  },[cancel,dirty,storage,original?.page.slug]);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useLayoutEffect(() => {
     if (!dirty) return;
@@ -79,8 +88,8 @@ export function Writing({owner,project,original,cancel,saved}: {
     say("");
     try {
       if (!next.mine && next.digest === (latest?.digest ?? null) && next.title === (latest?.frontmatter.title ?? "") &&
-          next.body === (latest?.body ?? "")) localStorage.removeItem(storage);
-      else localStorage.setItem(storage,JSON.stringify(next));
+          next.body === (latest?.body ?? "")) storePageDraft(storage,null);
+      else storePageDraft(storage,next);
       warn("");
     } catch { warn("Can’t keep a draft on this device. Copy your text before leaving."); }
   }
@@ -91,7 +100,7 @@ export function Writing({owner,project,original,cancel,saved}: {
   }
   function discard() {
     if (pending.current || (dirty && !confirm("Discard your unsaved changes?"))) return;
-    try { localStorage.removeItem(storage); } catch { /* Storage disabled. */ }
+    try { storePageDraft(storage,null); } catch { /* Storage disabled. */ }
     cancel();
   }
   async function save() {
@@ -101,8 +110,8 @@ export function Writing({owner,project,original,cancel,saved}: {
     say("");
     try {
       const path = current ? api + "/" + encodeURIComponent(draft.slug) : api;
-      const response = await fetch(path, {
-        method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
+      const response = await pageRequest(path, {
+        method:"POST", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
         body:JSON.stringify({project, draftScope:owner, title, body:draft.body,
           ...(current ? {expectedDigest:draft.digest,rationale:"Edited in Canvas."} : {slug:draft.slug,rationale:"Created in Canvas."})}),
       });
@@ -126,7 +135,7 @@ export function Writing({owner,project,original,cancel,saved}: {
           result.page.frontmatter.title !== title || result.page.body !== draft.body) throw Error();
       try {
         const stored = recover(storage,original?.page.slug);
-        if (stored?.slug === draft.slug && stored.title === draft.title && stored.body === draft.body) localStorage.removeItem(storage);
+        if (stored?.slug === draft.slug && stored.title === draft.title && stored.body === draft.body) storePageDraft(storage,null);
       } catch { /* Storage disabled. */ }
       mounted.current = false;
       if (saved && current && original) saved({...result, links:[], backlinks:[]}, savedText(current));

@@ -540,7 +540,8 @@ private struct PhonePageWriting: View {
 
     var body: some View {
         let session = app.canvasSession
-        CanvasPageWritingSurface(project: project, owner: owner, original: original, save: { edit in
+        let drafts = app.canvasCacheScope.map { CompanionChatBookStore.standard().pageDrafts(scope: $0) }
+        CanvasPageWritingSurface(project: project, owner: owner, original: original, storage: drafts, save: { edit in
             guard session == app.canvasSession, app.canRunActions else { throw CancellationError() }
             let result = try await app.canvasFetch { try await $0.savePage(edit) }
             guard session == app.canvasSession else { throw CancellationError() }
@@ -549,7 +550,7 @@ private struct PhonePageWriting: View {
             try await app.canvasFetch { [project] in try await $0.page(project: project, slug: slug, head: false) }
         }, cancel: cancel, saved: saved, preview: { PagePreview(markdown: $0) },
            changes: { PageChanges(detail: $0, option: nil) })
-        .id(owner + project + (original?.page.slug ?? ""))
+        .id(session + owner + project + (original?.page.slug ?? ""))
         .toolbar(.hidden, for: .navigationBar)
     }
 }

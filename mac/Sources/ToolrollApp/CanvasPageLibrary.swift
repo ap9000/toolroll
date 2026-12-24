@@ -25,7 +25,7 @@ struct CanvasPageLibrary: View {
                         Text("Pages").foregroundStyle(.secondary)
                         if let list = pages.list { Text(verbatim: list.project.name).lineLimit(1) }
                         Spacer()
-                        if pages.source == source, pages.list?.canEdit == true, pages.list?.draftScope != nil {
+                        if pages.source == source, pages.list?.canEdit == true, pages.list?.draftScope != nil, store.pageDrafts != nil {
                             Button("New page") { pages.startPage() }.buttonStyle(.borderless)
                         }
                     }.padding(16).background(.bar)

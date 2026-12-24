@@ -8,7 +8,7 @@ the older format.
 ## Unreleased
 
 ### New
-- **Write in Canvas.** Create and edit pages on web, Mac and iPhone, recover drafts and compare changes before saving.
+- **Write in Canvas.** Create and edit pages on web, Mac and iPhone, compare edits before saving and recover drafts while signed in.
 
 ## 0.9.215 — 2026-12-23
 

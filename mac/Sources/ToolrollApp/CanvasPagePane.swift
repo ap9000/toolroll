@@ -22,12 +22,19 @@ struct CanvasPagePane: View {
 
     var body: some View {
         if pages.writing, let list = pages.list, let owner = list.draftScope, list.canEdit,
-           let client = pages.source?.client, client === store.client, !store.activeProfile.isDemo {
-            CanvasPageWritingSurface(project: list.project.id, owner: owner, original: pages.detail,
+           let client = pages.source?.client, client === store.client, !store.activeProfile.isDemo, let drafts = store.pageDrafts {
+            CanvasPageWritingSurface(project: list.project.id, owner: owner, original: pages.detail, storage: drafts,
                 save: { edit in
-                    guard client === store.client, pages.writing else { throw CancellationError() }
-                    let result = try await client.saveCanvasPage(edit)
-                    guard client === store.client, pages.writing else { throw CancellationError() }
+                    guard client === store.client, store.pageDrafts === drafts, pages.writing else { throw CancellationError() }
+                    let result: CanvasPageDetail
+                    do { result = try await client.saveCanvasPage(edit) }
+                    catch ToolrollClientError.unauthenticated {
+                        guard store.pageDrafts === drafts else { throw CancellationError() }
+                        store.resetPageDrafts()
+                        pages.close()
+                        throw CancellationError()
+                    }
+                    guard client === store.client, store.pageDrafts === drafts, pages.writing else { throw CancellationError() }
                     return result
                 }, latest: { slug in
                     try await client.canvasPage(slug, in: .project(list.project.id))
@@ -37,6 +44,7 @@ struct CanvasPagePane: View {
                     NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false)
                 }, changes: { CanvasPageChanges(detail: $0, key: nil) })
                 .id(owner + list.project.id + (pages.name ?? ""))
+                .id(ObjectIdentifier(drafts))
         } else {
             reader
         }
@@ -116,7 +124,7 @@ struct CanvasPagePane: View {
             }
             Spacer(minLength: 0)
             if let detail = pages.detail, detail.canEdit == true, pages.list?.canEdit == true,
-               let owner = detail.draftScope, owner == pages.list?.draftScope, !store.activeProfile.isDemo {
+               let owner = detail.draftScope, owner == pages.list?.draftScope, !store.activeProfile.isDemo, store.pageDrafts != nil {
                 Button("Edit") { pages.changes = false; pages.writing = true }
                     .disabled(pages.applying || (pages.changes && detail.base == nil))
             }

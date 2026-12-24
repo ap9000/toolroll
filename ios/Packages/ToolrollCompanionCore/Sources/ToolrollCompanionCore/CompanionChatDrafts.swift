@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import class ToolrollShared.CanvasPageDraftStore
 
 /// A thread the person opened recently (the thread switcher lists them).
 public struct ChatRecentThread: Codable, Equatable, Sendable, Identifiable {
@@ -116,6 +117,15 @@ public struct CompanionChatBookStore: Sendable {
         directory.appendingPathComponent(Self.fileName(machineId: machineId, deviceId: deviceId))
     }
 
+    private func pageDirectory(_ scope: String) -> URL {
+        let name = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("chat-pages-" + name, isDirectory: true)
+    }
+
+    @MainActor public func pageDrafts(scope: String) -> CanvasPageDraftStore {
+        CanvasPageDraftStore(directory: pageDirectory(scope)) { try tombstones.ifLive(scope, write: $0) }
+    }
+
     public func save(_ book: CompanionChatBook) throws {
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
@@ -149,7 +159,9 @@ public struct CompanionChatBookStore: Sendable {
 
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).
     public func delete(machineId: String, deviceId: String) {
-        tombstones.bury(CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)) {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        tombstones.bury(scope) {
+            try? FileManager.default.removeItem(at: pageDirectory(scope))
             try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
         }
     }

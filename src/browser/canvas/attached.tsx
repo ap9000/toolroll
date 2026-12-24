@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { pageRequest } from "./page-drafts.js";
 import { PagePath, whenHydrated } from "../render-env.js";
 import type { PageList as Listing } from "../../contracts/canvas-page.js";
 import type { Cards, Place } from "./canvas.js";
@@ -19,7 +20,7 @@ export function AttachedPages(props: Place & { running: boolean }) {
     const read = async () => {
       const mine = ++turn;
       try {
-        const res = await fetch("/engine/canvas/pages?" + new URLSearchParams({[kind]:id}), {cache:"no-store", redirect:"error"});
+        const res = await pageRequest("/engine/canvas/pages?" + new URLSearchParams({[kind]:id}), {cache:"no-store"});
         if (!res.ok || stopped) return;
         const list: Listing = await res.json();
         if (!list.ok || mine !== turn || stopped) return;

@@ -1,3 +1,4 @@
+import { clearPageDrafts } from "./canvas/page-drafts.js";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { isThreadExtra } from "../live-delta.js";
 import { PAGE_WORK_HEADER, PAGE_WORK_VERSION } from "../page-work-contract.js";
@@ -277,7 +278,10 @@ export async function readWorkspace(workspace: BrowserWorkspace, request: string
   else url.searchParams.delete("request");
   const etag = request || options.force ? null : options.etag;
   const response = await fetcher(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json", ...APP_WORK, ...(etag ? { "if-none-match": etag } : {}) }, signal: AbortSignal.timeout(12_000) });
-  if (response.status === 401 || response.status === 403 || response.redirected) throw new WorkspaceAuthError("Sign in again to reconnect. Your draft stays in this tab.");
+  if (response.status === 401 || response.status === 403 || response.redirected) {
+    clearPageDrafts();
+    throw new WorkspaceAuthError("Sign in again to reconnect. Your chat draft stays in this tab.");
+  }
   const rev = response.headers.get("x-toolroll-revision");
   if (response.status === 304) {
     if (!etag) throw new Error("The update was incomplete. Your current view is preserved.");
@@ -302,7 +306,10 @@ export async function sendMessage(workspace: BrowserWorkspace, message: PendingM
   else if (chat.project) body.set("project", chat.project);
   if (chat.resultRunId !== null) body.set("result", String(chat.resultRunId));
   const response = await fetcher("/chat", { method: "POST", credentials: "same-origin", body, headers: keyed({ accept: "application/json" }), signal: AbortSignal.timeout(15_000) });
-  if (response.status === 401 || response.status === 403) throw new WorkspaceAuthError("Sign in again to reconnect. Your draft stays in this tab.");
+  if (response.status === 401 || response.status === 403 || response.redirected) {
+    clearPageDrafts();
+    throw new WorkspaceAuthError("Sign in again to reconnect. Your chat draft stays in this tab.");
+  }
   // Easy-start C2: Toolroll restarted since this tab got its key.
   if (response.status === 409 && !response.headers.get("content-type")?.includes("application/json")) throw new WorkspaceAuthError("Toolroll restarted. Reconnect to send; your draft stays in this tab.");
   if (response.headers.get("content-type")?.includes("application/json")) {
@@ -409,6 +416,7 @@ export async function readPage(href: string, purpose: "navigate" | "prefetch", f
   try {
     const response = await fetcher(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: stop.signal,
       headers: { accept: "application/json", "x-toolroll-read": purpose, ...APP_WORK } });
+    if (response.status === 401) clearPageDrafts();
     if (response.status !== 200 || response.redirected || response.type === "opaqueredirect") return null;
     if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
     const rev = response.headers.get("x-toolroll-revision");
@@ -422,10 +430,13 @@ export async function readPage(href: string, purpose: "navigate" | "prefetch", f
 /** Home's ask box keeps its words in this tab while the person moves between pages (A1.3), bound to this sign-in (a
  * digest of its form token) and the project it asks about; sent or emptied, it is gone. */
 const ASK_PREFIX = "standing-orders:home-ask:";
-function askKey(csrf: string, project: string | null): string {
+export function draftSession(csrf: string): string {
   let hash = 2166136261;
   for (let i = 0; i < csrf.length; i++) hash = Math.imul(hash ^ csrf.charCodeAt(i), 16777619) >>> 0;
-  return `${ASK_PREFIX}${hash.toString(16)}:${encodeURIComponent(project ?? "")}`;
+  return csrf ? hash.toString(16) : "";
+}
+function askKey(csrf: string, project: string | null): string {
+  return `${ASK_PREFIX}${draftSession(csrf)}:${encodeURIComponent(project ?? "")}`;
 }
 export function askDraft(csrf: string, project: string | null, storage: DraftStorage | null = sessionStore(), now = Date.now()): string {
   try {
