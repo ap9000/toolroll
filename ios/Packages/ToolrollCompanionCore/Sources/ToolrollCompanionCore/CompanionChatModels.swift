@@ -1188,7 +1188,8 @@ public enum ChatMarkdown {
         case code(language: String?, text: String)
     }
 
-    public static func blocks(_ text: String) -> [Block] {
+    public static func blocks(_ text: String, page: Bool = false) -> [Block] {
+        var fence: PageCitations.Fence?
         var blocks: [Block] = []
         var prose: [String] = []
         var code: [String]? = nil
@@ -1198,16 +1199,21 @@ public enum ChatMarkdown {
             if !joined.isEmpty { blocks.append(.prose(joined)) }
             prose = []
         }
-        for raw in text.components(separatedBy: "\n") {
+        let source = page ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        for raw in source.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") {
+            let marker = page ? PageCitations.Fence(raw) : nil
+            let boundary = fence.map { marker?.closes($0) == true } ?? (marker != nil)
+            if page ? boundary : line.hasPrefix("```") {
                 if let open = code {
                     blocks.append(.code(language: language, text: open.joined(separator: "\n")))
                     code = nil
                     language = nil
+                    fence = nil
                 } else {
                     flushProse()
-                    let tag = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                    fence = marker
+                    let tag = marker?.info ?? line.dropFirst(3).trimmingCharacters(in: .whitespaces)
                     language = tag.isEmpty ? nil : tag
                     code = []
                 }

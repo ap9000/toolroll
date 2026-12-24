@@ -5,6 +5,9 @@
  * unary limit, a full capture read in pieces over the wire joins back to its digest, project ids are keyed with this
  * Mac's own key, and the work a phone can cause stays bounded however it asks and cancels.
  */
+import { citationRun } from "../../test/page-evidence.mjs";
+import { storeEvidence } from "../evidence.js";
+import { sealVerificationReceipt } from "../verification-evidence.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -209,6 +212,26 @@ describe("the Canvas reads, as the phone's account", () => {
     }
     if (change === "subproject") expect(pageProjectId(repo)).toBe(project);
     await expect(pending).rejects.toMatchObject({ code: change === "device" ? "standing_revoked" : "not_found" });
+  });
+
+  test("paired evidence belongs to this device and Page and stops on revocation", async () => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.createTask({ id: "checkout", title: "Checkout" }, T0);
+    store.placeTask(store.lookupRef("checkout")!.id, mine.repo, {}, T0);
+    const run = citationRun(store, mine.repo, evidenceRoot, T0, "checkout", storeEvidence, sealVerificationReceipt);
+    const slug = "receipt", project = libraryIdentity(mine.repo)!;
+    const made = createPage(mine.repo, slug, { actor: "owner", rationale: "Review", now: T0, body: `[[file:${run}/0|Cart]]` });
+    if (!made.ok) throw Error(made.message);
+    const read = (evidence: string) => call("canvas.page.read", { project, slug, evidence, digest: made.page.digest });
+    const { scope } = await read("capabilities") as { scope: string };
+    expect(await read(scope + ".0")).toMatchObject({ items: [{ title: "cart" }] });
+    await expect(read(scope + ".01")).rejects.toMatchObject({ code: "invalid_params" });
+    const pending = read(scope + ".0");
+    store.handle.prepare("DELETE FROM project WHERE path = ?").run(mine.repo);
+    await expect(pending).rejects.toMatchObject({ code: "not_found" });
+    store.upsertProject(mine.repo, "Shop", T0);
+    revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    await expect(read(scope + ".0")).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
   test.each(["device", "project"])("a paired history read discards the version after %s revocation", async change => {

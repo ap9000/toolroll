@@ -1,7 +1,10 @@
-import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
+import { citationRun } from "../../test/page-evidence.mjs";
+import { storeEvidence } from "../evidence.js";
+import { sealVerificationReceipt } from "../verification-evidence.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
 import { mintApiToken } from "../api-tokens.js";
@@ -116,73 +119,185 @@ test("Page selectors follow current thread ownership, project membership and wri
       expect(JSON.parse(result.body).state).toBe("list");
       expect(use).toHaveBeenCalledTimes(1);
     } finally { use.mockRestore(); }
-    for (const limit of ["", "0", "1.5", "1e1", "-1", "101", "8&limit=5"]) {
-      const data = root + "/data?project=" + project + "&source=tasks_runs&limit=" + limit;
-      expect((await serverRequest(server, data, viewer)).status).toBe(400);
-    }
-    store.createTask({ id: "unplaced", title: "Unassigned" }, now);
-    for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
-      const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
-      expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
-    }
-    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
-      body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
-    if (!dashboard.ok) throw Error(dashboard.message);
-    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
-    for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
-      const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
-      expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
-      expect(denied.body).not.toContain("plan");
-    }
-    for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
-      expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
-    }
-    const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
-    const scans = vi.spyOn(store, "listProjects");
-    const probe = await serverRequest(server, live + "capabilities", viewer);
-    expect.soft(scans).toHaveBeenCalledTimes(1);
-    scans.mockRestore();
-    expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
-    expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
-      { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
-      { index: 1, source: "roadmap", rows: [], state: "ok" },
-    ] });
-    const reader = new ReadExecutor(join(w.base, "pages.db"), 1);
-    const detach = attachReadExecutor(store, reader);
-    try {
-      const read = reader.pageTaskStatus.bind(reader);
-      let ended = false;
-      server.prependOnceListener("request", (_, response) => {
-        reader.pageTaskStatus = async (...args) => {
-          const pending = read(...args);
-          response.emit("close");
-          try { return await pending; }
-          catch (error) { ended = error instanceof Error && error.message === "The request ended."; throw error; }
-        };
-      });
-      await refresh();
-      expect(ended).toBe(true);
-    } finally { detach(); await reader.close(); }
-    expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
-    expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
-    expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");
-    store.recordAction({ at: now.toISOString(), actor: "lead for alex", repo: w.repo, taskId: "plan", runId: null,
-      action: "task handed to a person", outcome: "recorded", source: "work" });
-    db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
-    for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
-      const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",
-        repos: null, includeUnscoped: true, role: "approver", now }, { title, repo, idempotencyKey: title });
-      expect(item.ok).toBe(true);
-    }
-    for (const headers of [alex, viewer]) {
-      expect(await refresh(headers)).toMatchObject({ blocks: [
-        { rows: [{ id: "plan", status: "Failed" }] }, { rows: [{ title: "Delivery", status: "Inbox" }] },
+    {
+      for (const limit of ["", "0", "1.5", "1e1", "-1", "101", "8&limit=5"]) {
+        const data = root + "/data?project=" + project + "&source=tasks_runs&limit=" + limit;
+        expect((await serverRequest(server, data, viewer)).status).toBe(400);
+      }
+      store.createTask({ id: "unplaced", title: "Unassigned" }, now);
+      for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
+        const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
+        expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
+      }
+      const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
+        body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
+      if (!dashboard.ok) throw Error(dashboard.message);
+      const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
+      for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
+        const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
+        expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
+        expect(denied.body).not.toContain("plan");
+      }
+      for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
+        expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
+      }
+      const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
+      const scans = vi.spyOn(store, "listProjects");
+      const probe = await serverRequest(server, live + "capabilities", viewer);
+      expect.soft(scans).toHaveBeenCalledTimes(1);
+      scans.mockRestore();
+      expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
+      expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
+        { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
+        { index: 1, source: "roadmap", rows: [], state: "ok" },
       ] });
+      const reader = new ReadExecutor(join(w.base, "pages.db"), 1);
+      const detach = attachReadExecutor(store, reader);
+      try {
+        const read = reader.pageTaskStatus.bind(reader);
+        let ended = false;
+        server.prependOnceListener("request", (_, response) => {
+          reader.pageTaskStatus = async (...args) => {
+            const pending = read(...args);
+            response.emit("close");
+            try { return await pending; }
+            catch (error) { ended = error instanceof Error && error.message === "The request ended."; throw error; }
+          };
+        });
+        await refresh();
+        expect(ended).toBe(true);
+      } finally { detach(); await reader.close(); }
+      expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
+      expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
+      expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");
+      store.recordAction({ at: now.toISOString(), actor: "lead for alex", repo: w.repo, taskId: "plan", runId: null,
+        action: "task handed to a person", outcome: "recorded", source: "work" });
+      db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
+      for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
+        const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",
+          repos: null, includeUnscoped: true, role: "approver", now }, { title, repo, idempotencyKey: title });
+        expect(item.ok).toBe(true);
+      }
+      for (const headers of [alex, viewer]) {
+        expect(await refresh(headers)).toMatchObject({ blocks: [
+          { rows: [{ id: "plan", status: "Failed" }] }, { rows: [{ title: "Delivery", status: "Inbox" }] },
+        ] });
+      }
+      expect(readPage(w.repo, "work")).toEqual(dashboard);
+      const absent = await serverRequest(server, live.replace("/work?", "/absent?") + "0", viewer);
+      expect(absent.status).toBe(404);
+      expect((await serverRequest(server, live.replace(dashboard.page.digest, "0".repeat(64)) + "0", viewer)).body).toBe(absent.body);
     }
-    expect(readPage(w.repo, "work")).toEqual(dashboard);
-    const absent = await serverRequest(server, live.replace("/work?", "/absent?") + "0", viewer);
-    expect(absent.status).toBe(404);
-    expect((await serverRequest(server, live.replace(dashboard.page.digest, "0".repeat(64)) + "0", viewer)).body).toBe(absent.body);
+    const credential = "ghp_" + "C".repeat(36), name = "ghp_" + "N".repeat(36);
+    const keyBody = "Private" + "Material".repeat(2);
+    const edge = (word: string) => "-----" + word + " PRIVATE KEY-----";
+    const file = (name: string, ...lines: string[]) => [`diff --git a/${name} b/${name}`, "--- a/" + name, "+++ b/" + name, "@@ -1,9 +1,9 @@", ...lines, ""].join("\n");
+    // As the build saved it: the block's first line already replaced, its body still there, inside code.
+    const savedKey = file("signing.ts", " const key = [", "[redacted: private-key detected on this line]", `+  "${keyBody}",`, `+  "short tail",`, " ];");
+    const removedKey = file("old-key.asc", edge("-BEGIN PGP") + " BLOCK", "-" + keyBody.toLowerCase(), "-short tail");
+    const patch = [`diff --git a/${name} b/${name}`, "index 111..222", "--- a/" + name, "+++ b/" + name,
+      "@@ -0,0 +1,3004 @@ " + credential, "+" + credential,
+      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("middle-of-key.ts", ` "${"Ab3/xK9q".repeat(8)}\\r\\n" +`, ` "short\\n" +`)
+      + file("commented-key.ts", `+ // ${"0c9d4e7f".repeat(8)}`) + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
+    const command = "npm\u202e test";
+    const own = citationRun(store, w.repo, w.base, now, "plan", storeEvidence, sealVerificationReceipt, { extraPatch: patch, command });
+    store.createTask({ id: "lint", title: "Check\u202e formatting" }, now);
+    store.placeTask(store.lookupRef("lint")!.id, w.repo, {}, now);
+    const failed = citationRun(store, w.repo, w.base, now, "lint", storeEvidence, sealVerificationReceipt,
+      { exitCode: 2, command, extraPatch: "diff --git a/receipt b/receipt\nnew file mode 100644\n" });
+    // Saved diffs stop at 256 KiB, wherever that falls: inside a removed token, and inside a key-shaped file name.
+    const upTo = (tail: string, head = "") => (before: number) => head + "+x\n".repeat(Math.floor((262_144 - before - head.length - tail.length) / 3) - 1) + "+" + "y".repeat((262_144 - before - head.length - tail.length) % 3 + 1) + "\n" + tail + "Z".repeat(9);
+    const half = "ghp_" + "D".repeat(26);
+    const cutRun = (id: string, extraPatch: (before: number) => string) => {
+      store.createTask({ id, title: id }, now);
+      store.placeTask(store.lookupRef(id)!.id, w.repo, {}, now);
+      return citationRun(store, w.repo, w.base, now, id, storeEvidence, sealVerificationReceipt, { extraPatch, command });
+    };
+    const cut = cutRun("cut-line", upTo("-" + half, file("tail.txt", "+kept")));
+    const longLines = cutRun("long-lines", () => file("long-line.ts", "+" + "\r".repeat(60_000), "+" + "BEGIN ".repeat(10_000), "+" + "/".repeat(80), `+const sha = "${"ab12".repeat(16)}";`));
+    const cutName = cutRun("cut-name", before => upTo("diff --git a/" + half, "")(before));
+    const foreign = citationRun(store, other, w.base, now, "private", storeEvidence, sealVerificationReceipt);
+    const cited = createPage(w.repo, "proofs", { actor: "owner", rationale: "Trace changes", now,
+      body: `[[run:${own}|forged]] [[check:${own}|failed]] [[file:${own}/0|unrelated]] [[pr:${own}|https://evil.invalid/]]
+[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/99|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Key middle]] [[file:${own}/7|Comment]] [[file:${longLines}/2|Long line]] [[file:${own}/8|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
+    if (!cited.ok) throw Error(cited.message);
+    const evidence = root + "/proofs?project=" + project + "&digest=" + cited.page.digest + "&evidence=";
+    const bearer = { authorization: "Bearer " + token.token };
+    const query = async (ref: string, headers: Record<string, string> = viewer) => serverRequest(server, evidence + ref, headers);
+    const scope = JSON.parse((await query("capabilities")).body).scope;
+    expect(scope).toMatch(/^[a-f0-9]{64}$/);
+    const fetchItems = async (key: string) => JSON.parse((await query(scope + "." + key)).body);
+    const preview = (await fetchItems("8,0")).items[0];
+    expect(preview.parts).toBeGreaterThan(1);
+    const pieces = [preview];
+    for (let part = 0; part < preview.parts; part++) pieces.push((await fetchItems("8:" + part)).items[0]);
+    for (const piece of pieces) {
+      const wire = JSON.stringify(piece);
+      for (const secret of [name, credential]) expect(wire.includes(secret)).toBe(false);
+      expect(piece.title).toBe("[a name was hidden]");
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(piece === preview ? 4096 : 512 * 1024);
+      expect(wire).toContain("[a line was hidden]");
+    }
+    expect(JSON.stringify(pieces.at(-1))).toContain("public tail");
+    const result = await fetchItems("0,1,2,3");
+    expect(result.items).toMatchObject([
+      { kind: "run", title: "plan", task: "plan", finishedAt: now.getTime(), durationSeconds: 720, status: "Build finished" },
+      { kind: "check", title: "Checks passed", command: "npm test" },
+      { kind: "file", title: "cart", lines: [{ kind: "fold", text: "@@ -1 +1 @@" },
+        { kind: "removed", text: "old" }, { kind: "added", text: "discount" }] },
+      { kind: "pr", title: "example/shop #17", status: "Open", url: "https://github.com/example/shop/pull/17" },
+    ]);
+    expect(result.items[1]).not.toHaveProperty("exitCode");
+    for (const item of result.items) expect(item.commit).toBe("aaaaaaa");
+    expect(JSON.stringify(result)).not.toMatch(/a{40}|diff --git|--- |[+]{3} |index |T\d\d:\d\d:/);
+    expect((await fetchItems("9,10")).items).toMatchObject([{ title: "Check formatting" },
+      { title: "Checks failed", command: "npm test", exitCode: 2 }]);
+    expect((await fetchItems("11:0")).items).toMatchObject([{ title: "receipt", lines: [] }]);
+    expect(JSON.stringify(result)).not.toMatch(/forged|evil|unrelated/);
+    const missing = { items: [null] };
+    const long = (await fetchItems("7")).items[0];
+    expect(long).toMatchObject({ title: "orders", shortened: true, parts: 2 });
+    expect(Buffer.byteLength(JSON.stringify(long))).toBeLessThanOrEqual(4096);
+    expect((await fetchItems("7:1")).items[0].lines).toContainEqual({ kind: "added", text: "last receipt" });
+    expect(await fetchItems("7:2")).toEqual(missing);
+    for (const n of ["12", "13", "14", "15", "16", "18"]) {
+      for (const key of [n, n + ":0"]) {
+        const wire = JSON.stringify(await fetchItems(key));
+        expect(wire).toContain("may hold a private key");
+        for (const secret of [keyBody, keyBody.toLowerCase(), "short tail", "BEGIN", "Ab3/", "0c9d4e7f"]) expect(wire.includes(secret)).toBe(false);
+      }
+    }
+    // Ordinary long lines hide nothing, and none of them makes the check slow.
+    const longFrom = performance.now(), ordinary = JSON.stringify(await fetchItems("17:0"));
+    expect(performance.now() - longFrom).toBeLessThan(1_000);
+    expect(ordinary).toContain("const sha");
+    const last = (await fetchItems("19:0")).items[0];
+    expect(last).toMatchObject({ title: "tail.txt", shortened: true });
+    expect(last.lines).toContainEqual({ kind: "added", text: "kept" });
+    for (const n of ["19", "19:0", "20", "20:0"]) expect(JSON.stringify(await fetchItems(n)).includes("ghp_")).toBe(false);
+    for (const n of ["4", "5", "6", "21", "12:1"]) expect(await fetchItems(n)).toEqual(missing);
+    expect(JSON.parse((await query(scope + ".4", alex)).body)).toEqual(missing);
+    const operatorScope = JSON.parse((await query("capabilities", alex)).body).scope;
+    expect(JSON.parse((await query(operatorScope + ".4", alex)).body)).toEqual(missing);
+    for (const bad of ["40", "01", "0,0", "0,1,2,3,4,5,6,7,8,9,10", "1&base=head", "0&history=list", "0&evidence=0"]) {
+      expect((await query(scope + "." + bad)).status).toBe(400);
+    }
+    const key = JSON.parse((await query("capabilities", bearer)).body).scope;
+    expect(JSON.parse((await query(key + ".0", bearer)).body)).toMatchObject({ items: [{ title: "plan", task: "plan" }] });
+    expect(JSON.parse((await query(scope + ".0", bearer)).body)).toEqual(missing);
+    store.revokeApiToken(token.id, "guest", now);
+    expect((await query(key + ".0", bearer)).body).not.toContain("plan");
+    for (const file of ["changes.patch", "log"]) writeFileSync(join(w.base, String(own), file), "replaced");
+    db.prepare("UPDATE publication SET pr_url='file:///other' WHERE run=?").run(own);
+    expect(await fetchItems("3")).toEqual(missing);
+    db.prepare("UPDATE publication SET pr_url='https://github.com/other/shop/pull/17', github_repo='other/shop' WHERE run=?").run(own);
+    expect(await fetchItems("1,2,3")).toEqual({ items: [null, null, null] });
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([other]));
+    expect((await query(scope + ".0")).status).toBe(404);
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([w.repo]));
+    db.prepare("UPDATE task_ref SET revision_of='private' WHERE id=?").run(store.lookupRef("plan")!.id);
+    expect(await fetchItems("0")).toEqual(missing);
+    db.prepare("UPDATE task_ref SET revision_of=NULL WHERE id=?").run(store.lookupRef("plan")!.id);
     const history = async (ref: string, headers = viewer) => serverRequest(server, address + ref, headers);
     const listing = JSON.parse((await history("list")).body);
     expect(listing).toMatchObject({ state: "list", entries: [{ commit: gitIn(w.repo, "rev-parse", "HEAD") }] });

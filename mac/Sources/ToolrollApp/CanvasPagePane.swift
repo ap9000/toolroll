@@ -13,6 +13,13 @@ struct CanvasPagePane: View {
     @Environment(\.toolrollThemeColors) private var colors
     @FocusState private var closeFocused: Bool
     @State private var history: UUID?
+    private struct Citation: Identifiable {
+        let id = UUID()
+        let session: UUID
+        let detail: CanvasPageDetail
+        let index: Int
+    }
+    @State private var citation: Citation?
 
     private var targets: [CanvasPageReturn] {
         pages.detail?.returns.filter { $0.place != nil } ?? []
@@ -104,13 +111,7 @@ struct CanvasPagePane: View {
                     } catch let error as ToolrollClientError {
                         guard !Task.isCancelled, session == store.pageSessionID, client === store.client,
                               pages.detail == detail else { throw CancellationError() }
-                        switch error {
-                        case .unauthenticated:
-                            guard cookie == store.localSessionCookie?.value else { throw CancellationError() }
-                            store.resetPageDrafts()
-                        case .httpStatus(404, _), .httpStatus(403, _): break
-                        default: throw error
-                        }
+                        try Self.handlePageRefusal(error, cookie: cookie, store: store)
                         history = nil
                         pages.pageUnavailable()
                         throw CancellationError()
@@ -119,12 +120,57 @@ struct CanvasPagePane: View {
                 .id(detail.project.id + detail.page.slug + detail.page.digest)
             }
         }
-        .onChange(of: pages.name) { history = nil }
+        .sheet(item: $citation) { target in
+            if let client = pages.source?.client, client === store.client,
+               target.session == store.pageSessionID, pages.detail == target.detail {
+                PageEvidenceView(index: target.index, openTask: { task in
+                    guard citation?.id == target.id, target.session == store.pageSessionID,
+                          client === store.client, pages.detail == target.detail else { return }
+                    citation = nil
+                    Task { await pages.navigate(.task(task), store: store) }
+                }) { reference in
+                    @MainActor func current() -> Bool {
+                        !Task.isCancelled && citation?.id == target.id && target.session == store.pageSessionID &&
+                            client === store.client && pages.detail == target.detail
+                    }
+                    guard current() else { throw CancellationError() }
+                    let cookie = store.localSessionCookie?.value
+                    do {
+                        let result = try await client.canvasPageEvidence(target.detail, reference: reference)
+                        guard current() else { throw CancellationError() }
+                        return result
+                    } catch let error as ToolrollClientError {
+                        guard current() else { throw CancellationError() }
+                        try Self.handlePageRefusal(error, cookie: cookie, store: store)
+                        citation = nil
+                        pages.pageUnavailable()
+                        throw error
+                    }
+                }
+            } else {
+                VStack(alignment: .leading) {
+                    Button("Back to page") { citation = nil }.keyboardShortcut(.cancelAction).frame(minHeight: 44)
+                    Text("This item is unavailable.")
+                }.padding()
+            }
+        }
+        .onChange(of: store.pageSessionID) { citation = nil }
+        .onChange(of: pages.name) { history = nil; citation = nil }
         .task(id: pages.name) { closeFocused = true; await pages.load() }
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
         }
         .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load(again: true) } }
+    }
+
+    static func handlePageRefusal(_ error: ToolrollClientError, cookie: String?, store: WorkbenchStore) throws {
+        switch error {
+        case .unauthenticated:
+            guard cookie == store.localSessionCookie?.value else { throw CancellationError() }
+            store.resetPageDrafts()
+        case .httpStatus(404, _), .httpStatus(403, _): break
+        default: throw error
+        }
     }
 
     private var toolbar: some View {
@@ -264,6 +310,10 @@ struct CanvasPagePane: View {
     }
 
     private func openLink(_ url: URL) -> OpenURLAction.Result {
+        if let index = PageCitations.index(url), let detail = pages.detail, !pages.applying {
+            citation = Citation(session: store.pageSessionID, detail: detail, index: index)
+            return .handled
+        }
         if CanvasPageMarkdown.isWebLink(url) { return .systemAction }
         guard url.scheme == "canvas-wiki", url.host == "page", !pages.applying,
               ToolrollClient.validPageName(url.lastPathComponent) else { return .discarded }

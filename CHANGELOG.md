@@ -10,6 +10,7 @@ the older format.
 - **Page refreshes.** Closing a Page cancels pending task refreshes. Demo Pages now show Ready tasks.
 - **Canvas Pages.** Tasks refresh without freezing the console and use the Work list’s statuses. Roadmap boards show older work and accurate column totals.
 - **Page privacy.** Roadmap links and data on a Page now show only work from its project.
+- **Page evidence** — Open builds, checks, color-coded file changes and pull requests from Canvas. Saved diffs hide credentials as chat does.
 
 ## 0.9.218 — 2026-12-24
 

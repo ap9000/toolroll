@@ -43,7 +43,12 @@ func canvasPageRenewal() throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     try other.save(draft)
     let beforeRefusal = store.pageSessionID
-    store.resetPageDrafts()
+    #expect(throws: CancellationError.self) {
+        try CanvasPagePane.handlePageRefusal(.unauthenticated, cookie: "old", store: store)
+    }
+    try CanvasPagePane.handlePageRefusal(.httpStatus(404, ""), cookie: renewed, store: store)
+    #expect(store.pageDrafts === other)
+    try CanvasPagePane.handlePageRefusal(.unauthenticated, cookie: renewed, store: store)
     #expect(store.pageSessionID != beforeRefusal)
     #expect(store.pageDrafts == nil)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)

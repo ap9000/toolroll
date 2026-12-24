@@ -17,6 +17,7 @@ import {
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
 import { projectRowKnown } from "../store.js";
+import { citationRequest, readCitations } from "../page-citations.js";
 import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
 import type { PageFailure, PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
@@ -121,10 +122,10 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (fields.blocks !== undefined && (!live || write || actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3)) {
       return json(400, { ok: false, error: "bad-request", message: "Check the page blocks request." });
     }
-    const browsing = !write && !live && (fields.history !== undefined || fields.digest !== undefined);
+    const browsing = !write && !live && (fields.evidence !== undefined || fields.history !== undefined || fields.digest !== undefined);
     if (browsing && (actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3 ||
-        typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !historyRequest(fields))) {
-      return json(400, { ok: false, error: "bad-request", message: "Check the page history request." });
+        typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !(historyRequest(fields) || citationRequest(fields)))) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the page request." });
     }
     if (write && [fields.repo, fields.project, fields.thread, fields.task].filter(value => value != null).length > 1) {
       return json(400, { ok: false, error: "bad-request", message: "Choose one project, thread or task." });
@@ -259,10 +260,14 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
           if (ctx.response.destroyed) return;
           return result ? json(200, result) : missing();
         }
-        if (browsing && historyRequest(fields)) {
+        if (browsing && (historyRequest(fields) || citationRequest(fields))) {
           const principal = ctx.who;
           const scope = JSON.stringify([who.person, principal.via, principal.via === "cookie" ? runtime.sessions.hashOf(principal.session) :
             [principal.generation, principal.principal?.tokenId]]);
+          if (citationRequest(fields)) {
+            const result = readCitations(runtime, project, slug, found.project.id, scope, fields, recheck);
+            return result ? json(200, result) : missing();
+          }
           const result = await history(project, slug, found.project.id, scope, fields, recheck);
           try { recheck(); } catch { return missing(); }
           return result && pageFileStands(project, slug, fields.digest) ? json(200, result) : missing();

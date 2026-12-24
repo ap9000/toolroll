@@ -516,6 +516,10 @@ func demoChatStreams() async throws {
 
 @Test("Replies split into prose and fenced code; bullets and headings become plain forms; an open fence is code so far")
 func splitsReplyMarkdown() {
+    let citations = PageCitations("```example```\n```\n[[run:1|Code]]\n```\n[[run:2|Build]]")
+    let page = ChatMarkdown.blocks(citations.markdown, page: true)
+    #expect(page.contains(.code(language: nil, text: "[[run:1|Code]]")))
+    #expect(citations.labels == ["Build"])
     let blocks = ChatMarkdown.blocks("# Plan\n- one\n  * two\n\n```swift\nlet x = 1\n```\nDone.\n```\nhalf")
     #expect(blocks == [
         .prose("**Plan**\n• one\n  • two"),

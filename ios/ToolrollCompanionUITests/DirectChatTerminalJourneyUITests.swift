@@ -99,6 +99,47 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
         shot("canvas-page-\(mode)")
+        var left: CGFloat?
+        for (label, title) in [("rounding checks", "Checks passed"), ("Build", "Round discounts at checkout"),
+                               ("Project checks", "Checks passed"), ("Checkout.swift", "cart/Checkout.swift"),
+                               ("Pull request", "example/shop #17")] {
+            let inline = label == "rounding checks"
+            let link = inline ? app.links[label].firstMatch : app.buttons[label].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            // An inline link keeps the text's spacing; its target reaches past its words (the tap below is outside them).
+            if inline { XCTAssertLessThan(link.frame.height, 30) }
+            else { XCTAssertGreaterThanOrEqual(link.frame.height, 43.9) }
+            if !inline {
+                if let left { XCTAssertEqual(link.frame.minX, left, accuracy: 1) }
+                else { left = link.frame.minX }
+            }
+            let y = link.frame.midY
+            if inline { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 14)).tap() }
+            else { link.tap() }
+            waitFor(title)
+            switch label {
+            case "Build":
+                waitFor("Build finished")
+                waitFor("12 min")
+                waitFor("Open task")
+            case "Checkout.swift":
+                waitFor("Removed round(item)")
+                waitFor("Added round(total)")
+            case "Pull request":
+                waitFor("Merged")
+                waitFor("Open on GitHub")
+            default:
+                waitFor("swift test")
+                XCTAssertFalse(element(containing: "Exit code").exists)
+            }
+            waitFor("Details").tap()
+            waitFor("12abc34")
+            shot("canvas-evidence-\(label)-\(mode)")
+            app.navigationBars["Evidence"].buttons.firstMatch.tap()
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            XCTAssertEqual(link.frame.midY, y, accuracy: 1)
+            XCTAssertTrue(option.isSelected)
+        }
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")

@@ -31,6 +31,12 @@ export type Place = {
   activity?: () => void;
 };
 
+const Evidence = lazy(() => import("./evidence.js").catch(() => ({ default: () =>
+  <p role="alert">This item is unavailable.</p> })));
+const CitedPreview = lazy(() => import("./evidence.js").then(module => ({ default: module.CitedPreview }))
+  .catch(() => ({ default: ({detail,option}: {detail: Detail; option: string}) =>
+    <Preview text={section(detail.page.body,option)} project={detail.project.id} /> })));
+
 const History = lazy(() => import("./history.js").catch(() => ({ default: () =>
   <div role="alert" className="cv-body">Couldn’t load history. Reload the page to try again.</div> })));
 
@@ -366,11 +372,12 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
 }) {
   const owner = canEdit && detail?.draftScope;
   const [writing,write] = useState<"new" | "edit" | null>(null);
-  const [history, showHistory] = useState(false);
+  const [history, showHistory] = useState<boolean | { index: number; trigger: HTMLElement; detail: Detail }>(false);
+  const citation = typeof history === "object" ? history : null;
   const entry = useRef<ReturnType<typeof pushPane>>(null);
   const backToPage = () => {
     showHistory(false);
-    requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>(".cv-more")?.focus({preventScroll:true}));
+    requestAnimationFrame(() => (citation?.trigger ?? panel.current?.querySelector<HTMLButtonElement>(".cv-more"))?.focus({preventScroll:true}));
   };
   const leave = () => entry.current ? entry.current.close() : backToPage();
   const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close,history ? leave : undefined);
@@ -456,7 +463,10 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
         {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
           <div className="cv-paper">
             <h1 className="cv-title">{card.title}</h1>
-            <div ref={preview} hidden={changes}><Preview text={text} project={detail.project.id} /></div>
+            <div ref={preview} hidden={changes}>{detail.page.body.includes("[[") ?
+              <Suspense fallback={<p role="status">Opening…</p>}>
+                <CitedPreview detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
+              </Suspense> : <Preview text={text} project={detail.project.id} />}</div>
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
               : <Changes current={text} option={option} base={detail.base} />)}
@@ -473,9 +483,11 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     </>}
     </div>
     {browsing && <div className="cv-surface cv-back">
-      <header className="cv-top"><KButton variant="ghost" lead="back" label="Back to page" onClick={leave} /><strong>History</strong></header>
-      <Suspense fallback={<p role="status">Opening history…</p>}>
-        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />
+      <header className="cv-top"><KButton variant="ghost" lead="back" label="Back to page" onClick={leave} /><strong>{citation ? "Evidence" : "History"}</strong></header>
+      <Suspense fallback={<p role="status">Opening…</p>}>
+        {citation ? citation.detail === detail ? <Evidence detail={detail} index={citation.index} unavailable={() => { unavailable(); leave(); }} />
+          : <p role="status">This item is unavailable.</p> :
+        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />}
       </Suspense>
     </div>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ToolrollCompanionCore
 import ToolrollSharedUI
 import UniformTypeIdentifiers
@@ -354,6 +355,11 @@ private struct PageDocument<Footer: View>: View {
     var editable = true
     var refresh: () -> Void = {}
     @Environment(\.toolrollThemeColors) private var colors
+    private struct Citation: Hashable {
+        let index: Int
+        let session, digest: String
+    }
+    @State private var citation: Citation?
     @State private var history = false
     @State private var writing = false
     @ViewBuilder let footer: () -> Footer
@@ -418,8 +424,13 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
-                            PagePreview(markdown: shown(detail.page.body))
+                            let citations = PageCitations(detail.page.body)
+                            PagePreview(markdown: shown(citations.markdown), citations: citations)
                                 .environment(\.openURL, OpenURLAction { url in
+                                    if let index = PageCitations.index(url) {
+                                        citation = Citation(index: index, session: app.canvasSession, digest: detail.page.digest)
+                                        return .handled
+                                    }
                                     if url.scheme == "canvas-page", let target = url.host {
                                         link = target
                                         return .handled
@@ -517,8 +528,31 @@ private struct PageDocument<Footer: View>: View {
                 .id(current.project.id + current.page.slug + current.page.digest)
             }
         }
-        .onChange(of: app.canvasSession) { history = false }
-        .onChange(of: slug) { history = false }
+        .navigationDestination(item: $citation) { target in
+            if let current = detail, current.page.digest == target.digest, target.session == app.canvasSession {
+                PageEvidenceView(index: target.index, openTask: { task in
+                    guard citation == target, current == detail, target.session == app.canvasSession else { return }
+                    close()
+                    openRoute(.task(task))
+                }) { reference in
+                    guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
+                    do {
+                        let reply = try await app.canvasFetch { try await $0.pageEvidence(current, reference: reference) }
+                        guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
+                        return reply
+                    } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
+                        if !Task.isCancelled, citation == target, current == detail, target.session == app.canvasSession {
+                            citation = nil
+                            detail = nil
+                            failure = "This page changed or is no longer available."
+                        }
+                        throw error
+                    }
+                }
+            } else { Text("This item is unavailable.") }
+        }
+        .onChange(of: app.canvasSession) { history = false; citation = nil }
+        .onChange(of: slug) { history = false; citation = nil }
         .navigationDestination(item: $link) { target in
             if target.range(of: #"^rm-[1-9][0-9]{0,9}$"#, options: .regularExpression) != nil {
                 RoadmapDetailView(appState: app, itemId: target, onOpenTask: { id in
@@ -728,15 +762,34 @@ private struct PageChanges: View {
 
 private struct PagePreview: View {
     let markdown: String
+    var citations: PageCitations?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         if markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("Nothing written yet.").foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(ChatMarkdown.blocks(markdown).enumerated()), id: \.offset) { _, block in
+                ForEach(Array(ChatMarkdown.blocks(markdown, page: true).enumerated()), id: \.offset) { _, block in
                     switch block {
-                    case .prose(let text): Text(Self.prose(text)).font(.body).lineSpacing(4)
+                    case .prose(let text):
+                        if let citations, !citations.labels.isEmpty {
+                            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                                let value = citations.links(in: Self.prose(paragraph))
+                                if let url = value.link, PageCitations.index(url) != nil {
+                                    Button { openURL(url) } label: {
+                                        Text(verbatim: String(value.characters))
+                                            .multilineTextAlignment(.leading)
+                                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain).foregroundStyle(.tint)
+                                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
+                                    CitedParagraph(value: value)
+                                } else {
+                                    Text(value).font(.body).lineSpacing(4)
+                                }
+                            }
+                        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
                     case .code(_, let text):
                         Text(verbatim: text).font(.callout.monospaced()).padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -777,6 +830,118 @@ private struct PagePreview: View {
             result.replaceSubrange(range, with: link)
         }
         return result
+    }
+}
+
+/// Keep the sentence in one text container, spaced like the text around it. A tap beside a link opens
+/// the nearest one, so links are easy to hit without stretching the paragraph.
+private struct CitedParagraph: UIViewRepresentable {
+    let value: AttributedString
+    @Environment(\.openURL) private var openURL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        var open: OpenURLAction?
+
+        /// Only a tap beside a link: one on its words is the text view's own.
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let view = gesture.view as? CitedTextView else { return false }
+            let point = gesture.location(in: view)
+            return view.link(near: point) != nil && !view.isOnLink(point)
+        }
+
+        @objc func tapNear(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? CitedTextView, let url = view.link(near: gesture.location(in: view)) else { return }
+            open?(url)
+        }
+
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return nil }
+            return UIAction { [weak self] _ in self?.open?(url) }
+        }
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = CitedTextView()
+        let near = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapNear))
+        near.delegate = context.coordinator
+        view.addGestureRecognizer(near)
+        view.delegate = context.coordinator
+        view.isEditable = false
+        view.adjustsFontForContentSizeCategory = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.open = openURL
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 4
+        let text = NSMutableAttributedString(attributedString: NSAttributedString(value))
+        text.addAttributes([.foregroundColor: UIColor.label, .font: body, .paragraphStyle: style],
+                           range: NSRange(location: 0, length: text.length))
+        for run in value.runs {
+            guard let intent = run.inlinePresentationIntent else { continue }
+            var traits: UIFontDescriptor.SymbolicTraits = []
+            if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
+            if intent.contains(.emphasized) { traits.insert(.traitItalic) }
+            if intent.contains(.code) { traits.insert(.traitMonoSpace) }
+            if let descriptor = body.fontDescriptor.withSymbolicTraits(traits) {
+                text.addAttribute(.font, value: UIFont(descriptor: descriptor, size: 0), range: NSRange(run.range, in: value))
+            }
+        }
+        view.attributedText = text
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+}
+
+private final class CitedTextView: UITextView {
+    static let reach: CGFloat = 22
+    /// Half the gap to the next paragraph: what lies above or below keeps its own taps.
+    static let outside: CGFloat = 6
+
+    private func links() -> [(url: URL, boxes: [CGRect])] {
+        var found: [(URL, [CGRect])] = []
+        textStorage.enumerateAttribute(.link, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let url = value as? URL,
+                  let start = position(from: beginningOfDocument, offset: range.location),
+                  let end = position(from: start, offset: range.length),
+                  let span = textRange(from: start, to: end) else { return }
+            found.append((url, selectionRects(for: span).map(\.rect).filter { $0.width > 0 }))
+        }
+        return found
+    }
+
+    func isOnLink(_ point: CGPoint) -> Bool {
+        links().contains { $0.boxes.contains { $0.contains(point) } }
+    }
+
+    /// Measured from the edge of the words, so a long link is as near as a short one.
+    func link(near point: CGPoint) -> URL? {
+        var best: (url: URL, distance: CGFloat)?
+        for (url, boxes) in links() {
+            for box in boxes {
+                let target = box.insetBy(dx: min(0, (box.width - Self.reach * 2) / 2), dy: min(0, (box.height - Self.reach * 2) / 2))
+                guard target.contains(point) else { continue }
+                let distance = hypot(max(box.minX - point.x, 0, point.x - box.maxX), max(box.minY - point.y, 0, point.y - box.maxY))
+                if best == nil || distance < best!.distance { best = (url, distance) }
+            }
+        }
+        return best?.url
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) ||
+            (bounds.insetBy(dx: 0, dy: -Self.outside).contains(point) && link(near: point) != nil)
     }
 }
 

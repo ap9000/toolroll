@@ -855,7 +855,7 @@ export type ThreadChanges = { ok: true; patch: string; truncated: boolean } | { 
  * function context (git copies a line of the file there; the header keeps only its numbers), and any other metadata
  * line. A file's own header lines (`diff --git`, `---`, `+++`) are read by position, never mistaken for a hunk's
  * `---`/`+++` lines. */
-function shownPatch(text: string): string {
+export function shownPatch(text: string): string {
   let inKey = false, inHunk = false;
   return text.replace(/\r\n/g, "\n").split("\n").map(line => {
     // A file's own header names its paths: one that looks like a key is replaced by a marker, the line kept whole.
@@ -886,7 +886,7 @@ const PRIVATE_KEY_MARK = /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/;
 /** Said in place of a file name that looks like a key. */
 const HIDDEN_NAME = "[a name was hidden]";
 /** A thread's file name as shown: cleaned, or hidden when it looks like a key. */
-const shownName = (path: string): string => keyShaped(path) ? HIDDEN_NAME : cleanLiveText(path);
+export const shownName = (path: string): string => keyShaped(path) ? HIDDEN_NAME : cleanLiveText(path);
 
 /** A thread's changed files with their counts (`task` is the thread's id; `run` the number of its latest turn, which
  * the file reads name back), from its committed work against the commit it started from. `edited`: the agent's records
