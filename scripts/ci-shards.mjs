@@ -242,7 +242,7 @@ function macRetentionProblem(root, { files, surviving, deleted, evidence }) {
   const lost = surviving.filter(file => !files.includes(file) || (!evidence.has(file) && !smoke.has(file)));
   if (!lost.length) return null;
   const restore = lost.some(file => !files.includes(file)) ? " Restore paths outside the test suite as .test.ts files first." : "";
-  return `Future Mac runs would miss ${lost.map(file => JSON.stringify(file)).join(", ")}.${restore} Add the test paths to the macos-pr smoke list in scripts/ci-shards.mjs.`;
+  return `Future Mac runs would miss ${lost.map(file => JSON.stringify(file)).join(", ")}.${restore} Add the test paths to the macos-pr smoke list in scripts/ci-shards.mjs. If main changed since this branch started, update the branch first.`;
 }
 
 /** Assertion states that mean a test didn't run. */
