@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { build } from "../../src/builder.js";
@@ -54,6 +54,48 @@ test("checkout settings cannot hide new files from a cleanliness check", async (
     const status = await checkoutGit()("git", ["status", "--porcelain"], { cwd: wt });
     expect(status.code).toBe(0);
     expect(status.stdout).toContain("?? new.test.ts");
+  } finally {
+    store.close();
+  }
+});
+
+test("a same-size replacement with its timestamp restored still changes the sealed diff", async () => {
+  const { store, wt, sh } = makeFixture("restored-time");
+  try {
+    const file = join(wt, "names.test.ts");
+    const old = 1_600_000_000; // Older than the index, even on a whole-second filesystem.
+    utimesSync(file, old, old);
+    sh("add", "names.test.ts");
+    sh("config", "core.trustctime", "false");
+    sh("config", "core.checkStat", "minimal");
+    writeFileSync(file + ".new", "// muted test\n");
+    utimesSync(file + ".new", old, old);
+    renameSync(file + ".new", file);
+    expect(sh("status", "--porcelain")).toBe("");
+    const git = checkoutGit();
+    const diff = await git("git", ["diff", "--quiet", "HEAD", "--"], { cwd: wt });
+    expect.soft(diff.code).toBe(1);
+    expect((await git("git", ["config", "--bool", "--get", "core.trustctime"], { cwd: wt })).stdout.trim()).toBe("true");
+  } finally {
+    store.close();
+  }
+});
+
+test("a checkout cannot override the operator's global ignore file", async () => {
+  const { store, repo, wt, sh } = makeFixture("hidden-excludes");
+  try {
+    const local = join(repo, "local-ignore");
+    writeFileSync(local, "new.test.ts\n");
+    sh("config", "core.excludesFile", local);
+    for (const name of ["new.test.ts", "personal.txt"]) writeFileSync(join(wt, name), "new\n");
+    const status = ["status", "--porcelain", "--", "new.test.ts", "personal.txt"];
+    expect(sh(...status)).toBe("?? personal.txt");
+    const git = checkoutGit();
+    expect.soft((await git("git", status, { cwd: wt })).stdout).toBe("?? new.test.ts\n?? personal.txt\n");
+    const global = join(repo, "operator-config");
+    writeFileSync(join(repo, "operator-ignore"), "personal.txt\n");
+    writeFileSync(global, `[core]\nexcludesFile = ${join(repo, "operator-ignore")}\n`);
+    expect.soft((await git("git", status, { cwd: wt, env: { GIT_CONFIG_GLOBAL: global } })).stdout).toBe("?? new.test.ts\n");
   } finally {
     store.close();
   }

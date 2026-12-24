@@ -7,8 +7,7 @@ the older format.
 
 ## Unreleased
 
-- Builds work again in projects that use Git sparse checkout.
-- Builds stop and name the file when Git settings could hide an edit from checks.
+- A build's check now stops and names the file if Git was told to ignore changes to it.
 - **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.

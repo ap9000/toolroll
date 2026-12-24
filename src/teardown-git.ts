@@ -59,6 +59,9 @@ export type Git = (cwd: string, args: readonly string[], beforeRemove?: () => bo
 export const TEARDOWN_FLAGS: readonly string[] = [
   "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
   "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=normal",
+  "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+  // Only the operator's system/global value (carriedSettings, later in argv) can override this.
+  "-c", "core.excludesFile=/dev/null",
   "-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
 ];
 
