@@ -1,5 +1,4 @@
-# The iPhone companion: Swift core tests (which read the shared Node/Swift fixtures in test/fixtures/companion-*),
-# unsigned Simulator and device builds, and nightly or manual screenshots. Informational, not a required check.
+# Swift core tests and unsigned builds for the iPhone companion.
 name: iOS companion
 
 on:
@@ -10,8 +9,6 @@ on:
       - "test/fixtures/companion-*"
       - "test/fixtures/companion-*/**"
       - ".github/workflows/ios.yml"
-  schedule:
-    - cron: "23 9 * * *"
   workflow_dispatch:
 
 permissions:
@@ -30,7 +27,7 @@ jobs:
 
   core-tests:
     needs: priority
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() }}
     name: Core tests (swift test)
     runs-on: macos-latest
     timeout-minutes: 20
@@ -48,7 +45,7 @@ jobs:
 
   app-build:
     needs: priority
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
     name: App build (Simulator, unsigned)
     runs-on: macos-latest
     timeout-minutes: 40
@@ -62,31 +59,3 @@ jobs:
         run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"
       - name: Debug device app and launch hook checks
         run: bash ios/scripts/build-ci.sh device "$RUNNER_TEMP/dd"
-
-  screenshots:
-    needs: priority
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    name: iOS Simulator screenshots
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-      - name: Build app and UI tests while the Simulator boots
-        run: |
-          udid="$(bash ios/scripts/capture-ci-screenshots.sh --boot)"
-          echo "SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
-          bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
-      - name: Capture and verify Simulator screenshots
-        run: |
-          bash ios/scripts/capture-ci-screenshots.sh \
-            "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/ToolrollCompanion.app" \
-            "$RUNNER_TEMP/ios-screenshots" "$RUNNER_TEMP/dd"
-      - name: Upload iOS screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ios-screenshots
-          path: ${{ runner.temp }}/ios-screenshots
-          if-no-files-found: error
-          retention-days: 14

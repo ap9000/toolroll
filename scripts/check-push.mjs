@@ -130,7 +130,7 @@ async function main(args) {
   const { base, scans, tests, ios } = pushPlan(root, ref);
   const parts = [["wire", "npm", "run", "test:perf:wire"]];
   if (tests.length) parts.push(["tests", "vitest", "run", "--maxWorkers=4", ...tests]);
-  const builds = ios ? ["release", "device"].map(mode => [mode, "bash", "ios/scripts/build-ci.sh", mode, join(dir, "dd")]) : [];
+  const builds = ios ? ["debug", "release", "device"].map(mode => [mode, "bash", "ios/scripts/build-ci.sh", mode, join(dir, "dd")]) : [];
   if (planOnly) {
     console.log(`Merge base ${base}\nRepository scans (${scans.length})\n${scans.join("\n")}`);
     for (const [label, ...command] of [...checks, ...parts, ...builds]) console.log(label, command.join(" "));
