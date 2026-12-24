@@ -33,7 +33,7 @@ import { proofAfterRecheck, shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
 import { ADD_TESTS_ACTION, CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
-import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
+import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, COMPLETION_BY_PERSON, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
@@ -380,6 +380,10 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
       WHERE ar.created_at>a.at AND NOT (ar.kind='structured-output' AND ar.capture IN ('${FOLLOW_UP_LOG}','${FOLLOW_UP_RECEIPT}')))
     AND NOT EXISTS(SELECT 1 FROM proof_verdict p WHERE p.run=f.result_id AND p.decided_at>a.at)
     AND NOT EXISTS(SELECT 1 FROM proof_acceptance p WHERE p.run=f.result_id AND p.accepted_at>a.at)
+    -- A machine-only completion still needs a person for any manual row. Reruns never change those rows.
+    AND ((a.actor GLOB 'operator:?*' AND a.detail='${COMPLETION_BY_PERSON}') OR EXISTS(SELECT 1 FROM proof_acceptance WHERE run=f.result_id)
+      OR NOT EXISTS(SELECT 1 FROM proof_verdict p, json_each(CASE WHEN json_valid(p.matrix_json) THEN p.matrix_json END) criterion
+        WHERE p.run=f.result_id AND criterion.type='object' AND json_extract(criterion.value,'$.state')='manual-review'))
     ORDER BY a.id DESC LIMIT 1) checked_id
   FROM ready f
 ), classified AS MATERIALIZED (

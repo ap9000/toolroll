@@ -6,6 +6,7 @@ import {
   DEMO_CHECKS, HEADLINES, assignmentStatusFacts, demoChecksOf, headlineOf, requirementsOf, unverifiedWhenRefuted, pullRequestFactOf, stageOfCode, stageOfDispatch, statusDetailsHtml, taskStatusOf,
   type ChecksFact, type PullRequestFact, type TaskStage, type TaskStatusFacts,
 } from "./task-status.js";
+import { statusStateOf } from "./design/kit.js";
 import { htmlString } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { mixedCheckScreenshot } from "../test/status-evidence-fixture.js";
@@ -140,6 +141,7 @@ describe("reading the existing projections", () => {
     }
     for (const code of ["checking", "checks-running", "reviewing", "review-pending"]) {
       const status = taskStatusOf({ stage: stageOfDispatch({ code, condition: "running", action: null }).stage });
+      expect.soft(statusStateOf({ word: status.headline }), code).toBe("working");
       expect(status, code).toMatchObject({ headline: code.startsWith("check") ? "Checking" : "Reviewing", tone: "live", need: null });
     }
     expect(stageOfCode("queued").stage).toBe("queued");

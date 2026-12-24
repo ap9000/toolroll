@@ -136,7 +136,7 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   else {
     // A requirement only a person can confirm, not yet confirmed (no acceptance of this result): it waits on them.
     const yours = receipt.proofAcceptance !== null ? 0
-      : (receipt.proof?.matrix ?? []).filter(one => requirementWordOf(one, receipt.proof?.verdict ?? null) === "You check").length;
+      : assignment.readiness?.requirements?.yours ?? (receipt.proof?.matrix ?? []).filter(one => requirementWordOf(one, receipt.proof?.verdict ?? null) === "You check").length;
     if (yours > 0) row("requirements", "waiting", `You check ${yours} requirement${yours === 1 ? "" : "s"}.`);
     else row("requirements", "yes", "Every requirement is met.");
   }

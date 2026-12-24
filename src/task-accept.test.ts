@@ -393,6 +393,27 @@ describe("what Accept and finish owes", () => {
     }
   });
 
+  test("an exception alongside a manual requirement still needs a person and a reason", async () => {
+    const { acceptAndCompleteAsOperator, owedAcceptance, personCheckPending } = await import("./assignment.js");
+    const id = "mixed", runId = built(id);
+    shapes["a person's own check"](runId);
+    const manual = store.proofVerdictFor(runId)!.matrix[1]!;
+    shapes["an exception"](runId);
+    const missing = store.proofVerdictFor(runId)!.matrix[1]!;
+    store.saveProofVerdict(runId, "short", [], NOW, [manual, { ...missing, id: "c3" }]);
+    const read = assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, root())!;
+    expect.soft(personCheckPending(read.receipt)).toBe(true);
+    expect.soft(owedAcceptance(read.receipt)).toBe("exception");
+    const who = verifyApproverByPassword(store, "alex", password, [REPO]);
+    if (!who.ok) throw Error("fixture approver");
+    const accept = (note: string | null) => acceptAndCompleteAsOperator(store, id, { runId, receiptDigest: read.receipt!.digest, note }, who.who, NOW, root());
+    expect(accept(null)).toMatchObject({ ok: false, reason: "needs-reason" });
+    expect(withActor({ account: who.who.name, lead: true }, () => accept("Checked on a phone"))).toMatchObject({ ok: false, reason: "person-required" });
+    expect(accepted(runId)).toBe(false);
+    expect(accept("Checked on a phone")).toMatchObject({ ok: true });
+    expect(accepted(runId)).toBe(true);
+  });
+
   test("a failed check is a hard stop: no reason makes it complete", async () => {
     const { verifyApproverByPassword } = await import("./principal.js");
     const { acceptAndCompleteAsOperator } = await import("./assignment.js");

@@ -14,7 +14,7 @@ import { approvedCheckOf, assignmentStatusFacts, checksFactOf, headlineEmoji, pu
 import { leadClaimOf } from "./lead-voice.js";
 import { leadNameOf } from "./lead-identity.js";
 import { chatTitle } from "./chat-voice.js";
-import { manualReviewOnly } from "./proof.js";
+import { manualReviewOnly, proofAfterRecheck } from "./proof.js";
 import { failedCheckExit } from "./workspace-projection.js";
 
 /** Offsets are UTF-16, as required by Telegram. Only our two headings are bold;
@@ -36,6 +36,7 @@ function assignmentFor(store: Store, run: Run, taskId: string, project: string, 
 export function telegramProgressCard(store: Store, run: Run, taskId: string, project: string, now = new Date(), root?: string, viewer?: string): { text: string; entities: ProgressEntity[]; link: PhoneTaskLink; next: string; status: TaskStatus; facts: TaskStatusFacts; completedByLead: boolean } {
   const built = run.finishedAt !== null && (run.outcome === "built" || run.outcome === "no-change");
   const assignment = built ? assignmentFor(store, run, taskId, project, now, root) : null;
+  const proof = built ? proofAfterRecheck(store.proofVerdictFor(run.id), assignment?.receipt?.checks) : null;
   const publication = store.publicationForRun(run.id);
   const pullRequest = publication === null ? undefined : pullRequestFactOf(publication);
   const stop = store.stopOf(run.id);
@@ -50,7 +51,6 @@ export function telegramProgressCard(store: Store, run: Run, taskId: string, pro
     // A saved result is Ready even in the moment before its worker lets go of
     // the task. Without its receipt yet, the stored machine verdict speaks.
     const recorded = assignment?.receipt?.checks ?? null;
-    const proof = store.proofVerdictFor(run.id);
     const machine = proof?.machineVerdict ?? proof?.verdict ?? null;
     const exit = failedCheckExit(proof?.reasons ?? []);
     // The one answer (task-status.ts approvedCheckOf) when a saved check was read; a verdict alone claims no pass.
@@ -93,7 +93,7 @@ export function telegramProgressCard(store: Store, run: Run, taskId: string, pro
   const heading = `${headlineEmoji(status.headline)} ${status.headline}`;
   const next = phoneText(status.sentence, 200);
   // A person's acceptance is its own recorded decision; it never changes a check.
-  const acceptance = store.proofAcceptance(run.id) === null ? [] : [manualReviewOnly(store.proofVerdictFor(run.id))
+  const acceptance = store.proofAcceptance(run.id) === null ? [] : [manualReviewOnly(proof)
     ? "Accepted by a person · Recorded checks unchanged" : "Accepted with an exception · Recorded checks unchanged"];
   const rows = [...statusDetailLines(status), ...progress, ...acceptance];
   const text = [title, heading, next, ...(rows.length === 0 ? [] : ["", ...rows]), "", projectLabel(project)].join("\n");

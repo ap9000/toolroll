@@ -1,12 +1,12 @@
 import { publicChatText } from './chat-display.js';
 import { machineChecked } from "./machine-check.js";
-import { manualReviewOnly } from "./proof.js";
+import { manualReviewOnly, proofAfterRecheck } from "./proof.js";
 /** Read-only phone views over the same dispatch and proof records as chat.
  * No provider calls, repository access, new workflow state, or inferred success. */
 import { diagnoseTaskDispatch, withDispatchDiagnoses, type DispatchDiagnosis } from "./dispatch.js";
 import type { Notification, Store } from "./store.js";
 import { familyCompleted } from "./result-completion.js";
-import { approvedCheckOf, approvedCheckStateOf, assignmentStatusFacts, checksFactOf, plainReasonOf, stageOfDispatch, taskStatusOf, type TaskStatus } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, assignmentStatusFacts, checksFactOf, plainReasonOf, recheckSettled, requirementsOf, stageOfDispatch, taskStatusOf, type TaskStatus } from "./task-status.js";
 import { assignmentChecksForRun, assignmentOf } from "./assignment.js";
 import { CHAT_CONTROLS, chatControlHref, chatResultHref, type ChatControl } from "./chat-controls.js";
 import { homeFiguresLine, homeFiguresOf } from "./home-groups.js";
@@ -70,9 +70,9 @@ function headlineFor(store: Store, id: string, d: DispatchDiagnosis, read_: Phon
   const completed = d.code === "complete" && familyCompleted(store, id);
   const read = stageOfDispatch(d, { completed });
   // A finished result reads the console's own facts: its requirements, checks Off at release, and what holds it back.
-  if (read.stage === "finished" && read_.root !== undefined && read_.now !== undefined && read_.repos !== undefined) {
+  if ((read.stage === "finished" || d.code === "proof-refuted") && read_.root !== undefined && read_.now !== undefined && read_.repos !== undefined) {
     const assignment = assignmentOf(store, id, read_.now, { principal: "operator", repos: read_.repos }, read_.root);
-    if (assignment !== null && assignment.state === "ready-to-check") return taskStatusOf(assignmentStatusFacts(assignment));
+    if (assignment !== null && (assignment.state === "ready-to-check" || assignment.state === "complete")) return taskStatusOf(assignmentStatusFacts(assignment));
   }
   const finished = read.stage === "finished" || read.stage === "complete" || read.stage === "failed";
   return taskStatusOf({ stage: read.stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), reason: finished ? null : plainReasonOf(read.stage, d.code, d.detail),
@@ -267,19 +267,26 @@ export function phoneTaskView(store: Store, repos: readonly string[], id: string
     }
     let link: PhoneTaskLink | null = null;
     if (result !== undefined) {
-      const proof = store.proofVerdictFor(result.id);
+      const saved = root === undefined ? undefined : assignmentChecksForRun(store, root, result.id, now);
+      const recorded = store.proofVerdictFor(result.id);
+      const proof = proofAfterRecheck(recorded, saved);
       link = taskLinkFor(id, d, { run: result.id, verdict: proof !== null });
       const accepted = store.proofAcceptance(result.id) !== null;
       // Did the approved check pass (task-status.ts approvedCheckOf): read with the saved files, else no claim at all.
-      const checkNow = root === undefined || proof?.verdict !== "verified" ? null
-        : approvedCheckStateOf(approvedCheckOf(proof.verdict, proof.reasons, checksFactOf(assignmentChecksForRun(store, root, result.id, now), result.headRevision)));
+      const checkNow = saved === undefined || proof?.verdict !== "verified" ? null
+        : approvedCheckStateOf(approvedCheckOf(proof.verdict, proof.reasons, checksFactOf(saved, result.headRevision)));
       const verifiedWords = root === undefined ? "Open the result to see its checks" : checkNow === "passed" ? "Checks passed at completion"
         : checkNow === "failed" ? "Checks failed" : checkNow === "running" ? "Checks running" : checkNow === "stale" ? "The check command changed since they ran" : "The check result couldn't be read";
       const proofWords = { verified: verifiedWords, attested: "Checks reported by the agent, not run by Toolroll", short: "Required saved material is missing", refuted: "The saved result doesn't match the approved plan" };
-      lines.push(`Checks: ${proof === null ? "No completion record saved" : manualReviewOnly(proof) ? accepted ? "Accepted by a person; the recorded checks are unchanged" : "A person must inspect this result; no recorded check failed" : proofWords[proof.verdict]}.`);
-      if (manualReviewOnly(proof) && !accepted) lines.push('Reply “Send the result summary” for the checks, notes and screenshots.');
-      if (proof !== null && proof.matrix.length > 0) lines.push(`Requirements: ${proof.matrix.filter(row => row.state === "pass").length}/${proof.matrix.length} satisfied in the saved record.`);
-      if (accepted && !manualReviewOnly(proof)) lines.push("An approver accepted this result; that does not change its recorded checks.");
+      const manual = manualReviewOnly(proof);
+      const outcome = proof === null ? "No completion record saved" : recheckSettled(recorded, proof) ? "The rerun passed"
+        : !manual ? proofWords[proof.verdict] : accepted ? "Accepted by a person; the recorded checks are unchanged"
+        : saved?.recheckedExit !== undefined ? "The rerun passed. A person must inspect this result" : "A person must inspect this result; no recorded check failed";
+      lines.push(`Checks: ${outcome}.`);
+      if (manual && !accepted) lines.push('Reply “Send the result summary” for the checks, notes and screenshots.');
+      const requirements = requirementsOf(proof?.matrix);
+      if (requirements !== null) lines.push(`Requirements: ${proof?.verdict === "refuted" ? 0 : requirements.met}/${requirements.total} satisfied in the saved record.`);
+      if (accepted && !manual) lines.push("An approver accepted this result; that does not change its recorded checks.");
       const publication = store.publicationForRun(result.id);
       const delivery = publication?.remoteState === "MERGED" ? `#${publication.prNumber ?? "?"} merged` : publication?.remoteState === "CLOSED" ? `#${publication.prNumber ?? "?"} closed without merging` : publication?.state === "opened" ? `#${publication.prNumber ?? "?"} open` : publication?.state === "pushed" || publication?.state === "intended" ? "Opening…" : publication?.state === "failed" ? "Couldn't open; the commit is safe locally" : null;
       if (delivery !== null) lines.push(`Pull request: ${delivery}.`);

@@ -36,7 +36,16 @@ import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentTaskStatusOf } from "./assignment-presentation.js";
 import { workIndexTask } from "./work-index.js";
-import { assignmentBrief, assignmentOf, owedAcceptance } from "./assignment.js";
+import { failedCheckWords, type CriterionMatrixRow } from "./proof.js";
+import { withActor } from "./actor.js";
+import { verifyApproverByPassword } from "./principal.js";
+import { readAcceptanceEvidence } from "./chat-acceptance.js";
+import { phoneTask } from "./telegram-status.js";
+import { telegramProgressCard } from "./telegram-progress.js";
+import { completionReceiptView, receiptStatusOf } from "./result-projection.js";
+import { createTuiSource } from "./tui-source.js";
+import { mergeChecklistOf } from "./merge-checklist.js";
+import { acceptAndCompleteAsOperator, assignmentBrief, assignmentOf, owedAcceptance, personCheckPending } from "./assignment.js";
 import { register } from "./runner.js";
 import { runOperate } from "./operate.js";
 import { presetTerms, modeTermsJson, modeDigestOf, modeWords } from "./modes.js";
@@ -292,15 +301,26 @@ describe("the review switch (c5)", () => {
 });
 
 describe("one review per finished build (c1)", () => {
-  test("only a verified rerun of the failed check clears its requirement, without rewriting the original verdict", () => {
+  const manual = 'criterion "c2" requires manual-review evidence — an operator must accept it before this can verify';
+  function passingRerun(kind: "legacy" | "manual" | "check" = "check") {
     fileTask("rerun");
     const run = finishedBuild("rerun", 1);
     const command = store.liveVerifyCommand(REPO)!;
     const failure = 'criterion "c1" needs a passing approved project check';
-    store.saveProofVerdict(run, "refuted", ["the repository's approved verification command exited 1", failure], now(), [{
-      id: "c1", statement: "Oversized payouts are rejected", requiredEvidence: ["check"], state: "failed", review: null,
-      assessment: { evidenceState: "failed", detail: [failure] }, detail: [failure, 'criterion "c1" awaits independent goal assessment'], answered: [],
-    }], "refuted");
+    const exit = "the repository's approved verification command exited 1";
+    const check = { id: "c1", statement: "Oversized payouts are rejected", state: "failed", review: null } as const;
+    if (kind === "legacy") {
+      store.saveProofVerdict(run, "refuted", [exit], now(), [{ ...check, requiredEvidence: ["check"],
+        detail: [failedCheckWords({ criterionId: "c1", ref: command.command, exitCode: 1 })], answered: [{ kind: "check", ref: command.command }] }]);
+    } else {
+      const matrix: CriterionMatrixRow[] = [{ ...check, requiredEvidence: ["check"],
+        assessment: { evidenceState: "failed", detail: [failure] }, detail: [failure, 'criterion "c1" awaits independent goal assessment'], answered: [] }];
+      if (kind === "manual") matrix.push({
+        id: "c2", statement: "Read the payout warning on a phone", requiredEvidence: ["manual-review"], state: "manual-review", review: null,
+        assessment: { evidenceState: "manual-review", detail: [manual] }, detail: [manual, 'criterion "c2" awaits independent goal assessment'], answered: [],
+      });
+      store.saveProofVerdict(run, "refuted", [exit, failure], now(), matrix, "refuted");
+    }
     const before = store.proofVerdictFor(run);
     const action = (action: string, outcome: string, detail: string) => store.recordAction({
       at: now().toISOString(), actor: "operator:sam", repo: REPO, taskId: "rerun", runId: run, action, outcome, source: "work", detail });
@@ -312,6 +332,56 @@ describe("one review per finished build (c1)", () => {
       request, head: HEAD, tested: HEAD, result: { ran: true, exitCode: 0 }, log: { artifactId: log },
     })), "follow-up check receipt v1", now(), { captureStatus: "ok" });
     action("checks finished", `${request}:passed`, "exit 0");
+    return { run, log, before };
+  }
+
+  test("a passing rerun cannot clear a legacy requirement on a standalone receipt", () => {
+    const { run, before } = passingRerun("legacy");
+    expect(store.proofVerdictFor(run)).toEqual(before);
+    const current = assignment("rerun");
+    expect.soft(assignmentTaskStatusOf(current)).toMatchObject({ headline: "Needs you", check: "passed" });
+    expect.soft(owedAcceptance(current.receipt)).toBe("exception");
+    expect.soft(owedAcceptance(current.receipt, current.readiness?.blockers)).toBe("exception");
+    expect(receiptStatusOf(completionReceiptView(store, store.getRun(run)!, store.artifactsFor(run), root)).token).toBe("verification-needed");
+  });
+
+  test("a passing rerun leaves the human check on the result, in the terminal and on the acceptance record", async () => {
+    const { run, before } = passingRerun("manual");
+    const current = assignment("rerun"), receipt = current.receipt!;
+    expect.soft(personCheckPending(receipt)).toBe(true);
+    expect.soft(owedAcceptance(receipt)).toBe("person-check");
+    expect.soft(owedAcceptance(receipt, current.readiness?.blockers)).toBe("person-check");
+    expect.soft(current.attention).toContain(manual);
+    const view = completionReceiptView(store, store.getRun(run)!, store.artifactsFor(run), root);
+    expect.soft(receiptStatusOf(view)).toMatchObject({ token: "verification-needed", label: "Needs you" });
+    expect.soft(assignmentTaskStatusOf(current)).toMatchObject({ headline: "Needs you", check: "passed" });
+    const access = { principal: "operator" as const, repos: [REPO] };
+    expect.soft(workIndexTask(store, "rerun", now(), access, root)?.status.label).toBe("Needs you");
+    expect.soft(mergeChecklistOf(store, "rerun", now(), access, root)?.rows.find(row => row.key === "requirements")?.mark).toBe("waiting");
+    const source = createTuiSource({ databaseFile: db, clock: now });
+    try {
+      expect.soft(await source.result("rerun")).toMatchObject({ owed: "person-check", requirements: [{ word: "Met" }, { word: "You check" }] });
+    } finally { source.close(); }
+    const who = verifyApproverByPassword(store, "alex", token, [REPO]);
+    if (!who.ok) throw Error("fixture approver");
+    expect.soft(readAcceptanceEvidence(store, who.who, root, "rerun", run)).toMatchObject({ ok: true,
+      body: { status: "You check the remaining requirements", recordedVerdict: "refuted", reasons: [manual], criteria: [{ state: "pass" }, { state: "You check" }], gate: { status: "Passed" } } });
+    const phone = phoneTask(store, [REPO], "rerun", now(), root);
+    expect.soft(phone).toContain("Needs you");
+    expect.soft(phone).toContain("1/2");
+    const accept = () => acceptAndCompleteAsOperator(store, "rerun", { runId: run, receiptDigest: receipt.digest, note: null }, who.who, now(), root);
+    expect(withActor({ account: who.who.name, lead: true }, accept)).toMatchObject({ ok: false, reason: "person-required" });
+    expect(store.proofAcceptance(run)).toBeNull();
+    expect(accept()).toMatchObject({ ok: true });
+    expect(store.proofAcceptance(run)).toMatchObject({ approver: who.who.name, note: null });
+    expect(owedAcceptance(assignment("rerun").receipt)).toBeNull();
+    expect(assignment("rerun").state).toBe("complete");
+    expect(store.proofVerdictFor(run)).toEqual(before);
+    expect(telegramProgressCard(store, store.getRun(run)!, "rerun", REPO, now(), root).text).toContain("Accepted by a person");
+  });
+
+  test("only a verified rerun of the failed check clears its requirement, without rewriting the original verdict", () => {
+    const { run, log, before } = passingRerun();
     const current = assignment("rerun");
     expect(current.readiness?.blockers).toEqual([]);
     expect(owedAcceptance(current.receipt, current.readiness?.blockers)).toBeNull();
@@ -319,6 +389,11 @@ describe("one review per finished build (c1)", () => {
     expect(assignmentTaskStatusOf(current)).toMatchObject({ headline: "Ready", check: "passed" });
     expect(workIndexTask(store, "rerun", now(), { principal: "operator", repos: [REPO] }, root)?.status.label).toBe("Ready");
     expect(store.proofVerdictFor(run)).toEqual(before);
+    expect(receiptStatusOf(completionReceiptView(store, store.getRun(run)!, store.artifactsFor(run), root)).token).toBe("ready-to-review");
+    const who = verifyApproverByPassword(store, "alex", token, [REPO]);
+    if (!who.ok) throw Error("fixture approver");
+    expect.soft(readAcceptanceEvidence(store, who.who, root, "rerun", run)).toMatchObject({ ok: true, body: { status: "Checks passed" } });
+    expect.soft(phoneTask(store, [REPO], "rerun", now(), root)).not.toContain("Required saved material is missing");
     writeFileSync(join(root, store.getArtifact(log)!.key), "altered");
     expect(assignment("rerun").readiness?.blockers).toMatchObject([{ key: "check-failed" }]);
   });

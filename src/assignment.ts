@@ -19,7 +19,7 @@ import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { noteAssignmentStatus } from "./assignment-status.js";
 import { historicalAssessmentReason } from "./assignment-presentation.js";
-import { proofAfterRecheck, manualReviewOnly, shownVerdictOf, type ProofVerdict } from "./proof.js";
+import { proofAfterRecheck, shownVerdictOf, type ProofVerdict } from "./proof.js";
 import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
@@ -497,9 +497,9 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     // A result review keeps its own, more specific words (See what is missing, Open the failed check).
     if (read.stage === "needs-you" && read.need !== undefined && read.need !== "other" && read.need !== "review-result") primaryAction = { ...primaryAction, label: NEEDS[read.need].action.label };
   }
+  const shown = proofAfterRecheck(proof, receipt?.checks);
   if (receipt !== null) {
     if (finishedBuild && receipt.checks.status !== "passed") attention.push(receipt.checks.detail);
-    const shown = proofAfterRecheck(proof, receipt.checks);
     if (shown?.verdict !== "verified") attention.push(...(shown?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
     attention.push(...receipt.caveats.filter(reason => !proof?.reasons.includes(reason)));
   }
@@ -519,7 +519,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
         attention, receipt: receipt?.digest ?? null }), acknowledged: false } : null;
   const publication = result === null ? null : store.publicationForRun(result.id);
   const lead = state === "complete" || state === "cancelled" || access.principal !== "operator" ? null : leadClaimOf(store, family.root.id, now, access.viewer);
-  const readiness = receipt === null ? null : readinessOf(store, receipt, current.repo, review);
+  const readiness = receipt === null ? null : readinessOf(store, receipt, shown, current.repo, review);
   // Existing saved inputs and output, read only after family admission. Keep
   // polling briefs small; full reads disclose exactly which excerpts are shortened.
   const planId = result?.planRevision == null ? null : store.getPlanRevision(result.planRevision)?.artifact;
@@ -543,14 +543,13 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
 
 /** The result's shown verdict and completion blockers (task-status.ts), fed from `candidateReviewStanding(store, runId, head, scopeDigest)`
  * (plan-v2 §2.2), the receipt, and the project's approved check. */
-function readinessOf(store: Store, receipt: AssignmentReceipt, repo: string | null, review: BuildReviewView | null): NonNullable<AssignmentSnapshot["readiness"]> {
+function readinessOf(store: Store, receipt: AssignmentReceipt, proof: ProofVerdictRow | null, repo: string | null, review: BuildReviewView | null): NonNullable<AssignmentSnapshot["readiness"]> {
   const report = receipt.completionKind === "research-report";
   const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
   const high = standing === null
     ? (review === null || review.sentBackAs !== null || review.state !== "reviewed" ? 0 : review.high.length)
     : standing.unresolvedBlockers.length;
   const checkRequired = olderStoreSafe(() => requiredCheckCommandFor(store, repo, receipt.taskId, receipt.checks.level), null) !== null;
-  const proof = proofAfterRecheck(receipt.proof, receipt.checks);
   const matrix = proof?.matrix ?? [];
   // The approved check as every surface reads it: a recorded pass the saved receipt can't show doesn't count.
   const checks = receiptChecksOf(receipt);
@@ -631,7 +630,11 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
   // A fast start's Accept backstop (fast-start.ts): a person only, and only a change that stayed small.
   const grown = fastCompletionProblem(store, receipt.taskId, receipt.runId, person);
   if (grown !== null) return { ok: false, reason: "not-ready", message: grown };
-  if (current.state !== "complete") {
+  const { person: manual } = acceptanceDue(receipt, current.readiness?.blockers);
+  if (manual && person === null) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
+  // A person confirming a machine's exact completion still owes the same check.
+  const machineOnly = current.completion?.digest === receiptDigest && current.completion.historical !== true && current.completion.person === undefined;
+  if (current.state !== "complete" || (manual && machineOnly)) {
     // The one readiness guard: a failed or missing required check, an unresolved requirement or any standing failure refuses.
     const blockers = current.readiness?.blockers ?? [];
     if (blockers.length > 0) return { ok: false, reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
@@ -646,8 +649,10 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     // scope one person approved, completes only by someone else — two people have then seen the work.
     const problem = store.protectedResultProblem(receipt.taskId, familyChangedFiles(store, receipt.taskId, receipt.runId, root), person);
     if (problem !== null) return { ok: false, reason: "approval-rules", message: problem };
+    // Mark complete uses the same acceptance record and seals the receipt it produced.
+    const completed = manual && person !== null ? recordAcceptance(store, current.rootId, current.repo, receipt, person, null, now, root, access) : receiptDigest;
     store.recordAction({ at: now.toISOString(), actor, repo: current.repo,
-      taskId: current.rootId, runId: receipt.runId, action: CHECK_ACTION, outcome: receiptDigest, source: "work", detail: marked });
+      taskId: current.rootId, runId: receipt.runId, action: CHECK_ACTION, outcome: completed, source: "work", detail: marked });
     const ref = store.lookupRef(current.rootId);
     // Whose act this is, even outside a command that named its person: the operator who marked it.
     const by = currentActor() ?? (actor.startsWith("operator:") ? { account: actor.slice("operator:".length), lead: false } : null);
@@ -657,7 +662,7 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     // Completed exactly this receipt, by a machine or the lead only (stranger 17, review round 2): a person's own yes to it
     // is recorded, so it answers the requirements only a person checks. Never for a completion that is history (its
     // receipt has changed since): that would complete today's receipt past its blockers.
-    || (current.completion !== null && current.completion.digest === receiptDigest && current.completion.historical !== true && current.completion.person === undefined))) {
+    || machineOnly)) {
     // Already complete, but no person's completion is on record that lets protected work publish (a machine's, or one
     // from before completions said who made them), or that answers a person's checks: this person's completion is
     // recorded now (approval policy §1.7a). It grants nothing a person completing it in the first place wouldn't have.
@@ -688,7 +693,12 @@ export function checkAssignmentAsOperator(store: Store, taskId: string, receiptD
     const access: AssignmentAccess = { principal: "operator", repos: who.repos };
     const current = assignmentOf(store, taskId, now, access, root);
     if (current === null || !store.accountCanAccess(who.name, current.repo)) return { ok: false, reason: "not-found", message: "No assignment is available in your projects." };
-    return acknowledgeCurrent(store, current, receiptDigest, `operator:${who.name}`, now, root, access);
+    try {
+      return store.savepoint(() => acknowledgeCurrent(store, current, receiptDigest, `operator:${who.name}`, now, root, access));
+    } catch (error) {
+      if (error instanceof Undone) return error.result;
+      throw error;
+    }
   }));
 }
 
@@ -747,11 +757,6 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
   }
   if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
-  // Read from the requirements themselves: the stored reasons can say only that the review is still owed, which hides that
-  // a requirement is a person's to check. Nothing but their acceptance answers one.
-  if (receipt.proofAcceptance === null && (receipt.proof?.matrix ?? []).some(row => row.state === "manual-review")) {
-    return { reason: "person-required", message: "A person still needs to check this result." };
-  }
   if (owedAcceptance(receipt, blockers) !== null) return { reason: "person-required", message: "A person still needs to check this result." };
   return null;
 }
@@ -759,9 +764,30 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
 /** The acceptance's own ledger act, as a separate Accept request records it. */
 export const ACCEPT_ACTION = "task accept-proof";
 
-/** Only a person's check stands between this result and done: its proof is short for that alone, and nobody accepted it. */
+function recordAcceptance(store: Store, taskId: string, repo: string | null, receipt: AssignmentReceipt, person: string, note: string | null,
+  now: Date, root: string, access: AssignmentAccess): string {
+  store.acceptProof(receipt.runId, person, note, now);
+  store.recordAction({ at: now.toISOString(), actor: person, repo, taskId, runId: null, action: ACCEPT_ACTION, outcome: "accepted", source: "request" });
+  const accepted = assignmentOf(store, taskId, now, access, root)?.receipt;
+  if (accepted?.runId !== receipt.runId || accepted.proofAcceptance?.approver !== person) throw new Undone({ ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." });
+  return accepted.digest;
+}
+
+/** A manual row and an exception can coexist. The reason never substitutes for a person.
+ * Chat and standalone forms may only have the receipt, so derive the same criteria blocker there. */
+export function acceptanceDue(receipt: AssignmentReceipt | null, blockers?: readonly CompletionBlocker[]) {
+  const proof = receipt === null ? null : proofAfterRecheck(receipt.proof, receipt.checks);
+  if (receipt === null || receipt.proofAcceptance !== null) return { proof, person: false, owed: null };
+  const person = proof?.matrix.some(row => row.state === "manual-review") === true;
+  const current = blockers ?? completionBlockersOf({ report: receipt.completionKind === "research-report", checks: receiptChecksOf(receipt),
+    checkRequired: false, matrix: proof?.matrix, verdict: proof?.verdict, accepted: false, high: 0 });
+  const exception = current.some(one => one.key === "criteria") ||
+    cantAcceptYetOf(proof?.verdict ?? null, proof?.reasons ?? [], false) === ACCEPT_NEEDS_REASON;
+  return { proof, person, owed: exception ? "exception" : person ? "person-check" : null } as const;
+}
+
 export function personCheckPending(receipt: AssignmentReceipt | null): boolean {
-  return receipt !== null && receipt.proofAcceptance === null && manualReviewOnly(receipt.proof === null ? null : { verdict: receipt.proof.verdict, reasons: receipt.proof.reasons, matrix: receipt.proof.matrix });
+  return acceptanceDue(receipt).person;
 }
 
 type Finished = { ok: true } | { ok: false; reason: string; message: string };
@@ -771,13 +797,8 @@ class Undone extends Error { constructor(readonly result: { ok: false; reason: s
  * (no reason needed), or an exception a report that doesn't match its changes needs a reason for. Null when
  * Accept and finish is a plain completion: nothing is owed (no proof, a failed check, or a verified result),
  * or it was already accepted. */
-export function owedAcceptance(receipt: AssignmentReceipt | null, blockers: readonly CompletionBlocker[] = []): "person-check" | "exception" | null {
-  if (receipt === null || receipt.proofAcceptance !== null) return null;
-  if (personCheckPending(receipt)) return "person-check";
-  // An unresolved requirement is resolved only by an acceptance that says why.
-  if (blockers.some(one => one.key === "criteria")) return "exception";
-  const current = proofAfterRecheck(receipt.proof, receipt.checks);
-  return cantAcceptYetOf(current?.verdict ?? null, current?.reasons ?? [], false) === ACCEPT_NEEDS_REASON ? "exception" : null;
+export function owedAcceptance(receipt: AssignmentReceipt | null, blockers?: readonly CompletionBlocker[]): "person-check" | "exception" | null {
+  return acceptanceDue(receipt, blockers).owed;
 }
 
 /** Accept and finish: the person's acceptance of the exact result they read and its completion, in one
@@ -827,7 +848,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if (receipt === null || (input.runId !== null && receipt.runId !== input.runId) || !/^[a-f0-9]{64}$/.test(input.receiptDigest) || receipt.digest !== input.receiptDigest) {
         return { ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." };
       }
-      const owed = before.state === "ready-to-check" ? owedAcceptance(receipt, before.readiness?.blockers ?? []) : null;
+      const { person, owed } = acceptanceDue(before.state === "ready-to-check" ? receipt : null, before.readiness?.blockers);
       // Every refusal that doesn't need the proof comes before a passkey assertion is consumed.
       // A local owner's acceptance: the same rule as its completion, before any acceptance is written.
       const local = localCompletionRefusal(store, `operator:${who.name}`, [receipt.taskId, taskId, before.rootId], receipt.runId, root);
@@ -836,7 +857,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if (owed === "exception" && input.note === null) return { ok: false, reason: "needs-reason", message: `${ACCEPT_NEEDS_REASON}.` };
       // A person's own check is a person's, whoever holds the approver: never the lead's token or a remote API token in
       // this chain (local-owner plan v2, item 4), whatever the caller decided before calling.
-      if ((owed === "person-check" || input.passkey !== undefined) && machineActing()) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
+      if ((person || input.passkey !== undefined) && machineActing()) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
       // ADR 0005: a paired phone's passkey, verified and consumed (or its approvals window re-checked) inside this
       // savepoint, so proof, acceptance and completion commit or roll back together; every refusal after it is Undone.
       let passkeyProof: { outcome: "passkey" | "passkey-fresh"; detail: string } | null = null;
@@ -865,14 +886,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }),
         };
       }
-      let digest = receipt.digest;
-      if (owed !== null) {
-        store.acceptProof(receipt.runId, who.name, input.note, now);
-        store.recordAction({ at: now.toISOString(), actor: who.name, repo: before.repo, taskId, runId: null, action: ACCEPT_ACTION, outcome: "accepted", source: "request" });
-        const accepted = assignmentOf(store, taskId, now, access, root)?.receipt ?? null;
-        if (accepted === null || accepted.runId !== receipt.runId) throw new Undone({ ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." });
-        digest = accepted.digest;
-      }
+      const digest = owed === null ? receipt.digest : recordAcceptance(store, taskId, before.repo, receipt, who.name, input.note, now, root, access);
       if (passkeyProof !== null) {
         store.recordAction({ at: now.toISOString(), actor: who.name, repo: before.repo, taskId, runId: receipt.runId, action: ACCEPT_PROVED_ACTION, outcome: passkeyProof.outcome, source: "request", detail: passkeyProof.detail });
       }
@@ -1059,8 +1073,8 @@ export function completeAsLocalOwner(store: Store, taskId: string, input: { runI
       const receipt = before.receipt;
       if (receipt === null || receipt.runId !== input.runId || receipt.digest !== input.receiptDigest) return LOCAL_STALE;
       if (before.state === "complete") return { ok: false, reason: "already-complete", message: "This result is already accepted." };
-      const owed = before.state === "ready-to-check" ? owedAcceptance(receipt, before.readiness?.blockers ?? []) : null;
-      if (owed === "person-check" && !input.checked) return { ok: false, reason: "needs-check", message: "This result needs your own check. Look at it, then say you checked it." };
+      const { person, owed } = acceptanceDue(before.state === "ready-to-check" ? receipt : null, before.readiness?.blockers);
+      if (person && !input.checked) return { ok: false, reason: "needs-check", message: "This result needs your own check. Look at it, then say you checked it." };
       if (owed === "exception" && input.reason === null) return { ok: false, reason: "needs-reason", message: `${ACCEPT_NEEDS_REASON}.` };
       const done = acceptAndCompleteAsOperator(store, taskId, { runId: input.runId, receiptDigest: input.receiptDigest, note: owed === null ? null : input.reason }, who, now, root);
       if (!done.ok) throw new Undone(done);

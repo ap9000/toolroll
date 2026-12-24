@@ -54,6 +54,8 @@ export type ResultFacts = {
   outcome: string | null;
   verdict: ProofVerdict | null;
   reasons: readonly string[];
+  /** After a passing rerun, only a direct assessment can settle the remaining requirements. */
+  requirementsMetAfterRecheck?: boolean;
   accepted: boolean;
   /** A no-change conclusion's two presence facts (handoff + sealed diff);
    * undefined when the caller did not read them. */
@@ -318,9 +320,9 @@ function storedResultStatusOf(result: ResultFacts | null, publication: Publicati
     };
   }
   if (result.verdict === "short" && humanReview) {
-    return { token: "verification-needed", label: "Ready to inspect", detail: withPublication("The remaining requirements need a person's inspection."), tone: "attention", action: { label: OPEN_RESULT, kind: "open-review" } };
+    return { token: "verification-needed", label: "Needs you", detail: withPublication("Check the remaining requirements before accepting."), tone: "attention", action: { label: OPEN_RESULT, kind: "open-review" } };
   }
-  if (result.verdict === "short") {
+  if (result.requirementsMetAfterRecheck === false || (result.verdict === "short" && !result.requirementsMetAfterRecheck)) {
     return {
       token: "verification-needed",
       label: "Result saved — verification needed",

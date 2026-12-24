@@ -5,9 +5,9 @@ import type { Store } from "./store.js";
 import type { VerifiedApprover } from "./principal.js";
 import { readVerifiedArtifact, readVerifiedProofForRun, scanForSecrets } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
-import { manualReviewOnly, type CriterionMatrixRow } from "./proof.js";
+import { manualReviewOnly, proofAfterRecheck, type CriterionMatrixRow } from "./proof.js";
 import { assignmentChecksForRun } from "./assignment.js";
-import { approvedCheckOf, approvedCheckStateOf, checksFactOf, type ApprovedCheckState } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, checksFactOf, recheckSettled, requirementWordOf, type ApprovedCheckState } from "./task-status.js";
 
 const ACCEPTANCE_PAGE_SIZE = 3;
 
@@ -32,7 +32,9 @@ export function readAcceptanceEvidence(store: Store, who: VerifiedApprover, root
   if (run == null || run.taskRef !== ref.id || run.finishedAt === null || run.outcome === null || !["builder", "repair", "scout"].includes(run.role)) return { ok: false as const, message: "Choose a finished result belonging to that task." };
   const recorded = store.proofVerdictFor(run.id);
   const acceptance = store.proofAcceptance(run.id);
-  const matrix = recorded?.matrix ?? [];
+  const saved = root === undefined || run.role === "scout" ? undefined : assignmentChecksForRun(store, root, run.id, new Date());
+  const current = proofAfterRecheck(recorded, saved);
+  const matrix = current?.matrix ?? [];
   if (!Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && offset >= matrix.length)) return { ok: false as const, message: "Choose a criterion offset from this result's evidence." };
   const artifacts = store.artifactsFor(run.id);
   const problems: string[] = [];
@@ -50,11 +52,13 @@ export function readAcceptanceEvidence(store: Store, who: VerifiedApprover, root
   else if (!proof.ok) problems.push("The saved proof is unavailable or cannot be read.");
   const verification = root === undefined ? null : verificationEvidence(store, root, run.id);
   // The one answer to "did the approved check pass" (task-status.ts), with follow-ups on the same commit.
-  const checkNow = root === undefined || run.role === "scout" ? undefined
-    : approvedCheckStateOf(approvedCheckOf(recorded?.verdict ?? null, recorded?.reasons ?? [], checksFactOf(assignmentChecksForRun(store, root, run.id, new Date()), run.headRevision)));
+  const checkNow = saved === undefined ? undefined
+    : approvedCheckStateOf(approvedCheckOf(current?.verdict ?? null, current?.reasons ?? [], checksFactOf(saved, run.headRevision)));
   let gate: Record<string, unknown> = { status: "No machine verification receipt available" };
   if (verification !== null && !verification.ok) { problems.push(verification.problem); gate = { status: "Verification evidence unavailable" }; }
-  else if (verification?.ok && verification.bytes !== null) {
+  else if (saved?.status === "passed" && saved.recheckedExit !== undefined) {
+    gate = { status: "Passed", exitCode: saved.exitCode, command: "The approved project verification command" };
+  } else if (verification?.ok && verification.bytes !== null) {
     const receipt = JSON.parse(verification.bytes);
     gate = { status: receipt.result.ran ? (receipt.result.exitCode === 0 ? checkNow === undefined || checkNow === "passed" ? "Passed" : "Passed when it ran; not counted now" : "Failed") : "Did not run", exitCode: receipt.result.exitCode ?? null, command: "The approved project verification command", logShortened: receipt.log.truncated };
   }
@@ -70,11 +74,11 @@ export function readAcceptanceEvidence(store: Store, who: VerifiedApprover, root
   return { ok: true as const, body: {
     task, run: run.id, title: store.getTask(task)?.title ?? task, currentExecution: family.current.id,
     isCurrent: family.current.id === task && store.runsFor(ref.id).find(one => one.finishedAt !== null && ["builder", "repair", "scout"].includes(one.role))?.id === run.id,
-    status: acceptanceStatus(recorded, acceptance !== null, checkNow), recordedVerdict: recorded?.verdict ?? null,
+    status: acceptance === null && checkNow === "passed" && recheckSettled(recorded, current) ? "Checks passed" : acceptanceStatus(current, acceptance !== null, checkNow), recordedVerdict: recorded?.verdict ?? null,
     accepted: acceptance !== null, acceptance: acceptance === null ? null : { at: acceptance.acceptedAt, note: brief(acceptance.note) },
-    reasons: (recorded?.reasons ?? []).map(one => brief(one)), gate,
+    reasons: (current?.reasons ?? []).map(one => brief(one)), gate,
     criteriaTotal: matrix.length, nextCriterionOffset: offset + page.length < matrix.length ? offset + page.length : null,
-    criteria: page.map(row => ({ id: row.id, requirement: brief(row.statement), state: row.state === "manual-review" ? "You check" : row.state,
+    criteria: page.map(row => ({ id: row.id, requirement: brief(row.statement), state: row.state === "manual-review" ? "You check" : requirementWordOf(row, current?.verdict) === "Met" ? "pass" : row.state,
       details: row.detail.map(one => brief(one)), requiredEvidence: row.requiredEvidence,
       reviewer: row.review == null ? null : { judgement: row.review.judgement, note: brief(row.review.note) },
       evidence: row.answered.map(one => ({ kind: one.kind, reference: brief(one.ref) })),

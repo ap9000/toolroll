@@ -207,6 +207,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(assignment.handoff).toBeNull();
     const presentation = assignmentPresentationOf(assignment);
     expect(presentation.taskStatus.headline).toBe("Reviewing");
+    expect(presentation.taskStatus.details.map(row => row.key)).toEqual(expect.arrayContaining(["checks", "requirements"]));
     expect(telegramProgressCard(store, store.getRun(run)!, "admission-rule", REPO, T0, root).status.headline).toBe("Reviewing");
     expect(presentation.taskStatus.sentence).toBe("Assigned to Codex.");
     expect(presentation.status.views).not.toContain("needs-you");

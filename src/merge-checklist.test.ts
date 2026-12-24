@@ -17,7 +17,9 @@ import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
 import { acceptAndCompleteAsOperator, assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { verifyApproverByPassword } from "./principal.js";
+import { COMPLETION_ACTION, COMPLETION_BY_MACHINE } from "./result-completion.js";
 import { withActor } from "./actor.js";
+import { workIndexTask } from "./work-index.js";
 import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { LAND_INTENT, LAND_SETTLED } from "./local-landing.js";
@@ -304,12 +306,13 @@ describe("accepted work reads as accepted (stranger 17)", () => {
   test("the result page offers no Looks right / Not right on accepted work, and the page's panel says it is accepted", async () => {
     const open = await http(`/t/person?tab=result&run=${runs["person"]}`);
     expect(open.body).toContain('"youCheck":{');
-    // Marked complete with no acceptance of its own on record (Mark complete, the terminal's a): still accepted.
+    // Mark complete (the terminal's a) records the same check as Accept.
     built("marked", ago(8.9), "person");
     const who = verifyApproverByPassword(store, "sam", password, [REPO]);
     if (!who.ok) throw new Error("who");
     const marked = checkAssignmentAsOperator(store, "marked", assignmentOf(store, "marked", NOW, { principal: "operator", repos: [REPO] }, ev)!.receipt!.digest, who.who, ago(8.8), ev);
     expect(marked.ok).toBe(true);
+    expect.soft(store.proofAcceptance(runs["marked"]!)).toMatchObject({ approver: "sam" });
     expect(rowOf("marked", "requirements")).toMatchObject({ mark: "yes", say: "Accepted by sam." });
     expect((await http(`/t/marked?tab=result&run=${runs["marked"]}`)).body).not.toContain('"youCheck":{');
     const page = await http(`/t/accepted?tab=result&run=${runs["accepted"]}`);
@@ -324,10 +327,16 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     const who = verifyApproverByPassword(store, "sam", password, [REPO]);
     if (!who.ok) throw new Error("who");
     const digest = assignmentOf(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!.receipt!.digest;
-    expect(withActor({ account: "sam", lead: true }, () => checkAssignmentAsOperator(store, "machine-done", digest, who.who, ago(8.6), ev)).ok).toBe(true);
+    expect(withActor({ account: "sam", lead: true }, () => checkAssignmentAsOperator(store, "machine-done", digest, who.who, ago(8.6), ev))).toMatchObject({ ok: false, reason: "person-required" });
+    // Preserve coverage of records written when a lead could still mark these complete.
+    store.recordAction({ actor: "operator:sam", at: ago(8.6).toISOString(), taskId: "machine-done", runId: runs["machine-done"]!, repo: REPO,
+      action: COMPLETION_ACTION, outcome: digest, source: "work", detail: COMPLETION_BY_MACHINE });
     const read = assignmentOf(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!;
     expect(read.state).toBe("complete");
     expect(read.completion?.person).toBeUndefined();
+    expect.soft(taskStatusOf(assignmentStatusFacts(read)).headline).toBe("Needs you");
+    const listed = () => workIndexTask(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!;
+    expect.soft(listed().status.label).toBe("Needs you");
     expect(rowOf("machine-done", "requirements")).toMatchObject({ mark: "waiting", say: "You check 1 requirement." });
     expect(listOf("machine-done").answer).toBe("not-yet");
     expect((await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`)).body).toContain('"youCheck":{');
@@ -340,9 +349,14 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     const posted = await http("/t/machine-done/complete", { method: "POST", body: new URLSearchParams({ csrf, run: String(runs["machine-done"]), receipt: read.receipt!.digest, accept: "1" }).toString() });
     expect(posted.status).toBe(303);
     const confirmed = assignmentOf(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!;
-    expect(confirmed).toMatchObject({ state: "complete", completion: { person: "sam", digest: read.receipt!.digest } });
+    expect(confirmed.receipt!.proofAcceptance).toMatchObject({ approver: "sam", note: null });
+    expect(confirmed).toMatchObject({ state: "complete", completion: { person: "sam", digest: confirmed.receipt!.digest } });
+    expect(confirmed.receipt!.digest).not.toBe(read.receipt!.digest);
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = ? AND task_id = ? ORDER BY id").all(COMPLETION_ACTION, "machine-done"))
+      .toEqual([{ outcome: read.receipt!.digest }, { outcome: confirmed.receipt!.digest }]);
     expect(rowOf("machine-done", "requirements")).toMatchObject({ mark: "yes", say: "Accepted by sam." });
     expect(requirements("machine-done")).toBe("1 of 1 met");
+    expect(listed().status.label).toBe("Complete");
     // A person's own completion (the terminal's a, Mark complete) answers it.
     expect(assignmentOf(store, "marked", NOW, { principal: "operator", repos: [REPO] }, ev)!.completion?.person).toBe("sam");
     expect(requirements("marked")).toBe("1 of 1 met");
