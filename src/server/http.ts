@@ -505,18 +505,17 @@ export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<st
 }
 
 export class BodyTooLarge extends Error {}
-const OVERSIZE_DRAIN = 4 * 1024 * 1024;
+/** How far Pages read past their limit, so a browser still sending gets its 413 instead of a broken connection. */
+export const PAGE_DRAIN = 4 * 1024 * 1024;
 
-export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
+/** Reads a request body up to `cap` and cuts the connection past it. With `drain`, up to that much more is read and dropped first. */
+export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false, drain = 0): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
-  // A browser still sending when the refusal arrives shows a broken connection, not the 413. Read past the cap and drop
-  // it, up to a bound, so the answer is read; destroyOnReturn keeps the socket open for it.
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size <= cap) chunks.push(chunk as Buffer);
-    else if (size > cap + OVERSIZE_DRAIN) { request.resume(); break; }
-    else chunks.length = 0;
+    if (size > cap + drain) throw new BodyTooLarge("body too large");
+    if (size <= cap) chunks.push(chunk as Buffer); else chunks.length = 0;
   }
   if (size > cap) throw new BodyTooLarge("body too large");
   const raw = Buffer.concat(chunks).toString("utf8");

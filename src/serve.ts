@@ -259,7 +259,7 @@ import { bareDocument,focusDocument,pinnedSwipeDecide,pinnedTheme } from "./serv
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
 import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
-import { BODY_CAP,BodyTooLarge,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
+import { BODY_CAP,BodyTooLarge,PAGE_DRAIN,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
 import { validatorMatches, weakValidator } from "./server/validators.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardData,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/chat-projection.js";
@@ -1237,13 +1237,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
       const consoleRoute = matchedRoute?.stage === "console" ? matchedRoute : null;
+      const pages = consoleRoute?.id.includes(".pages.") === true;
       let body: URLSearchParams | null = null;
       try {
-        if (isWriteMethod) body = await form(request, consoleRoute?.bodyCap ?? BODY_CAP, consoleRoute?.jsonBody === true);
+        if (isWriteMethod) body = await form(request, consoleRoute?.bodyCap ?? BODY_CAP, consoleRoute?.jsonBody === true, pages ? PAGE_DRAIN : 0);
       } catch (error) {
-        if (!(error instanceof BodyTooLarge) || !consoleRoute?.id.includes(".pages.")) throw error;
+        if (!(error instanceof BodyTooLarge) || !pages) throw error;
         response.setHeader("Connection", "close");
-        const message = consoleRoute.bodyCap ? PAGE_TOO_LARGE : "Keep the request within 64 KB.";
+        const message = consoleRoute?.bodyCap ? PAGE_TOO_LARGE : "Keep the request within 64 KB.";
         return respond(response, 413, "application/json", JSON.stringify({ ok: false, error: "too-large", message }));
       }
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
