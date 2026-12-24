@@ -128,6 +128,34 @@ describe("the Canvas reads, as the phone's account", () => {
     await expect(save("deck", { operation: "update", expectedDigest: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_params" });
   });
 
+  test("Page summaries belong to the person and disappear after project or device revocation", async () => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    const { verifyApproverStanding } = await import("../principal.js");
+    const { recordReplyPage } = await import("../lead-pages.js");
+    const approver = principal.accountName, approverGeneration = store.accountOf(approver)!.generation;
+    const checked = verifyApproverStanding(store, approver, approverGeneration, [mine.repo], "personal");
+    if (!checked.ok) throw Error(checked.reason);
+    const credentialKey = "k".repeat(64);
+    const session = store.mintLeadSession({ approver, approverGeneration, credentialKey, ceilingMicrousd: 10000,
+      ceilingDigest: checked.who.ceilingDigest, termsDigest: "t".repeat(64) }, T0);
+    const thread = store.openLeadThread(approver, checked.who, T0).thread.id;
+    const turn = store.openLeadTurn({ approver, principal: checked.who, session, thread, credentialKey, reservedMicrousd: 10,
+      dailyTurns: 50, weeklyCeilingMicrousd: 10000, deadlineMs: 1000 }, T0);
+    if (!turn.ok) throw Error(turn.reason);
+    const made = createPage(mine.repo, "receipt", { actor: "Lead", rationale: "Review", now: T0, title: "Receipt totals", body: "## Discounts" });
+    if (!made.ok) throw Error(made.message);
+    recordReplyPage(store, turn.id, mine.repo, pageProjectId(mine.repo)!, null, made.page, false);
+    const params = { replies: "1" };
+    const read = () => call("canvas.pages.list", params);
+    expect(await read()).toMatchObject({ cards: [{ slug: "receipt", title: "Receipt totals" }] });
+    expect(await reads.canvas!.call(ownerPhone(), "canvas.pages.list", params)).toMatchObject({ cards: [] });
+    await expect(call("canvas.pages.list", { replies: Array(49).fill("1").join(",") })).rejects.toMatchObject({ code: "invalid_params" });
+    store.handle.prepare("DELETE FROM project WHERE path = ?").run(mine.repo);
+    expect(await read()).toMatchObject({ cards: [] });
+    revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    await expect(read()).rejects.toMatchObject({ code: "standing_revoked" });
+  });
+
   test("Phone page writes bind the draft, project, role and exact version", async () => {
     store.upsertProject(mine.repo, "Shop", T0);
     store.upsertProject(hidden.repo, "Other", T0);

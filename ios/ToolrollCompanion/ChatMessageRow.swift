@@ -30,7 +30,6 @@ struct ChatMessageRow: View {
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
     var offline = false
-    var taskCard: (String) -> ThreadCard? = { _ in nil }
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -205,7 +204,7 @@ struct ChatMessageRow: View {
         }
         let shortcuts = message.visibleCards.filter(\.opensTask)
         if !shortcuts.isEmpty {
-            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
+            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
         }
         if let ask = message.ask {
             ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }

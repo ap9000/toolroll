@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Pages in Lead chat.** Open Pages from replies and see each task’s current status on web, Mac and iPhone.
 - **Canvas Pages.** Code examples stay plain, and Pages open even when live lists are unavailable.
 - **Pages on iPhone.** Open Pages from For you or Lead, start with an outline and format as you write. Chat now moves with the keyboard.
 - **Live lists on Pages.** Read and refresh recent tasks and Roadmap items in Canvas on web, Mac and iPhone.

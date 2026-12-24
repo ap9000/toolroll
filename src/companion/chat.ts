@@ -36,6 +36,8 @@ import { taskResultOf } from "../engine-reads.js";
 import { effectiveCheckLevel } from "../check-levels.js";
 import { publicChatText } from "../chat-display.js";
 import { sharedActionPayload } from "../chat-actions.js";
+import { projectReplyPages } from "../lead-pages.js";
+import { REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -259,7 +261,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -268,7 +270,7 @@ type PhoneCard = { display?: PhoneCardDisplay; direct?: { receipt?: string; mess
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
-type PhoneMessage = { work?: LeadWork; automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
+type PhoneMessage = { pageRefs?: import("../contracts/engine-api.js").LeadPageRef[]; work?: LeadWork; automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
   attachments?: PhoneFile[]; ask?: PhoneAsk };
 /** The question a reply asks its owner; its choices are tappable only while it is open. */
 type PhoneAsk = { turn: number; question: string; options: string[]; open: boolean };
@@ -290,7 +292,7 @@ export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
 /** A card, bounded: every field capped. A card cut anywhere says so (the phone then offers only "Open on your Mac"); a
  * card still too big after that is replaced whole by an unavailable card — never terms in part beside an action. */
 function boundedCard(card: PhoneCard): PhoneCard {
-  const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
+  const head = { ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}), id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
   // A layout too long to show whole is left out, never cut, and an action never stands without the words it acts on: the
@@ -340,6 +342,7 @@ function boundedAsk(ask: PhoneAsk): PhoneAsk {
 function boundedMessage(message: PhoneMessage): PhoneMessage {
   return {
     id: message.id, role: message.role, text: message.text, ...(message.truncated === true ? { truncated: true as const } : {}),
+    ...(message.pageRefs ? { pageRefs: message.pageRefs.slice(0, 48).map(({ id, latest, options, revision }) => ({ id, latest, options, revision })) } : {}),
     ...(message.automatic ? { automatic: true } : {}),
     ...(message.updateTitle ? { updateTitle: clip(message.updateTitle, READ_LIMITS.label) } : {}),
     ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
@@ -573,6 +576,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const rows = store.listLeadMessages(thread.id, MESSAGES_READ + 1);
     const earlier = rows.length > MESSAGES_READ;
     const messages = earlier ? rows.slice(1) : rows;
+    projectReplyPages(store, who.name, who.repos.filter(repo => gate.canSee(principal, repo)), messages, pending?.id);
     const proposals = store.listLeadProposals(thread.id);
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The console's own projection (engine-chat.ts): the same shaped replies and the same cards as /chat.
@@ -587,6 +591,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
     // A message removed while it waited has no words left: it leaves the conversation.
     const removed = (id: number, text: string): boolean => text === "" && queued.get(id)?.status === "cancelled";
+    const headlineOf = replyTaskStatus(store, who.repos, runtime.clock(), deps.evidenceRoot);
     const phoneMessages: PhoneMessage[] = projected.messages.filter(message => !removed(message.id, message.text)).map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
@@ -595,6 +600,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const [summary, ...details] = message.activity?.split("\n") ?? [];
       return {
         id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: summary ?? null,
+        ...(message.pageRefs ? { pageRefs: message.pageRefs } : {}),
         ...(message.work === undefined ? {} : { work: message.work as LeadWork }),
         ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
         ...(message.earlierUpdate ? { earlierUpdate: true as const } : {}),
@@ -628,7 +634,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             checksOff: !!exact && !!visible && effectiveCheckLevel(store, visible.repo, exact.taskId).level === "off",
             result: act?.kind === "accept" && visible?.externalId === act.task ? resultSummary(principal, act.task, act.runId) : undefined,
           }) : undefined;
-          const base = { ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label) : card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
+          const taskHeadline = visible && task ? headlineOf(task) : undefined;
+          const base = { ...(taskHeadline ? { taskHeadline } : {}), ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label) : card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
@@ -947,7 +954,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       FROM lead_proposal WHERE thread = ? ORDER BY id`).all(thread).map(({ id, state, chat, request }) =>
         typeof chat === "string" && typeof request === "string" ? { id, state, ...deps.directChat?.replyStatus(chat, request) } : { id, state });
     const live = store.liveLeadTurnFor(approver);
-    return JSON.stringify([last, queue, proposals, live !== null && live.thread === thread ? [live.id, live.state] : null]);
+    const pages = store.handle.prepare(`SELECT max(id), sum(revision), ${REPLY_TASK_FINGERPRINT} AS tasks FROM lead_turn_page_ref WHERE thread=?1`).get(thread);
+    return JSON.stringify([last, queue, proposals, pages, live !== null && live.thread === thread ? [live.id, live.state] : null]);
   }
 
   // ---- attachments ---------------------------------------------------------------------------------------------------

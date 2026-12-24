@@ -508,7 +508,10 @@ describe("the watch (F7)", () => {
     // Older phones keep what they read before.
     expect(writing).toMatchObject({ status: "Writing…", steps: [{ tools: [{ label: "Reading the task", state: "succeeded" }] }, { tools: [] }] });
     const parts = Array.from({ length: 60 }, (_, i) => ({ kind: "say" as const, id: `s${i}`, text: "w".repeat(1_900) }));
-    const read = boundedRead({ v: 1 }, [{ id: 1, role: "assistant", text: "ok", createdAt: T0.toISOString(), activity: null, cards: [], work: { v: 1, ms: 5, parts } }], false) as { messages: { work: { parts: { id: string }[] } }[] };
+    const pageRefs = [{ id: 42, latest: true, revision: 1, options: false }];
+    const read = boundedRead({ v: 1 }, [{ id: 1, role: "assistant", text: "ok", pageRefs, createdAt: T0.toISOString(), activity: null, cards: [], work: { v: 1, ms: 5, parts } }], false) as { messages: { work: { parts: { id: string }[] } }[] };
+    expect(read.messages[0]).toMatchObject({ pageRefs });
+    expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThanOrEqual(CHAT_READ_BYTES);
     expect(read.messages[0]!.work.parts.length).toBeLessThan(6);
     expect(read.messages[0]!.work.parts.at(-1)!.id).toBe("s59");
   });

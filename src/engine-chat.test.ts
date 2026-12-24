@@ -127,3 +127,41 @@ describe("leadChatOf", () => {
     expect(assistant.cards[1]!.lines).toContain("Add retry tests");
   });
 });
+
+test("a shortcut reads the current task even outside the visible list and a finished build is not Done", async () => {
+  const { flowTaskFixture } = await import("../test/flow-card-task.js");
+  const { openStore } = await import("./store.js");
+  const store = openStore(":memory:"), now = new Date("2026-10-07T17:00:00Z");
+  try {
+    const task = flowTaskFixture(store, now);
+    const { replyTaskStatus, taskHeadlines } = await import("./lead-reply-status.js");
+    const { projectLeadCard } = await import("./engine-chat.js");
+    const read = () => {
+      const proposal: LeadProposal = { id: 1, thread: 1, turn: 1, kind: "control", state: "pending", payload: { task: task.id, control: "task" },
+        outcome: null, createdAt: now.toISOString(), ceilingDigest: "", resolvedBy: null, resolvedAt: null };
+      taskHeadlines([proposal], replyTaskStatus(store, [task.repo], now));
+      return projectLeadCard(proposal, false, null).taskHeadline;
+    };
+    expect(read()).toBe("Building");
+    task.finish();
+    expect(read()).toBe("Ready");
+    expect(replyTaskStatus(store, [], now)(task.id)).toBeUndefined();
+    store.recordRunCheck(task.run, { status: "failed", exitCode: 1, suites: [] }, now);
+    expect(read()).toBe("Failed");
+  } finally { store.close(); }
+
+  const { tmpdir } = await import("node:os");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { provableCandidate } = await import("../test/deploy-candidate-fixture.js");
+  const { replyTaskStatus } = await import("./lead-reply-status.js");
+  const dir = mkdtempSync(join(tmpdir(), "reply-status-"));
+  try {
+    const file = join(dir, "store.db");
+    const { now } = provableCandidate(file, "checkout", "person", undefined, dir);
+    const completed = openStore(file);
+    try {
+      expect(replyTaskStatus(completed, [dir], now, join(dir, "evidence"))("checkout")).toBe("Done");
+    } finally { completed.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -45,7 +45,7 @@ const GROUPS = {
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 7, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
+  lead: { journeys: 8, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
@@ -1746,6 +1746,95 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: o
   await waitFor(page.locator("[data-lead-failed]"), "the saved failure after a reload");
   await shot("live-reply-failed");
   return { desktop: deskFacts, phone: phoneFacts };
+});
+
+await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the same card", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Page project returned " + opened.status);
+  const slug = "checkout-pricing";
+  const fields = { repo: "r1", slug, rationale: "Document the checkout policy." };
+  script(
+    { role: "lead", when: [/^Draft the checkout policy/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create a page" } }] },
+      { text: "I’ll put the policy in a Page.", calls: [{ name: "page_create", arguments: {
+        ...fields, title: "Checkout pricing", body: "## Discounts\nOne per order.\n\n## Refunds\nWithin 14 days." } }] },
+      { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
+    ] } },
+    { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "edit a page" } }] },
+      { text: "", calls: [{ name: "page_write", arguments: { ...fields,
+        title: "Checkout pricing for returning customers and international orders during the winter sale",
+        body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } }] },
+      { text: "Both changes are in.", calls: [] },
+    ] } },
+  );
+  const original = page.viewportSize();
+  const send = async prompt => {
+    const box = page.locator("#lead-message");
+    await waitFor(box, "the composer");
+    await box.fill(prompt);
+    await box.press("Enter");
+  };
+  const cards = page.locator('.lc-page[data-canvas-card="checkout-pricing"]');
+  const pane = page.locator('[data-canvas-pane="checkout-pricing"]');
+  const release = () => writeFileSync(join(w.provider.dir, "release-checkout-policy"), "");
+  try {
+    await page.goto(base + "/chat");
+    await untilHydrated(page);
+    await send("Draft the checkout policy for discounts and refunds.");
+    await waitFor(cards.filter({ hasText: "Created" }), "the created Page while the Lead is still replying");
+    if (!await page.locator("[data-live-reply]").count()) throw Error("The reply finished before its Page appeared");
+    await cards.first().click();
+    await waitFor(pane.getByText("Within 14 days.", { exact: true }), "the Page while the reply is running");
+    release();
+    await until("the saved answer replaces the live reply", async () => !await page.locator("[data-live-reply]").count()
+      && await page.getByText("The policy is ready for review.", { exact: true }).first().isVisible());
+    if (!await pane.isVisible()) throw Error("Saving the reply closed its Page");
+    await page.goBack();
+    await until("Back from the live Page focuses the saved card", async () => !await pane.count() &&
+      await cards.first().evaluate(el => el === document.activeElement));
+    await send("Allow two discounts and extend refunds to 30 days.");
+    await waitFor(page.getByText("Both changes are in.", { exact: true }).first(), "second reply");
+    const collapsed = async () => cards.evaluateAll(nodes => nodes.length === 2 && nodes[0].dataset.latest === "false" &&
+      !nodes[0].querySelector("small") && nodes[1].innerText.includes("Updated Discounts and Refunds") &&
+      nodes[0].textContent.includes("winter sale"));
+    await until("only the latest reply has the full card", collapsed);
+    await page.reload();
+    await untilHydrated(page);
+    await until("both Page links restored after reload", collapsed);
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = colorScheme === "dark" ? "reduce" : "no-preference";
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme, reducedMotion });
+      const card = width === 390 ? cards.first() : cards.last();
+      await card.scrollIntoViewIfNeeded();
+      await settle(page);
+      const top = await page.locator(".lc-scroll-body").first().evaluate(el => el.scrollTop);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Page card overflows chat");
+      await shot("lead-page-" + width + "-" + colorScheme);
+      await card.click();
+      await waitFor(pane.getByText("Within 30 days.", { exact: true }), "the current refund policy");
+      await settle(page);
+      if (width > 760 && !await page.locator("#lead-message").isVisible()) throw Error("The Page hid chat");
+      await shot("lead-page-open-" + width + "-" + colorScheme);
+      await page.goBack();
+      await until("Back restores the same card, scroll and focus", async () => !await pane.count() &&
+        await card.evaluate((el, before) => el === document.activeElement &&
+          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
+    }
+    rmSync(join(repo, "docs", "pages", slug + ".md"));
+    await page.reload();
+    await untilHydrated(page);
+    await waitFor(page.getByText("This page was deleted.", { exact: true }).last(), "a deleted Page");
+    await shot("lead-page-deleted");
+  } finally {
+    release();
+    await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+    if (original) await page.setViewportSize(original);
+  }
 });
 
 await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin/aside/older with zero mount thread fetch, zero CLS through POST /read, and compressed Show earlier (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {

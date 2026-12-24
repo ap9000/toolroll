@@ -190,3 +190,31 @@
   flex: none; min-width: 44px; min-height: 44px; padding: 0; background: none; border: none;
   display: grid; place-items: center; color: var(--tr-tint-action); cursor: pointer; font: inherit; white-space: nowrap;
 }
+
+.lc .lc-page {
+  display: grid; align-content: center; gap: 3px; grid-template-columns: minmax(0, 1fr); width: 100%;
+  box-sizing: border-box; border: 0; padding: 8px 14px; text-align: left; color: var(--so-ink); background: var(--so-raised);
+  border-radius: var(--so-radius-md); font: inherit; cursor: pointer;
+}
+.lc .lc-page[data-latest=false] { background: transparent; padding-inline: 0; }
+.lc .lc-page strong, .lc .lc-page-slot { font-size: 14px; line-height: 20px; }
+.lc .lc-page strong { font-weight: 600; }
+.lc .lc-page strong::before {
+  content: ""; display: inline-block; box-sizing: border-box; width: 11px; height: 14px; margin-right: 9px; vertical-align: -2px;
+  border: 1.5px solid var(--so-muted); border-radius: 2.5px;
+  background: linear-gradient(var(--so-muted) 0 0) 50% 3px / 4px 1px no-repeat, linear-gradient(var(--so-muted) 0 0) 50% 6px / 4px 1px no-repeat;
+}
+.lc .lc-page[data-latest=false] strong { font-weight: 500; color: var(--so-muted); }
+.lc .lc-page:hover strong { color: var(--so-ink); text-decoration: underline; text-underline-offset: 3px; }
+.lc .lc-page-slot { display: flex; align-items: center; color: var(--so-muted); }
+.lc .lc-page > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lc .lc-page small, .lc .lc-page > span { font-size: 13px; color: var(--so-muted); }
+.lc .lc-page span > span { margin-right: 14px; }
+.lc .lc-page [aria-current=true] { font-weight: 600; color: var(--so-ink); }
+.lc .lc-page:focus-visible { outline: 2px solid var(--tr-focus); }
+.lc .lc-page-more, .lc-page-slot button { min-height: 44px; }
+@media (min-width: 761px) {
+  .lc[data-workspace-chat]:has(> .cv-pane) { padding-right: 49%; position: relative; box-sizing: border-box; }
+  .lc[data-workspace-chat] > .cv-pane { position: absolute; inset: 0 0 0 51%; }
+  .lc[data-workspace-chat] > .cv-pane[data-focus] { left: 0; z-index: 2; }
+}

@@ -1,0 +1,110 @@
+import { scanForSecrets } from "./evidence.js";
+import { pageOptions, pageProjectId, readPage, type PageRecord } from "./pages.js";
+import { historyIncludesProject } from "./principal.js";
+import type { LeadPageRef } from "./contracts/engine-api.js";
+import type { LeadMessage, Store } from "./store.js";
+
+function clean(text: string, limit: number) {
+  if (scanForSecrets(text).length || /\bgh[opusr]_[A-Za-z0-9]{36}/.test(text)) return "";
+  return Array.from(text.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim()).slice(0, limit).join("");
+}
+
+function sections(body: string) {
+  const parts = new Map<string, string>();
+  let heading = "", fenced = "";
+  for (const line of body.split("\n")) {
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (!fenced) fenced = fence;
+      else if (fence.startsWith(fenced)) fenced = "";
+    }
+    const name = !fenced && /^ {0,3}#{1,6}\s+(.+)/.exec(line)?.[1]?.trim().replace(/#+$/, "").trimEnd();
+    if (name) heading = name;
+    if (heading) parts.set(heading, (parts.get(heading) ?? "") + line + "\n");
+  }
+  return parts;
+}
+
+function changes(before: PageRecord | null, after: PageRecord) {
+  if (!before) return "Created";
+  const old = sections(before.body), next = sections(after.body);
+  const names = [...new Set([...next.keys(), ...old.keys()])].filter(key => next.get(key) !== old.get(key))
+    .slice(0, 3).map(key => clean(key, 36)).filter(Boolean);
+  return names.length && names.length <= 2 ? "Updated " + names.join(" and ") : "Updated";
+}
+
+/** Only the file writer has both the checked preimage and the actual bytes it published. */
+export function recordReplyPage(store: Store, turn: number, repo: string, project: string, before: PageRecord | null, page: PageRecord, attach: boolean) {
+  const content = ({ body, frontmatter: { title, genre, status, links, thread_ids, task_ids, chosen_option } }: PageRecord) =>
+    JSON.stringify([body, title, genre, status, links, thread_ids, task_ids, chosen_option]);
+  if (before && content(before) === content(page)) return;
+  const action = attach ? "Attached" : changes(before, page);
+  store.handle.prepare(`INSERT INTO lead_turn_page_ref(turn, thread, repo, project, slug, action, actor, at, digest, options)
+    SELECT id, thread, ?, ?, ?, ?, ?, ?, ?, ? FROM mate_turn WHERE id=?
+    ON CONFLICT(turn, project, slug) DO UPDATE SET
+      action=CASE WHEN action='Created' OR (excluded.action='Attached' AND action LIKE 'Updated%') THEN action ELSE excluded.action END,
+      at=excluded.at, digest=excluded.digest, options=excluded.options, revision=revision+1`)
+    .run(repo, project, page.slug, action, "Lead", page.frontmatter.updated_at, page.digest, Number(pageOptions(page.body).length > 0), turn);
+}
+
+type Row = { id: number; turn: number; project: string; repo: string; slug: string; action: string; actor: string; at: string;
+  latest: number; options: number; revision: number; ceiling_digest: string };
+
+/** Both paths begin with the authenticated caller's current ceiling. No paths or Page text in the chat envelope. */
+function admitted(store: Store, person: string, repos: readonly string[], field: "id" | "turn", keys: number[]) {
+  if (!keys.length || !repos.length) return [];
+  const rows = store.handle.prepare(`SELECT r.*, h.ceiling_digest, NOT EXISTS (
+    SELECT 1 FROM lead_turn_page_ref n WHERE n.thread=r.thread AND n.project=r.project AND n.slug=r.slug AND n.turn>r.turn
+  ) AS latest FROM lead_turn_page_ref r JOIN lead_thread h ON h.id=r.thread
+    JOIN mate_turn t ON t.id=r.turn AND t.thread=h.id JOIN project p ON p.path=r.repo
+    WHERE r.${field} IN (${keys.map(() => "?").join(",")}) AND h.approver=? AND t.approver=? ORDER BY r.id`)
+    .all(...keys, person, person) as Row[];
+  if (!rows.length) return [];
+  const account = store.accountOf(person);
+  if (!account || account.revokedAt || account.role !== "approver") return [];
+  const identities = new Map<string, string | null>();
+  return rows.filter(row => {
+    if (!repos.includes(row.repo) || !historyIncludesProject(row.ceiling_digest, account, row.repo) || !store.accountCanAccess(person, row.repo)) return false;
+    if (!identities.has(row.repo)) identities.set(row.repo, pageProjectId(row.repo));
+    return identities.get(row.repo) === row.project;
+  });
+}
+
+export function pageRefsFor(store: Store, person: string, repos: readonly string[], turns: number[]) {
+  const out = new Map<number, LeadPageRef[]>();
+  for (const { id, turn, latest, options, revision } of admitted(store, person, repos, "turn", turns)) {
+    const refs = out.get(turn) ?? [];
+    refs.push({ id, latest: !!latest, options: !!options, revision });
+    out.set(turn, refs);
+  }
+  return out;
+}
+
+export function projectReplyPages(store: Store, person: string, repos: readonly string[], messages: LeadMessage[], running?: number) {
+  const targets = new Map<number, LeadMessage>();
+  for (const m of messages) {
+    if (m.turn !== null && (m.role === "assistant" || (m.turn === running && !targets.has(m.turn)))) targets.set(m.turn, m);
+  }
+  for (const [turn, refs] of pageRefsFor(store, person, repos, [...targets.keys()])) targets.get(turn)!.pageRefs = refs;
+}
+
+export function replyPageIds(input: unknown): number[] | null {
+  if (typeof input !== "string" || !/^[1-9]\d{0,15}(,[1-9]\d{0,15}){0,47}$/.test(input)) return null;
+  const ids = input.split(",").map(Number);
+  return ids.every(Number.isSafeInteger) ? ids : null;
+}
+
+export function replyPages(store: Store, person: string, repos: readonly string[], ids: number[]) {
+  const seen = new Map<string, ReturnType<typeof readPage>>();
+  return admitted(store, person, repos, "id", ids.slice(0, 48)).map(row => {
+    const { id, project, slug, actor, at } = row;
+    const key = project + slug;
+    const read = seen.get(key) ?? readPage(row.repo, slug);
+    seen.set(key, read);
+    if (!read.ok) return { id, deleted: read.status === 404 };
+    const { frontmatter: meta, body, digest } = read.page;
+    const options = pageOptions(body).map(o => ({ key: o.key, title: clean(o.title, 48) }));
+    return { id, project, slug, actor, at, latest: !!row.latest, digest, genre: meta.genre, status: meta.status,
+      action: clean(row.action, 90) || "Updated", title: clean(meta.title, 160) || "Page", chosenOption: meta.chosen_option, options };
+  });
+}

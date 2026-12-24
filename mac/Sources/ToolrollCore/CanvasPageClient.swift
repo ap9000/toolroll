@@ -42,6 +42,11 @@ extension ToolrollClient {
         return path
     }
 
+    public func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {
+        let query = ids.map(String.init).joined(separator: ",")
+        return try await send(makeRequest(path: "/engine/canvas/pages?replies=" + query), as: LeadPageBatch.self)
+    }
+
     public func canvasPages(_ scope: CanvasPageScope) async throws -> CanvasPageList {
         try await send(makeRequest(path: Self.pagesPath(scope: scope)), as: CanvasPageList.self)
     }

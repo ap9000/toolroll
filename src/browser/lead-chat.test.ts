@@ -204,7 +204,7 @@ test("Retry never sends over words still being written: it says so in place and 
 });
 
 test("what the lead proposed: slim rows with kit chips; one waiting on you opens with its acts, and its outcome shows in place", async () => {
-  const cards = [card(10), card(11, { state: "confirmed", said: "filed as a task", primary: null, dismissable: false, links: [{ label: "Open task", href: "/t/abc" }] })];
+  const cards = [card(10), card(11, { state: "confirmed", taskHeadline: "Done", said: "filed as a task", primary: null, dismissable: false, links: [{ label: "Open task", href: "/t/abc" }] })];
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Retry policy?"), message(2, "assistant", "Filed it.", { cards })] }) }));
   const waiting = document.querySelector('[data-action-card="10"]')!;
   expect(waiting.querySelector(".k-chip.needs")!.textContent).toBe("Needs you");

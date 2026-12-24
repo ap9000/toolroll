@@ -418,6 +418,15 @@ public enum DemoFixtures {
                     ]),
                 ])
             ),
+            LeadMessage(id: 51, role: "assistant", text: "I drafted the policy and added a discount example.", at: "18:12",
+                pageRefs: [.init(id: 1, latest: true, options: false), .init(id: 2, latest: false, options: true)]),
+            LeadMessage(id: 52, role: "assistant", text: "Here’s where the checkout tasks stand.", at: "18:13",
+                cards: LeadPage.taskExamples.enumerated().map { index, example in
+                    LeadChatCard(id: 100 + index, kind: "control", label: example.0,
+                        links: [.init(label: "Open task", href: "/t/checkout-\(index)", task: "checkout-\(index)")], taskHeadline: example.1)
+                }),
+            LeadMessage(id: 53, role: "assistant", text: "I added the refund calculation to both options.", at: "18:14",
+                pageRefs: [.init(id: 3, latest: true, options: true)]),
         ],
         earlier: [
             LeadEarlierConversation(id: 901, title: "Fix the homepage corner on narrow screens", at: "2026-12-12T17:40:00.000Z"),

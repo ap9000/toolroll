@@ -13,12 +13,13 @@ struct CanvasPageSplit: ViewModifier {
     let composer: FocusState<Bool>.Binding
     var hasComposer = true
     var minWidth: CGFloat = 380
+    var reply = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var active
 
     func body(content: Content) -> some View {
         let source = CanvasPageSession.Source(scope: scope, client: store.activeProfile.isDemo ? nil : store.client)
-        let visible = pages.source == source && pages.open
+        let visible = (reply ? pages.source?.client === source.client : pages.source == source) && pages.open
         GeometryReader { geometry in
             let compact = geometry.size.width < minWidth + 421
             let full = visible && (pages.presentation == .focus || compact)
@@ -39,13 +40,13 @@ struct CanvasPageSplit: ViewModifier {
                         .transition(.opacity)
                 }
             }
-            .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0), value: pages.presentation)
+            .animation(reduceMotion ? (reply ? .easeOut(duration: 0.12) : nil) : .spring(duration: 0.26, bounce: 0), value: pages.presentation)
             .onChange(of: pages.focusComposer) {
                 if full && compact { pages.close(keepMessage: true) }
                 composer.wrappedValue = true
             }
         }
-        .task(id: source) { await pages.connect(source) }
+        .task(id: source) { if !reply { await pages.connect(source) } }
         .onChange(of: running) { was, now in
             if was && !now { Task { await pages.refresh() } }
         }

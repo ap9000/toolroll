@@ -4,6 +4,16 @@ import Testing
 
 @Suite("The work behind a Lead answer")
 struct LeadWorkTests {
+    @Test("Page references and task headlines survive unreadable work and a cached reply")
+    func replyCards() throws {
+        let body = #"{"id":22,"role":"assistant","text":"Updated","work":{"v":2},"pageRefs":[{"id":9,"latest":false,"options":true,"revision":2}],"cards":[{"id":4,"kind":"control","taskHeadline":"Ready"}]}"#
+        let message = try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))
+        let saved = try JSONDecoder().decode(LeadMessage.self, from: JSONEncoder().encode(message))
+        #expect(saved.work == nil)
+        #expect(saved.pageRefs?.first?.latest == false)
+        #expect(saved.cards.first?.taskHeadline == "Ready")
+    }
+
     private func message(work: String?) throws -> LeadMessage {
         let body = #"{"id":21,"role":"assistant","text":"Two things need you."\#(work.map { #","work":\#($0)"# } ?? "")}"#
         return try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))

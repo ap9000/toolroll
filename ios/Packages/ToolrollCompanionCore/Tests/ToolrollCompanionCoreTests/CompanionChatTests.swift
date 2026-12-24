@@ -871,6 +871,11 @@ func taskThreadFacts() throws {
     #expect(card("working", signal: start).quiet(at: now))
     let question = card("needs-you", why: "question", signal: start, steps: ["in_progress"])
     #expect(question.status == .asking && question.steps.isEmpty && question.age(at: now) == nil)
+    #expect(!card("done").summary.contains("Done"))
+    let ready = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: "Ready", tone: .ready, token: "ready"),
+                        word: .init(word: "Ready", tone: .none), group: .rest, rank: 3)
+    #expect(ready.kind == .ready)
+    #expect(ThreadCard(ready, tile: nil).summary.contains("Ready"))
     for (state, expected) in [("failed", ThreadStatus.stuck), ("stopped", .stuck), ("done", .fine), ("parked", .waiting)] {
         let ended = card(state, signal: start, steps: ["in_progress"])
         #expect(ended.status == expected && ended.steps.isEmpty && ended.age(at: now) == nil)

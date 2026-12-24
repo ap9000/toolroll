@@ -156,6 +156,7 @@ public enum RowKind: Equatable, Sendable {
     case queued
     case done
     case failed
+    case ready
     case stopped(String)
 
     init(row: WorkRow) {
@@ -173,11 +174,13 @@ public enum RowKind: Equatable, Sendable {
             }
             return
         }
-        if row.group == .building || row.status.tone == .live {
+        if row.status.tone == .ready {
+            self = .ready
+        } else if row.group == .building || row.status.tone == .live {
             self = .running
         } else if row.word.tone == .failed || row.status.tone == .problem {
             self = .failed
-        } else if row.rank == 3 || row.status.tone == .done {
+        } else if row.status.tone == .done {
             self = .done
         } else if row.rank == 2 {
             self = .queued
@@ -199,7 +202,7 @@ public enum RowKind: Equatable, Sendable {
         case .running: return .live
         case .done: return .done
         case .failed: return .failed
-        case .queued, .stopped: return .neutral
+        case .queued, .ready, .stopped: return .neutral
         }
     }
 
@@ -210,6 +213,7 @@ public enum RowKind: Equatable, Sendable {
         case .unblock: return "Unblock"
         case .running: return row?.status.label == "Planning" ? "Planning" : "Running"
         case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
+        case .ready: return "Ready"
         case .done: return "Done"
         case .failed: return "Failed"
         case .stopped(let label): return label
@@ -294,7 +298,7 @@ public extension WorkRow {
             } else {
                 fact = nil
             }
-        case .done:
+        case .ready, .done:
             fact = landed ?? detail
         case .queued:
             fact = waiting?.lastFailure

@@ -2533,6 +2533,7 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let id: Int
+    public let taskHeadline: String?
     public let kind: String
     public let label: String
     public let state: String
@@ -2545,8 +2546,9 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+    public init(id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = [], taskHeadline: String? = nil) {
         self.id = id
+        self.taskHeadline = taskHeadline
         self.kind = kind
         self.label = label
         self.state = state
@@ -2587,10 +2589,11 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let activity: String?
     public let work: LeadWork?
     public let createdAt: String
+    public let pageRefs: [LeadPageRef]?
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
-    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil) {
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
         self.automatic = automatic
@@ -2600,6 +2603,7 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
         self.activity = activity
         self.work = work
         self.createdAt = createdAt
+        self.pageRefs = pageRefs
         self.cards = cards
         self.ask = ask
     }

@@ -979,6 +979,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           .run(turnId, newSentRunner, joinedId, handoff.fromTurn, oldSentRunner);
         if (Number(reboundJoinedQueue.changes) !== 1) throw new Error("A joined queue entry changed before handoff.");
       }
+      store.handle.prepare("UPDATE lead_turn_page_ref SET turn=? WHERE turn=?").run(turnId, handoff.fromTurn);
       store.handle.prepare("UPDATE lead_turn_evidence SET turn=? WHERE turn=?").run(turnId, handoff.fromTurn);
       if (input.queueClaim !== undefined) {
         const reboundQueue = store.handle.prepare("UPDATE lead_queue SET turn_id=? WHERE message=? AND turn_id=? AND status='running' AND runner=? AND generation=?")
@@ -1157,7 +1158,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
    * Any answer finished earlier in this turn (or joined follow-up delivered before the failure) is kept in full. */
   const fail = (failed: LeadFailure, message: string, unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
     now = clock();
-    const preserveProgress = (hasFinishedAnswer || hasJoinedMessage) && failed !== "revoked" && !input.automatic;
+    const hasPages = store.handle.prepare("SELECT 1 FROM lead_turn_page_ref WHERE turn=?").get(turnId);
+    const preserveProgress = (hasFinishedAnswer || hasJoinedMessage || !!hasPages) && failed !== "revoked" && !input.automatic;
     const saved = store.finalizeLeadTurn(
       turnId,
       started.generation,

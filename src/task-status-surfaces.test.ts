@@ -234,6 +234,10 @@ describe("one headline on every surface", () => {
     const status = installationStatus(store, NOW);
     expect(status.waitingForReview.count).toBe(1);
     expect(status.waitingForReview.results.map(one => one.task)).toEqual(["search-typo-tolerance"]);
+    const { replyTaskStatus } = await import("./lead-reply-status.js");
+    const headline = replyTaskStatus(store, [REPO], NOW, root);
+    expect(headline("review-once")).toBe("Done");
+    expect(headline("search-typo-tolerance")).toBe("Ready");
     // Any version of the family reads Complete, and only the current one is a task of its own.
     for (const id of ["review-once", "review-once-2", "review-once-3"]) expect(taskWaitSnapshot(store, id, NOW)?.outcome, id).toBe("Complete");
     expect(status.tasks.filter(one => one.task.startsWith("review-once")).map(one => one.headline)).toEqual(["Complete"]);

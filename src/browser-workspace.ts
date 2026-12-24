@@ -145,6 +145,8 @@ export type BrowserReplyBlock =
   | { kind: 'ask'; turn: number; question: string; options: string[]; open: boolean; stale: boolean; composerId: string; task: string | null; project: string | null };
 
 export type BrowserMessage = {
+  pageRefs?: import("./contracts/engine-api.js").LeadPageRef[];
+
   updateTitle?: string;
   earlierUpdate?: boolean;
   automatic?: boolean;
@@ -217,6 +219,7 @@ export type BrowserCardBlock =
 
 /** A card the lead proposed: what it would do and the one act it offers. Confirming posts to the card's own door. */
 export type BrowserActionCard = {
+  taskHeadline?: string;
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';
   body: BrowserCardBlock[];
