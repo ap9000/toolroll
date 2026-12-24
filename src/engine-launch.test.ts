@@ -383,7 +383,7 @@ exec sleep 60
     const said: string[] = [];
     let engine: OwnEngine | null = null;
     try {
-      engine = await OwnEngine.start({ dbPath: join(dir, "orders.db"), stateDir: dir, healthTimeoutMs: 2_000, restartBackoffMs: [20], onLog: line => said.push(line) });
+      engine = await OwnEngine.start({ dbPath: join(dir, "orders.db"), stateDir: dir, restartBackoffMs: [20], onLog: line => said.push(line) });
       expect((await engine.request<{ ok?: boolean }>("GET", "/v1/health")).body.ok).toBe(true);
       expect(starts()).toHaveLength(2);
       expect(gone(starts()[0]!)).toBe(true);

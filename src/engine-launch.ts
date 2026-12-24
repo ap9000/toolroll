@@ -855,10 +855,8 @@ export class OwnEngine implements EngineChannel {
       if (startupSignal?.aborted) {
         throw new Error("Aborted or timed out starting the supervision engine");
       }
-      const detail = startupLogs.length > 0
-        ? startupLogs.join(" | ")
-        : (err instanceof Error ? err.message : String(err));
-      throw err instanceof EngineTimeout ? new EngineTimeout(detail) : new Error(detail);
+      if (err instanceof EngineTimeout) throw new EngineTimeout([err.message, ...startupLogs].join(" | "));
+      throw new Error(startupLogs.length > 0 ? startupLogs.join(" | ") : (err instanceof Error ? err.message : String(err)));
     } finally {
       startupSignal?.removeEventListener("abort", onAbort);
       track?.setStarting(null);
