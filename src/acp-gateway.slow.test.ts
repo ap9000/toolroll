@@ -48,6 +48,8 @@ beforeAll(() => {
   const repo = join(dir, "repo");
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
+  // No background maintenance: the folder is copied file by file, and Git's lock can vanish mid-copy.
+  git(repo, "config", "maintenance.auto", "false");
   writeFileSync(join(repo, "README.md"), "hi\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");

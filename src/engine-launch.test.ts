@@ -12,12 +12,12 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { EngineRoleClient, ENGINE_RESTART_BACKOFF_MS, OwnEngine, setEngineBinaryForTests, spawnEngine, type RolePushEvent } from "./engine-launch.js";
+import { EngineRoleClient, ENGINE_RESTART_BACKOFF_MS, OwnEngine, resolveEngineBinary, setEngineBinaryForTests, spawnEngine, type RolePushEvent } from "./engine-launch.js";
 import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
 import { openStore, type WalCheckpointInfo } from "./store.js";
 
@@ -354,6 +354,70 @@ describe("engine IPC error handling and disconnect recovery", () => {
     } finally {
       restoreDb();
       await engine.stop();
+    }
+  }, 30_000);
+
+  /** The real engine, except that its first `silent` starts report ready and then never answer. Each start is noted. */
+  function engineSilentFor(dir: string, silent: number): () => string[] {
+    const real = resolveEngineBinary()!;
+    const starts = join(dir, "starts");
+    const slow = join(dir, "slow-engine");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(starts, "");
+    writeFileSync(slow, `#!/bin/sh
+if [ "$1" != serve ]; then exec "${real}" "$@"; fi
+echo $$ >> "${starts}"
+if [ "$(wc -l < "${starts}")" -gt ${silent} ]; then exec "${real}" "$@"; fi
+echo '{"ready":"protected"}' >&4
+exec sleep 60
+`, { mode: 0o700 });
+    setEngineBinaryForTests(slow);
+    return () => readFileSync(starts, "utf8").trim().split("\n");
+  }
+  const gone = (pid: string) => { try { process.kill(Number(pid), 0); return false; } catch { return true; } };
+
+  test("a first engine too slow to answer is replaced once, so a busy computer doesn't end the builder", async () => {
+    const dir = shortScratch("tr-el-slow");
+    const starts = engineSilentFor(dir, 1);
+    openStore(join(dir, "orders.db")).close();
+    const said: string[] = [];
+    let engine: OwnEngine | null = null;
+    try {
+      engine = await OwnEngine.start({ dbPath: join(dir, "orders.db"), stateDir: dir, restartBackoffMs: [20], onLog: line => said.push(line) });
+      expect((await engine.request<{ ok?: boolean }>("GET", "/v1/health")).body.ok).toBe(true);
+      expect(starts()).toHaveLength(2);
+      expect(gone(starts()[0]!)).toBe(true);
+      expect(said.filter(line => line.includes("trying again"))).toHaveLength(1);
+    } finally {
+      setEngineBinaryForTests(null);
+      await engine?.stop();
+    }
+  }, 30_000);
+
+  test("an engine that never answers is given up after its second start, with neither left running", async () => {
+    const dir = shortScratch("tr-el-never");
+    const starts = engineSilentFor(dir, 9);
+    openStore(join(dir, "orders.db")).close();
+    try {
+      await expect(OwnEngine.start({ dbPath: join(dir, "orders.db"), stateDir: dir, healthTimeoutMs: 200, restartBackoffMs: [20] })).rejects.toThrow("timed out after 200ms");
+      expect(starts()).toHaveLength(2);
+      expect(starts().every(gone)).toBe(true);
+    } finally {
+      setEngineBinaryForTests(null);
+    }
+  }, 30_000);
+
+  test("a start called off while its slow engine is replaced starts no other", async () => {
+    const dir = shortScratch("tr-el-off");
+    const starts = engineSilentFor(dir, 9);
+    openStore(join(dir, "orders.db")).close();
+    const off = new AbortController();
+    try {
+      await expect(OwnEngine.start({ dbPath: join(dir, "orders.db"), stateDir: dir, healthTimeoutMs: 200, restartBackoffMs: [60_000],
+        onLog: line => { if (line.includes("trying again")) off.abort(); } }, off.signal)).rejects.toThrow("Aborted or timed out");
+      expect(starts()).toHaveLength(1);
+    } finally {
+      setEngineBinaryForTests(null);
     }
   }, 30_000);
 

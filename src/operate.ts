@@ -15576,6 +15576,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const followControllers: AbortController[] = [];
   let resolveStopped: () => void = () => {};
   const stopped = new Promise<void>(resolveStop => (resolveStopped = resolveStop));
+  const engineStart = new AbortController();
   // Latch any stop sent before or during engine startup (before the first await) so single-process shutdown never drops it.
   port.onStop(hard => {
     if (stopImpl !== null) {
@@ -15584,6 +15585,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     }
     stopping = true;
     if (hard) earlyHardStop = true;
+    engineStart.abort();
     resolveStopped();
   });
   // The worker's own engine (scheduling, readiness, git guards) and its off-loop dispatch thread: without them nothing
@@ -15597,6 +15599,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         runFor: config.forMs,
         progress,
         onEngineAvailability: active => port.send({ type: "engine-checkpoint", active }),
+        startupSignal: engineStart.signal,
       });
     } catch (error) {
       if (!stopping) {
@@ -21162,7 +21165,7 @@ type EngineDispatch = {
  */
 async function startEngineDispatch(
   context: Context,
-  args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void; onEngineAvailability?: (available: boolean) => void },
+  args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void; onEngineAvailability?: (available: boolean) => void; startupSignal?: AbortSignal },
 ): Promise<EngineDispatch | null> {
   if (context.databaseFile === ":memory:") return null;
   let worker: DispatchWorkerHandle | null = null;
@@ -21182,7 +21185,7 @@ async function startEngineDispatch(
     skipSqliteFloorCheck: context.upRole !== undefined,
     onLog: line => args.progress(`engine: ${line}`),
     onAvailabilityChange: applyEngineOwnership,
-  });
+  }, args.startupSignal);
   setActiveEngineClient(engine);
   setActiveGitEngineClient(engine);
   disableNodeAutoCheckpoint(context.store.handle);

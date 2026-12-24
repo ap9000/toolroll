@@ -145,7 +145,8 @@ export function releaseFixture(options: { files?: Record<string, string>; protec
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-release-once-")));
   const repo = join(dir, "project");
   mkdirSync(repo);
-  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+  // No background maintenance: its lock can vanish while the folder is copied. Per command, as the release reads the repository's own settings.
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "maintenance.auto=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
   const write = (files: Record<string, string | null>) => {
     for (const [path, text] of Object.entries(files)) {
       if (text === null) { rmSync(join(repo, path), { force: true }); continue; }
