@@ -48,9 +48,10 @@ import {
   discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
-import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
+import { activeEngineClient, OwnEngine, registerRunHostLaunch, type EngineChannel } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
-import { stopWords, underStopWatch } from "./task-control.js";
+import { sleep } from "./sleep.js";
+import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
@@ -1542,30 +1543,11 @@ export async function invokeAgent(
               throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
             }
             store.transact(() => writeRunHostRecord(stateDir, hostRecord));
-            {
-              const armed = await runEngine.request<{ runs?: unknown }>("POST", "/v1/supervise/reconcile", null, 10_000);
-              if (armed.status !== 200) {
-                throw Error(`Could not arm supervision for run #${runId}: status ${armed.status}`);
-              }
-              const runs = Array.isArray(armed.body?.runs) ? armed.body.runs : null;
-              const supervised = runs?.find((entry): entry is Record<string, unknown> =>
-                entry !== null && typeof entry === "object" && (entry as Record<string, unknown>)["runId"] === runId,
-              );
-              const startedOk = typeof supervised?.["started"] === "string" && supervised["started"] === spawned.started;
-              const digestOk = typeof supervised?.["specDigest"] === "string" && supervised["specDigest"] === spawned.specDigest;
-              if (
-                supervised === undefined
-                || supervised["status"] !== "alive"
-                || supervised["pid"] !== spawned.pid
-                || !startedOk
-                || !digestOk
-              ) {
-                const detail = supervised === undefined
-                  ? "run absent from supervised set"
-                  : `status=${String(supervised["status"])}, pid=${String(supervised["pid"])}`;
-                throw Error(`Could not confirm supervision for run #${runId} (pid ${spawned.pid}): ${detail}`);
-              }
-            }
+            await confirmRunHost(runEngine, hostRecord, {
+              clock,
+              stopping: () => store.workerShutdown !== undefined || launchShouldHandoff?.() === true
+                || stopRequestedFor(store, runId, launchShouldStop) || store.getRun(runId)?.outcome !== null,
+            });
             runOptions.onSpawn?.(spawned.pid);
           },
           () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
@@ -2237,7 +2219,9 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
  * database writable. Where nothing can confine them, they run only when an instance operator allowed unconfined agents.
  */
 export function fencedCheckoutCommands(store: Store, repo: string, checkout: string, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void): Runner {
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void,
+  /** Tests only: where an approved host's request goes (egress.ts); the hosts allowed are still `network`'s alone. */
+  upstream: EgressUpstream = {}): Runner {
   if (inner !== runCommand) return beforeLaunch === undefined ? inner : (file, args, options) => { beforeLaunch(); return inner(file, args, options); };
   return async (file, args, options) => {
     beforeLaunch?.();
@@ -2297,7 +2281,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.
       const signIns = access !== "sign-ins" ? null : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
-        : await signInsLaunch(temp, checkout, network);
+        : await signInsLaunch(temp, checkout, network, process.platform, undefined, upstream);
       if (signIns !== null && "problem" in signIns) return { code: 1, stdout: "", stderr: `${signIns.problem}\n`, timedOut: false, notFound: false };
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
@@ -2800,8 +2784,11 @@ export function keychainSignIns(platform: NodeJS.Platform = process.platform, re
   return env;
 }
 
+/** Tests only: how a check's proxy finds and reaches an approved host. It can't approve one. */
+type EgressUpstream = Pick<Parameters<typeof startEgressProxy>[0], "lookup" | "connect">;
+
 export async function signInsLaunch(temp: string, checkout: string, policy: NetworkProfile, platform: NodeJS.Platform = process.platform,
-  keychain: () => Record<string, string> = () => keychainSignIns(platform)): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
+  keychain: () => Record<string, string> = () => keychainSignIns(platform), upstream: EgressUpstream = {}): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
   if (!signInsAvailable(platform)) return { problem: "Sign-ins can't be shared with checks here, so nothing ran." };
   const home = homedir();
   const grants = signInGrants(home, checkout, platform);
@@ -2812,7 +2799,7 @@ export async function signInsLaunch(temp: string, checkout: string, policy: Netw
     if (policy.mode === "open") return { grants, network: { mode: "open" }, env, close };
     // Exactly the project's network: the services the sign-ins are for are reached only if the operator allowed their
     // hosts (check-access.ts signInHostsMissing says which are missing; never added here).
-    egress = await startEgressProxy({ hosts: policy.hosts });
+    egress = await startEgressProxy({ ...upstream, hosts: policy.hosts });
     const network: NetworkFence = { mode: "allowlist", proxyPort: egress.port, brokerPorts: [], loopback: policy.loopback, socketRoots: [temp, realpathSync(checkout)], token: egress.secret };
     return { grants, network, env: { ...env, ...proxyEnv(egress, policy.loopback) }, close };
   } catch (error) {
@@ -3071,4 +3058,57 @@ export function hostStopControls(store: Store, runId: number, handoff?: () => bo
       return store.workerShutdown?.hardAt === undefined ? fallback : "Toolroll is stopping";
     },
   };
+}
+
+/** Reconcile only. The host stays behind its gate, with one registration and one witness. */
+export async function confirmRunHost(
+  engine: EngineChannel,
+  host: Pick<RunHostRecord, "runId" | "pid" | "started" | "specDigest">,
+  { clock, stopping, wait = sleep }: { clock: () => Date; stopping: () => boolean; wait?: (ms: number) => Promise<void> },
+): Promise<void> {
+  const { runId, pid, started, specDigest } = host;
+  const failure = (detail: string) => Error(`Could not confirm supervision for run #${runId} (pid ${pid}): ${detail}`);
+  const forRun = (rows: unknown): Record<string, unknown> | undefined => Array.isArray(rows)
+    ? rows.find(row => row?.runId === runId) : undefined;
+  const checkStop = () => {
+    if (stopping()) throw failure("launch stopped before the agent started");
+  };
+  // Include IPC in the budget. A frozen or adjusted wall clock cannot extend the gate.
+  const budgetMs = 10_000, pauseMs = 100;
+  const deadline = clock().getTime() + budgetMs;
+  const monotonicDeadline = performance.now() + budgetMs;
+  const left = () => Math.ceil(Math.min(deadline - clock().getTime(), monotonicDeadline - performance.now()));
+  type Reconcile = { runs?: unknown; failed?: unknown; error?: string };
+  let last = failure("run absent from supervised set");
+  for (let attempt = 0; attempt * pauseMs < budgetMs; attempt++) {
+    checkStop();
+    const remaining = left();
+    if (remaining <= 0) break;
+    const response = await engine.request<Reconcile>(
+      "POST", "/v1/supervise/reconcile", { runId }, remaining,
+    ).catch((error: unknown): { status: number; body: Reconcile } => ({
+      status: 503, body: { error: error instanceof Error ? error.message : String(error) },
+    }));
+    checkStop();
+    if (response.status === 200) {
+      const run = forRun(response.body?.runs);
+      const failed = forRun(response.body?.failed);
+      // A run the engine couldn't read may still be listed as its earlier, ended host: ask again before comparing.
+      if (failed) {
+        last = failure(String(failed.reason));
+        if (failed.transient === false) throw last;
+      } else if (run && (run.status !== "alive" || run.pid !== pid
+        || typeof run.started !== "string" || run.started !== started
+        || typeof run.specDigest !== "string" || run.specDigest !== specDigest)) {
+        throw failure(`host identity or status mismatch (status=${String(run.status)}, pid=${String(run.pid)})`);
+      } else if (run) return;
+      else last = failure("run absent from supervised set");
+    } else {
+      last = Error(`Could not arm supervision for run #${runId}: ${response.body?.error ?? `status ${response.status}`}`);
+      if (response.status < 500 || response.body?.error === "supervisor has handed off") throw last;
+    }
+    if (left() <= pauseMs) break;
+    await wait(pauseMs);
+  }
+  throw last;
 }

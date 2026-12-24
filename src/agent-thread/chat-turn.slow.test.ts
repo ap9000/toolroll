@@ -117,7 +117,8 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       const made = await start(host, w.repo, "1", "result then wait");
       if (!made.ok) throw new Error(made.error);
       await until("the result and live agent", () => existsSync(join(made.thread.clonePath, "waiting")));
-      host.reconcileRunningTurns();
+      // The agent's marker can land before its wrapper has passed its answer on: wait for the answer itself.
+      await until("the answer to be read", () => { host.reconcileRunningTurns(); return host.getThread("alex", made.thread.id)?.turns[0]?.status !== "running"; });
       expect(host.getThread("alex", made.thread.id)).toMatchObject({ running: true, turns: [{ status: "completed" }] });
       expect(await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "2".repeat(32), prompt: "Hello", queueIfRunning: true })).toMatchObject({ ok: true, queued: true });
       host.reconcileRunningTurns();

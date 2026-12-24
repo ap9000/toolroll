@@ -1766,6 +1766,7 @@ export type BrowserView =
   | BrowserRoadmapView
   | LibraryView | LibraryItemView
   | BrowserRoadmapItemView
+  | { kind: "whats-new"; view: import("./whats-new.js").WhatsNew }
   | SettingsBrowserView
   | ExtraBrowserView;
 

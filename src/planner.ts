@@ -43,6 +43,7 @@ import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { hostedLeaseHeld } from "./host-custody.js";
+import { AbortedHostLaunch } from "./process-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
@@ -1262,7 +1263,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
               },
             );
           } catch (error) {
-            if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+            if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
             store.finishRun(memberRun, { outcome: "failed", reason: "agent", now: clock() });
             return { ok: false, problem: error instanceof Error ? error.message : String(error) };
           }
@@ -1620,7 +1621,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           },
         );
       } catch (error) {
-        if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+        if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
         store.finishRun(correctionRun, { outcome: "failed", reason: "agent", now: clock() });
         return { ok: false, kind: "failure", reason: "agent", message: error instanceof Error ? error.message : String(error) };
       }

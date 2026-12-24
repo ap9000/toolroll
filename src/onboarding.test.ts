@@ -6,6 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { sizingOn } from "../test/sizing-on.js";
+import { serverRequest } from "../test/server-request.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -36,9 +37,12 @@ const probe = async (file: string): Promise<ExecResult> => {
 
 let dir: string, store: Store, server: DecisionServer, base: string, port: number, password: string;
 
-async function start(extra: Partial<Parameters<typeof createDecisionServer>[0]> = {}) {
+function createConsole(extra: Partial<Parameters<typeof createDecisionServer>[0]>) {
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: join(dir, "shop"), configDir: dir, connectionHome: join(dir, "home"),
     connectionProbe: probe as never, firstTaskRunner: async () => answer("", 1), chatEnv: {}, platform: "darwin", ...extra });
+}
+async function start(extra: Partial<Parameters<typeof createDecisionServer>[0]> = {}) {
+  createConsole(extra);
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const address = server.address();
   port = typeof address === "object" && address !== null ? address.port : 0;
@@ -492,7 +496,7 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
   const claudeSignedIn = answer(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "max" }));
   const later = (ms: number) => new Promise(done => setTimeout(done, ms));
 
-  test("the first task, filed while the first check is still answering and that check runs out of time, still goes the fast road to the signed-in agent", async () => {
+  async function prepareLaptop() {
     store.close();
     store = openStore(join(dir, "laptop.db"), { createdBy: "laptop" });
     expect(initLocalMode(store, { owner: "alex", fenceAvailable: true, now: new Date() }).ok).toBe(true);
@@ -501,6 +505,11 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
     execFileSync("git", ["-C", shop, "-c", "user.email=q@example.com", "-c", "user.name=q", "commit", "-qm", "readme"], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
     const { installFilingSizer } = await import("./task-sizing.js");
     const dropSizer = installFilingSizer(async () => ({ size: "small", risky: false, reason: "one word" })); sizingOn(store);
+    return { shop, dropSizer };
+  }
+
+  test("the first task, filed while the first check is still answering and that check runs out of time, still goes the fast road to the signed-in agent", async () => {
+    const { shop, dropSizer } = await prepareLaptop();
     try {
       // Claude Code is signed in, but the first status command is ended at its deadline (a slow check), after a delay;
       // asked again, it answers. Codex isn't installed.
@@ -533,6 +542,96 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM task WHERE id LIKE 'task-%'").get()?.["n"]).toBe(0);
     } finally { dropSizer(); }
   }, 20_000);
+
+  const signedOut = answer('{"loggedIn":false}', 1);
+  test.each([
+    ["after startup times out the terminal gets Build terms", pastDeadline, null, claudeSignedIn, 1],
+    ["two concurrent filings share one check after startup times out", pastDeadline, null, claudeSignedIn, 2],
+    ["filings during startup's second try share the remaining wait", pastDeadline, 7_999, claudeSignedIn, 2],
+    ["joining startup and retrying together cost at most eight seconds", pastDeadline, 8_000, claudeSignedIn, 1],
+    ["a newer sign-in in Settings gives the terminal Build terms", pastDeadline, claudeSignedIn, claudeSignedIn, 1],
+    ["a newer timeout in Settings still gets one check", pastDeadline, pastDeadline, claudeSignedIn, 1],
+    ["a newer signed-out answer in Settings stands", pastDeadline, signedOut, null, 1],
+    ["signed out at startup needs no extra check", signedOut, null, null, 1],
+    ["a timeout at filing does not start another check", pastDeadline, null, pastDeadline, 1],
+  ] as const)("%s", async (_, startup, between, atFiling, filings) => {
+    const { shop, dropSizer } = await prepareLaptop();
+    try {
+      const second = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const checking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      // A number is the time of the retry answer, measured from filing during startup's second try.
+      const joining = typeof between === "number";
+      const settings = joining ? null : between;
+      let claudeAsked = 0, codexAsked = 0;
+      createConsole({ leadByDefault: true, browserKey: true, connectionProbe: async file => {
+        if (file === "codex") codexAsked++;
+        if (file !== "claude") return notInstalled;
+        if (++claudeAsked === 2 && joining) {
+          second.resolve();
+          await resume.promise;
+        }
+        if (claudeAsked <= 2) return startup;
+        if (claudeAsked === 3 && settings) return settings;
+        checking.resolve();
+        if (joining || filings === 2) await release.promise;
+        return atFiling ?? notInstalled;
+      } });
+      server.address = () => ({ address: "127.0.0.1", family: "IPv4", port: 4180 });
+      const { agentsReadSchema, linkRedemptionSchema } = await import("./contracts/engine-api.js");
+      // Settings needs a full session. The other cases use the passwordless workbench.
+      if (settings) expect(enrollOwnerPassword(store, "alex", hashPassword("pw"), 1, new Date()).ok).toBe(true);
+      const login = settings
+        ? await serverRequest(server, "/login", { "content-type": "application/x-www-form-urlencoded", "x-toolroll-client": "terminal", accept: "application/json" },
+          { method: "POST", body: new URLSearchParams({ name: "alex", token: "pw" }).toString() })
+        : await serverRequest(server, "/login/once", { "content-type": "application/json", "x-toolroll-client": "terminal" },
+          { method: "POST", body: JSON.stringify({ code: server.mintLocalLink()!.slice("/login/once/".length) }) });
+      expect(login.status).toBe(200);
+      const { cookie, csrf, key } = linkRedemptionSchema.parse(JSON.parse(login.body));
+      const headers = { cookie: `${cookie.name}=${cookie.value}`, "x-toolroll-client": "terminal", "x-toolroll-key": key };
+      const detection = async () => agentsReadSchema.parse(JSON.parse((await serverRequest(server, "/engine/agents", headers)).body));
+      if (joining) await second.promise;
+      else await expect.poll(async () => (await detection()).checkedAt).not.toBeNull();
+      expect(claudeAsked).toBe(startup.timedOut ? 2 : 1);
+      if (settings) {
+        const checked = await serverRequest(server, "/settings/connection/check", { ...headers, origin: "http://127.0.0.1:4180",
+          "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ csrf, provider: "claude" }).toString() });
+        expect(checked.status).toBe(303);
+        expect(claudeAsked).toBe(3);
+      }
+      expect(store.phaseConfig("installation", "build")).toBeNull();
+      const file = (title: string) => serverRequest(server, "/tasks/add", { ...headers, origin: "http://127.0.0.1:4180",
+        "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "in-place" },
+      { method: "POST", body: new URLSearchParams({ csrf, title, repo: realpathSync(shop) }).toString() });
+      const beforeFiling = claudeAsked;
+      if (joining) vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const requests = [file("Fix the typo in the README")];
+      if (filings === 2) {
+        if (!joining) await Promise.race([checking.promise, requests[0]!]);
+        requests.push(file("Fix the README heading"));
+      }
+      if (joining) {
+        await new Promise<void>(done => setImmediate(done));
+        await vi.advanceTimersByTimeAsync(2_000);
+        resume.resolve();
+        await Promise.race([checking.promise, ...requests]);
+        await vi.advanceTimersByTimeAsync(between - 2_000);
+      }
+      release.resolve();
+      const responses = await Promise.all(requests);
+      const offered = atFiling === claudeSignedIn && between !== 8_000;
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"]).toBe(offered ? 0 : 1);
+      for (const response of responses) {
+        if (offered) {
+          expect(response.status).toBe(200);
+          expect(JSON.parse(response.body)).toMatchObject({ outcome: "terms", terms: expect.any(Array), preview: expect.any(String), digest: expect.any(String) });
+        } else expect(response.status).toBe(303);
+      }
+      expect(claudeAsked).toBe(beforeFiling + (atFiling ? 1 : 0));
+      if (settings === signedOut) expect((await detection()).agents.find(one => one.id === "claude")?.state).toBe("signed-out");
+      expect(codexAsked).toBe(1);
+    } finally { dropSizer(); }
+  });
 
   test("a check that times out never takes back a sign-in seen minutes ago; a signed-out answer does at once, and so does the end of the hold", async () => {
     store.close();

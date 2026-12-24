@@ -33,7 +33,7 @@ import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
-import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
+import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
 import { buildReviewPass, adoptReviewHost, canRetryBuildReview, finalReviewDisagreementOf, requestFinalBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
@@ -56,10 +56,10 @@ import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, relea
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
-import { joinLoopLag, type LoopLag } from "./loop-lag.js";
+import { duringWorker, joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
-import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
+import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
 import { refreshWarmPool, WARM_POOL_PASS_MS } from "./warm-pool.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -90,7 +90,7 @@ import { origin, readMonitoring } from "./monitoring-settings.js";
 import { logEvent } from "./log.js";
 import type { FlowAdvance } from "./flow-engine.js";
 import { bindFlowClock } from "./flow-clock.js";
-import { flowBeatMs, flowHousekeeping, moveCards, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
+import { flowBeatMs, flowHousekeeping, moveCardsOnBeat, moveCardsAfter, type FlowIo } from "./flow-cadence.js";
 import { NO_YOUIYOUX_PASS, youiyouxOnboardLine } from "./youiyoux-intake.js";
 import { readHooksBase, scheduleFromWords, type TriggerIo } from "./flow-triggers.js";
 import { sendSubagentSummaries } from "./subagent-admin.js";
@@ -173,13 +173,13 @@ import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, wai
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
-import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, handBackServiceStoppedReview, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { acceptComputerPeer } from "./computer-use/peer.js";
@@ -262,7 +262,7 @@ import {
   NO_AGENT_TITLE,
   scopeApprovedForDispatch,
 } from "./dispatch.js";
-import { dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
+import { clearDetachedProject, dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDetachedProject, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
 import { warmWorkspaceRenderer } from "./workspace-ssr.js";
@@ -320,7 +320,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
+  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, SYNC_MAX_AGE_MS, finalize,
   type AcquireResult, type FenceResult,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -2761,9 +2761,10 @@ type TickOutcome = {
 };
 
 /** How a worker's flow pass reaches outside: the tests' seams, or the real commands, network and folders. */
-function flowIoOf(context: Context, pool: string, git: CommandRunner, base: string): FlowIo {
+function flowIoOf(context: Context, pool: string, git: CommandRunner, base: string, controlLoop: boolean): FlowIo {
   const dir = dirname(context.databaseFile);
   return {
+    controlLoop,
     triggers: { gh: context.flowTriggerIo?.gh ?? run, fetch: context.flowTriggerIo?.fetch ?? fetch, dir: context.flowTriggerIo?.dir ?? dir,
       // A schedule's script (v90) runs like a code step: the same runner, in a clean folder beside the step copies.
       shell: context.flowTriggerIo?.shell ?? context.flowStepIo?.shell ?? run, scratch: context.flowTriggerIo?.scratch ?? context.flowStepIo?.scratch ?? join(pool, "flow-checks"),
@@ -2892,9 +2893,13 @@ async function tickCommand(
   let base = explicitBase;
   if (base === undefined) {
     const head = await git("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
-    if (head.code !== 0 || head.stdout.trim() === "") return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    if (head.code !== 0 || head.stdout.trim() === "") {
+      if (!housekeepingOnly) recordDetachedProject(store, repo, runner, targetTaskRef, clock(), passStartedAt);
+      return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
+    }
     base = head.stdout.trim();
   }
+  clearDetachedProject(store, repo, passStartedAt, clock());
 
   // Start commit for new checkouts (fresh-start.ts): resolved lazily once per pass, only when a lease is about to
   // happen (idle ticks make no network call). Explicit `--base` skips remote-main resolution completely. Inside `watch`
@@ -2947,7 +2952,7 @@ async function tickCommand(
   // `gh` or one HTTPS request, never a model, and only when it is due.
   // Each part is one at a time per project, so the worker's own flow cadence (runWatchLoop) and this pass never
   // run the same part twice at once.
-  const housekeeping = buildsOnly ? null : await flowHousekeeping(store, repo, clock, flowIoOf(context, pool, git, base),
+  const housekeeping = buildsOnly ? null : await flowHousekeeping(store, repo, clock, flowIoOf(context, pool, git, base, watchOwner !== undefined && context.offLoop !== true),
     () => context.shouldStop?.() === true || context.shouldPauseAdmission?.() === true);
   const triggerPass = housekeeping?.triggers ?? { added: 0, checked: 0, problems: [] };
   const replyPass = housekeeping?.replies ?? { read: 0, taken: 0, problem: null };
@@ -7783,7 +7788,7 @@ async function runWatchLoop(args: {
       const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
       const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
       // Lease proofs take priority over background passes on this connection and retry across short off-loop slices
-      // (<=50 ms on-loop per attempt, up to 3 s total) so transient startup or housekeeping writers never starve
+      // (no synchronous lock wait, up to 3 s total) so transient startup or housekeeping writers never starve
       // custody proof or freeze the event loop. Admission pauses as soon as the first proof is busy.
       const leaseBudgetMs = Math.min(3_000, Math.max(CONTROL_WRITER_WAIT_MS, Math.floor(heartbeatEveryMs / 2)));
       const leaseDeadline = performance.now() + leaseBudgetMs;
@@ -7794,8 +7799,8 @@ async function runWatchLoop(args: {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
           if (free && !writerRecentlyBusy(store)) {
             try {
-              const renewed = await loopLag.during("lease", async () =>
-                briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()), 50));
+              const renewed = loopLag.during("lease", () =>
+                briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()), 0));
               return { answer: renewed, problem: null, busy: false };
             } catch (error) {
               if (!isDatabaseBusy(error)) {
@@ -7844,7 +7849,7 @@ async function runWatchLoop(args: {
         }
         if (pendingAdoptionMarker !== null && !heartbeatStopped && !leaseLost && !stopping() && !writerRecentlyBusy(store) && adoptionRetry.due(context.clock().getTime())) {
           try {
-            const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
+            const runnerBeat = loopLag.during("lease:adoption", () => briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 0));
             if (runnerBeat.ok) {
               const stamped = { ...pendingAdoptionMarker, registeredAt: runnerBeat.runner.registeredAt };
               if (!stopping() && adoptionRetry.tryRecord(stateDir, stamped, context.clock())) {
@@ -7999,7 +8004,8 @@ async function runWatchLoop(args: {
       return copy;
     };
     const handoff = (): boolean => context.shouldHandoff?.() === true || (stopping() && updateHostHandoffActive(stateDir));
-    const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true;
+    const paused = (): boolean => custodyUnknown || !reconciliationReady || loopLag.during("admission", () =>
+      updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true);
     const admissionStopped = (): boolean => stopping() || paused();
     const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
 
@@ -8224,13 +8230,20 @@ async function runWatchLoop(args: {
       if (store.isDemo()) return;
       // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
       // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
+      await projectTurn();
       const turn = loopSlicer();
       if (!(await writerFree(store, WRITER_WAIT_MS))) return;
       await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
       // Dispatch stall sweep: enqueue one attention notification per episode when an approved, queued, unclaimed task
       // stays skipped >10 min with a free builder, and bump wake so leads observe `"stalled"`.
-      const stalled = noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] });
+      let stalled: ReturnType<typeof noteStalledDispatch> = [];
+      try { stalled = loopLag.during("followUps:stalls", () => briefly(store, () => noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] }), 0)); }
+      catch (error) {
+        // Busy: the next beat looks again. The rest of this pass still runs.
+        if (!isDatabaseBusy(error)) throw error;
+        markWriterBusy(store);
+      }
       if (stalled.length > 0) progress(`watch: ${stalled.length} stalled task(s) — ${stalled.map(one => `${one.taskId} (${one.reason})`).join(", ")}`);
       await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
       await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
@@ -8281,13 +8294,14 @@ async function runWatchLoop(args: {
    * failure path: now, not on the next beat. */
   async function projectChecks(only: (repo: string | null) => boolean, turn: () => Promise<void>): Promise<void> {
     await turn();
+    await warmCheckRequests(store);
     // Batch checks first: a cohort that is ready runs one check for all its results.
     const batched = await runBatchChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
     await turn();
     const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping, only });
     if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
-    if (ran + batched > 0) moveCards(store, repo, context.clock(), context.evidenceRoot);
+    if (ran + batched > 0) await moveCardsOnBeat(store, repo, context.clock, context.evidenceRoot);
   }
 
   // Reviews, publishing, assignment handoffs and overdue decisions run on their
@@ -8319,6 +8333,8 @@ async function runWatchLoop(args: {
         return;
       }
       // A watch with in-memory test seams (a thread can't receive a function) runs the same pass here.
+      await projectTurn();
+      if (admissionStopped()) return;
       await loopLag.during("reviewBeat", async () => {
         const finished = await reviewBeatPass(store, { runner, token, repos: [canonicalRepo], clock: context.clock, evidenceRoot: context.evidenceRoot }, reviewRepos => reviewSlots?.start({
           runner,
@@ -8347,7 +8363,8 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: the publish pass failed — ${describe(error)}; retrying on its next beat`),
     retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
     run: async () => {
-      if (paused()) return;
+      if (paused() || !loopLag.during("publish:scan", () => publicationDue(store, repo))) return;
+      await projectTurn();
       await awaitWriter(store);
       try {
         await loopLag.during("publish", async () => {
@@ -8356,7 +8373,7 @@ async function runWatchLoop(args: {
           // Except under a stop (audit IV-1): once the signal lands, nothing
           // more is published this incarnation — the durable intent keeps the
           // work safe for the successor.
-          if (!admissionStopped() && store.pendingPublications().length > 0) {
+          if (!admissionStopped()) {
             const published = await publishPass(store, {
               repo,
               evidenceRoot: context.evidenceRoot,
@@ -8412,9 +8429,8 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
     run: async () => {
       if (paused()) return;
-      if (!(await writerFree(store, WRITER_WAIT_MS))) return;
       await loopLag.during("flowMoves", async () => {
-        const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
+        const moved = await moveCardsOnBeat(store, repo, context.clock, context.evidenceRoot);
         flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
       });
     },
@@ -8425,6 +8441,8 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: a flow pass failed — ${describe(error)}; it runs again shortly`),
     run: async () => {
       if (paused()) return;
+      await projectTurn();
+      if (admissionStopped()) return;
       await loopLag.during("flowSteps", async () => {
         let base = text(flags, "base");
         if (base === undefined) {
@@ -8433,7 +8451,9 @@ async function runWatchLoop(args: {
           if (head.code !== 0 || head.stdout.trim() === "") return;
           base = head.stdout.trim();
         }
-        const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base), admissionStopped);
+        await awaitWriter(store);
+        if (admissionStopped()) return;
+        const pass = await flowHousekeeping(store, repo, context.clock, flowIoOf(context, flowPool, flowGit, base, true), admissionStopped);
         flowsDid(pass.flows.moved + pass.triggers.added + pass.steps.ran + pass.replies.taken, pass.flows.filed.length + pass.youiyoux.filed,
           `flow pass — ${pass.triggers.added} card(s) added, ${pass.youiyoux.filed} youiyoux request(s) filed, ${pass.replies.taken} reply(ies) taken, ${pass.steps.ran} step(s) run, ${pass.flows.moved} moved`);
       });
@@ -8558,7 +8578,7 @@ async function runWatchLoop(args: {
         // both a check write and failAcpCheck): wait asynchronously until the database is writable (yielding the loop
         // so heartbeats and stop/takeover keep running) and release it back to 'pending' or mark it failed first.
         const acpWatch = { repo: canonicalRepo, owner: incarnation };
-        const stranded = runningAcpCheckForWatch(store, runner, acpWatch);
+        const stranded = loopLag.during("acp:recovery", () => runningAcpCheckForWatch(store, runner, acpWatch));
         if (stranded !== null) {
           const acpReason = `the check stopped: ${passBusyDetail ?? "the check pass did not finish"}`;
           const loopEnding = (): boolean => stopping() || (deadline !== null && Date.now() >= deadline);
@@ -8618,7 +8638,7 @@ async function runWatchLoop(args: {
       // v103: seal whatever the ledger gained since the last pass into its chain (when housekeeper runs ticks, it seals
       // off-loop on the housekeeping thread so the worker control loop avoids sync ledger writes).
       if (!busy && housekeeper === null && !writerRecentlyBusy(store)) {
-        try { briefly(store, () => store.sealLedger(), 25); }
+        try { loopLag.during("ledger", () => briefly(store, () => store.sealLedger(), 0)); }
         catch (error) {
           if (isDatabaseBusy(error)) markWriterBusy(store);
           else progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`);
@@ -12058,6 +12078,7 @@ function showTask(positional: readonly string[], context: Context): number {
   // Accepted (or complete): the person's own check is done, so the frozen "an operator must accept it" lines no longer say
   // anything true (the page leaves them out the same way, render-results.ts).
   const checkedByPerson = detail.proofAccepted || shared?.headline === "Complete";
+  const branchExplained = detail.dispatch?.code === "project-detached" && shared?.sentence === detail.dispatch.detail;
   const shownReasons = checkedByPerson ? detail.proofReasons.filter(reason => manualReviewCriterionOf(reason) === null) : detail.proofReasons;
   const shownMatrix = checkedByPerson ? detail.proofMatrix.map(row => ({ ...row, detail: row.detail.filter(line => manualReviewCriterionOf(line) === null) })) : detail.proofMatrix;
   return succeed(write, json, "task show", detail, () => [
@@ -12127,8 +12148,10 @@ function showTask(positional: readonly string[], context: Context): number {
     ...(detail.claim === null ? [] : [`  claimed by ${detail.claim.runner} until ${detail.claim.expiresAt}`]),
     // A detail that already starts with its summary (a sign-in's own sentence) is said once.
     // Complete work dispatches nothing more: its dispatch reading (a proof diagnostic) would only contradict its status.
-    ...(detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
-    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips.map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
+    ...(branchExplained || detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
+    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips
+      .filter(one => one.reason !== "project-detached")
+      .map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
     ...(detail.control.kind === "none"
       ? []
       : detail.control.kind === "stop"
@@ -16080,7 +16103,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
     registrySupervisor = (async (): Promise<void> => {
       while (!stopping) {
-        const loaded = await loadProjectRegistry(registryPath);
+        const loaded = await registryLag.during("load", () => loadProjectRegistry(registryPath));
         if (stopping) break;
         if ("error" in loaded) {
           fatal = loaded.error;
@@ -16090,7 +16113,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         // A saved line removed while this start runs takes the start's authority for it with it, for good.
         if (deferred.keepOnly(loaded.repos)) reportDeferred();
         const plain = loaded.repos.filter(one => !deferred.has(one));
-        await lineIdentities.refresh(plain);
+        await registryLag.during("identities", () => lineIdentities.refresh(plain));
         if (stopping) break;
         // Removed from the saved list: stop building it and take it out of the console. A pinned start keeps its own.
         // Each project is judged by its own saved line (the one it was proved or admitted from, or itself), never by
@@ -17674,22 +17697,23 @@ async function flakyCommand(positional: readonly string[], flags: Map<string, st
 export async function refreshLearning(store: Store, now: () => Date, reads?: GhRead): Promise<void> {
   // Its writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait (loop-yield.ts).
   const turn = loopSlicer();
-  await writerFree(store, WRITER_WAIT_MS);
+  if (!(await writerFree(store, WRITER_WAIT_MS))) return;
   try { backfillMemoryUse(store, now(), 50); } catch { /* advisory: the next pass tries again */ }
   await turn();
   // Project memory's clean-up proposals: deterministic, a quiet project at most weekly. Nothing changes until a person accepts.
-  for (const repo of store.knownRepos()) {
+  const repos = store.knownRepos();
+  for (const repo of repos) {
     try { scheduledTidy(store, repo, now()); } catch { /* the next pass tries again */ }
     await turn();
   }
-  for (const repo of store.knownRepos()) {
+  for (const repo of repos) {
+    await turn();
     try {
       const key = ciCursorKey(repo), at = now();
       if (at.getTime() - store.serviceCursor(key) < CI_READ_EVERY_MS || ciRepositoriesOf(store, repo).length === 0) continue;
       store.setServiceCursor(key, at.getTime(), at);
       await observeCiAttempts(store, repo, reads ?? githubReads(releaseExec, releaseTools().gh, { retry: true }), at);
     } catch { /* advisory: the next pass tries again */ }
-    await turn();
   }
 }
 
@@ -17843,6 +17867,22 @@ const FAST_CI_NONE_WINDOW_MS = 30 * 60_000;
 
 const serviceBeats = new WeakMap<Store, ServiceBeats>();
 
+// Watches awakened together share one scan. This is a scheduling hint only: publishPass
+// re-reads every intent and grant. Unplaced tasks still use the caller's project fallback.
+const publicationProjects = new WeakMap<Store, Set<string | null>>();
+function publicationDue(store: Store, repo: string): boolean {
+  let projects = publicationProjects.get(store);
+  if (projects === undefined) {
+    const rows = store.handle.prepare(`SELECT DISTINCT t.repo FROM publication p
+      LEFT JOIN task_ref t ON t.id = p.task_ref AND t.backend = ?
+      WHERE p.state IN ('intended', 'pushed')`).all(BUILT_IN);
+    projects = new Set(rows.map(row => row["repo"] == null ? null : String(row["repo"])));
+    publicationProjects.set(store, projects);
+    setImmediate(() => publicationProjects.delete(store));
+  }
+  return projects.has(repo) || projects.has(null);
+}
+
 /** The newest notification id: the delivery beat's high-water mark. */
 function newestNotificationId(store: Store): number {
   return Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM notification").get()?.["id"] ?? 0);
@@ -17913,11 +17953,12 @@ function startServiceBeats(store: Store): ServiceBeats {
       if (detail !== deliveryProblem) anyMember()?.progress(`watch: outgoing webhooks failed — ${detail}; they try again in a few seconds`);
       deliveryProblem = detail;
     },
-    run: async () => {
+    run: () => duringWorker("delivery", async () => {
       const member = anyMember();
       if (member === undefined) return;
       const { context } = member;
       const dir = dirname(context.databaseFile);
+      if (!(await writerFree(store, WRITER_WAIT_MS, { shouldStop: () => beats.stopped }))) return;
       deliveredThrough = newestNotificationId(store);
       // Push is additive; a broken pass never stops the watch. The pair ledger's claims fence any other sender.
       try { await pushPass(store, { configDir: dir, clock: () => new Date() }); } catch { /* tried again next beat */ }
@@ -17925,14 +17966,14 @@ function startServiceBeats(store: Store): ServiceBeats {
       const targets = activeWebhookTargets(process.env, dir, primary.channel);
       if (targets.length > 0) await webhookPass(store, { targets, consoleUrl: loadConsoleUrl(process.env, dir), clock: context.clock });
       deliveryProblem = null;
-    },
+    }),
   });
   const fastCi = startMaintenance({
     intervalMs: FAST_CI_EVERY_MS,
     shouldStop: () => beats.stopped,
     // A failed fast pass is skipped: it records nothing and says nothing. The 5 minute pass still reads every PR.
     onError: () => {},
-    run: async () => {
+    run: () => duringWorker("fastCi", async () => {
       // Every project loop must still stand, read again before each revision, ready mark and merge: a stop, a lost
       // lease, a failed reconciliation or an update drain that arrives while GitHub answers ends the pass there.
       const standingMembers = (): ServiceBeatMember[] => [...beats.members].filter(one => one.stopping?.() !== true);
@@ -17952,7 +17993,7 @@ function startServiceBeats(store: Store): ServiceBeats {
       const followed = await followPullRequests(store, checks.seen, { evidenceRoot: context.evidenceRoot, ...exec, proceed: standing });
       if (followed.revisions > 0) progress(`watch: filed ${followed.revisions} CI revision(s)`);
       if (followed.merged > 0) progress(`watch: merged ${followed.merged} pull request(s) whose checks passed`);
-    },
+    }),
   });
   const poker = new WakePoker();
   const hub = wakeHubFor(store, read => briefly(store, read));
@@ -19712,6 +19753,7 @@ export async function adoptStartupRunsForRepo(
   store: Store,
   args: {
     interruptedRun?: number;
+    abortedLaunch?: AbortedHostLaunch;
     stateDir: string;
     repo: string;
     waitingForFolder?: () => boolean;
@@ -19818,6 +19860,7 @@ export async function adoptStartupRunsForRepo(
     const stopping = () => store.isClosed || args.shouldStop() || args.shouldHandoff();
     const inspect = (id: number) => inspectRunHostAsync(args.stateDir, id, args.hostProbe, store.databaseFile() ?? undefined);
     const root = store.getRun(runId)!;
+    let aborted = args.interruptedRun === runId ? args.abortedLaunch : undefined;
     const interruptAttempt = args.interruptedRun !== undefined || children.length > 0 || root.outcome !== null
       || (root.role === "planner" && store.isCommitteePlanTask(row.task_id));
     const claimless = !!row.claimless;
@@ -20295,6 +20338,11 @@ export async function adoptStartupRunsForRepo(
       const ids = store.ownedRunsOf(runId).filter(id => store.getRun(id)?.outcome === null ||
         ((isEngineOwnedHost(store, id) || (interruptAttempt && pointers.has(id))) && !store.serviceCursor(`host-quiescent:${id}`)));
       if (!ids.length) return true;
+      // A committed abort needs no host replay. Still check the whole attempt, including
+      // siblings and any newer binding, and prove ownership and occupancy at hand-back.
+      const launch = aborted && ids.includes(aborted.runId) ? aborted : null;
+      const cleanAbort = launch !== null && ids.every(id =>
+        store.serviceCursor(`host-quiescent:${id}`) || (!pointers.has(id) && !isEngineOwnedHost(store, id)));
       if (crashed) {
         if (!ownsAttempt()) return true;
         if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
@@ -20303,14 +20351,19 @@ export async function adoptStartupRunsForRepo(
           if (replay.kind !== "crashed") { crashed = undefined; return false; }
           crashReason = replay.reason;
         }
-      } else {
+      } else if (!cleanAbort) {
         const drained = await Promise.all(ids.map(id => job(id, true)));
         if (!drained.every(Boolean)) return true;
       }
-      // Finish a proven Stop even during shutdown, never through an update gate.
-      const bound = await rebindClaimWithBackoff();
-      if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
-      if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+      // An aborted launch can finish even during shutdown, never through an update gate.
+      if (cleanAbort) {
+        if (args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+        if (!ownsAttempt(true)) return true;
+      } else {
+        const bound = await rebindClaimWithBackoff();
+        if (bound === "closed" || store.isClosed || args.shouldHandoff()) return true;
+        if (bound === "gated" || args.waitingForFolder?.() || updateActivationGated(args.stateDir)) return false;
+      }
       const now = args.clock();
       const finished = store.transact(() => {
         if (!ownsAttempt()) return false;
@@ -20340,7 +20393,22 @@ export async function adoptStartupRunsForRepo(
           if (retired.action !== "noop") return true;
         }
         const parent = store.getRun(runId)!;
-        const message = "The attempt was interrupted. The work is preserved.";
+        const retry = launch && !store.applicableStopFor(launch.runId);
+        // Only a worker that is shutting down, and so takes no more work, skips the wait. An update's handoff can be
+        // on while work is still taken (a rollback): without the wait the same launch would start and stop in a loop.
+        const pause = retry && store.workerShutdown === undefined;
+        const message = pause ? "Toolroll could not start the agent. The work is preserved." : "The attempt was interrupted. The work is preserved.";
+        if (retry) {
+          store.addRunNote(launch.runId, "Toolroll", launch.message, now);
+          // Reviewers have their own request and attempt allowance, independent of task claims.
+          if (claimless && parent.role === "reviewer" && parent.parentRun !== null) {
+            const request = db.prepare("SELECT id FROM review_request WHERE reviewer_run=? AND consumed_reason='dispatched'").get(runId);
+            if (request && handBackServiceStoppedReview(store, runId, Number(request.id), parent.parentRun, now)) {
+              if (pause) store.setServiceCursor(`review-launch-retry:${request.id}`, now.getTime() + FIRST_BACKOFF_MS, now);
+              return true;
+            }
+          }
+        }
         if (parent.outcome === null) {
           if (parent.role === "reviewer" || parent.leaseId === "unclaimed") handBackRunForSwitch(store, runId, message, now);
           else finalize(store, row.lease_id, { kind: "hand-back", runId, taskId: row.task_id, message, now });
@@ -20348,6 +20416,12 @@ export async function adoptStartupRunsForRepo(
           for (const id of ids) if (store.getRun(id)?.outcome === null) store.finishRun(id, { outcome: "failed", reason: "interrupted", now, stopSettlement: "interrupted" });
           if (current && latest.released_at === null) release(store, row.lease_id, now);
           store.settleRunStop(runId, "interrupted", now);
+        }
+        // Ordinary retryable-infra charges a strike. Nothing started behind this gate.
+        if (pause && current && !released) {
+          store.holdOwned({ taskRef: root.taskRef, ownerKind: "backoff", ownerId: `launch:${root.taskRef}`,
+            reason: "Toolroll could not start the agent. It will try again in a minute.",
+            until: new Date(now.getTime() + FIRST_BACKOFF_MS) }, now);
         }
         // A reaped lease cannot win finalize's release. Only repair the stranded
         // task if this was still its last claim, never a successor's checkout.
@@ -20392,17 +20466,26 @@ export async function adoptStartupRunsForRepo(
       // A replay that just stalled gets a pause before its next try.
       if (crashed) await new Promise(resolveWait => setTimeout(resolveWait, crashReplayRetryMs));
       if (!interruptAttempt && !crashed) {
-        try { if (!await job(runId, false, first)) return; } catch (error) { if (!stopping()) noteProblem(describe(error)); }
+        try { if (!await job(runId, false, first)) return; } catch (error) {
+          if (error instanceof AbortedHostLaunch) {
+            aborted = error;
+            // A follow-up turn may have replaced and then removed the pointer seen at startup.
+            pointers.delete(error.runId);
+          } else if (!stopping()) noteProblem(describe(error));
+        }
       }
-      while (!stopping()) {
+      // Give an already exited gated launch one hand-back even if shutdown requested the abort.
+      if (store.isClosed || (!aborted && stopping())) return;
+      do {
         try {
           if (await endAttempt()) return;
         } catch (error) {
           if (store.isClosed) return;
           noteProblem(describe(error));
         }
+        if (stopping()) return;
         await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
-      }
+      } while (!stopping());
     })().finally(() => clearInterval(renewal)));
   }));
   return { carried, tasks };
@@ -21490,13 +21573,17 @@ function workerStopping(store: Store, hard: boolean): void {
 
 // A transport error can leave a detached turn behind. Drain only this attempt,
 // without adopting any other build lane or replaying the provider call.
-async function recoverFailedTurn(context: Context, runId: number, error: unknown,
+export async function recoverFailedTurn(
+  context: Pick<Context, "store" | "databaseFile" | "clock" | "evidenceRoot" | "shouldStop" | "shouldHandoff" | "hostProbe" | "json" | "write">,
+  runId: number, error: unknown,
   owner: Pick<Parameters<typeof adoptStartupRunsForRepo>[1], "runner" | "token" | "repo" | "pool" | "incarnation">) {
   if (error instanceof RunHostHandedOff) return;
   const { store, databaseFile, clock, evidenceRoot } = context;
-  if (!store.ownedRunsOf(runId).some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
+  const ids = store.ownedRunsOf(runId);
+  const aborted = error instanceof AbortedHostLaunch && ids.includes(error.runId);
+  if (!aborted && !ids.some(id => isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`))) throw error;
   const recovery = await adoptStartupRunsForRepo(store, {
-    ...owner, interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
+    ...owner, ...(aborted && { abortedLaunch: error }), interruptedRun: runId, stateDir: dirname(databaseFile), clock, evidenceRoot,
     shouldStop: context.shouldStop ?? (() => false), shouldHandoff: context.shouldHandoff ?? (() => false),
     ...(context.hostProbe && { hostProbe: context.hostProbe }), progress: line => { if (!context.json) context.write(line); },
   });

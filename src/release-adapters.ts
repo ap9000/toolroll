@@ -21,7 +21,7 @@ const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url
 import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAdapter, MainProtection, PullRequest, ReleaseAdapters } from "./release.js";
 import { readReleaseFiles } from "./release-files.js";
 import { needsReleaseFiles, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
-import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, type MainPull } from "./release-main.js";
+import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, usedReleaseBranch, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
 import { activeUpdateWork } from "./update-gate.js";
 import { BEFORE_SWAP, deployActionOf, stoppedWhereNothingChanged } from "./deploy-phase.js";
@@ -1435,14 +1435,17 @@ export function mainReads(run: Exec, gh: string, proof: () => Promise<ProofModul
       const branch = releaseBranchFor(version), owner = repo.split("/")[0]!;
       const rows = await api(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`);
       if (!Array.isArray(rows)) throw new Error("GitHub's pull requests couldn't be read");
-      // Only this repository's own branch into main; a fork's pull request of the same name never counts.
-      const own = rows.map(object).filter(pr => object(pr["base"])["ref"] === "main" && object(object(pr["base"])["repo"])["full_name"] === repo
-        && object(pr["head"])["ref"] === branch && object(object(pr["head"])["repo"])["full_name"] === repo && Number.isSafeInteger(pr["number"]));
-      const merged = own.filter(pr => typeof pr["merged_at"] === "string" && typeof pr["merge_commit_sha"] === "string" && /^[0-9a-f]{40}$/.test(pr["merge_commit_sha"] as string))
-        .sort((a, b) => Date.parse(String(b["merged_at"])) - Date.parse(String(a["merged_at"])));
-      if (merged[0] !== undefined) return { kind: "merged", pr: Number(merged[0]["number"]), sha: String(merged[0]["merge_commit_sha"]) };
-      const open = own.find(pr => pr["state"] === "open");
-      return open === undefined ? { kind: "none" } : { kind: "open", pr: Number(open["number"]), head: String(object(open["head"])["sha"]) };
+      // GitHub can drop the workflow's PR binding after merge. Publication then needs exactly one PR
+      // ever from this branch, including closed PRs and those targeting a different base.
+      const own = rows.map(object).filter(pr => object(pr["head"])["ref"] === branch && object(object(pr["head"])["repo"])["full_name"] === repo);
+      if (rows.length >= 100 || own.length > 1) return { kind: "used" };
+      const pr = own[0];
+      if (pr === undefined) return { kind: "none" };
+      if (object(pr["base"])["ref"] !== "main" || object(object(pr["base"])["repo"])["full_name"] !== repo || !Number.isSafeInteger(pr["number"])) return { kind: "used" };
+      if (typeof pr["merged_at"] === "string" && typeof pr["merge_commit_sha"] === "string" && /^[0-9a-f]{40}$/.test(pr["merge_commit_sha"])) {
+        return { kind: "merged", pr: Number(pr["number"]), sha: pr["merge_commit_sha"] };
+      }
+      return pr["state"] === "open" ? { kind: "open", pr: Number(pr["number"]), head: String(object(pr["head"])["sha"]) } : { kind: "used" };
     },
     async prove(repo, sha) {
       const proven = await (await proof()).proveRelease({ repo, sha, required: { ...REQUIRED_PR_CHECKS_WORKFLOW } }, api);
@@ -1491,6 +1494,7 @@ export async function prepareRelease(run: Exec, gh: string, input: { repo: strin
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, why: "not a repository and version this prepares" };
   const api = githubJson(run, gh);
   const branch = releaseBranchFor(version);
+  if ((await mainReads(run, gh).pull(repo, version)).kind !== "none") return { ok: false, why: usedReleaseBranch(version) };
   const exists = await run(gh, ["api", "--hostname", "github.com", "--method", "GET", `repos/${repo}/git/ref/heads/${branch}`], { cwd: "/", env: ciEnv() });
   if (exists.code === 0) return { ok: false, why: `${branch} already exists on GitHub; open its pull request or delete the branch first` };
   const head = await readMainHead(run, gh, repo);

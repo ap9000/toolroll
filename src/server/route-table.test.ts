@@ -58,7 +58,7 @@ const LIMITED_ACCESS = {
   'recipes.preview': 'collection', 'recipes.export': 'collection', 'routines': 'collection',
   'chat.page': 'conversation', 'chat.legacy-cost': 'conversation', 'chat.attachments': 'unscoped', 'routine.page': 'resource', 'chat.action': 'proposal',
   'settings.skills': 'unscoped', 'settings.flows': 'collection', 'settings.knowledge': 'unscoped',
-  'settings.learning': 'unscoped', 'settings.telegram': 'self', 'settings.page': 'unscoped',
+  'settings.learning': 'unscoped', 'settings.telegram': 'self', 'settings.page': 'unscoped', 'settings.whats-new': 'unscoped',
   'settings.group-general': 'unscoped', 'settings.group-agents': 'unscoped', 'settings.group-alerts': 'unscoped', 'settings.group-projects': 'unscoped', 'settings.group-access': 'unscoped', 'settings.group-system': 'unscoped', 'settings.group-advanced': 'unscoped', 'settings.group-computers': 'unscoped',
   // Settings change documents (settings plan v2 §2.2) carry their section's own policy; the handler admits the section again.
   'settings.change.local-mode': 'unscoped', 'settings.change.register-computer': 'unscoped', 'settings.change.just-me': 'unscoped', 'settings.change.owner-mode': 'unscoped', 'settings.change.task-sizing': 'unscoped', 'settings.change.flexible': 'unscoped',

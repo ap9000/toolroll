@@ -458,6 +458,8 @@ const QUESTION_FIRST = new Set<DispatchDiagnosis["code"]>([
 /** Needs you: the existing diagnosis semantics — waiting on a person with a
  * concrete act — never every queued task indiscriminately. */
 export function needsPerson(dispatch: DispatchDiagnosis | null): boolean {
+  // Switching the project's branch is a person's action outside Toolroll.
+  if (dispatch?.code === "project-detached") return true;
   if (dispatch === null || dispatch.action === null) return false;
   // A failed task is terminal for the scheduler and still a person's act
   // (retry); every other terminal answer (complete, cancelled) is not.
@@ -655,6 +657,7 @@ const COMPLETION_YIELDS: ReadonlySet<string> = new Set(["waiting-decision", "fin
 
 export function workStatusOf(facts: WorkFacts, resultDisplay?: DisplayStatus): WorkStatus {
   const status = workStatusWordsOf(facts, resultDisplay);
+  if (status.token === "project-detached") return status;
   const done = facts.state === "done" && status.token !== "waiting-decision";
   // Held findings wait on a person, as the assignment reads them (task-status.ts assignmentStageOf): never Ready.
   const read = done ? RESULT_NEEDS_YOU.has(status.token) ? { stage: "needs-you" as const, need: "other" as const }

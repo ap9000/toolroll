@@ -104,6 +104,7 @@ type DispatchDiagnosisCode =
   | "needs-agent-profile"
   | "needs-approval"
   | "missing-requirement"
+  | "project-detached"
   | "no-worker-registered"
   | "no-worker-online"
   /** Self-healing: the builder checks in but its loop for this project stopped (no live watch lease); Toolroll is
@@ -351,6 +352,10 @@ function watchingProject(store: Store, runner: string, repo: string, now: Date):
 
 /** The words for a project whose builder checks in while its loop there stopped. */
 const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
+export const DETACHED_PROJECT = {
+  summary: "Project isn't on a branch",
+  detail: "The project folder has no branch checked out, so nothing can start. Switch it to a branch, such as main; the task then starts by itself.",
+};
 
 /** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it, whose loop for
  * the project is running. */
@@ -640,6 +645,10 @@ export function diagnoseTaskDispatch(
   if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
   if (role === "builder" && ref.repo !== null) {
+    // Only the worker inspects HEAD. This observation never gates a claim or a later tick.
+    if (store.handle.prepare("SELECT 1 FROM dispatch_skip WHERE task_ref = ? AND reason = 'project-detached' AND ended_at IS NULL").get(ref.id)) {
+      return answer("project-detached", "waiting", DETACHED_PROJECT.summary, DETACHED_PROJECT.detail, { role });
+    }
     // As the engine decides (scheduler.rs): each free builder holds this project to its own limit, builds only.
     const file = store.databaseFile(), setting = file === null ? PROJECT_CONCURRENCY_DEFAULT : projectConcurrency(file, ref.repo);
     const limits = available.map(one => effectiveConcurrency(setting, one.capacity));

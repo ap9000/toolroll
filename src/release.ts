@@ -41,7 +41,7 @@ import { RELEASE_CI_RUNNING_WORDS as CI_RUNNING_WORDS } from "./release-ci-hold.
 import { transientFailure } from "./release-net.js";
 import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished, type HealBudget, type StopReason, type WaitLimit } from "./release-stops.js";
-import { changelogHas, harnessChanges, mainJournalFile, mainResumeCommand, releaseBranchFor, sameRelease, VERSION_PATTERN, type MainProof, type MainPull } from "./release-main.js";
+import { changelogHas, harnessChanges, mainJournalFile, mainResumeCommand, releaseBranchFor, sameRelease, usedReleaseBranch, VERSION_PATTERN, type MainProof, type MainPull } from "./release-main.js";
 
 /** The pull-request checks a release waits for, by exact job name (docs/plans/test-matrix.md). Every one must have
  * concluded `success` — executed, never skipped — on the gated commit; src/ci-workflow.test.ts holds the workflows to
@@ -92,15 +92,15 @@ export type ReleaseFilesProof = { only: true; pr: number; base: string; head: st
 /** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
 export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
 /**
- * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
- * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
- * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
+ * The nightly tracks required CI checks, Node 22 and the release rehearsal. A nightly-only
+ * failure holds releases without adding a required pull-request check.
  */
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
   // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
   ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
   "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
   "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
+  "nightly · release rehearsal": ".github/workflows/nightly.yml",
 };
 /**
  * The pull-request checks main's GitHub protection is not yet required to name (eval-harness review 2, finding 1).
@@ -453,8 +453,7 @@ export type ReleaseAdapters = {
 
 /** GitHub, as a release from main reads it: every answer is GitHub's own, never a checkout's refs. */
 export type MainAdapter = {
-  /** The newest pull request from `release-<version>` into main in this repository: merged (its squash commit), still
-   * open, or none. */
+  /** The sole pull request into main, or whether this version's branch is unused or already taken. */
   pull(repo: string, version: string): Promise<MainPull>;
   /** publish.yml's proof (scripts/release-proof.mjs proveRelease), read through the plane's own gh. */
   prove(repo: string, sha: string): Promise<({ ok: true } & MainProof) | { ok: false; why: string }>;
@@ -1778,6 +1777,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
               j.needsApproval = true; save();
               throw new Stop("approval", `${j.branch} was behind main, so it's now at ${head.slice(0, 7)}. Nothing was merged. The new commit needs a person's approval: run \`toolroll release ${j.branch} --repo ${j.checkout} --new\`.`);
             }
+            await checkReleaseBranch(adapters.github.main, j.github, j.branch);
             // Every release merges only where GitHub itself refuses a branch behind main.
             await mainProtection(adapters, j, j.auto?.state === "approved", "Nothing was merged");
             // The checks again, at the moment of merging: a rerun that failed since must not merge.
@@ -1927,13 +1927,21 @@ async function oneRuntime(adapters: ReleaseAdapters): Promise<void> {
   if (installed.services.length === 0 || runtimes.size !== 1) throw new Stop("mixed-runtime", mixedRuntimeWords(installed));
 }
 
+/** The branch command can merge a version PR itself. Check its history before filing and again before merging. */
+async function checkReleaseBranch(main: MainAdapter | undefined, repo: string, branch: string): Promise<void> {
+  const version = /^release-(\d+\.\d+\.\d+)$/.exec(branch)?.[1];
+  if (main !== undefined && version !== undefined && (await main.pull(repo, version)).kind === "used") throw new Stop("version", usedReleaseBranch(version));
+}
+
 /** The first run: everything checked before anything changes. */
 async function begin(options: ReleaseOptions, adapters: ReleaseAdapters, now: Date): Promise<ReleaseJournal> {
   const { branch, checkout } = options;
   if (["main", "master"].includes(branch)) throw new Stop("usage", "Release a branch with an open pull request, not main.");
   await oneRuntime(adapters);
   const github = await adapters.repo.github();
+  // The checkout's own Git settings are judged first (sync refuses a poisoned one); only then is anything asked for it.
   await adapters.repo.sync(branch);
+  await checkReleaseBranch(adapters.github.main, github, branch);
   const sha = await adapters.repo.remoteHead(branch);
   if (sha === null) throw new Stop("no-branch", `${branch} is not on ${github}: push it first.`);
   const pr = await adapters.github.pullRequest(github, branch);
@@ -1981,6 +1989,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   const github = await adapters.repo.github();
   const nothing = "Nothing was checked, deployed, tagged or published";
   const pull = await main.pull(github, version);
+  if (pull.kind === "used") throw new Stop("version", usedReleaseBranch(version));
   if (pull.kind === "none") throw new Stop("no-release-commit", mainProofWords(version, "main", `no pull request from ${releaseBranchFor(version)} has merged into main`, nothing));
   if (pull.kind === "open") throw new Stop("not-merged", `Releases now go from main. Merge #${pull.pr} like any pull request once its checks pass, then run \`toolroll release ${version}\`.`);
   const short = pull.sha.slice(0, 7);

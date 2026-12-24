@@ -57,6 +57,7 @@ import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
 import { startScoutProxy } from "./scout-net.js";
 import * as browserCheck from "./scout-browser.js";
 import { hostedLeaseHeld } from "./host-custody.js";
+import { AbortedHostLaunch } from "./process-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import { topLevelEvent } from "./stream-scope.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
@@ -734,7 +735,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       const file = readReportFile(worktree, reportFile);
       return file === null ? null : file.raw;
     } catch (error) {
-      if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
+      if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
     } finally {
       cleanup(worktree, [mailbox, reportFile]);

@@ -15,6 +15,8 @@ export type ProviderConnection = {
   plan?: string;
   method?: string;
   launchIssue?: "command-not-found";
+  /** The status command ran and hit its deadline. Other unverified answers are not timeouts. */
+  timedOut?: true;
   checkedAt: string;
 };
 export type ConnectionChecker = (provider: ProviderId, fresh?: boolean) => Promise<ProviderConnection>;
@@ -30,7 +32,7 @@ const ANSWER_MS = 30_000;
 export function signInFacts(provider: ProviderId, result: ExecResult, now = new Date()): ProviderConnection {
   const base = { mode: "subscription" as const, checkedAt: now.toISOString() };
   if (result.notFound) return { ...base, state: "not-installed" };
-  if (result.timedOut) return { ...base, state: "unverified" };
+  if (result.timedOut) return { ...base, state: "unverified", timedOut: true };
   if (result.code === 127) return { ...base, state: "unverified", launchIssue: "command-not-found" };
   if (provider === "claude") {
     try {

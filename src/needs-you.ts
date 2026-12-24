@@ -290,6 +290,7 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "needs-agent-profile": { stage: "needs-you", need: "choose-agent", act: "select-agent" },
   "needs-approval": { stage: "needs-you", need: "approval", act: "approve-scope" },
   "missing-requirement": { stage: "needs-you", need: "add-requirement", act: "repair-capability" },
+  "project-detached": { stage: "needs-you", need: "other", act: "inspect-task" },
   "no-worker-registered": { stage: "needs-you", need: "connect-builder", act: "start-worker" },
   "no-worker-online": { stage: "needs-you", need: "start-builder", act: "start-worker" },
   "signed-out": { stage: "needs-you", need: "sign-in", act: "sign-in" },

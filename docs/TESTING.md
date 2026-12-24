@@ -236,7 +236,14 @@ allows. A push to main (`main-push.yml`) typechecks and builds, and runs
 request's head tree. Release tags run no tests: `publish.yml`'s release proof
 (`scripts/release-verify.mjs`) reads GitHub's record that the tagged tree
 passed every required check on its pull request before npm publication.
-`nightly.yml` runs everything on main every night. Only the jobs listed in
+`nightly.yml` runs both Node versions on Linux and macOS, every area lane and a
+15-minute macOS release rehearsal on main. The rehearsal builds the engine inside
+the deploy fence, starts the console on a copy of a generated database and takes
+that commit through completion and both deployment gates. Deployment, CLI links,
+GitHub, npm publication and Homebrew are simulated. For projects tracking GitHub
+Nightly, a failure holds releases until a later nightly passes that lane on main.
+
+Only the jobs listed in
 `src/ci-workflow.test.ts` carry an `if:`, and that test holds the workflows
 to the check names `toolroll release` waits for.
 

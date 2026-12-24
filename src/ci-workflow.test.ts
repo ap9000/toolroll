@@ -86,6 +86,7 @@ const NOT_RELEASE_PR = "${{ !(github.event_name == 'pull_request' && startsWith(
 const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.build_binaries == 'false') }}";
 /** verify-install.yml: runs on manual dispatch or automatically after Publish succeeds on a v* tag push. */
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
+const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   [`\${{ ${NOT_PR} }}`]: event => event.kind !== "pull_request",
@@ -101,6 +102,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
+  [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   // GitHub's startsWith ignores case.
   [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
   // tui-bundle.yml: binaries run unless a release-* PR has zero KIND_SPECS binary input changes.
@@ -243,17 +245,50 @@ describe("the CI workflows", () => {
       expect(run, file).toContain("bwrap --version");
       expect(run, file).not.toMatch(/\|\| true\s*$/);
     }
-    // PR #469: all browser-install retries lost to another apt process holding dpkg's frontend lock.
-    // System dependencies finish first, with apt itself waiting for the lock (no check-then-install race).
-    const journeySteps = workflow("journeys.yml").jobs["journeys-core"]!.steps!;
-    const deps = journeySteps.find(step => (step.run ?? "").includes("install-deps chromium"))!;
-    expect(deps.run).toContain(`printf 'DPkg::Lock::Timeout "180";\\nAcquire::Retries "3";\\nAcquire::http::Timeout "20";\\nAcquire::https::Timeout "20";\\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout`);
-    expect(deps.run).toMatch(/timeout 500 npx -y playwright@[0-9.]+ install-deps chromium/);
+    // The browser download uses no apt lock. Check the libraries, a font and rendering before using apt.
+    const browserJobs = [workflow("journeys.yml").jobs["journeys-core"]!, workflow("journeys-app.yml").jobs.journeys!, workflow("wire-budgets.yml").jobs.wire!];
+    const depsSteps = browserJobs.map(job => {
+      const steps = job.steps!;
+      const browser = steps.find(step => step.id === "chromium")!;
+      const pin = /playwright@([0-9.]+) install chromium/.exec(browser.run!)![1]!;
+      expect(browser.run).toMatch(/for attempt in 1 2 3; do\n\s+timeout 140 npx -y playwright@[0-9.]+ install chromium && exit 0/);
+      expect(browser.run!.trim().endsWith("exit 1")).toBe(true);
+      const deps = steps.find(step => step.run?.includes("install-deps chromium"))!;
+      expect(steps.indexOf(browser)).toBeLessThan(steps.indexOf(deps));
+      expect(deps.run).toContain(`pw_version=${pin}`);
+      return deps;
+    });
+    const deps = depsSteps[0]!;
+    for (const step of depsSteps) expect(step).toEqual(deps);
     expect((deps as { "timeout-minutes"?: number })["timeout-minutes"]).toBe(9);
-    const playwright = journeySteps.find(step => /playwright@[0-9.]+ install chromium/.test(step.run ?? ""))!;
-    expect(journeySteps.indexOf(deps)).toBeLessThan(journeySteps.indexOf(playwright));
-    expect(playwright.run).toMatch(/for attempt in 1 2 3; do\n\s+timeout 140 npx -y playwright@[0-9.]+ install chromium && exit 0/);
-    expect(playwright.run!.trim().endsWith("exit 1")).toBe(true);
+    const run = deps.run!;
+    expect(run).toContain('for cli in "$HOME"/.npm/_npx/*/node_modules/playwright/cli.js; do');
+    expect(run).toContain('"${cli%/*}/package.json") == "$pw_version" ]]');
+    expect(run).toMatch(/\[\[ -n "\$pw_cli" \]\] \|\| \{ echo "::error::[^\n]+; exit 1; \}/);
+    expect(run).toContain('timeout -k 5 20 "$node_bin" "$pw_cli" screenshot --browser chromium');
+    // A runner-owned timeout cannot kill apt. TERM can also leave apt behind if the CLI exits first.
+    const retry = run.slice(run.indexOf("for attempt in 1 2; do")).split("\n");
+    expect(retry.slice(0, 7).map(line => line.trim())).toEqual([
+      "for attempt in 1 2; do",
+      'if ! sudo timeout -s KILL 195 "$node_bin" "$pw_cli" install-deps chromium; then',
+      expect.stringMatching(/^echo "::warning::/),
+      expect.stringMatching(/^sudo timeout -s KILL 25 env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \|\| echo "::warning::/),
+      "fi",
+      "works && exit 0",
+      "if (( attempt == 1 )); then",
+    ]);
+    expect(run).not.toMatch(/sudo .*\b(?:npm|npx)\b/);
+    expect(run).toContain('libs=$(ldd "${shells[@]}") || return 1');
+    expect(run).toMatch(/"not found".*return 1/);
+    expect(run).toContain(`font=$(timeout -s KILL 5 fc-match -f '%{file}' sans-serif) || return 1`);
+    expect(run).toContain('[[ -f "$font" && -r "$font" && -s "$font" ]] || return 1');
+    expect(run).toContain('&& test -s "$RUNNER_TEMP/probe.png"');
+    expect(run).toContain(String.raw`printf 'DPkg::Lock::Timeout "180";\nDpkg::Use-Pty "false";\nAcquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout`);
+    expect(run).toMatch(/works && exit 0\nprintf 'DPkg[\s\S]*for attempt in 1 2; do/);
+    expect(run).toContain("/etc/apt/sources.list.d/*.{list,sources} /etc/apt/*mirror* /etc/apt/mirrors/*");
+    expect(run).toContain("sudo sed -i 's/azure\\.archive\\.ubuntu\\.com/archive.ubuntu.com/g'");
+    expect(run).not.toMatch(/\b(clean|autoclean|rm)\b/);
+    expect(run.trim()).toMatch(/echo "::error::[^\n]+\nexit 1$/);
     for (const one of workflows) for (const job of Object.values(one.jobs)) {
       expect(runsOf(job).join("\n"), one.file).not.toMatch(/playwright[^\n]*install[^\n]*--with-deps/);
     }
@@ -495,6 +530,7 @@ describe("the CI workflows", () => {
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
+      `nightly.yml: release-rehearsal ${MAIN_ONLY}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
@@ -869,6 +905,14 @@ describe("the CI workflows", () => {
     const nightly = workflow("nightly.yml");
     expect(nightly.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     const ran = executed({ kind: "schedule" });
+    const rehearsal = nightly.jobs["release-rehearsal"]!;
+    expect(rehearsal).toMatchObject({ name: "nightly · release rehearsal", "runs-on": "macos-latest", "timeout-minutes": 15,
+      permissions: { contents: "read" }, if: MAIN_ONLY });
+    expect(rehearsal.permissions).toEqual({ contents: "read" });
+    expect(rehearsal.steps?.[0]?.with).toMatchObject({ ref: "${{ github.sha }}", "persist-credentials": false });
+    expect(JSON.stringify(rehearsal)).not.toMatch(/secrets\.|github\.token|continue-on-error/);
+    expect(runsOf(rehearsal)).toContainEqual(expect.stringContaining("cargo build --locked -p toolroll-engine --profile ci"));
+    expect(runsOf(rehearsal).at(-1)).toContain("node --import tsx test/nightly-release.ts");
     // Every required ci.yml check (the journeys are the release check's, on a Mac, not the nightly's).
     const ciRequired = REQUIRED_PR_CHECKS.filter(name => REQUIRED_PR_CHECKS_WORKFLOW[name] === CI);
     expect(ciRequired).toEqual(REQUIRED_PR_CHECKS.filter(name => !JOURNEY_CHECKS.includes(name)));
@@ -877,7 +921,7 @@ describe("the CI workflows", () => {
     expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
     for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
-      .toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...shardNames("24").filter(name => !name.includes("macos shard")), ...macosShardNames("24", SHARDS.darwin), ...shardNames("22").filter(name => !name.includes("macos shard")), ...macosShardNames("22", SHARDS.darwin)].filter(name => name.includes("macos shard") || name.includes("darwin-arm64")).sort());
+      .toEqual(["nightly · release rehearsal", "engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24", SHARDS.darwin), ...macosShardNames("22", SHARDS.darwin)].sort());
     expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
       .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");

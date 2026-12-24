@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":86,"ceremonies":12},
+  "ceiling": {"destinations":87,"ceremonies":12},
   "routes": {
     "library.page": {"kind":"page","path":"/library"},
     "canvas.alias": {"kind":"alias","path":"/canvas","to":"/library"},
@@ -171,6 +171,7 @@
     "settings.sessions": {"kind":"page","path":"/settings/sessions"},
     "settings.integrations": {"kind":"page","path":"/settings/integrations"},
     "settings.monitoring": {"kind":"page","path":"/settings/monitoring"},
+    "settings.whats-new": {"kind":"page","path":"/whats-new"},
     "settings.updates": {"kind":"page","path":"/settings/updates"},
     "settings.retention": {"kind":"page","path":"/settings/retention"},
     "settings.storage": {"kind":"page","path":"/settings/storage"},

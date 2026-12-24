@@ -124,7 +124,8 @@ describe("the laptop road, from the workbench to the merge", () => {
     const taskId = await pressFromWorkbench();
     await dispatchedAndChecked(taskId, candidate);
     const gh = github(candidate);
-    expect(await step(taskId, gh.exec)).toMatchObject({ ok: true, state: "completed" });
+    const first = await step(taskId, gh.exec);
+    expect(first, first.ok ? first.why : first.message).toMatchObject({ ok: true, state: "completed" });
     await publishPass(world.store, { repo: world.repo, exec: gh.exec, clock: () => NOW, evidenceRoot: root });
     expect(await step(taskId, gh.exec)).toMatchObject({ ok: true, state: "merged" });
     expect(gh.merges()).toEqual([`gh pr merge 7 --repo alex/shop --squash --match-head-commit ${candidate} --delete-branch`]);
@@ -155,7 +156,8 @@ describe("the laptop road, from the workbench to the merge", () => {
     const taskId = await pressFromWorkbench();
     await dispatchedAndChecked(taskId, candidate);
     const gh = github(candidate);
-    expect(await step(taskId, gh.exec)).toMatchObject({ ok: true, state: "completed" });
+    const first = await step(taskId, gh.exec);
+    expect(first, first.ok ? first.why : first.message).toMatchObject({ ok: true, state: "completed" });
     await publishPass(world.store, { repo: world.repo, exec: gh.exec, clock: () => NOW, evidenceRoot: root });
     // The pass's own first look finds the road standing; the install changes while GitHub is read, right before the
     // reservation that would let the merge run.

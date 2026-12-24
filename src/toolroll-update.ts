@@ -22,6 +22,7 @@
  * previous runtime and its backups. Every update, rollback, refusal and
  * failure is a ledger entry.
  */
+import { headlines, parseChangelog } from "./whats-new.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { installMethod } from "./install-method.js";
 import { createHash, randomUUID, verify as signatureValid, X509Certificate } from "node:crypto";
@@ -354,13 +355,8 @@ export function checkProvenance(attestations: unknown, version: string, sha512He
   return { repository: PROVENANCE_REPOSITORY, workflow: PROVENANCE_WORKFLOW, issuer: who.issuer, identity, bundle };
 }
 
-/** Headlines of this version's changelog section: its bold lead phrases. */
 export function releaseNotes(changelog: string, version: string): string[] {
-  const lines = changelog.split("\n"); const start = lines.findIndex(line => new RegExp(`^## ${version.replaceAll(".", "\\.")}( |$)`).test(line));
-  if (start < 0) return [];
-  const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
-  const section = lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
-  return [...section.matchAll(/^- \*\*(.+?)\*\*/gm)].map(m => m[1]!.replace(/\.$/, "")).slice(0, 6);
+  return headlines(parseChangelog(changelog).releases, version);
 }
 
 // ---- durable files ----------------------------------------------------------

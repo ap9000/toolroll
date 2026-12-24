@@ -41,7 +41,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
   console: { journeys: 20, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
-  pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
+  pages: { journeys: 12, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
@@ -334,6 +334,55 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   const locked = await stranger.request.get(`${base}/flows`, { maxRedirects: 0 });
   if (locked.status() !== 303 && locked.status() !== 302 && locked.status() !== 401) throw new Error(`a signed-out visitor got ${locked.status()} for /flows`);
   await wrong.close();
+});
+
+await journey("pages", SCRIPTED, "What's new from the account menu on desktop and phone", [], async () => {
+  const { parseChangelog } = await import("../dist/whats-new.js");
+  const { days } = parseChangelog(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"));
+  const mixed = days.findIndex(day => day.additions.length && day.improvements.length);
+  const phone = await alexPhone("dark");
+  for (const on of [page, phone]) {
+    await watchHydration(on);
+    await on.goto(base);
+    await untilHydrated(on);
+    // Exercise a visit between published days as well as one on a published day.
+    const gap = days.slice(0, 14).findIndex((day, i) => i && Date.parse(days[i - 1].date) - Date.parse(day.date) > 86_400_000);
+    const boundary = on === phone && gap > 0 ? gap : 1;
+    const visited = boundary === gap && on === phone ? new Date(Date.parse(days[gap].date) + 86_400_000).toISOString().slice(0, 10) : days[boundary].date;
+    await on.evaluate(date => localStorage.setItem("toolroll.whats-new.seen", date), visited);
+    if (on === phone) await on.locator('.so-ph button[aria-label="Settings"]').click();
+    await on.getByRole("button", { name: "Account", exact: true }).click();
+    await on.locator(".k-menu").getByRole("button", { name: "What's new" }).click();
+    await on.waitForURL(base + "/whats-new");
+    await untilHydrated(on);
+    if (on === phone) await on.locator(".so-ph").getByRole("heading", { level: 1, name: "What's new" }).waitFor();
+    const divider = on.locator(`main section:has(time[datetime="${days[boundary].date}"])`).getByText("You've seen the updates below");
+    await divider.waitFor();
+    const dates = on.locator("main time[datetime]");
+    if (await dates.count() !== 14 || await dates.first().getAttribute("datetime") !== days[0].date) throw Error("Expected the latest 14 days");
+    await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}.png`) });
+    const fold = on.locator(`main section:has(time[datetime="${days[mixed].date}"]) details`);
+    await fold.getByText(`Improvements · ${days[mixed].improvements.length}`, { exact: true }).waitFor();
+    if (await fold.evaluate(node => node.open)) throw Error("Improvements should start closed");
+    await fold.locator("summary").click();
+    await fold.locator("p").first().waitFor();
+    if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Updates overflow the viewport");
+    await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}-open.png`) });
+    await on.getByRole("link", { name: "Show earlier" }).click();
+    await on.waitForURL(base + "/whats-new?before=" + days[13].date);
+    await on.locator(`main time[datetime="${days[14].date}"]`).waitFor();
+    if (await on.getByText("You've seen the updates below").count()) throw Error("The divider repeated on an earlier page");
+    await on.goBack();
+    await on.waitForURL(base + "/whats-new");
+    await divider.waitFor();
+    await on.reload();
+    await untilHydrated(on);
+    await divider.waitFor();
+    await on.goto(base + "/whats-new?before=0001-01-01");
+    await on.getByText("No updates to show yet.").waitFor();
+    await on.getByRole("link", { name: "All release notes" }).waitFor();
+  }
+  await putPhoneDown();
 });
 
 await journey("pages", SCRIPTED, "Every main page opens without an error, in the one workspace look, on desktop and on a phone", [], async () => {
@@ -2871,17 +2920,36 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   const heard = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", heard);
   try {
-    // Its receipt replaces the form, and the page's next read then moves the question into the conversation, so the
-    // receipt can come and go between two polls (#648): the page itself records it the moment it is shown.
-    await page.evaluate(() => {
-      window.__toldSeen = false;
-      const look = () => { const told = document.querySelector(".so-question-told"); if (told !== null && told.getClientRects().length > 0) window.__toldSeen = true; };
-      new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true });
-      look();
-    });
-    await card(page).locator("form.decide-inline button").first().click();
-    await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
-    await until("the card to say the agent has the answer", async () => page.evaluate(() => window.__toldSeen === true), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
+    // Let the real POST follow its redirect, but keep the response from the submit handler until the live
+    // update has removed the whole card. Other fetches, including the live read, pass straight through.
+    const gate = await page.evaluateHandle(path => {
+      const original = window.fetch;
+      const { promise, resolve } = Promise.withResolvers();
+      const hold = { landed: false, release: () => { window.fetch = original; resolve(); } };
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (init?.method === "POST" && new URL(input, location.href).pathname === path) {
+          hold.landed = true;
+          await promise;
+        }
+        return response;
+      };
+      return hold;
+    }, `/d/${asked.id}/answer`);
+    const task = page.locator(`[data-task-page="${id}"]`);
+    const told = task.locator(".so-question-told");
+    try {
+      await card(page).locator("form.decide-inline button").first().click();
+      await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      await until("the live update to remove the question while the answer response waits", async () =>
+        await gate.evaluate(hold => hold.landed) && await task.isVisible() && await card(page).count() === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
+      if (await told.count() !== 0) throw new Error("The task confirmed the answer before its response arrived");
+    } finally {
+      await gate.evaluate(hold => hold.release());
+      await gate.dispose();
+    }
+    await until("the card to say the agent has the answer", async () => await told.count() === 1 && await told.isVisible()
+      && /has your answer\s+Keep the sign$/.test(await told.innerText()), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
     await shot("task-question-answered");
     await until("the answer form to leave the page", async () => (await card(page).locator("form.decide-inline").count()) === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     if (!(await same(page)) || !at(page, `/t/${id}`)) throw new Error(`answering the question loaded a page: ${page.url()}`);

@@ -107,6 +107,11 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
  * one block is said once, with the labelled work of every project, instead of once per project. */
 let shared: { lag: LoopLag; members: { say: (line: string) => void }[] } | null = null;
 
+/** Name work shared by all projects, even when it runs outside a project's maintenance pass. */
+export function duringWorker<T>(label: string, fn: () => T): T {
+  return shared === null ? fn() : shared.lag.during(label, fn);
+}
+
 /**
  * Join the process's shared monitor (started by the first member, stopped when the last leaves). `name` qualifies this
  * member's labels ("<name>: tick") so a line names whose work was running; the line is said through the earliest
