@@ -75,32 +75,48 @@ private actor DemoPage {
     let slug = "discounts"
     var title = "How should we round discounts?"
     var editedBody: String?
+    let payments = CanvasPageProject(id: "demo-payments", name: "payments-api")
     var notes: [String: CanvasPageDetail] = [:]
     let owner = "demo"
-    let updated = Date.now.ISO8601Format()
+    var updated = Date.now.ISO8601Format()
     var selection: String?
     var digest = UUID().uuidString
     var receipts: [String: CanvasPageDetail] = [:]
+    #if DEBUG
+    private var failSave = ProcessInfo.processInfo.arguments.contains("--demo-page-save-failure")
+    #endif
 
-    func list(_ place: CanvasPagePlace?) -> CanvasPageList {
+    init() {
+        var page = CanvasPageDetail.Page(slug: "retries", path: "docs/pages/retries.md",
+            frontmatter: .init(title: "Payment retries", genre: "spec", status: "draft"), digest: UUID().uuidString,
+            body: "## Acceptance checks\n\n- [ ] Retry a timeout\n- [ ] Confirm the customer was charged once")
+        page.frontmatter.updatedAt = Date().addingTimeInterval(-3600).ISO8601Format()
+        var sample = CanvasPageDetail(project: payments, page: page, canEdit: true, options: [], returns: [])
+        sample.draftScope = owner
+        notes[payments.id + ":" + page.slug] = sample
+    }
+
+    func list(_ place: CanvasPagePlace?, other: Bool = false) -> CanvasPageList {
+        let target = other ? payments : project
         let row = CanvasPageSummary(slug: slug, title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided",
                                     updatedAt: updated, path: "docs/pages/discounts.md", digest: digest, threadIds: [thread], taskIds: [task],
                                     chosenOption: selection, options: options, preview: "A half cent can change the total.")
-        var rows = place == nil || place == .thread(thread) || place == .task(task) ? [row] : []
+        var rows = !other && (place == nil || place == .thread(thread) || place == .task(task)) ? [row] : []
         if place == nil {
-            rows += notes.values.map { value in
-                CanvasPageSummary(slug: value.page.slug, title: value.page.frontmatter.title, genre: "note", status: "draft",
-                                  updatedAt: updated, path: value.page.path, digest: value.page.digest, threadIds: [], taskIds: [],
+            rows += notes.values.filter { $0.project == target }.map { value in
+                CanvasPageSummary(slug: value.page.slug, title: value.page.frontmatter.title, genre: value.page.frontmatter.genre, status: "draft",
+                                  updatedAt: value.page.frontmatter.updatedAt ?? updated, path: value.page.path, digest: value.page.digest, threadIds: [], taskIds: [],
                                   options: [], preview: String(value.page.body.prefix(100)))
             }
         }
-        var list = CanvasPageList(project: project, canEdit: true, pages: rows, total: rows.count)
+        var list = CanvasPageList(project: target, canEdit: true, pages: rows, total: rows.count)
         list.draftScope = owner
+        list.genres = true
         return list
     }
 
     func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
-        if id == project.id, let note = notes[name] { return note }
+        if let note = notes[id + ":" + name] { return note }
         guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
         let body = "See the [[check:482|rounding checks]] for half-cent discounts.\n\n[[run:482|Build]]\n\n[[check:482|Project checks]]\n\n" +
             "[[file:482/3|Checkout.swift]]\n\n[[pr:482|Pull request]]\n\n" + options.map {
@@ -121,19 +137,27 @@ private actor DemoPage {
     }
 
     func save(_ edit: CanvasPageEdit) throws -> CanvasPageDetail {
+        #if DEBUG
+        if failSave { failSave = false; throw CanvasPageSaveFailure.reconnect }
+        #endif
         if let saved = receipts[edit.idempotencyKey] { return saved }
-        guard edit.project == project.id, edit.owner == owner,
+        let target = edit.project == payments.id ? payments : project
+        let key = target.id + ":" + edit.slug
+        guard edit.project == target.id, edit.owner == owner,
               (try? read(edit.project, edit.slug, false))?.page.digest == edit.expectedDigest else { throw CanvasPageConflict() }
-        if edit.slug == slug {
+        if target == project && edit.slug == slug {
             digest = UUID().uuidString
             title = edit.title
             editedBody = edit.body
+            updated = Date().ISO8601Format()
         } else {
-            let page = CanvasPageDetail.Page(slug: edit.slug, path: "docs/pages/\(edit.slug).md",
-                frontmatter: .init(title: edit.title, genre: "note", status: "draft"), digest: UUID().uuidString, body: edit.body)
-            var value = CanvasPageDetail(project: project, page: page, canEdit: true, options: [], returns: [])
+            let genre = notes[key]?.page.frontmatter.genre ?? edit.genre ?? "note"
+            var page = CanvasPageDetail.Page(slug: edit.slug, path: "docs/pages/\(edit.slug).md",
+                frontmatter: .init(title: edit.title, genre: genre, status: "draft"), digest: UUID().uuidString, body: edit.body)
+            page.frontmatter.updatedAt = Date().ISO8601Format()
+            var value = CanvasPageDetail(project: target, page: page, canEdit: true, options: [], returns: [])
             value.draftScope = owner
-            notes[edit.slug] = value
+            notes[key] = value
         }
         let value = try read(edit.project, edit.slug, false)
         receipts[edit.idempotencyKey] = value
@@ -156,7 +180,18 @@ private actor DemoPage {
 struct DemoCanvasSource: CanvasDataSource {
     private let demoPage = DemoPage()
 
-    func pages(canvas: String) async throws -> CanvasPageList { await demoPage.list(nil) }
+    func recentPages() async throws -> RecentPages {
+        let lists = [await demoPage.list(nil), await demoPage.list(nil, other: true)]
+        let projects = zip(lists, [Self.project, Self.other]).map { list, canvas in
+            RecentPages.Project(id: list.project.id, name: list.project.name, chat: canvas.id, draftScope: list.draftScope)
+        }
+        let rows = lists.flatMap { list in
+            list.pages.map { ($0.updatedAt, RecentPages.Row(project: list.project.id, slug: $0.slug, title: $0.title)) }
+        }
+        return RecentPages(projects: projects, pages: rows.sorted { $0.0 > $1.0 }.map { $0.1 }, truncated: false)
+    }
+
+    func pages(canvas: String) async throws -> CanvasPageList { await demoPage.list(nil, other: canvas == Self.other.id) }
 
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail { try await demoPage.save(edit) }
 

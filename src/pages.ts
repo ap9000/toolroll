@@ -39,7 +39,7 @@ export function pageSlugProblem(slug: unknown): string | null {
   return null;
 }
 
-function isPageGenre(value: unknown): value is PageGenre {
+export function isPageGenre(value: unknown): value is PageGenre {
   return typeof value === "string" && (PAGE_GENRES as readonly string[]).includes(value);
 }
 
@@ -180,7 +180,7 @@ function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): C
 
 // Count directory entries, including files that do not look like Pages. One extra
 // entry distinguishes a full directory from an incomplete listing.
-function pageFiles(dir: string, scan: { truncated: boolean }): string[] {
+function pageFiles(dir: string, scan: { truncated: boolean; remaining?: number }): string[] {
   const names: string[] = [];
   try {
     const entries = opendirSync(dir, { bufferSize: 1 });
@@ -188,7 +188,8 @@ function pageFiles(dir: string, scan: { truncated: boolean }): string[] {
       for (let n = 0; ; n++) {
         const entry = entries.readSync();
         if (!entry) break;
-        if (n === MAX_PAGES) { scan.truncated = true; break; }
+        if (n === MAX_PAGES || scan.remaining === 0) { scan.truncated = true; break; }
+        if (scan.remaining !== undefined) scan.remaining--;
         const name = entry.name;
         if (name.endsWith(".md") && pageSlugProblem(name.slice(0, -3)) === null) names.push(name);
       }
@@ -205,6 +206,23 @@ function* scanPages(project: string, scan = { truncated: false }) {
     const slug = name.slice(0, -3);
     yield { slug, entry: pageFile(dir, slug, cache) };
   }
+}
+
+/** A single directory-entry budget across all projects. Read the files directly so a just-saved
+ * Page appears before the background Library index catches up. Never send bodies or attachments. */
+export function recentPages(projects: { path: string; id: string }[]) {
+  const scan = { truncated: false, remaining: MAX_PAGES };
+  const rows: { project: string; slug: string; title: string; time: number }[] = [];
+  for (const project of projects) {
+    for (const { slug, entry } of scanPages(project.path, scan)) {
+      if (!entry?.parsed.ok) { scan.truncated = true; continue; }
+      const { title, updated_at } = entry.parsed.page.frontmatter;
+      const time = Date.parse(updated_at);
+      rows.push({ project: project.id, slug, title, time: Number.isFinite(time) ? time : -Infinity });
+    }
+  }
+  return { pages: rows.sort((a, b) => b.time - a.time).map(({ project, slug, title }) => ({ project, slug, title })),
+    truncated: scan.truncated };
 }
 
 function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): PageSummary {

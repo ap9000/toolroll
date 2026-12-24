@@ -14,6 +14,12 @@ import UIKit
 }()
 
 public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
+    private let online: Bool
+    private let outline: String
+    #if os(iOS)
+    @State private var caret = NSRange(location: 0, length: 0)
+    @State private var bodyFocused = false
+    #endif
     private let storage: CanvasPageDraftStore?
     private let save: @MainActor (CanvasPageEdit) async throws -> CanvasPageDetail
     private let latest: @MainActor (String) async throws -> CanvasPageDetail
@@ -34,12 +40,15 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
     private enum Field { case title, body }
 
     public init(project: String, owner: String, original: CanvasPageDetail?, storage: CanvasPageDraftStore? = nil,
+                genre: String? = nil, outline: String = "", online: Bool = true,
                 save: @escaping @MainActor (CanvasPageEdit) async throws -> CanvasPageDetail,
                 latest: @escaping @MainActor (String) async throws -> CanvasPageDetail,
                 cancel: @escaping () -> Void, saved: @escaping (CanvasPageDetail) -> Void,
                 @ViewBuilder preview: @escaping (String) -> Preview,
                 @ViewBuilder changes: @escaping (CanvasPageDetail) -> Changes) {
         if storage != nil { _ = removeLegacy }
+        self.online = online
+        self.outline = outline
         self.storage = storage
         _base = State(initialValue: original)
         self.save = save
@@ -51,10 +60,19 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         if let old = storage?.load(owner: owner, project: project, slug: original?.page.slug) {
             _draft = State(initialValue: old)
         } else {
-            let edit = CanvasPageEdit(project: project, owner: owner,
+            var edit = CanvasPageEdit(project: project, owner: owner,
                 slug: original?.page.slug ?? "page-" + UUID().uuidString.lowercased(),
-                title: original?.page.frontmatter.title ?? "", body: original?.page.body ?? "",
+                title: original?.page.frontmatter.title ?? "", body: original?.page.body ?? outline,
                 expectedDigest: original?.page.digest)
+            if original == nil {
+                edit.genre = genre
+                #if os(iOS)
+                // Next from the title starts writing under the first heading.
+                if let gap = outline.range(of: "\n\n") {
+                    _caret = State(initialValue: NSRange(location: outline[..<gap.upperBound].utf16.count, length: 0))
+                }
+                #endif
+            }
             _draft = State(initialValue: CanvasPageDraft(edit: edit))
         }
     }
@@ -62,11 +80,11 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
     private var conflict: Bool { base?.page.digest != draft.edit.expectedDigest }
     private var dirty: Bool {
         conflict || draft.earlier != nil || draft.edit.title != (base?.page.frontmatter.title ?? "") ||
-            draft.edit.body != (base?.page.body ?? "")
+            draft.edit.body != (base?.page.body ?? outline)
     }
     private var title: String { draft.edit.title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool {
-        !busy && !conflict && !title.isEmpty && (title != base?.page.frontmatter.title || draft.edit.body != base?.page.body)
+        online && !busy && !conflict && !title.isEmpty && (title != base?.page.frontmatter.title || draft.edit.body != base?.page.body)
     }
 
     private func clear() {
@@ -134,11 +152,21 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
 
     private var titleField: Binding<String> {
         Binding(get: { draft.edit.title }, set: { value in
-            if value.hasSuffix("\n") { focus = .body }
+            if value.hasSuffix("\n") { focusBody() }
             field(\.title).wrappedValue = value.components(separatedBy: .newlines).joined()
         })
     }
 
+    private func focusBody() {
+        #if os(iOS)
+        focus = nil
+        bodyFocused = true
+        #else
+        focus = .body
+        #endif
+    }
+
+    #if os(macOS)
     private var editor: some View {
         Text(verbatim: draft.edit.body + "\u{200B}")
             .fixedSize(horizontal: false, vertical: true)
@@ -153,28 +181,50 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
                     .accessibilityLabel("Markdown")
                     .focused($focus, equals: .body)
                     .padding(.horizontal, -5)
-                    #if os(iOS)
-                    .padding(.vertical, -8)
-                    #endif
             }
-            #if os(macOS)
             .font(.system(size: 15))
-            #else
-            .font(.body)
-            #endif
             .lineSpacing(4)
     }
+    #endif
 
-    private var paper: some View {
+    @ViewBuilder private var earlierDraft: some View {
+        if let earlier = draft.earlier, !conflict {
+            Button("Copy earlier draft") { copy(earlier) }.buttonStyle(.borderless)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
+        }
+    }
+
+    private var titleEditor: some View {
+        TextField("Title", text: titleField, axis: .vertical)
+            .accessibilityLabel("Title").font(DesignTokens.typeTitle2)
+            .textFieldStyle(.plain).focusEffectDisabled()
+            .focused($focus, equals: .title).submitLabel(.next).onSubmit { focusBody() }
+    }
+
+    @ViewBuilder private var paper: some View {
+        #if os(iOS)
+        if !conflict && !showingPreview {
+            VStack(alignment: .leading, spacing: 12) {
+                earlierDraft
+                titleEditor.lineLimit(1...3).fontWeight(.bold)
+                PageTextEditor(text: field(\.body), selection: $caret, focusRequested: $bodyFocused)
+            }
+            .frame(maxWidth: 680, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            reading
+        }
+        #else
+        reading
+        #endif
+    }
+
+    private var reading: some View {
         GeometryReader { bounds in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let earlier = draft.earlier, !conflict {
-                        Button("Copy earlier draft") { copy(earlier) }.buttonStyle(.borderless)
-                            #if os(iOS)
-                            .frame(minHeight: 44)
-                            #endif
-                    }
+                    earlierDraft
                     if let base, conflict {
                         Text(verbatim: attribution(base.page.frontmatter)).font(.footnote).foregroundStyle(.secondary)
                         Text("Changes from their version to yours").font(.body)
@@ -183,11 +233,10 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
                         Text(verbatim: draft.edit.title).font(DesignTokens.typeTitle2)
                         preview(draft.edit.body)
                     } else {
-                        TextField("Title", text: titleField, axis: .vertical)
-                            .accessibilityLabel("Title").font(DesignTokens.typeTitle2)
-                            .textFieldStyle(.plain).focusEffectDisabled()
-                            .focused($focus, equals: .title).submitLabel(.next).onSubmit { focus = .body }
+                        #if os(macOS)
+                        titleEditor
                         editor
+                        #endif
                     }
                 }
                 .frame(maxWidth: 680, minHeight: bounds.size.height, alignment: .topLeading)
@@ -214,6 +263,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
             .buttonStyle(.borderless).frame(minHeight: 24).padding(12)
             #endif
             VStack(alignment: .leading, spacing: 8) {
+                if !online { Text("Offline") }
                 if storageFailed && dirty { Text("Draft not saved here. Copy before leaving.") }
                 if let message {
                     Text(verbatim: message)
@@ -242,7 +292,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         #if os(macOS)
         .onExitCommand(perform: leave)
         #endif
-        .onAppear { focus = base == nil ? .title : .body }
+        .onAppear { if base == nil { focus = .title } else { focusBody() } }
         .confirmationDialog("Keep your draft?", isPresented: $confirming, titleVisibility: .visible) {
             if storage != nil && !storageFailed { Button("Keep draft", action: cancel) }
             Button("Discard", role: .destructive) {
@@ -286,7 +336,10 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
             title: base.page.frontmatter.title, body: base.page.body, expectedDigest: base.page.digest), earlier: mine)
         message = nil
         persist()
-        focus = .body
+        #if os(iOS)
+        caret = NSRange(location: 0, length: 0)
+        #endif
+        focusBody()
     }
 
     private func submit() async {
@@ -307,7 +360,8 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
                 showingPreview = false
                 return
             }
-            guard matches(value), value.page.frontmatter.title == title, value.page.body == edit.body else { throw CancellationError() }
+            guard matches(value), edit.genre == nil || edit.genre == value.page.frontmatter.genre,
+                  value.page.frontmatter.title == title, value.page.body == edit.body else { throw CancellationError() }
             value.base = CanvasPageBase(state: "edit", body: base?.fullText ?? "")
             clear()
             saved(value)

@@ -95,6 +95,13 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             return .none
         }
 
+        // During keyboard presentation the viewport and offset can arrive in different
+        // layouts. Even a one-point shrink with a transient offset correction isn't a drag.
+        if followingBottom, !userScrolling, let previous, metrics.viewportHeight < previous.viewportHeight {
+            pinnedOffsetY = clampedOffset
+            return .none
+        }
+
         // The keyboard closing makes the view taller and lowers the offset by as much: nobody scrolled up.
         let viewportGrowth = previous.map { max(0, metrics.viewportHeight - $0.viewportHeight) } ?? 0
         if viewportGrowth > 0 { pinnedOffsetY = pinnedOffsetY.map { max(0, $0 - viewportGrowth) } }

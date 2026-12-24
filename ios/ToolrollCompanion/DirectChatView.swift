@@ -657,6 +657,11 @@ struct DirectChatView: View {
                         CanvasPageCards(app: app, place: .thread(id), running: value.running, readOnly: value.chat.readOnly,
                                         composerFocused: composerFocused, focusComposer: { focusRequest += 1 })
                             .id(app.canvasSession + id)
+                            #if DEBUG
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
+                            }
+                            #endif
                         Color.clear.frame(height: 1).id("end")
                     }
                 }
@@ -666,7 +671,7 @@ struct DirectChatView: View {
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
-            .defaultScrollAnchor(.bottom)
+            .modifier(EndAnchor(following: scrollFollow.followingBottom))
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
@@ -680,7 +685,6 @@ struct DirectChatView: View {
             ))
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
-            .modifier(KeepsEndInView(following: scrollFollow.followingBottom) { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onChange(of: userScrolling) { _, scrolling in
@@ -701,27 +705,14 @@ struct DirectChatView: View {
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom) {
                 if scrollFollow.showsJumpButton {
                     JumpToLatestButton(newReply: scrollFollow.newReply) {
                         scrollFollow.state.jumpToBottom()
                         scrollThrottler.reset()
                         proxy.scrollTo("end", anchor: .bottom)
                     }
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
-                    .frame(maxWidth: .infinity)
-                    .background(ToolrollTheme.paper)
-                    .overlay(alignment: .top) {
-                        LinearGradient(
-                            colors: [ToolrollTheme.paper.opacity(0), ToolrollTheme.paper],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 14)
-                        .offset(y: -14)
-                        .allowsHitTesting(false)
-                    }
+                    .padding(.bottom, 8)
                 }
             }
             .refreshable {

@@ -9,6 +9,10 @@ import Testing
      "options":[{"key":"B","title":"Stack"}],"returns":[],"base":{"state":"future"}}
     """#
     let detail = try JSONDecoder().decode(CanvasPageDetail.self, from: Data(json.utf8))
+    var edit = CanvasPageEdit(project: "opaque", owner: "owner", slug: "layouts", title: "Layouts", body: "", expectedDigest: nil)
+    #expect(edit.fields["genre"] == nil)
+    edit.genre = "spec"
+    #expect(try JSONDecoder().decode(CanvasPageEdit.self, from: JSONEncoder().encode(edit)).fields["genre"] == "spec")
     #expect(detail.page.frontmatter.chosenOption == "B")
     #expect(detail.canEdit == nil)
     #expect(detail.base?.state == "future")
@@ -18,6 +22,16 @@ import Testing
             == "Use docs/pages/layouts.md: Layouts next.")
     let list = #"{"project":{"id":"p","name":"App"},"canEdit":false,"pages":[],"invalid":[{"slug":"bad","message":"error"}],"total":0}"#
     #expect(try JSONDecoder().decode(CanvasPageList.self, from: Data(list.utf8)).invalid.count == 1)
+}
+
+@Test func checklistUsesTheOriginalLineInTheSelectedOption() throws {
+    let source = "## Option A\r\n- [ ] Ship\r\n## Option B\r\n🎁\r\n- [ ] Ship\r\n```\r\n- [ ] Ship\r\n```"
+    let checklist = PageChecklist(source)
+    let shown = CanvasPageParts.split(checklist.marked(source)).body(for: "B")
+    let boxes = checklist.parts(shown).compactMap(\.item)
+    #expect(boxes.count == 1)
+    let box = try #require(boxes.first)
+    #expect(checklist.toggling(box) == source.replacingOccurrences(of: "🎁\r\n- [ ]", with: "🎁\r\n- [x]"))
 }
 
 @Test func pagesSplitAsTheServerSplitsThem() throws {
