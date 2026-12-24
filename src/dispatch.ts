@@ -15,7 +15,7 @@ import { leadPlanSealStillStands } from "./lead-plan-approval.js";
 import { isAlive, type Runner } from "./runner.js";
 import { effectiveConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency } from "./project-concurrency.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
-import { approvalOf, type ExecutionProfile } from "./scope.js";
+import { approvalOf, checksOnlyRelease, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
 import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
@@ -573,9 +573,10 @@ export function diagnoseTaskDispatch(
   const available = watching.filter(one => store.liveClaimCount(one.name, now) < one.capacity);
   if (available.length === 0) return answer("worker-at-capacity", "retrying", "Waiting its turn", "Builders are busy; it starts when one is free.", { role });
 
+  const checksOnly = role === "builder" && checksOnlyRelease(scope, ref.repo);
   const profile = approvedProfile(scope);
   const runnerNames = available.map(one => one.name);
-  const fallback = role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
+  const fallback = !checksOnly && role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
   const activeFallback = fallback !== null && !("problem" in fallback) ? fallback : null;
   const effectiveProfile = activeFallback !== null ? activeFallback.entry.profile : profile;
   const resolvedBaseAuthMode = (): AuthMode => {
@@ -588,14 +589,14 @@ export function diagnoseTaskDispatch(
     return strict.ok ? strict.mode : "subscription";
   };
   const effectiveAuthMode: AuthMode = activeFallback !== null ? activeFallback.entry.authMode : resolvedBaseAuthMode();
-  if (effectiveProfile !== null && role === "builder") {
+  if (!checksOnly && effectiveProfile !== null && role === "builder") {
     // The agents' own usage readings or runner quota rows say the build agent is out, and no approved fallback takes it.
     const out = outOfQuota(store, { provider: effectiveProfile.provider, model: effectiveProfile.model, authMode: effectiveAuthMode }, now, { runners: runnerNames });
     if (out !== null) {
       return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, out, now), out.resetAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: out.resetAt === null ? "select-agent" : null, nextAt: out.resetAt, role });
     }
   }
-  if (effectiveProfile !== null) {
+  if (!checksOnly && effectiveProfile !== null) {
     const exhausted = available.map(one => store.readQuotaState(one.name, effectiveProfile.provider, effectiveProfile.model, now, effectiveAuthMode)).filter(one => one?.state === "exhausted");
     if (exhausted.length === available.length) {
       const resets = exhausted.map(one => one?.resetAt ?? null).filter((one): one is string => one !== null).sort();
@@ -608,7 +609,7 @@ export function diagnoseTaskDispatch(
   // The sign-in pause: the task's provider stopped working; nothing it would
   // run starts until someone signs in (or a run or check on it works again).
   const provider = effectiveProfile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
-  const signedOut = provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
+  const signedOut = checksOnly ? null : provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
   if (signedOut !== null) {
     return answer("signed-out", "waiting", signInReason(signedOut), signInAgainWords(signedOut), { role });
   }
@@ -623,7 +624,7 @@ export function diagnoseTaskDispatch(
   const routed = role === "planner"
     ? ref.planProvider ?? store.phaseConfig(ref.repo, "plan")?.provider ?? store.phaseConfig(INSTALLATION_SCOPE, "plan")?.provider ?? null
     : effectiveProfile?.provider ?? null;
-  if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
+  if (!checksOnly && routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
     const words = notInstalledWords(routed);
     if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
   }

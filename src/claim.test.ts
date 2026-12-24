@@ -12,6 +12,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { selectBuilderResume } from "./send-back-resume.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { QUOTA_HOLD_PREFIX } from "./fallback.js";
+import { releaseFixture, RELEASE_NOW, startNoChangeRun } from "../test/release-fixture.js";
 import {
   acquire,
   acquireIfReady,
@@ -1744,6 +1745,23 @@ describe("sealing a plan revision", () => {
     ).toThrow(/only builder runs/);
     expect(store.listPlanRevisions(task)).toHaveLength(0);
   });
+});
+
+test("a release check's live lease cannot start a repair agent or clear provider quota", () => {
+  const f = releaseFixture();
+  try {
+    const attempt = startNoChangeRun(f, join(f.dir, "evidence"));
+    const { runId } = attempt;
+    const { taskRef, leaseId, runner } = f.store.getRun(runId)!;
+    f.store.recordProviderReadiness(runner, [{ provider: "claude", state: "unavailable", reason: "not logged in", probe: "login" }], RELEASE_NOW);
+    const authority = f.store.routeAuthorityFor(taskRef, "repair");
+    if (!authority?.ok) throw new Error("no repair route");
+    expect(f.store.admitRepair({ taskRef, leaseId, runner, parentRun: runId, branch: "main", worktree: f.repo,
+      provider: "claude", route: authority.stamp, now: RELEASE_NOW })).toMatchObject({ ok: false, problem: expect.stringContaining("release check") });
+    f.store.stampQuota({ runner, provider: "claude", scope: "sonnet", reason: "usage limit reached" }, RELEASE_NOW);
+    attempt.finish();
+    expect(f.store.readQuotaState(runner, "claude", "sonnet", RELEASE_NOW)?.state).toBe("exhausted");
+  } finally { f.close(); }
 });
 
 describe("provider readiness, at the claim (v47): an unavailable provider never claims, nothing substitutes", () => {
