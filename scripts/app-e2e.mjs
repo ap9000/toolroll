@@ -532,10 +532,10 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
     } finally { await reader.context().close(); }
   } finally {
     sql("UPDATE approver SET role='approver' WHERE name='sam'");
-    live.close();
     for (const file of created) rmSync(file, { force: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: "light" });
+    live.close();
   }
 });
 

@@ -5,7 +5,6 @@
  * Nothing here is copied into the database: the files are the only store.
  */
 import { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
-export { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
 import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, opendirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";

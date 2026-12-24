@@ -124,7 +124,14 @@ export function livePage(world, project) {
     close() {
       try {
         db.prepare("DELETE FROM roadmap_item WHERE id=?").run(item);
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
+        // Every row the console kept about these tasks goes first (its reads and visits point at them).
+        const pointing = tables.flatMap(table => db.prepare("SELECT \"table\" AS parent, \"from\" AS field FROM pragma_foreign_key_list(?)").all(table)
+          .filter(key => key.parent === "task_ref").map(key => [table, key.field]));
         for (const id of ids) {
+          for (const [table, field] of pointing) {
+            db.prepare(`DELETE FROM "${table}" WHERE "${field}" IN (SELECT id FROM task_ref WHERE backend='built-in' AND external_id=?)`).run(id);
+          }
           db.prepare("DELETE FROM task_ref WHERE backend='built-in' AND external_id=?").run(id);
           db.prepare("DELETE FROM task WHERE id=?").run(id);
         }

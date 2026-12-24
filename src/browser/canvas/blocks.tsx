@@ -101,7 +101,7 @@ export function BlockPreview({ detail, option, marked, text, active, unavailable
     let busy = false;
     async function load(reason: "new" | "foreground" | "refresh") {
       if (busy || signal.aborted || document.hidden || supported.current === false) return;
-      const indexes = [...visible].sort().filter(i => {
+      const indexes = [...visible].sort((a, b) => a - b).filter(i => {
         const state = values[i];
         return !state?.unsupported && (reason === "refresh" || !state ||
           (reason === "foreground" && (!state.saved || Date.now() - state.saved.time > 60_000)));
