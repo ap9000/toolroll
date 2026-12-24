@@ -23,7 +23,9 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
     if (!response.headers.get("content-type")?.includes("application/json")) return { ok: false, said: "That didn't go through. Reload the conversation and try again." };
     const data: unknown = await response.json();
     const record = typeof data === "object" && data !== null ? data as Record<string, unknown> : {};
-    return { ok: record["ok"] === true, said: typeof record["said"] === "string" ? sentence(record["said"]) : "Done." };
+    const ok = record["ok"] === true;
+    const fallback = !ok ? "That didn’t go through." : verb === "confirm" ? "Confirmed." : "Dismissed.";
+    return { ok, said: typeof record["said"] === "string" ? sentence(record["said"]) : fallback };
   } catch {
     return { ok: false, said: "That didn't go through. Check your connection and try again." };
   }

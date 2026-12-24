@@ -150,6 +150,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
     public let taskHeadline: String?
+    public var receiptTaskHeadline: String? { state == "confirmed" ? taskHeadline : nil }
     public let kind: String
     public let label: String
     public let state: String

@@ -975,6 +975,7 @@ describe("chat room chat-message deltas and revocation", () => {
       "INSERT INTO lead_proposal (thread, turn, kind, payload_json, ceiling_digest, state, created_at) VALUES (?, ?, 'task', ?, ?, 'pending', ?)",
     ).run(thread.id, turnId, JSON.stringify({ title: "Fix login", repo: repoA, body: "Fix it" }), standing.who.ceilingDigest, nowIso).lastInsertRowid);
 
+    placed("t-created", repoA);
     const alexCookie = await login("alex", alexToken);
     const page1 = await openStream(live("chat"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
     let page2: Awaited<ReturnType<typeof openStream>> | null = null;
@@ -988,7 +989,7 @@ describe("chat room chat-message deltas and revocation", () => {
       let secondMsgId = 0;
       store.transact(() => {
         store.handle.prepare("UPDATE lead_proposal SET state = 'confirmed', resolved_at = ?, outcome_json = ? WHERE id = ?")
-          .run(new Date().toISOString(), JSON.stringify({ ok: true, id: "t-created" }), propId);
+          .run(new Date().toISOString(), JSON.stringify({ ok: true, id: "t-created", taskId: "t-created" }), propId);
         secondMsgId = Number(store.handle.prepare(
           "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)",
         ).run(thread.id, "Created the task.", new Date().toISOString()).lastInsertRowid);
@@ -1047,6 +1048,13 @@ describe("chat room chat-message deltas and revocation", () => {
       await page2.until(all => chatChanges(all).length >= 1);
       expect(readLiveCursor(chatChanges(page1.events)[3]!.data)).toBe(cursorBeforeSecond + 1);
       expect(readLiveCursor(chatChanges(page2.events)[0]!.data)).toBe(cursorBeforeSecond + 1);
+
+      // A task write alone must update the existing card on the next chat delta.
+      store.setTaskState("t-created", "cancelled", T0);
+      await page2.until(all => chatChanges(all).length >= 2);
+      const changed = chatChanges(page2.events)[1]!.data["delta"] as Extract<LiveDelta, { kind: "chat-message" }>;
+      expect(changed.messages.find(m => m.id === existingMsgId)?.cards).toContainEqual(
+        expect.objectContaining({ id: propId, taskHeadline: "Stopped" }));
     } finally {
       page1.close();
       page2?.close();
@@ -1117,8 +1125,13 @@ describe("M4: indexed delta query plans", () => {
     ];
     const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all(T0.toISOString(), T0.toISOString()) as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");
-    const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "alex") as { detail?: string }[])
+    const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "[1]", "[1]", "alex") as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");
+    expect(chatPlan).toMatch(/SEARCH p USING INTEGER PRIMARY KEY/);
+    expect(chatPlan).toMatch(/SEARCH lead_turn_page_ref USING INDEX .*\(turn=\?\)/);
+    expect(chatPlan).toContain("lead_status_task_run");
+    expect(chatPlan).toContain("task_act_task");
+    expect(chatPlan).toContain("hold_by_task");
     for (const pattern of forbidden) {
       expect(wmPlan).not.toMatch(pattern);
       expect(chatPlan).not.toMatch(pattern);

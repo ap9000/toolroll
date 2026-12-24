@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import SwiftUI
+import ToolrollSharedUI
 @testable import ToolrollShared
 
 @Test func pageWireAndChoice() throws {
@@ -141,4 +143,23 @@ import Testing
         #expect(PageCitations(item.body).labels == (item.labels ?? []))
         #expect(PageBlock.parse(item.body) == item.blocks)
     }
+}
+
+@MainActor @Test func replyPageDisconnectKeepsReadOnlyCardsUntilAccessIsDenied() async {
+    @MainActor final class State { var window = LeadPageWindow() }
+    enum Failure: Error { case disconnected, refused }
+    let state = State()
+    let binding = Binding(get: { state.window }, set: { state.window = $0 })
+    let refs = [LeadPageRef(id: 1, latest: true, options: false)]
+    let card = LeadPage.examples[0]
+    await LeadPageWindow.load(refs, into: binding) { _ in LeadPageBatch(cards: [card], canEdit: true) }
+    #expect(state.window.canEdit)
+    await LeadPageWindow.load(refs, into: binding, disconnected: { $0 as? Failure == .disconnected }) { _ in
+        throw Failure.disconnected
+    }
+    #expect(state.window.cards == [card])
+    #expect(state.window.failed && !state.window.canEdit)
+    await LeadPageWindow.load(refs, into: binding) { _ in throw Failure.refused }
+    #expect(state.window.cards.isEmpty)
+    #expect(!state.window.canEdit)
 }

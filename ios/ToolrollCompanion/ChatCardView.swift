@@ -55,13 +55,13 @@ struct ChatCardView: View {
     private var receipt: some View {
         let symbol = card.state == "expired" || card.direct?.queueState != nil ? "clock" : card.state == "dismissed" ? "xmark.circle" : "checkmark.circle"
         return HStack(spacing: 8) {
-            if card.taskHeadline == nil { Image(systemName: symbol).accessibilityHidden(true) }
+            if card.receiptTaskHeadline == nil { Image(systemName: symbol).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: receiptWords)
                 if card.state == "confirmed", card.direct?.reply == true, let note = card.note { Text(verbatim: note) }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if card.taskHeadline == nil && (card.task != nil || (card.direct?.threadId != nil && onDirect != nil)) {
+            if card.receiptTaskHeadline == nil && (card.task != nil || (card.direct?.threadId != nil && onDirect != nil)) {
                 Image(systemName: "chevron.right").accessibilityHidden(true)
             }
         }
@@ -80,7 +80,7 @@ struct ChatCardView: View {
             return "\(ChatReplyWords.cardState(card.state)) · \(title)"
         }
         if let state = card.direct?.queueState { return "\(state) · \(title)" }
-        if card.state == "confirmed", let status = card.taskHeadline { return "\(title) · \(status)" }
+        if let status = card.receiptTaskHeadline { return "\(title) · \(status)" }
         var result = card.said
         if card.state == "pending", case .done(let words) = outcome { result = words }
         if let said = result, !said.isEmpty {
@@ -91,7 +91,7 @@ struct ChatCardView: View {
             }
             return said.contains(title) ? said : "\(said) \(title)"
         }
-        return "\(stateWord?.text ?? "Done") · \(title)"
+        return "\(stateWord?.text ?? "Confirmed") · \(title)"
     }
 
     private var proposal: some View {
@@ -217,7 +217,7 @@ struct ChatCardView: View {
 
     private var stateWord: (text: String, tone: WorkTone)? {
         if inFlight { return ("Working on it", .live) }
-        if outcomeIsDone, card.state == "pending" { return (card.task == nil ? "Done" : "Confirmed", .done) }
+        if outcomeIsDone, card.state == "pending" { return (ChatReplyWords.cardState("confirmed"), .done) }
         if card.showsTapRefusal, case .refused? = outcome { return ("Didn't go through", .failed) }
         switch card.state {
         case "pending": return (ChatReplyWords.cardState("pending"), .needs)
