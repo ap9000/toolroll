@@ -17,6 +17,12 @@ function checkoutOf(project: string): string | null {
   }
 }
 
+/** A subproject can be replaced without replacing its parent's Git database. */
+export function pageFolderId(project: string): string | null {
+  try { return identityOf(project, project, lstatSync(project)); }
+  catch { return null; }
+}
+
 /** Library identity binds the recorded path to the physical Git database. A folder without Git binds to itself. */
 export function pageProjectId(project: string): string | null {
   try {
@@ -159,7 +165,8 @@ export function historyReader() {
     const check = () => {
       try {
         authorize();
-        const current = identityOf(project, project, lstatSync(project));
+        const current = pageFolderId(project);
+        if (!current) throw Error("Page unavailable");
         folder ??= current;
         if (folder !== current || pageProjectId(project) !== identity || !pageFileStands(project, slug, digest)) {
           throw Error("Page unavailable");

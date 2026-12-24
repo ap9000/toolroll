@@ -1,6 +1,7 @@
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
-import { historyReader, historyRequest } from "../page-history.js";
+import { projectRowKnown } from "../store.js";
+import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
 import * as pages from "../pages.js";
 import type { PageBase, PageProject } from "../contracts/canvas-page.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -8,7 +9,7 @@ import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { settleDeviceIdempotency } from "./store.js";
 import { WORK_LIMITS } from "./work.js";
 
-type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList">>;
+type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList" | "evidenceRoot">>;
 const missing = (): never => refuse("not_found", "This page was moved or deleted.");
 const stale = (): never => refuse("stale", "This page changed. Check it and apply again.");
 
@@ -99,7 +100,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         const admitted = runtime.admissionList ? runtime.admissionList() : runtime.managedRepos();
         if (admitted !== null && !admitted.includes(repo)) return missing();
       }
-      if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || identity(repo) !== id) return missing();
+      if (!gate.canSee(phone, repo) || !projectRowKnown(store, repo) || identity(repo) !== id) return missing();
       if (write) {
         gate.approver(phone, "Only approvers can change pages.");
         if (editing && params["draftScope"] !== pages.pageDraftScope(store, person)) return missing();
@@ -117,8 +118,10 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
 
     if (!write) {
       if (live) {
+        const folder = pageFolderId(repo);
+        if (!folder) return missing();
         const { refreshPageBlocks } = await import("../page-blocks.js");
-        return refreshPageBlocks(store, repo, live, clock(), check) ?? missing();
+        return refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot) ?? missing();
       }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
@@ -142,7 +145,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const view = pages.pageView(store, repo, project, slug, access, clock());
       if (!view.ok) return view.status === 404 ? missing() : refuse("unavailable", "Couldn’t read this page.");
       check();
-      return { ...detail(view.page), links: view.links, backlinks: view.backlinks, ...(base ? { base } : {}) };
+      return { ...detail(view.page), links: view.links, ...(view.truncated ? { truncated: true } : {}), backlinks: view.backlinks, ...(base ? { base } : {}) };
     }
 
     const key = idempotencyKeyOf(params);

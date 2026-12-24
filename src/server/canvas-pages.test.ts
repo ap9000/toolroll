@@ -108,10 +108,13 @@ test("Page selectors follow current thread ownership, project membership and wri
       expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
     }
     const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
+    const scans = vi.spyOn(store, "listProjects");
     const probe = await serverRequest(server, live + "capabilities", viewer);
+    expect.soft(scans).toHaveBeenCalledTimes(1);
+    scans.mockRestore();
     expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
     expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
-      { index: 0, source: "tasks", rows: [{ id: "plan", status: "Queued" }] },
+      { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
       { index: 1, source: "roadmap", rows: [], state: "ok" },
     ] });
     db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();

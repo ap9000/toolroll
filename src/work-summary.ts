@@ -52,10 +52,16 @@ export type WorkSummary = {
  * Finishing a result does not answer its questions: only the normal
  * decision operation settles them, including on earlier family versions. */
 export function openWorkDecisionOf(store: Store, taskRef: number, now: Date): Exclude<WorkFacts["openDecision"], undefined> {
-  const decision = store.decisionsForTask(taskRef).find(one => one.state !== "answered" && one.answeredAt === null);
+  // Start with this task's runs and seek open decisions. Reading the full history here
+  // otherwise walks every task's questions for each status on a Page.
+  const saved = resultRowsOf(store)?.decisions.get(taskRef);
+  const decision = saved ? saved.find(one => one.state !== "answered" && one.answered_at === null)
+    : store.handle.prepare(`SELECT d.id, d.run, d.question, d.state, d.deadline
+        FROM run r CROSS JOIN decision d INDEXED BY work_open_decision ON d.run=r.id
+        WHERE r.task_ref=? AND d.state<>'answered' AND d.answered_at IS NULL ORDER BY d.id DESC LIMIT 1`).get(taskRef);
   return decision === undefined ? null : {
-    id: decision.id, runId: decision.run, question: decision.question,
-    overdue: decision.state === "expired" || (decision.deadline !== null && Date.parse(decision.deadline) <= now.getTime()),
+    id: Number(decision.id), runId: Number(decision.run), question: String(decision.question),
+    overdue: decision.state === "expired" || (decision.deadline !== null && Date.parse(String(decision.deadline)) <= now.getTime()),
   };
 }
 

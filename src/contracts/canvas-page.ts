@@ -77,7 +77,7 @@ export type PageList = PageResponse & {
   invalid: { slug: string; message: string }[];
 };
 type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
-export type PageRead = PageChoice & { links: ResolvedLink[]; backlinks: Backlink[]; base?: PageBase };
+export type PageRead = PageChoice & { links: ResolvedLink[]; truncated?: true; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 
 /** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and

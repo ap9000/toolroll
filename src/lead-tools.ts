@@ -77,7 +77,7 @@ import { diagnoseTaskDispatch } from "./dispatch.js";
 import { agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
-import { attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, resolvePageLinks, updatePage } from "./pages.js";
+import { attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
 import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapRankedQueue, readRoadmapSchema } from "./roadmap-reads.js";
 import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "./decide-deck.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
@@ -3192,7 +3192,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (!read.ok) return { ok: false, message: read.message };
       const acct = ctx.store.accountOf(ctx.who.name);
       const access = { person: ctx.who.name, repos: ctx.who.repos, includeUnscoped: acct?.projects === null, canEdit: false };
-      return { ok: true, body: { page: read.page, links: resolvePageLinks(ctx.store, project, read.page, access, ctx.now), backlinks: pageBacklinks(project, args.slug), ...pageDetail(ctx, project, read.page) } };
+      return { ok: true, body: { page: read.page, ...pageLinks(ctx.store, project, read.page, access, ctx.now), backlinks: pageBacklinks(project, args.slug), ...pageDetail(ctx, project, read.page) } };
     },
   },
   page_create: {

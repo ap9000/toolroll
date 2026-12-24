@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Canvas Pages.** Task statuses match the task page, and Roadmap boards show older work and accurate column totals.
 - **Page privacy.** Roadmap links and data on a Page now show only work from its project.
 
 ## 0.9.218 — 2026-12-24

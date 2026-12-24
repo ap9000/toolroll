@@ -13,10 +13,11 @@
 import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  pageBase, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, pageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
-import { historyReader, historyRequest } from "../page-history.js";
+import { projectRowKnown } from "../store.js";
+import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
 import type { PageFailure, PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -57,7 +58,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
   const history = historyReader();
 
-  function reader(ctx: HandlerContext, afterWait = false): Reader | null {
+  function reader(ctx: HandlerContext, afterWait = false, selected?: Reader["projects"][number]): Reader | null {
     const { who } = ctx;
     const account = store.accountOf(who.name);
     if (!account || account.revokedAt !== null) return null;
@@ -72,7 +73,8 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       }
     }
     const ceiling = runtime.admissionList();
-    const projects = store.listProjects().filter(({ path: repo }) =>
+    if (selected && !projectRowKnown(store, selected.path)) return null;
+    const projects = (selected ? [selected] : store.listProjects()).filter(({ path: repo }) =>
       (ceiling === null || ceiling.includes(repo)) && runtime.visible(repo) && store.accountCanAccess(who.name, repo));
     return { person: who.name, projects, repos: projects.map(p => p.path), includeUnscoped: !runtime.restricted(),
       ...pageRights(account, who) };
@@ -237,15 +239,17 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (action === "read" || action === "update") {
       if (!write) {
         const recheck = () => {
-          const current = reader(ctx, true);
-          if (!current || !current.repos.includes(project) || locate(current, fields, filter)?.project.id !== found.project.id) {
+          const current = reader(ctx, true, live ? { path: project, name: found.project.name } : undefined);
+          if (!current || !current.repos.includes(project) || (!live && locate(current, fields, filter)?.project.id !== found.project.id)) {
             throw Error("Page unavailable");
           }
         };
         if (live) {
+          const folder = pageFolderId(project);
+          if (!folder) return missing();
           const { refreshPageBlocks } = await import("../page-blocks.js");
           let result;
-          try { result = refreshPageBlocks(store, project, live, ctx.now, recheck); } catch { return missing(); }
+          try { result = refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot); } catch { return missing(); }
           return result ? json(200, result) : missing();
         }
         if (browsing && historyRequest(fields)) {
@@ -285,7 +289,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (action === "backlinks") return json(200, { ok: true, repo: project, slug, backlinks: pageBacklinks(project, slug) });
     if (action === "embeds") {
       const read = readPage(project, slug);
-      return read.ok ? json(200, { ok: true, repo: project, slug, links: resolvePageLinks(store, project, read.page, who, ctx.now) }) : json(read.status, read);
+      return read.ok ? json(200, { ok: true, repo: project, slug, ...pageLinks(store, project, read.page, who, ctx.now) }) : json(read.status, read);
     }
     if (action === "link") {
       const got = input();

@@ -1,8 +1,9 @@
 import { MAX_PAGE_BYTES, type PageBlockCapabilities, type PageBlockRow, type PageBlocks, type PageBlocksRequest } from "./contracts/canvas-page.js";
-import { pageBlocksRequest, pageFileStands, pageProjectId, pageReferences, readPage, ROADMAP_EMBED } from "./pages.js";
+import { pageBlocksRequest, pageFileStands, pageProjectId, pageReferences, readPage, roadmapEmbed } from "./pages.js";
 import { readPageRoadmap } from "./roadmap-reads.js";
-import { headlineOf, stageOfCode } from "./task-status.js";
-import { COMPLETER_ACTOR, COMPLETION_ACTION } from "./result-completion.js";
+import { storedTaskHeadlines } from "./flow-card-task.js";
+import { withPageSnapshot } from "./work-reads.js";
+import { pageFolderId } from "./page-history.js";
 import type { Store } from "./store.js";
 
 const MAX_ROWS = 60;
@@ -17,57 +18,35 @@ export function parsePageBlocks(body: string) {
   for (const { line, content, standalone } of pageReferences(body)) {
     if (!standalone) continue;
     const tasks = /^live:tasks limit=([1-9]|1[0-9]|20)$/.exec(content);
-    const roadmap = ROADMAP_EMBED.exec(content);
-    if (!tasks && roadmap?.[2] !== "list") continue;
+    const roadmap = roadmapEmbed(content);
+    if (!tasks && roadmap?.view !== "list") continue;
     if (blocks.length === 6) return { blocks, truncated: true };
     blocks.push(tasks ? { line, source: "tasks", limit: Number(tasks[1]) }
-      : { line, source: "roadmap", board: roadmap![1]!, limit: 20 });
+      : { line, source: "roadmap", board: roadmap!.board, limit: 20 });
   }
   return { blocks, truncated: false };
-}
-
-/** The block reports the saved task state, without running the dispatch
- * planner. Use the shared code table for every headline, including holds. */
-function taskHeadline(task: Record<string, unknown>, now: Date) {
-  let code = String(task.state);
-  const hold = task.until == null || String(task.until) > now.toISOString() ? task.owner_kind : null;
-  if (hold && code !== "cancelled" && code !== "failed") {
-    if (hold === "operator" || hold === "stop") code = "stopped";
-    else if (hold === "backoff") code = "retry-scheduled";
-    else if (hold === "decision") code = "waiting-decision";
-    else code = "held";
-  } else if (code === "done") {
-    if (typeof task.completer === "string" && COMPLETER_ACTOR.test(task.completer)) code = "complete";
-    else code = task.check_status === "failed" ? "checks-failed" : "ready-to-check";
-  } else if (code === "queued" && task.plan === "drafted") code = "needs-approval";
-  return headlineOf(stageOfCode(code, { planning: task.plan === "requested", operatorHold: false }));
 }
 
 // Cap the index walk BEFORE filtering out other backends, archived tasks or
 // missing tasks. Newest project references first, even on a very sparse board.
 // Never join a foreign backend's external ID to a built-in task.
-function recentTasks(store: Store, repo: string, now: Date) {
-  const candidates = store.handle.prepare(`SELECT t.id, substr(t.title,1,401) title, t.state, r.plan, archived.task_ref archived,
-      checks.status check_status, h.owner_kind, h.until,
-      CASE WHEN receipt.repo=r.repo AND receipt.at>=t.updated_at AND receipt.at>=result.finished_at
-        AND length(receipt.outcome)=64 AND receipt.outcome NOT GLOB '*[^a-f0-9]*' THEN receipt.actor END completer
-    FROM (SELECT id, external_id, backend, plan, repo FROM task_ref INDEXED BY task_ref_repo
+function recentTasks(store: Store, repo: string, now: Date, limit: number, root?: string) {
+  const candidates = store.handle.prepare(`SELECT t.id, substr(t.title,1,401) title, archived.task_ref archived
+    FROM (SELECT id, external_id, backend FROM task_ref INDEXED BY task_ref_repo
       WHERE repo=? ORDER BY id DESC LIMIT 101) r
     LEFT JOIN task t ON r.backend='built-in' AND t.id=r.external_id
-    LEFT JOIN task_archive archived ON archived.task_ref=r.id
-    LEFT JOIN run result ON result.id=(SELECT id FROM run INDEXED BY work_result
-      WHERE task_ref=r.id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)
-    LEFT JOIN run_check checks ON checks.run=result.id
-    LEFT JOIN hold h ON h.id=(SELECT id FROM hold INDEXED BY hold_by_task WHERE task_ref=r.id ORDER BY id DESC LIMIT 1)
-    LEFT JOIN action_ledger receipt ON receipt.id=(SELECT id FROM action_ledger INDEXED BY work_completion
-      WHERE task_id=t.id AND action=? AND source='work' AND run_id=result.id ORDER BY id DESC LIMIT 1)`).all(repo, COMPLETION_ACTION);
+    LEFT JOIN task_archive archived ON archived.task_ref=r.id`).all(repo);
+  const visible = candidates.slice(0, 100).flatMap(task =>
+    task.archived == null && typeof task.id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(task.id)
+      ? [{ id: task.id, title: String(task.title) }] : []);
+  const selected = visible.slice(0, limit);
+  const headlines = storedTaskHeadlines(store, selected.map(task => task.id), repo, now, root);
   const rows: PageBlockRow[] = [];
-  let truncated = candidates.length > 100;
-  for (const task of candidates.slice(0, 100)) {
-    if (task.archived != null || typeof task.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(task.id)) continue;
-    if (rows.length === 20) { truncated = true; break; }
-    const title = String(task.title);
-    const status = taskHeadline(task, now);
+  let truncated = candidates.length > 100 || visible.length > limit;
+  for (const task of selected) {
+    const { title } = task;
+    const status = headlines.get(task.id);
+    if (!status) { truncated = true; continue; }
     const characters = Array.from(title);
     if (characters.length > 400) truncated = true;
     rows.push({ id: task.id, title: characters.length > 400 ? characters.slice(0, 399).join("") + "…" : title, status });
@@ -77,7 +56,7 @@ function recentTasks(store: Store, repo: string, now: Date) {
 
 /** Synchronous projection of the saved body after the transport has checked
  * standing, physical identity and digest. No client-provided filters or SQL. */
-export function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date): PageBlocks | null {
+export function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date, root?: string): PageBlocks | null {
   const { project, slug, digest, blocks: requested } = request;
   if (!pageBlocksRequest(request, slug) || requested === "capabilities") return null;
   const parsed = parsePageBlocks(body);
@@ -98,7 +77,9 @@ export function readPageBlocks(store: Store, repo: string, body: string, request
     if (!remaining) { output.truncated = true; continue; }
     let rows: PageBlockRow[];
     if (block.source === "tasks") {
-      tasks ??= recentTasks(store, repo, now);
+      // Read each selected task once, sharing the task page's indexed family and receipt reads.
+      tasks ??= withPageSnapshot(store, () => recentTasks(store, repo, now,
+        Math.max(...indexes.map(i => parsed.blocks[i]!.source === "tasks" ? parsed.blocks[i]!.limit : 0)), root));
       rows = tasks.rows;
       output.truncated = tasks.truncated;
     } else {
@@ -125,17 +106,17 @@ export function readPageBlocks(store: Store, repo: string, body: string, request
 /** Called immediately after loading this module. The caller revalidates the
  * original principal and current project admission, including after the wait. */
 export function refreshPageBlocks(store: Store, repo: string, request: PageBlocksRequest, now: Date,
-  check: () => void): PageBlocks | PageBlockCapabilities | null {
-  check();
-  const { slug, project, digest } = request;
-  if (pageProjectId(repo) !== project) return null;
+  check: () => void, folder: string, root?: string): PageBlocks | PageBlockCapabilities | null {
+  const current = () => {
+    check();
+    return pageFolderId(repo) === folder && pageProjectId(repo) === request.project;
+  };
+  if (!current()) return null;
+  const { slug, digest } = request;
   const read = readPage(repo, slug);
-  if (!read.ok || read.page.digest !== digest) return null;
-  check();
+  if (!read.ok || read.page.digest !== digest || !current()) return null;
   const result: PageBlocks | PageBlockCapabilities | null = request.blocks === "capabilities"
     ? { state: "supported", sources: ["tasks", "roadmap"] }
-    : readPageBlocks(store, repo, read.page.body, request, now);
-  if (!pageFileStands(repo, slug, digest) || pageProjectId(repo) !== project) return null;
-  check();
-  return result;
+    : readPageBlocks(store, repo, read.page.body, request, now, root);
+  return pageFileStands(repo, slug, digest) && current() ? result : null;
 }

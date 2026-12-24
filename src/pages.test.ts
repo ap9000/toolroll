@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, pageView, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
 } from "./pages.js";
 import { historyReader, pageProjectId } from "./page-history.js";
@@ -12,7 +12,7 @@ import { applyLine, pageParts } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
-import { createRoadmapItem } from "./roadmap.js";
+import { createRoadmapItem, ensureGlobalBoard } from "./roadmap.js";
 import { openStore, recordCiChecks } from "./store.js";
 
 const T0 = new Date("2026-12-21T12:00:00.000Z");
@@ -167,6 +167,49 @@ describe("wiki-links, backlinks and live roadmap links", () => {
       { kind: "roadmap-item", target: "rm-12", label: null },
       { kind: "roadmap-embed", board: "global", view: "list" },
     ]);
+  });
+
+  test("a Page board shares space across columns and counts all active items in this project", () => {
+    const { repo, store } = world();
+    try {
+      ensureGlobalBoard(store, T0);
+      const add = store.handle.prepare(`INSERT INTO roadmap_item
+        (board_id,column_id,repo,title,position,created_via,content_provenance,actor_person,created_at,updated_at)
+        VALUES('global',?,?,?,?,'console','person','reader','t','t')`);
+      for (const column of ["in_progress", "inbox", "done"]) {
+        for (let n = 1; n <= (column === "in_progress" ? 5 : 25); n++) add.run(column, repo, column + n, n);
+        for (const other of [null, "/elsewhere"]) add.run(column, other, "Private", 0);
+      }
+      const made = createPage(repo, "board", { ...who, genre: "roadmap" });
+      if (!made.ok) throw Error(made.message);
+      const [board] = resolvePageLinks(store, repo, made.page, access, T0);
+      if (board?.kind !== "roadmap-embed") throw Error("Missing board");
+      expect(board.truncated).toBe(true);
+      expect(board.columns.map(c => [c.id, c.total, c.items.length, c.items[0]?.title])).toEqual([
+        ["inbox", 25, 7, "inbox1"], ["next_up", 0, 0, undefined], ["in_progress", 5, 5, "in_progress1"], ["done", 25, 8, "done1"],
+      ]);
+    } finally { store.close(); }
+  });
+
+  test("Roadmap options keep their order-independent defaults and spacing", () => {
+    const views = ["roadmap:", "roadmap:view=board", "roadmap:board=global", "roadmap:view=list",
+      "roadmap:view=list board=global", "  roadmap:  board=global   view=list  "];
+    expect(parseWikiLinks(views.map(v => "[[" + v + "]]").join(" "))).toEqual(views.map(v =>
+      ({ kind: "roadmap-embed", board: "global", view: v.includes("list") ? "list" : "board" })));
+  });
+
+  test("a Page reports omitted embeds and keeps later links after inline code", () => {
+    const { repo, store } = world();
+    try {
+      const body = [...Array(7).fill("[[roadmap:board=global]]"), "```[[example]]```", "[[details]]"].join("\n");
+      const made = createPage(repo, "plan", { ...who, body });
+      if (!made.ok) throw Error(made.message);
+      const view = pageView(store, repo, { id: pageProjectId(repo)!, name: "Project" }, "plan", access, T0);
+      if (!view.ok) throw Error(view.message);
+      expect.soft(view).toMatchObject({ truncated: true });
+      expect(view.links.filter(l => l.kind === "roadmap-embed")).toHaveLength(6);
+      expect(view.links.filter(l => l.kind === "page").map(l => l.target)).toEqual(["details"]);
+    } finally { store.close(); }
   });
 
   test("computes backlinks and resolves roadmap references from the live roadmap store", () => {

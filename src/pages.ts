@@ -432,7 +432,8 @@ export function* pageReferences(text: string) {
       if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = "";
       continue;
     }
-    if (marker) { fence = marker[1]!; continue; }
+    // Backtick fences cannot have backticks in the info string (an inline span can).
+    if (marker && !(marker[1]!.startsWith("`") && marker[2]!.includes("`"))) { fence = marker[1]!; continue; }
     const trimmed = raw.trim();
     if (!trimmed) { ticks = brackets = destination = 0; continue; }
     if (/^(?: {4}| {0,3}\t)/.test(raw)) continue;
@@ -457,23 +458,38 @@ export function* pageReferences(text: string) {
   }
 }
 
-// Project boards use proj:<hash>. Keep the old board view and omitted view
-// for ordinary embeds. Only an explicit list is a refreshable block.
-export const ROADMAP_EMBED = /^roadmap:board=(global|proj:[a-f0-9]{16}|[a-z0-9][a-z0-9_-]{0,79})(?: view=(list|board))?$/;
+/** Both option orders are valid. The default board is global, and only an explicit list refreshes. */
+export function roadmapEmbed(target: string) {
+  const text = target.trim();
+  if (!text.startsWith("roadmap:")) return null;
+  let board: string | undefined, view: string | undefined;
+  const options = text.slice("roadmap:".length).trim();
+  for (const option of options ? options.split(/\s+/) : []) {
+    if (board === undefined && /^board=(?:proj:[a-f0-9]{16}|[a-z0-9][a-z0-9_-]{0,79})$/.test(option)) board = option.slice(6);
+    else if (view === undefined && /^view=(?:board|list)$/.test(option)) view = option.slice(5);
+    else return null;
+  }
+  return { kind: "roadmap-embed" as const, board: board ?? "global", view: view ?? "board" };
+}
 
-export function parseWikiLinks(text: string): WikiLink[] {
+function wikiLinks(text: string) {
   const out: WikiLink[] = [];
   let embeds = 0;
   for (const { content } of pageReferences(text)) {
     const [rawTarget, ...rest] = content.trim().split("|");
     const label = rest.length > 0 ? rest.join("|").trim() || null : null;
     const target = rawTarget!.trim();
-    const embed = ROADMAP_EMBED.exec(content);
-    if (embed && embeds++ < 6) out.push({ kind: "roadmap-embed", board: embed[1]!, view: embed[2] ?? "board" });
-    else if (/^rm-[1-9][0-9]{0,9}$/.test(target)) out.push({ kind: "roadmap-item", target, label });
+    const embed = roadmapEmbed(target);
+    if (embed) {
+      if (++embeds <= 6) out.push(embed);
+    } else if (/^rm-[1-9][0-9]{0,9}$/.test(target)) out.push({ kind: "roadmap-item", target, label });
     else if (pageSlugProblem(target) === null) out.push({ kind: "page", target, label });
   }
-  return out;
+  return { links: out, truncated: embeds > 6 };
+}
+
+export function parseWikiLinks(text: string): WikiLink[] {
+  return wikiLinks(text).links;
 }
 
 /** A page's outgoing page links: wiki-links in its body plus its frontmatter links. */
@@ -495,28 +511,35 @@ export function roadmapItemBacklinks(project: string, itemId: string): Backlink[
 
 /** Resolves every link of a page against the live files and the live roadmap store. */
 export function resolvePageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, _now: Date, pages = allPages(project)): ResolvedLink[] {
-  const links: WikiLink[] = [...parseWikiLinks(page.body)];
+  return pageLinks(store, project, page, access, _now, pages).links;
+}
+
+export function pageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, _now: Date, pages = allPages(project)) {
+  const { links, truncated } = wikiLinks(page.body);
   for (const target of page.frontmatter.links) if (!links.some(l => l.kind === "page" && l.target === target)) links.push({ kind: "page", target, label: null });
   const known = new Map(pages.map(one => [one.slug, one.frontmatter.title]));
   const allowed = repoVisibleTo(access, project);
   let remaining = 60;
-  return links.map((link): ResolvedLink => {
+  const boards = new Map<string, ReturnType<typeof readPageRoadmap>>();
+  const resolved = links.map((link): ResolvedLink => {
     if (link.kind === "page") return { ...link, exists: known.has(link.target), title: known.get(link.target) ?? null };
     if (link.kind === "roadmap-item") {
       const item = allowed && store.handle.prepare(`SELECT i.title, i.column_id FROM roadmap_item i JOIN roadmap_board b ON b.id=i.board_id
         WHERE i.id=? AND i.repo=? AND (b.repo IS NULL OR b.repo=i.repo)`).get(Number(link.target.slice(3)), project);
       return { ...link, exists: !!item, title: item ? String(item.title) : null, column: item ? String(item.column_id) : null, href: "/roadmap/" + link.target };
     }
-    const board = readPageRoadmap(store, access, project, link.board, Math.max(1, Math.min(remaining, 20)));
+    if (!boards.has(link.board)) boards.set(link.board, readPageRoadmap(store, access, project, link.board, 20, "columns"));
+    const board = boards.get(link.board) ?? null;
     const rows = board?.rows.slice(0, remaining) ?? [];
     remaining -= rows.length;
     return { ...link, exists: board !== null, boardName: board?.name ?? null,
       ...(board && (board.truncated || rows.length < board.rows.length) ? { truncated: true as const } : {}),
       columns: (board?.columns ?? []).map(({ id, name }) => {
         const items = rows.filter(i => i.column === id).map(i => ({ id: i.id, title: i.title, priority: i.priority }));
-        return { id, name, total: items.length, items };
+        return { id, name, total: board?.totals.get(id) ?? 0, items };
       }) };
   });
+  return { links: resolved, ...(truncated ? { truncated: true as const } : {}) };
 }
 
 export function pageView(store: Store, repo: string, project: PageProject, slug: string, access: RoadmapViewerAccess, now: Date): PageRead | PageFailure {
@@ -526,7 +549,7 @@ export function pageView(store: Store, repo: string, project: PageProject, slug:
   const pages = allPages(repo);
   return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body),
     returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
-    links: resolvePageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
+    ...pageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
 }
 
 /** Both transports use the same selection. Slug is the HTTP path component.
