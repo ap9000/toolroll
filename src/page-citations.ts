@@ -13,8 +13,9 @@ import { BUILT_IN, familyMemberSql, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 
 /** A private key anywhere in a saved file diff, in any armor, or the note its first line was already replaced with: the
- * rest of the block then has nothing left that marks it, so no line of that file is shown. */
-const PRIVATE_KEY = /(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY|PuTTY-User-Key-File|\[redacted: (?:putty-)?private-key detected/;
+ * rest of the block then has nothing left that marks it, so no line of that file is shown. A change inside a block shows
+ * neither end of it: a line that is all key text, quoted or not, counts too (as in a chat's changes, direct-chat.ts). */
+const PRIVATE_KEY = /(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY|PuTTY-User-Key-File|\[redacted: (?:putty-)?private-key detected|^[-+ ]?(?:Private-Lines:|\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$)/m;
 
 type Runtime = Pick<ServerRuntime, "store"> & Partial<Pick<ServerRuntime, "runVisible" | "evidenceRoot">>;
 type Request = { evidence: string; digest: string };
