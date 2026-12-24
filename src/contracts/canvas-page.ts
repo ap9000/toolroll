@@ -134,6 +134,7 @@ export function plainPreview(markdown: string, max: number): string {
     .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
     .replace(/^[ \t]*(?:-{3,}|={3,})[ \t]*$/gm, "")
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, "")
+    .replace(/^[ \t]*\[\[(?:live|roadmap):[^[\]\n]*\]\][ \t]*$/gm, "")
     .replace(/!?\[([^[\]\n]*)\]\([^()\n]*\)/g, "$1")
     .replace(/\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g, (_, target, label) => label ?? target)
     .replace(/<[^<>\n]*>/g, "")
