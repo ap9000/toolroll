@@ -245,6 +245,8 @@ export type BrowserConversation = {
   failure?: string | null;
   /** Chat v2 (V2-A2): the thread's key for GET /engine/chat/thread/<key>, null before the first message opens one. */
   threadKey?: string | null;
+  /** A task or project keeps its alias across conversations. Live updates name the current one by id. */
+  threadId?: number;
   /** Where this person has read to in that thread (the unread hairline sits after it); null when never marked. */
   readMark?: { key: string; at: string } | null;
   /** Cursor for "Show earlier" (`GET /engine/chat/thread/<key>?before=`), null at the start of the thread. */

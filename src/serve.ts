@@ -1854,7 +1854,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const PAST_PAGE_MESSAGES = 200;
   function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null, timeline = false): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
-    previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
+    previous: ReplacedThread | null; failure: string | null; thread: number | null; threadKey: string | null; readMark: { key: string; at: string } | null;
     older: string | null; extras: import("./browser-workspace.js").BrowserThreadExtra[];
   } {
     // An earlier conversation (New conversation), read only: its own words and cards, nothing running, nothing to answer.
@@ -1864,7 +1864,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       projectReplyPages(store, who.name, principal.repos, messages);
       taskHeadlines(proposals, replyTaskStatus(store, principal.repos, now, evidenceRoot));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
-        queue: new Map(), previous: null, failure: null, thread: null, readMark: null, older: null, extras: [] };
+        queue: new Map(), previous: null, failure: null, thread: null, threadKey: null, readMark: null, older: null, extras: [] };
     }
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: [...principal.repos], states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1899,12 +1899,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
-    const window = !timeline || thread === null
+    // Only unscoped conversations admit their storage key as a timeline address.
+    const threadKey = thread === null ? null : thread.scope.kind === "lead" ? `lead:${thread.id}` : `${thread.scope.kind}:${thread.scope.key}`;
+    const window = !timeline || threadKey === null
       ? { older: null, extras: [] }
       : threadWindowExtras(
           store,
           { name: who.name, generation: who.via === "cookie" ? who.session.generation : who.generation },
-          `lead:${thread.id}`,
+          threadKey,
           { enrolled: managedRepos(), limitedTo: who.via === "bearer" ? who.principal?.projects ?? null : null },
           CHAT_PAGE_MESSAGES,
           displayLeadMessages(messages),
@@ -1912,6 +1914,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return {
       failure,
       thread: thread?.id ?? null,
+      threadKey,
       readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
       older: window.older,
       extras: window.extras,

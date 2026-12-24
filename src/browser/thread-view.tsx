@@ -37,8 +37,13 @@ const compareKeys = (a: string, b: string): number => {
 const compare = (a: ThreadItem, b: ThreadItem): number => a.at !== b.at ? (a.at < b.at ? -1 : 1) : RANK[a.kind] !== RANK[b.kind] ? RANK[a.kind] - RANK[b.kind] : compareKeys(a.key, b.key);
 
 /** `base` and `extras` as one ordered list, each key once (the page's own copy of a message wins). */
-export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[]): ThreadItem[] {
+export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[], history: readonly ThreadItem[] = []): ThreadItem[] {
   const seen = new Map<string, ThreadItem>();
+  // Once paged, keep everything pushed past the moving window, but never resurrect a removed item inside it.
+  if (history.length && base.length) {
+    const first = base.reduce((a, b) => compare(a, b) < 0 ? a : b);
+    for (const one of history) if (compare(one, first) < 0) seen.set(one.key, one);
+  }
   for (const one of extras) seen.set(one.key, one);
   for (const one of base) seen.set(one.key, one);
   return [...seen.values()].sort(compare);
