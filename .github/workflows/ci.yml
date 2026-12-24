@@ -2,7 +2,8 @@ name: CI
 
 # Every pull request (docs/plans/test-matrix.md, docs/plans/ci-speed.md): the full unit suite on Ubuntu with Node 24 in
 # twelve timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
-# set; scripts/ci-shards.mjs LANES) on macOS in two on a pull request and five when main-push.yml or nightly.yml calls it, each joined by one required job per OS, plus the area lanes: Linux cgroup containment, the Linux fence,
+# set in scripts/ci-shards.mjs LANES) in five shards. One required job per OS joins its shards.
+# The area lanes cover Linux cgroup containment, the Linux fence,
 # Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes.
 # Nightly runs everything on main, including Node 22. main-push.yml runs this whole workflow on a
 # push to main whose merge commit it can't prove tested (it calls it, so its runs never stand in for these).
@@ -527,8 +528,7 @@ jobs:
   # The unit suite on macOS (docs/plans/pipeline-speed.md, item 3a): it runs on the candidate itself, before anything
   # merges, sharded like the Linux suite, beside it; the release tag no longer runs it again (test-matrix.md). On a pull
   # request it runs the macOS lane (docs/plans/ci-speed.md, item 3: what can behave differently on a Mac, and a smoke
-  # set; Linux runs every file), in two timing-balanced shards on a pull request and five when called; the nightly runs every file here too. Each shard
-  # records the files it ran on the tested commit.
+  # set). The nightly runs every file here too. Each shard records the files it ran on the tested commit.
   macos-shard:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5
     needs: [scope, engine-macos, build-dist]
@@ -541,9 +541,8 @@ jobs:
       fail-fast: false
       matrix:
         node: ["24"]
-        # Pull requests split the macOS lane two ways (GitHub runs at most 5 macOS jobs at once per account); a call
-        # from main-push.yml or nightly.yml keeps five.
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4, 5]') }}
+        # GitHub runs at most 5 macOS jobs at once per account. Shards wait when other Mac jobs hold a place.
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -615,7 +614,7 @@ jobs:
       # the join's verifier runs with the same --native policy.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: >-
-          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 2 || 5 }}
+          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/5
         env:
           LANE: ${{ inputs.macos_lane || 'macos' }}
       - uses: actions/upload-artifact@v4
@@ -732,7 +731,7 @@ jobs:
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           if ! grep -q "export function linuxSkipsProblem" "$verifier"; then echo "::warning::the base revision's shard verifier has no macOS lane yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
-          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards ${{ github.event_name == 'pull_request' && 2 || 5 }} --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
+          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
 
   # The newest Node (docs/plans/test-matrix.md): what a person installs today, whose bundled SQLite can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).

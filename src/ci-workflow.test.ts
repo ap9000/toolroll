@@ -30,11 +30,7 @@ type Workflow = { file: string; on: Record<string, unknown>; jobs: Record<string
 /** An event, as the workflows see it: a pull request (its changed paths and branch), a push, the schedule, a dispatch. */
 type Event = { kind: "pull_request"; paths: string[]; branch: string; macProven?: boolean } | { kind: "push"; branch?: string; tag?: string } | { kind: "schedule" } | { kind: "workflow_dispatch" };
 
-/** ci.yml's macOS shards: two on a pull request (GitHub runs at most 5 macOS jobs at once per account), five when
- * main-push.yml or nightly.yml calls it. The expression is the one ci.yml writes; anything else is a list as written. */
-const PR_MACOS_SHARDS = "${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4, 5]') }}";
-const matrixValues = (values: unknown, event: Event): unknown[] => {
-  if (values === PR_MACOS_SHARDS) return event.kind === "pull_request" ? [1, 2] : [1, 2, 3, 4, 5];
+const matrixValues = (values: unknown): unknown[] => {
   if (!Array.isArray(values)) throw new Error("a matrix this test can't read: " + String(values));
   return values;
 };
@@ -129,7 +125,7 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
   let combos: Record<string, string>[] = [{}];
   // An `include`-only matrix: each entry is one combination (these workflows never mix `include` with other keys).
   if (Object.keys(matrix).join() === "include") combos = (matrix["include"] as Record<string, unknown>[]).map(one => Object.fromEntries(Object.entries(one).map(([key, value]) => [key, String(value)])));
-  else for (const [key, values] of Object.entries(matrix)) combos = combos.flatMap(combo => matrixValues(values, event).map(value => ({ ...combo, [key]: String(value) })));
+  else for (const [key, values] of Object.entries(matrix)) combos = combos.flatMap(combo => matrixValues(values).map(value => ({ ...combo, [key]: String(value) })));
   const fill = (text: string, combo: Record<string, string>) => text.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, key: string) => combo[key] ?? "");
   // A matrix job whose name mentions no matrix value gets GitHub's suffix: "name (v1, v2)".
   const suffix = (combo: Record<string, string>) => Object.keys(matrix).length > 0 && !/\$\{\{\s*matrix\./.test(job.name ?? id) ? ` (${Object.values(combo).join(", ")})` : "";
@@ -141,12 +137,10 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
 const SHARDS = { linux: 12, darwin: 5 } as const;
 const shardNames = (node: string) => [
   ...Array.from({ length: SHARDS.linux }, (_, at) => `node ${node} · shard ${at + 1}/${SHARDS.linux}`),
-  ...macosShardNames(node, PR_MACOS),
+  ...macosShardNames(node),
 ];
-/** The macOS shard check names (never required): count of them; their names keep "/5" whatever the count. */
-const PR_MACOS = 2;
 const skippedMacosShardsName = `node \${{ matrix.node }} · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`;
-const macosShardNames = (node: string, count: number) => Array.from({ length: count }, (_, at) => `node ${node} · macos shard ${at + 1}/${SHARDS.darwin}`);
+const macosShardNames = (node: string) => Array.from({ length: SHARDS.darwin }, (_, at) => `node ${node} · macos shard ${at + 1}/${SHARDS.darwin}`);
 const reported = (event: Event) => workflows.filter(one => triggered(one, event)).flatMap(one => Object.entries(one.jobs).flatMap(([id, job]) => checks(job, id, event, one.file)));
 const names = (event: Event) => reported(event).map(one => one.name).sort();
 const executed = (event: Event) => reported(event).filter(one => one.runs).map(one => one.name).sort();
@@ -338,13 +332,13 @@ describe("the CI workflows", () => {
     expect(workflow("ci.yml").jobs["node-latest"]?.steps?.find(step => step.uses?.startsWith("actions/setup-node@"))?.with).toMatchObject({ "node-version": "26", "check-latest": true });
     const changeOnly = release(["package.json", "CHANGELOG.md"]);
     expect(reported(changeOnly).filter(one => one.runs && /macos/.test(one.runner)).map(one => one.name).sort())
-      .toEqual(["engine · darwin-arm64", ...macosShardNames("24", PR_MACOS)].sort());
+      .toEqual(["engine · darwin-arm64", ...macosShardNames("24")].sort());
     const candidate = { ...changeOnly, macProven: true };
     const releaseFilesSkipped = ["engine · darwin-arm64", skippedMacosShardsName];
     const jobs = workflow("ci.yml").jobs;
     expect(RELEASE_FILE_SKIPS).toEqual([jobs["engine-macos"]!.name, jobs["macos-shard"]!.name]);
     expect(RELEASE_FILE_SKIPS.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);
-    const releaseFilesNotRun = [...releaseFilesSkipped, ...macosShardNames("24", PR_MACOS)];
+    const releaseFilesNotRun = [...releaseFilesSkipped, ...macosShardNames("24")];
     expect(executed(candidate)).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].filter(name => !RELEASE_PR_SKIPS.includes(name) && !releaseFilesNotRun.includes(name)).sort());
     expect(reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22")).map(one => one.name).sort()).toEqual(["install smoke · macos-latest", SKIPPED_BUILD, "workbench bundle · macos-latest", ...releaseFilesSkipped].sort());
     for (const one of reported(candidate).filter(one => !one.runs && !one.name.startsWith("node 22") && !releaseFilesSkipped.includes(one.name))) expect(ADVISORY_PR_CHECKS[one.name], one.name).toBe(one.workflow);
@@ -355,13 +349,13 @@ describe("the CI workflows", () => {
       "engine · darwin-arm64",
       "workbench bundle / binary · darwin-arm64",
       "workbench bundle / binary · darwin-x64",
-      ...shardNames("24").filter(name => name.includes("macos shard")),
+      ...macosShardNames("24"),
     ].sort());
     // Every required check and every test shard still runs on it, as on any pull request.
     expect([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24")].filter(name => !executed(withWorkbench).includes(name))).toEqual([]);
     // The macOS suite runs on the candidate before it merges, sharded; its joins run on Linux.
     const macos = reported(change).filter(one => /macos/.test(one.runner));
-    expect(macos.map(one => one.name).sort()).toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...shardNames("24").filter(name => name.includes("macos shard")), skippedShards[1]!].sort());
+    expect(macos.map(one => one.name).sort()).toEqual(["engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24"), skippedShards[1]!].sort());
     expect(reported(change).filter(one => /^node \d+ · macos-latest$/.test(one.name)).map(one => one.runner)).toEqual(["ubuntu-24.04", "ubuntu-24.04"]);
     expect(reported(change).find(one => one.name === "native · windows job object")?.runner).toBe("windows-latest");
     expect(reported(change).find(one => one.name === "native · linux cgroup")?.runner).toBe("ubuntu-latest");
@@ -458,7 +452,7 @@ describe("the CI workflows", () => {
   test("test-matrix: a documentation-only or web-only pull request skips non-applicable lanes while reporting every required check; anything more runs them", () => {
     const docs = pr(["docs/plans/test-matrix.md", "CHANGELOG.md", "README.md"]);
     const skippedMacosShards = skippedMacosShardsName;
-    expect(names(docs)).toEqual([...names(pr(["src/release.ts"])).filter(n => !macosShardNames("24", PR_MACOS).includes(n)), skippedMacosShards].sort());
+    expect(names(docs)).toEqual([...names(pr(["src/release.ts"])).filter(n => !macosShardNames("24").includes(n)), skippedMacosShards].sort());
     const linuxShards24 = shardNames("24").filter(s => !s.includes("macos"));
     expect(executed(docs)).toEqual([...linuxShards24, "engine · linux-x64", "build · dist", "node 24 · ubuntu-latest", LATEST, SCOPE, NATIVE_SCOPE, ...JOURNEY_SCOPES, ...ADVISORY.filter(name => name !== "upgrade path" && name !== "journeys · app (scripted)")].sort());
     const web = pr(["src/browser/ui/chat.tsx", "docs/plans/x.md"]);
@@ -916,12 +910,12 @@ describe("the CI workflows", () => {
     // Every required ci.yml check (the journeys are the release check's, on a Mac, not the nightly's).
     const ciRequired = REQUIRED_PR_CHECKS.filter(name => REQUIRED_PR_CHECKS_WORKFLOW[name] === CI);
     expect(ciRequired).toEqual(REQUIRED_PR_CHECKS.filter(name => !JOURNEY_CHECKS.includes(name)));
-    for (const name of [...ciRequired, ...shardNames("24").filter(n => !n.includes("macos shard")), ...macosShardNames("24", SHARDS.darwin), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
+    for (const name of [...ciRequired, ...shardNames("24"), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
     // Beside it, only the advisory workflows a release-* pull request trims run every night, in full (RELEASE_PR_SKIPS).
     expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
     for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
-      .toEqual(["nightly · release rehearsal", "engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24", SHARDS.darwin), ...macosShardNames("22", SHARDS.darwin)].sort());
+      .toEqual(["nightly · release rehearsal", "engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24"), ...macosShardNames("22")].sort());
     expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
       .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");
@@ -935,7 +929,7 @@ describe("the CI workflows", () => {
         // macOS runs its lane (the nightly every file), and its join judges that lane.
         expect(suite?.run, `${file} ${shard}`).toContain(`--env CI=true --env TOOLROLL_REQUIRE_NATIVE=${platform}${platform === "darwin" ? ' --env TOOLROLL_TEST_LANE="$LANE"' : ""} --report`);
         expect(suite?.env, `${file} ${shard}`).toEqual(platform === "darwin" ? { LANE: "${{ inputs.macos_lane || 'macos' }}" } : undefined);
-        const shardsArg = file === "ci.yml" && platform === "darwin" ? "${{ github.event_name == 'pull_request' && 2 || 5 }}" : String(SHARDS[platform]);
+        const shardsArg = String(SHARDS[platform]);
         expect(runsOf(one.jobs[join]!).at(-1)?.trimEnd(), `${file} ${join}`).toMatch(new RegExp(`--shards ${shardsArg} --native ${platform}${platform === "darwin" ? ` --lane "\\$LANE" --linux-reports "\\$RUNNER_TEMP/linux-shards" --linux-shards ${SHARDS.linux}` : ""}$`));
       }
       expect(one.jobs["macos-shard"]?.["runs-on"]).toBe("macos-latest");
@@ -1010,7 +1004,7 @@ describe("the CI workflows", () => {
         const nodeRef = file === "ci.yml" && os !== "macos" ? "${{ matrix.node }}" : node;
         // Every shard, never failing fast (a cancelled shard proves nothing), nothing tolerated.
         const count = SHARDS[os === "macos" ? "darwin" : "linux"];
-        expect(shard.strategy?.matrix, file).toEqual({ ...(file === "ci.yml" ? { node: [node] } : {}), shard: file === "ci.yml" && os === "macos" ? PR_MACOS_SHARDS : Array.from({ length: count }, (_, at) => at + 1) });
+        expect(shard.strategy?.matrix, file).toEqual({ ...(file === "ci.yml" ? { node: [node] } : {}), shard: Array.from({ length: count }, (_, at) => at + 1) });
         expect((shard.strategy as { "fail-fast"?: unknown })["fail-fast"]).toBe(false);
         expect(join.strategy?.matrix).toEqual(file === "ci.yml" && os !== "macos" ? { node: [node] } : undefined);
         // The macOS join reads the Linux shards' reports too: what Linux skipped must be in the macOS lane.
@@ -1030,7 +1024,7 @@ describe("the CI workflows", () => {
         // Each shard runs the whole suite's command on its slice and uploads Vitest's own report, written outside the
         // checkout: no candidate script summarizes it (Codex review round 1, finding 1).
         const suiteRun = runsOf(shard).find(run => run.includes("npm run test:all"));
-        expect(suiteRun).toContain(`--report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=\${{ matrix.shard }}/${file === "ci.yml" && os === "macos" ? "${{ github.event_name == 'pull_request' && 2 || 5 }}" : count}`);
+        expect(suiteRun).toContain(`--report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=\${{ matrix.shard }}/${count}`);
         expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- node scripts/dist-ready.mjs']));
         expect(shard.needs, `${file} ${shardId}`).toContain("build-dist");
         const buildDist = one.jobs["build-dist"]!;
@@ -1053,11 +1047,11 @@ describe("the CI workflows", () => {
         expect(steps.find(step => step.uses?.startsWith("actions/download-artifact@"))?.with?.["pattern"]).toBe(`${artifact}-${nodeRef}-*`);
         const verify = runsOf(join).at(-1)!;
         expect(verify).toContain("verifier=.trusted-base/scripts/ci-shards.mjs");
-        expect(verify).toContain(`node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${nodeRef} --shards ${file === "ci.yml" && os === "macos" ? "${{ github.event_name == 'pull_request' && 2 || 5 }}" : count} --native`);
+        expect(verify).toContain(`node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${nodeRef} --shards ${count} --native`);
       }
       // macOS runs the same suite command as Linux, on its own shard count (its lane picks the files).
       const suite = (job: Job) => runsOf(job).find(run => run.includes("npm run test:all"))!.replace(/^.* -- npm run test:all/, "npm run test:all");
-      expect(suite(one.jobs["macos-shard"]!)).toBe(suite(one.jobs["test-shard"]!).replace(`/${SHARDS.linux}`, file === "ci.yml" ? "/${{ github.event_name == 'pull_request' && 2 || 5 }}" : `/${SHARDS.darwin}`));
+      expect(suite(one.jobs["macos-shard"]!)).toBe(suite(one.jobs["test-shard"]!).replace(`/${SHARDS.linux}`, `/${SHARDS.darwin}`));
     }
   });
 });
