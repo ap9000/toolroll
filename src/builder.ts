@@ -15,7 +15,7 @@ import { checkoutGit, refusal as gitRefusal } from "./teardown-git.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { buildCatchUpOf, catchUpRevision, onlyBringsUpToDate, recordBuildCatchUp } from "./revision-catch-up.js";
 import { landsOn } from "./merge-checklist.js";
-import { quickCheckCommandFor, selfCheckRecord, selfCheckRepairPrompt, touchedTestFiles, trustedMainFor, type TrustedMain } from "./builder-self-check.js";
+import { canRetryQuickCheck, QUICK_RETRY, quickCheckRetried, quickCheckCommandFor, selfCheckRecord, selfCheckRepairPrompt, touchedTestFiles, trustedMainFor, type TrustedMain } from "./builder-self-check.js";
 import type { HandoffSelfCheckRecord } from "./contracts/handoff.js";
 import type { WritesMode } from "./writes-mode.js";
 import type { LaunchNetwork } from "./invoke.js";
@@ -31,6 +31,7 @@ import type { LaunchSkills } from "./skills-manifest.js";
 import { failedVerificationEvidence, sealVerificationReceipt, verificationEvidence, reuseObservationVerification } from "./verification-evidence.js";
 import { CHECK_INVENTORY_CAPTURE, CHECK_REPORT_CAPTURE, CheckBaselineUnverifiable, prepareCheckAttempt, reportFromOutput, sealCheckOutcome, sealJson, type PreparedAttempt } from "./check-report.js";
 import { CHECK_LOAD_CAPTURE, CheckLoadWatch, type MachineSample } from "./check-load.js";
+import { terminalText } from "./terminal-text.js";
 import { NOTHING_STARTED_ACTION, retriedInside } from "./check-failure.js";
 import type { CheckReport } from "./contracts/release-check.js";
 import { planTargetedRecheck, settleCoverage } from "./release-recheck.js";
@@ -1969,7 +1970,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     }
   }
 
-  // Trusted main for the builder's self-check, read BEFORE the agent runs (once it runs it can write shared refs).
+  // Pin the local branch before the agent can write shared refs. Refresh from trusted records at handoff.
   let selfCheckMain: TrustedMain;
   try { selfCheckMain = await trustedMainFor(store, taskId, store.getWorktree(worktree)?.repo ?? null, git, clock()); }
   catch { selfCheckMain = { ok: false, state: "unavailable", reason: "Toolroll couldn't read the project's main" }; }
@@ -4153,10 +4154,19 @@ async function standsAt(captured: CapturedBuild, expected: string): Promise<Buil
   return null;
 }
 
+async function handoffMain(captured: CapturedBuild, start: TrustedMain): Promise<TrustedMain> {
+  const { store, taskId, worktree, git, clock } = captured;
+  try {
+    return await trustedMainFor(store, taskId, store.getWorktree(worktree)?.repo ?? null, git, clock(), start);
+  } catch {
+    return { ok: false, state: "unavailable", reason: "Toolroll couldn't read the project's main" };
+  }
+}
+
 /** The self-check record a no-change result carries: nothing was committed, so nothing was merged or checked. */
 async function noChangeSelfCheck(captured: CapturedBuild, base: string): Promise<{ selfCheck: HandoffSelfCheckRecord } | Record<string, never>> {
-  const trusted = captured.selfCheckMain;
-  if (trusted === undefined) return {};
+  if (captured.selfCheckMain === undefined) return {};
+  const trusted = await handoffMain(captured, captured.selfCheckMain);
   const contained = trusted.ok ? await captured.git(GIT, ["--no-replace-objects", "merge-base", "--is-ancestor", trusted.main, base], { cwd: captured.worktree }) : null;
   return {
     selfCheck: selfCheckRecord({
@@ -4168,7 +4178,7 @@ async function noChangeSelfCheck(captured: CapturedBuild, base: string): Promise
       checkExitCode: null,
       ran: false,
       repairAttempted: false,
-      reason: "nothing changed, so there was nothing to check",
+      reason: ["nothing changed, so there was nothing to check", trusted.ok ? trusted.notice : trusted.reason].filter(Boolean).join(" · "),
     }, undefined),
   };
 }
@@ -4176,22 +4186,23 @@ async function noChangeSelfCheck(captured: CapturedBuild, base: string): Promise
 /**
  * The builder's self-check on current main (builder-self-check.ts), after its first `completed` handoff is committed
  * at `head`:
- * 1. Merge trusted current main (read before the agent ran) via hardened `catchUpRevision`, move checkout with
+ * 1. Merge trusted current main (refreshed at handoff) via hardened `catchUpRevision`, move checkout with
  *    `git reset --keep`, and record `recordBuildCatchUp`.
  * 2. Run the project's approved quick check inside the check fence (`launchInlineCheck`) on the merged checkout.
- * 3. On a quick-check failure, resume the builder in the SAME session ONCE to fix and rewrite its handoff, commit
- *    its fixes, and re-run the quick check once.
+ * 3. Retry a transient failure once on the same commit. On failure, resume the builder in the SAME session ONCE
+ *    to fix and rewrite its handoff, commit its fixes, and re-run the quick check once.
  * 4. Record the machine-verified pass/fail, main SHA, and any reason on the handoff — never silently hiding failure.
  */
 async function selfCheckBuild(
   captured: CapturedBuild,
-  trusted: TrustedMain,
+  start: TrustedMain,
   input: { head: string; sessionId: string | undefined; acpLoadSession: boolean | null },
 ): Promise<{ ok: true; head: string; handoff: ParsedHandoff | null; record: HandoffSelfCheckRecord } | { ok: false; ending: BuildResult }> {
   const { store, request, agent, git, worktree, branch, taskId, taskRef, scope, root, done, effective, clock } = captured;
   const repo = store.getWorktree(worktree)?.repo ?? null;
   let head = input.head;
-  const reasons: string[] = [];
+  const trusted = await handoffMain(captured, start);
+  const reasons: string[] = trusted.ok && trusted.notice ? [trusted.notice] : [];
   let main: string | null = null;
   let base = wholeChangeBaseOf(store, taskRef, branch) ?? captured.baseRevision;
   let baseState: HandoffSelfCheckRecord["baseState"];
@@ -4236,6 +4247,7 @@ async function selfCheckBuild(
     }
   }
 
+  let retried = false;
   const buildRecord = (
     fields: { checkStatus: HandoffSelfCheckRecord["checkStatus"]; checkCommand: string | null; checkExitCode: number | null; ran: boolean; repairAttempted: boolean },
     extra: readonly string[] = [],
@@ -4247,6 +4259,7 @@ async function selfCheckBuild(
       main,
       baseState,
       ...fields,
+      ...(retried ? { retried } : {}),
       reason: said.length === 0 ? null : said.join("; ").slice(0, HANDOFF_ITEM_CAP),
     }, reported);
   };
@@ -4262,7 +4275,11 @@ async function selfCheckBuild(
     return { ok: true, head, handoff: null, record: buildRecord({ checkStatus: "not-run", checkCommand: quickCommand?.command ?? null, checkExitCode: null, ran: synced && quickCommand !== null, repairAttempted: false }, extra) };
   }
 
-  const runQuick = async (): Promise<{ passed: boolean; exitCode: number | null; output: string; stopped: boolean; failLabel: string }> => {
+  const stillApproved = () => {
+    const live = quickCheckCommandFor(store, repo, taskId);
+    return live?.id === quickCommand.id && live.digest === quickCommand.digest;
+  };
+  const runQuick = async (attempt?: 1 | 2): Promise<{ retryable?: boolean; passed: boolean; exitCode: number | null; output: string; stopped: boolean; failLabel: string }> => {
     if (stopRequestedFor(store, request.runId, request.shouldStop)) {
       return { passed: false, exitCode: null, output: "", stopped: true, failLabel: "stopped" };
     }
@@ -4280,7 +4297,7 @@ async function selfCheckBuild(
       now: clock,
       evidenceRoot: root,
       envAllowlist: setupEnvAllowlistFor(store),
-      beforeSpawn: () => !stopRequestedFor(store, request.runId, request.shouldStop) && store.proveRunnerCustodyForSpawn(request.runId, clock()),
+      beforeSpawn: () => (attempt !== 2 || stillApproved()) && !stopRequestedFor(store, request.runId, request.shouldStop) && store.proveRunnerCustodyForSpawn(request.runId, clock()),
       onSpawn: pid => {
         request.onProviderSpawn?.(pid);
         if (stopRequestedFor(store, request.runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
@@ -4289,18 +4306,45 @@ async function selfCheckBuild(
     if (stopRequestedFor(store, request.runId, request.shouldStop) || ran.stoppedByPlane === true) {
       return { passed: false, exitCode: null, output: "", stopped: true, failLabel: "stopped" };
     }
-    if (!ran.notFound && !ran.timedOut && ran.code === 0) {
-      return { passed: true, exitCode: 0, output: "", stopped: false, failLabel: "" };
-    }
+    const passed = !ran.notFound && !ran.timedOut && ran.code === 0;
+    if (passed && attempt !== 2) return { passed: true, exitCode: 0, output: "", stopped: false, failLabel: "" };
     const combined = [ran.stdout.trim(), ran.stderr.trim()].filter(Boolean).join("\n");
+    if (attempt !== undefined) {
+      const output = boundStreamHeadTail(scrubSecrets(terminalText(combined)), 4_000);
+      const label = ran.timedOut ? "timed out" : ran.notFound || ran.transientSpawnFailure ? "could not start" : ran.signal ?? `exit ${ran.code}`;
+      store.addRunNote(request.runId, "Toolroll", `Self-check attempt ${attempt} on ${head.slice(0, 8)} (${label})\n${output}`, clock());
+    }
+    if (passed) return { passed: true, exitCode: 0, output: "", stopped: false, failLabel: "" };
     const hits = scanForSecrets(combined);
     const clean = hits.length > 0 ? redactSecretLines(combined, hits) : combined;
     const bounded = boundStreamHeadTail(clean, 4_000);
     const failLabel = ran.timedOut ? "timed out" : ran.notFound ? "could not start" : `exit ${ran.code}`;
-    return { passed: false, exitCode: ran.notFound || ran.timedOut ? null : ran.code, output: bounded, stopped: false, failLabel };
+    const retryable = attempt === 1 && await canRetryQuickCheck(ran, combined, git, worktree, base, head);
+    return { retryable, passed: false, exitCode: ran.notFound || ran.timedOut ? null : ran.code, output: bounded, stopped: false, failLabel };
   };
 
-  const first = await runQuick();
+  // Only the initial failure can spend this build's retry. A failed retry supplies the repair prompt below.
+  let first = await runQuick(1);
+  if (first.retryable) {
+    const unchanged = async () => (await unhandedChanges(git, worktree))?.length === 0 && await standsAt(captured, head) === null;
+    const unavailable = (why: string) => ({
+      ok: true as const, head, handoff: null,
+      record: buildRecord({ checkStatus: "failed", checkCommand: quickCommand.command, checkExitCode: first.exitCode, ran: true, repairAttempted: false }, [why]),
+    });
+    if (!await unchanged()) return unavailable("The checkout changed before the retry.");
+    const lapsed = proveLeaseNow(captured);
+    if (lapsed !== null) return { ok: false, ending: lapsed };
+    retried = store.transact(() => {
+      if (quickCheckRetried(store, request.runId) || !stillApproved() || stopRequestedFor(store, request.runId, request.shouldStop)) return false;
+      store.recordAction({ at: clock().toISOString(), actor: "toolroll", repo, taskId, runId: request.runId,
+        source: "work", action: QUICK_RETRY, outcome: "retry", detail: head });
+      return true;
+    });
+    if (retried) first = await runQuick(2);
+    if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, ending: { ok: false, reason: "stopped", message: await stoppedWords(captured) } };
+    if (!stillApproved()) return unavailable("The approved check changed before the retry finished.");
+    if (retried && !first.stopped && !await unchanged()) return unavailable("The checkout changed during the retry.");
+  }
   if (first.stopped) return { ok: false, ending: { ok: false, reason: "stopped", message: await stoppedWords(captured) } };
   if (first.passed) {
     return {

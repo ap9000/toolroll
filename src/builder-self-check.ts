@@ -2,18 +2,20 @@
  * The builder's self-check on current main before handoff (rm-89 / A55).
  * After an attempt's first `completed` handoff is committed, Toolroll:
  *
- * 1. merges the project's TRUSTED current main (read BEFORE the agent ran, from Toolroll's own records —
+ * 1. merges the project's TRUSTED current main (refreshed at handoff, from Toolroll's own records —
  *    landing branch for local-landing projects, fetched remote main for PR projects — never a ref the build
  *    can move) through the existing hardened git helper (`revision-catch-up.ts catchUpRevision`), moves the
  *    checkout with `git reset --keep`, and records the base move (`recordBuildCatchUp`);
  * 2. runs the project's approved quick check inside the check fence (`launchInlineCheck`) on the merged tree;
- * 3. if the quick check fails, sends the failure back to the builder in the SAME session ONCE to fix and
- *    rewrite its handoff, commits any fixes, and re-runs the quick check once;
+ * 3. retries a transient failure once on the same commit. On failure, sends it back to the builder in the SAME
+ *    session ONCE to fix and rewrite its handoff, commits any fixes, and re-runs the quick check once;
  * 4. records the machine-verified result (pass/fail, main SHA, base state, repair status, reason) on both the
  *    handoff artifact and the typed HandoffResult. Never silent on failure; bounded to one repair turn.
  */
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { OVERFLOW_CODE, type ExecResult } from "./exec.js";
+import { classifyGateFailure, failingTestsOf } from "./gate-failure.js";
 import type { Runner } from "./backend.js";
 import { trustedRemoteIdentity, type Store, type VerifyCommand } from "./store.js";
 import type { HandoffSelfCheckRecord } from "./contracts/handoff.js";
@@ -22,23 +24,21 @@ import { HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, HEADLESS_RULE, SELF_CHECK_TEST_CA
 import { fence, fenceLines } from "./brief-fence.js";
 import { checkCommandFor, effectiveCheckLevel, liveQuickCommand } from "./check-levels.js";
 import { TRUSTED_MAIN_CLEAR_MS, trustedMainOf } from "./nightly-check.js";
-import { landingBranchOf, publishesThroughPullRequests } from "./local-landing.js";
+import { LAND_INTENT, LAND_SETTLED, landingBranchOf, publishesThroughPullRequests } from "./local-landing.js";
 
 const OID = /^[0-9a-f]{40}$/;
 const PLAIN_BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
 
 /** Main as Toolroll's own records say, or why there is none to merge. */
 export type TrustedMain =
-  | { ok: true; main: string; label: string; source: "landing" | "remote" }
+  | { ok: true; main: string; label: string; source: "landing" | "remote"; notice?: string }
   | { ok: false; state: "not-refreshed" | "unavailable"; reason: string };
 
 /**
- * The project's trusted main for a build's self-check, read BEFORE its agent starts (the build can write shared
- * refs once it runs). Local-landing projects read their landing branch's commit; PR projects read the plane's
- * last fetched remote main (`trustedMainOf`), never local main. Prepared candidates and coding reviews keep the
- * base they were proved against.
+ * Pin the local branch before the agent can write shared refs. At handoff a new local tip needs a matching
+ * settled landing. Remote projects always use the plane's latest read, including a failure or expiry.
  */
-export async function trustedMainFor(store: Store, taskId: string, repo: string | null, git: Runner, now: Date): Promise<TrustedMain> {
+export async function trustedMainFor(store: Store, taskId: string, repo: string | null, git: Runner, now: Date, start?: TrustedMain): Promise<TrustedMain> {
   if (repo === null) return { ok: false, state: "unavailable", reason: "the task has no project folder" };
   if (store.getScope(taskId)?.candidate != null || store.filedViaOf(taskId)?.startsWith("coding:") === true) {
     return { ok: false, state: "not-refreshed", reason: "a prepared result keeps the base it was checked against" };
@@ -50,7 +50,15 @@ export async function trustedMainFor(store: Store, taskId: string, repo: string 
       : { ok: true, main, label: "remote-main", source: "remote" };
   }
   const read = (args: readonly string[]) => git("git", ["--no-replace-objects", ...args], { cwd: repo, timeoutMs: 30_000 });
+  if (start !== undefined && !start.ok) return start;
+  if (start !== undefined && (start.source !== "landing" || !OID.test(start.main) || !PLAIN_BRANCH.test(start.label))) {
+    return { ok: false, state: "not-refreshed", reason: "Toolroll couldn't confirm the original landing branch" };
+  }
   let branch = landingBranchOf(store, repo, null);
+  if (start !== undefined) {
+    if (branch !== null && branch !== start.label) return { ok: false, state: "not-refreshed", reason: "the landing branch changed during the build" };
+    branch = start.label;
+  }
   if (branch === null) {
     const standing = await read(["symbolic-ref", "--short", "-q", "HEAD"]);
     const headBranch = standing.code === 0 ? standing.stdout.trim() : null;
@@ -59,7 +67,20 @@ export async function trustedMainFor(store: Store, taskId: string, repo: string 
   if (branch === null || !PLAIN_BRANCH.test(branch)) return { ok: false, state: "unavailable", reason: "Toolroll couldn't tell which branch work lands on" };
   const head = await read(["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
   const main = head.stdout.trim();
-  if (head.code !== 0 || !OID.test(main)) return { ok: false, state: "unavailable", reason: `Toolroll couldn't read ${branch}` };
+  if (head.code !== 0 || !OID.test(main)) {
+    const reason = `Toolroll couldn't read ${branch}`;
+    return start ? { ...start, notice: reason } : { ok: false, state: "unavailable", reason };
+  }
+  if (start !== undefined && main !== start.main) {
+    const landed = store.handle.prepare(`SELECT i.detail FROM action_ledger s JOIN action_ledger i ON i.id = CAST(s.outcome AS INTEGER)
+      WHERE s.repo = ? AND s.action = ? AND s.outcome IN (i.id || ':landed', i.id || ':landed:brought-in') AND i.repo = s.repo AND i.action = ?
+      ORDER BY s.id DESC LIMIT 1`).get(repo, LAND_SETTLED, LAND_INTENT);
+    const intent = JSON.parse(String(landed?.["detail"] ?? "null"));
+    if (intent?.v !== 1 || intent.ref !== `refs/heads/${branch}` || intent.commit !== main ||
+        (await read(["merge-base", "--is-ancestor", start.main, main])).code !== 0) {
+      return { ...start, notice: `Toolroll couldn't verify the latest commit on ${branch}.` };
+    }
+  }
   return { ok: true, main, label: branch, source: "landing" };
 }
 
@@ -77,6 +98,27 @@ export function quickCheckCommandFor(store: Store, repo: string | null, taskId: 
   const quick = liveQuickCommand(store, repo);
   if (quick !== null) return quick;
   return level === "quick" ? checkCommandFor(store, repo, "quick").command : null;
+}
+
+/** A reported test failure takes precedence over a later timeout or kill. Only untouched test timeouts qualify. */
+export async function canRetryQuickCheck(ran: ExecResult, log: string, git: Runner, cwd: string, base: string, head: string): Promise<boolean> {
+  if (ran.code === OVERFLOW_CODE || ran.notFound || ran.stoppedByPlane || ran.heldOutput || (ran.containment && !("empty" in ran.containment && ran.containment.empty))) return false;
+  const failures = failingTestsOf(log);
+  if (!failures?.length) {
+    // sandbox-launch also reports SIGKILL and SIGTERM as shell exit codes.
+    return ran.transientSpawnFailure === true || ran.timedOut || ran.signal === "SIGKILL" || ran.signal === "SIGTERM" || ran.code === 137 || ran.code === 143;
+  }
+  if (!failures.every(test => test.timedOut)) return false;
+  const diff = await git("git", ["--no-replace-objects", "diff", "--name-only", "--no-renames", "-z", base, head, "--"], { cwd });
+  const paths = diff.code === 0 && !diff.heldOutput ? diff.stdout.split("\0").filter(Boolean) : null;
+  return classifyGateFailure({ configured: true, ran: true, exitCode: ran.code }, log, paths).kind === "untouched-test-timeout";
+}
+
+/** A retry is spent before launch, even if the worker stops before saving its handoff. */
+export const QUICK_RETRY = "builder quick check";
+export function quickCheckRetried(store: Store, runId: number): boolean {
+  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE run_id = ? AND action = ? AND outcome = 'retry' LIMIT 1")
+    .get(runId, QUICK_RETRY) !== undefined;
 }
 
 /** Test files next to the changed paths that exist in the checkout (`src/a.ts` → `src/a.test.ts`), at most 20. */

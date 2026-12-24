@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- Checks that fail because the machine was busy run once more by themselves, and builds check against the latest main.
 - A build's check now stops and names the file if Git was told to ignore changes to it.
 - **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.

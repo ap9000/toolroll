@@ -36,6 +36,8 @@ export type ExecResult = {
   timedOut: boolean;
   /** Binary is not on PATH — distinct from "ran and failed", and worth saying so. */
   notFound: boolean;
+  /** The OS still had no process slot or file descriptor after the bounded spawn retries. */
+  transientSpawnFailure?: boolean;
   /**
    * The OS containment this spawn had (OS containment plan). Absent under
    * observed containment. `refused` = required containment could not be
@@ -846,7 +848,7 @@ export async function retryTransientSpawn(
     await sleep(delay);
     last = await attempt();
   }
-  return last.result;
+  return last.transient ? { ...last.result, transientSpawnFailure: true } : last.result;
 }
 
 export function run(file: string, args: readonly string[], options: RunOptions = {}): Promise<ExecResult> {
