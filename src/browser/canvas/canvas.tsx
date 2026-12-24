@@ -182,11 +182,16 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
 
   // Back from a live task lands on the pane's existing history entry.
   useLayoutEffect(() => {
-    const place = history.state?.canvasReturn;
-    if (entry.current || !place?.attached || place.project !== list.project.id) return;
-    const page = list.pages.slice(0,3).find(p => p.slug === place.slug && p.digest === place.digest);
-    const trigger = page && document.querySelector<HTMLElement>(`[data-canvas-card="${CSS.escape(page.slug)}"] .cv-open`);
-    if (page && trigger) show(page.slug, trigger, true);
+    function resume() {
+      const place = history.state?.canvasReturn;
+      if (entry.current || !place?.attached || place.project !== list.project.id) return;
+      const page = list.pages.slice(0,3).find(p => p.slug === place.slug && p.digest === place.digest);
+      const trigger = page && document.querySelector<HTMLElement>(`[data-canvas-card="${CSS.escape(page.slug)}"] .cv-open`);
+      if (page && trigger) show(page.slug, trigger, true);
+    }
+    resume();
+    window.addEventListener("popstate", resume);
+    return () => window.removeEventListener("popstate", resume);
   }, [list]);
   const context = {place,open,show,close};
   const cards = list.pages.slice(0,3);

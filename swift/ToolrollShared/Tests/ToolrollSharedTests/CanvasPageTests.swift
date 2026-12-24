@@ -121,9 +121,10 @@ import Testing
 }
 
 @Test func pageBlockGrammar() throws {
-    struct Example: Decodable { let body: String, blocks: [PageBlock] }
+    struct Example: Decodable { let body: String, blocks: [PageBlock], labels: [String]? }
     let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-blocks.json")
     for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: file)) {
+        #expect(PageCitations(item.body).labels == (item.labels ?? []))
         #expect(PageBlock.parse(item.body) == item.blocks)
     }
 }

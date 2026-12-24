@@ -150,8 +150,12 @@ struct CanvasPagePane: View {
                     }
                 }, openTask: { id in
                     guard session == store.pageSessionID, client === store.client, detail == pages.detail else { return }
-                    store.pageReturnPosition = (key, position.offset)
-                    Task { await pages.navigate(.task(id), store: store) }
+                    let offset = position.offset
+                    Task {
+                        if await pages.navigate(.task(id), store: store), session == store.pageSessionID {
+                            store.pageReturnPosition = (key, offset)
+                        }
+                    }
                 }, markdown: { text, citations in
                     NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false, citations: citations)
                 })
@@ -393,12 +397,12 @@ struct CanvasPagePane: View {
     }
 }
 
-@MainActor private final class PageScrollPosition {
+@MainActor final class PageScrollPosition {
     weak var anchor: NSView?
     var offset: CGFloat { anchor?.enclosingScrollView?.documentVisibleRect.minY ?? 0 }
 }
 
-private struct PageScrollAnchor: NSViewRepresentable {
+struct PageScrollAnchor: NSViewRepresentable {
     let position: PageScrollPosition
     let store: WorkbenchStore
     let key: String
@@ -409,8 +413,8 @@ private struct PageScrollAnchor: NSViewRepresentable {
             super.layout()
             guard let target, let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
             let bottom = max(0, doc.bounds.height - scroll.documentVisibleRect.height)
+            self.target = nil
             doc.scroll(NSPoint(x: 0, y: min(target, bottom)))
-            if bottom >= target { self.target = nil }
         }
     }
 

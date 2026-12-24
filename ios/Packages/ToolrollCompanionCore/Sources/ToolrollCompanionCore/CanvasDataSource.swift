@@ -1,5 +1,9 @@
 import Foundation
 
+extension CompanionRPCError {
+    public var invalidatesCanvasPage: Bool { [Self.standingRevoked, "not_found", Self.routeNotAllowed].contains(code) }
+}
+
 public enum CanvasPagePlace: Hashable, Sendable {
     case thread(String), task(String)
 

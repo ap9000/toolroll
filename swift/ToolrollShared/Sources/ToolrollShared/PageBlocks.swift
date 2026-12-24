@@ -10,7 +10,6 @@ public struct PageBlock: Decodable, Equatable, Sendable {
     public let limit: Int
     public let board: String?
 
-    private static let marker = try! NSRegularExpression(pattern: #"^[ \t]*(`{3,}|~{3,})([^\u2028\u2029]*)\z"#)
     private static let indent = try! NSRegularExpression(pattern: #"^(?: {4}| {0,3}\t)"#)
     private static let tokens = try! NSRegularExpression(pattern:
         #"\\[^\u2028\u2029]|`+|\[\[([^\[\]]{1,200})\]\]|\]\(|[\[\]()]"#)
@@ -18,22 +17,23 @@ public struct PageBlock: Decodable, Equatable, Sendable {
     public static func parse(_ body: String) -> [Self] {
         guard body.contains("[["), body.utf8.count <= 256 * 1024 else { return [] }
         var blocks: [Self] = []
-        var fence = "", ticks = 0, brackets = 0, destination = 0
+        var fence: PageCitations.Fence?
+        var ticks = 0, brackets = 0, destination = 0
         let lines = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         for (line, raw) in lines.components(separatedBy: "\n").enumerated() {
             let ns = raw as NSString
             let range = NSRange(location: 0, length: ns.length)
-            if let match = marker.firstMatch(in: raw, range: range) {
-                let run = ns.substring(with: match.range(at: 1)), info = ns.substring(with: match.range(at: 2))
-                if !fence.isEmpty {
-                    if run.hasPrefix(fence), info.trimmingCharacters(in: PageCitations.spaces).isEmpty { fence = "" }
-                    continue
-                }
-                if !run.hasPrefix("`") || !info.contains("`") { fence = run; continue }
+            let marker = PageCitations.Fence(raw)
+            if let open = fence {
+                if marker?.closes(open) == true { fence = nil }
+                continue
             }
-            if !fence.isEmpty { continue }
             let trimmed = raw.trimmingCharacters(in: PageCitations.spaces)
-            if trimmed.isEmpty { ticks = 0; brackets = 0; destination = 0; continue }
+            if marker != nil || trimmed.isEmpty {
+                fence = marker
+                ticks = 0; brackets = 0; destination = 0
+                continue
+            }
             if indent.firstMatch(in: raw, range: range) != nil { continue }
             for match in tokens.matches(in: raw, range: range) {
                 let token = ns.substring(with: match.range)
@@ -121,12 +121,14 @@ public struct PageBlocksReply: Decodable, Sendable {
     }
 
     private var state, project, slug, digest, requested, readAt: String?
+    fileprivate var unsupported: Bool { state == "unsupported" }
     private var sources: [String]?
     private var blocks: [Block]?
     public var supported: Bool { state == "supported" && sources == ["tasks", "roadmap"] }
 
     public init(supported: Bool) {
-        if supported { state = "supported"; sources = ["tasks", "roadmap"] }
+        state = supported ? "supported" : "unsupported"
+        if supported { sources = ["tasks", "roadmap"] }
     }
 
     public init(detail: CanvasPageDetail, requested: String, at: Date, blocks: [Block]) {
@@ -205,6 +207,11 @@ public final class PageBlockReader {
                 guard !indexes.isEmpty else { return }
                 let reply = try await read(indexes.map(String.init).joined(separator: ","))
                 try Task.checkCancellation()
+                if reply.unsupported {
+                    supported = false
+                    saved.removeAll()
+                    return
+                }
                 let (date, blocks) = try reply.checked(detail, indexes: indexes, parsed: parsed)
                 for block in blocks {
                     if block.state == "ok" && (!block.rows.isEmpty || !block.truncated) {

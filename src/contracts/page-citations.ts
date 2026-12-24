@@ -1,3 +1,5 @@
+import { pageFence } from "./canvas-page.js";
+
 /** Page v1. Match on the whole saved body, before option selection or Markdown rendering.
  * Offsets and the 160-unit label limit are UTF-16 on both clients. The ordinal, never
  * the label or a client-provided id, selects the citation on the engine. */
@@ -17,14 +19,13 @@ export function pageCitations(body: string): Citation[] {
   for (const line of body.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
     const raw = line[0].replace(/[\r\n]+$/, "");
     const text = raw.replace(/^(?: {0,3}>[ \t]?)+/, "");
-    const marker = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(text);
+    const marker = pageFence(text, fence);
     if (fence) {
-      if (marker?.[1]?.startsWith(fence) && /^[ \t]*$/.test(marker[2]!)) fence = "";
+      if (marker) fence = "";
       continue;
     }
-    if (/^[ \t]*$/.test(text)) { ticks = brackets = destination = 0; continue; }
-    if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) {
-      fence = marker[1]!; ticks = brackets = destination = 0; continue;
+    if (marker || /^[ \t]*$/.test(text)) {
+      fence = marker; ticks = brackets = destination = 0; continue;
     }
     if (/^(?: {4}|\t| {0,3}\[[^\]]+\]:)/.test(text)) continue;
     for (let i = 0; i < raw.length;) {

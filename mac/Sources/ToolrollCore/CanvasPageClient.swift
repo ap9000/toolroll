@@ -65,8 +65,10 @@ extension ToolrollClient {
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
               reference.wholeMatch(of: /capabilities|[0-5](?:,[0-5]){0,5}/) != nil
         else { throw PageBlocksReply.Failure.invalid }
+        guard transport.isLocalSession else { return PageBlocksReply(supported: false) }
         do { return try await pageRead(detail, field: "blocks", reference: reference) }
-        catch ToolrollClientError.httpStatus(400, _) where reference == "capabilities" {
+        catch ToolrollClientError.httpStatus(404, _),
+              ToolrollClientError.httpStatus(400, _) where reference == "capabilities" {
             return PageBlocksReply(supported: false)
         }
     }

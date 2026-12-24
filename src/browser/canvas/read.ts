@@ -9,8 +9,8 @@ export function pageReader<T>(detail: PageRead, field: "blocks" | "history" | "e
       { signal, cache: "no-store" });
     signal.throwIfAborted();
     if (!result.ok) {
+      if (field === "blocks" && (result.status === 404 || (reference === "capabilities" && result.status === 400))) throw Error("unsupported");
       if ([401,403,404].includes(result.status) || result.type === "opaqueredirect") unavailable();
-      if (field === "blocks" && reference === "capabilities" && result.status === 400) throw Error("unsupported");
       throw Error();
     }
     const value = await result.json();

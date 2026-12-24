@@ -80,6 +80,15 @@ type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; retu
 export type PageRead = PageChoice & { links: ResolvedLink[]; truncated?: true; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 
+/** A closing fence can be longer, with only spaces or tabs after it. */
+export function pageFence(line: string, open = "") {
+  const match = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
+  if (!match) return "";
+  const run = match[1]!, info = match[2]!;
+  if (open) return run.startsWith(open) && /^[ \t]*$/.test(info) ? run : "";
+  return run[0] === "`" && info.includes("`") ? "" : run;
+}
+
 /** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and
  * tabs count as space here, so both read every page the same (test/fixtures/canvas-page-parts.json). */
 export function pageParts(body: string): { before: string; options: PageSection[]; after: string } {
@@ -88,12 +97,11 @@ export function pageParts(body: string): { before: string; options: PageSection[
   let current: PageSection | undefined;
   for (const match of body.matchAll(/^.*$/gm)) {
     const line = match[0], at = match.index!;
-    const [, marker, rest] = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-    if (fence) {
-      if (marker?.startsWith(fence) && !/[^ \t]/.test(rest!)) fence = "";
+    const marker = pageFence(line, fence);
+    if (fence || marker) {
+      if (marker) fence = fence ? "" : marker;
       continue;
     }
-    if (marker) { fence = marker; continue; }
     if (!/^#{1,2}(?:[ \t]|$)/.test(line)) continue;
     if (current) {
       current.body = body.slice(start, at);
@@ -122,7 +130,7 @@ export function pageParts(body: string): { before: string; options: PageSection[
 
 export function plainPreview(markdown: string, max: number): string {
   const text = markdown
-    .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
+    .replace(/^ {0,3}(?:`{3,}|~{3,}).*$/gm, "")
     .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
     .replace(/^[ \t]*(?:-{3,}|={3,})[ \t]*$/gm, "")
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, "")

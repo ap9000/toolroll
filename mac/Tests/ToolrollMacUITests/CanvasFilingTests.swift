@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import struct ToolrollShared.CanvasPageDraft
@@ -309,6 +310,22 @@ func canvasCaptureSave() async throws {
 }
 
 
+@Test("Returning to a shorter Page leaves the reader free to scroll")
+@MainActor
+func canvasPageReturn() {
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    let document = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
+    scroll.documentView = document
+    let anchor = PageScrollAnchor.Anchor()
+    document.addSubview(anchor)
+    anchor.target = 800
+    anchor.layout()
+    #expect(scroll.documentVisibleRect.maxY == document.bounds.maxY)
+    document.scroll(.zero)
+    anchor.layout()
+    #expect(scroll.documentVisibleRect.minY == 0)
+}
+
 @Test("A Page keeps its last task on a failed refresh and drops a cancelled response")
 @MainActor
 func canvasPageRefresh() async {
@@ -341,4 +358,6 @@ func canvasPageRefresh() async {
     #expect(reader.failed == [0])
     await reader.load(.refresh, detail: detail, parsed: parsed) { _ in reply }?.value
     #expect(reader.failed.isEmpty)
+    await reader.load(.refresh, detail: detail, parsed: parsed) { _ in PageBlocksReply(supported: false) }?.value
+    #expect(reader.supported == false && reader.saved.isEmpty)
 }
