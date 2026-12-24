@@ -401,3 +401,10 @@ func jumpButtonShowsOnlyWhenEndOffScreen() {
     #expect(!follow.newReply)
     #expect(!follow.showsJumpButton)
 }
+
+@Test("A Page heading starts its own paragraph; chat keeps its lines as written")
+func pageHeadingSpacing() {
+    let source = "Refund the card.\n## Next steps\nCall the bank."
+    #expect(ChatMarkdown.blocks(source, page: true) == [.prose("Refund the card.\n\n**Next steps**\nCall the bank.")])
+    #expect(ChatMarkdown.blocks(source) == [.prose("Refund the card.\n**Next steps**\nCall the bank.")])
+}
