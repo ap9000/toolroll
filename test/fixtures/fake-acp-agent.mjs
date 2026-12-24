@@ -128,10 +128,10 @@ process.stdin.on("data", chunk => {
       }
       if (mode === "pipe-holder" || mode === "escaped-pipe-holder") {
         // On macOS the host can witness the detached child and must then wait for it to exit.
-        // Hold both pipes until the gateway closes its end of stdout (a Node socket pair).
+        // Read both Node socket pairs to EOF. A leak on either must keep the holder alive.
         // Waiting for the test to kill us after the run returns would deadlock that wait.
         const stray = mode === "escaped-pipe-holder" && process.platform === "darwin"
-          ? spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: [1, "inherit", "inherit"], detached: true })
+          ? spawn(process.execPath, ["-e", `process.stdin.resume(); new (require("node:net").Socket)({fd:3, readable:true}).resume()`], { stdio: [1, "inherit", "inherit", 2], detached: true })
           : spawn("sleep", ["300"], { stdio: ["ignore", "inherit", "inherit"], detached: mode === "escaped-pipe-holder" });
         writeFileSync(join(cwd, "stray.pid"), String(stray.pid));
       }

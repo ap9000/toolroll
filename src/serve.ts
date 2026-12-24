@@ -1954,6 +1954,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
     return {
       sessionId: session?.id ?? NOT_STARTED_SESSION, user: session?.approver ?? who.name, version: leadChatVersion({ ...rows, focusTask }),
+      ...(rows.thread === null ? {} : { threadId: rows.thread }),
       messages: leadBrowserMessages(rows, back, { task: focusTask?.id ?? null, project: chatProject }),
       pendingTurnId: rows.pending?.id ?? null, requestId: randomBytes(16).toString("hex"), maxChars: LEAD_MESSAGE_MAX_CHARS,
       taskId: focusTask?.id ?? null, resultRunId, project: focusTask === null ? chatProject : null, failure: rows.pending === null ? rows.failure : null,
