@@ -6306,6 +6306,13 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     ].join("\n");
     write(original);
     const git = (...args) => execFileSync("git", ["-C", project, ...args], { env: checkedEnv(install.env), stdio: "ignore" });
+    for (const [title, line] of [["Receipt plan", "List the tax separately."], ["Checkout options", "Show tax after discounts."]]) {
+      write(original.replace("Checkout layout", title).replace("Show the receipt after payment.", line));
+      git("add", "--", path);
+      git("commit", "-qm", title, "--", path);
+      git("commit", "--allow-empty", "-qm", "Review totals");
+    }
+    write(original);
     git("add", "--", path);
     git("commit", "-qm", "Compare checkout layouts", "--", path);
     const edited = original.replace("List each discount.", "Show **each saving** beside its item.");
@@ -6340,8 +6347,8 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     await on.fill('form[action="/password/set"] input[name="again"]', password);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/password/set"] button[type="submit"]').click()]);
     await until("back on the thread", async () => on.url() === chat, { timeoutMs: 15_000, seen: () => on.url() });
-    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
-      const reducedMotion = width === 1280 && colorScheme === "light" ? "no-preference" : "reduce";
+    for (const [width, height] of [[1440, 900], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = width === 1440 && colorScheme === "light" ? "no-preference" : "reduce";
       const viewport = { width, height };
       const prefix = "canvas-" + width + "-" + colorScheme + "-";
       const capture = name => screen(on, prefix + name);
@@ -6376,11 +6383,44 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Changes").click();
       await waitFor(pane.locator(".cv-added", { hasText: "beside its item" }), "the new line");
       await waitFor(pane.locator(".cv-removed", { hasText: "List each discount." }), "the old line");
+      const compareHistory = async (tab, panel, name) => {
+        const more = button(panel, "More");
+        const top = await panel.locator(".cv-body").evaluate(el => el.scrollTop);
+        await more.click();
+        await button(tab, "History").press("Enter");
+        const history = panel.locator(".cv-back");
+        const versions = history.getByLabel("From version", { exact: true });
+        await waitFor(versions, "Page history");
+        if (await versions.locator("option").count() !== 3) throw Error("Expected exactly three committed versions");
+        await versions.selectOption({ index: 2 });
+        await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "current file");
+        await history.getByLabel("Compare with", { exact: true }).selectOption({ index: 2 });
+        await waitFor(history.locator(".cv-removed", { hasText: "Receipt plan" }), "earlier title");
+        await waitFor(history.locator(".cv-added", { hasText: "Show tax after discounts." }), "unselected option");
+        if (await history.locator(".cv-pickers select").evaluateAll(nodes => nodes.some(el =>
+          el.offsetHeight < 44 || el.getBoundingClientRect().right > innerWidth))) throw Error("History controls clipped");
+        await screen(tab, prefix + name);
+        if (name === "history") {
+          await history.locator("summary").click();
+          await waitFor(history.locator("code").first(), "full commit");
+          git("commit", "--allow-empty", "-qm", "Review the receipt");
+          await versions.selectOption({ index: 0 });
+          await waitFor(history.getByText(/latest commit changed/), "outdated history");
+          await screen(tab, prefix + "moved");
+          await button(history, "Try again").click();
+          await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "fresh comparison");
+        }
+        await button(panel, "Back to page").click();
+        await history.waitFor({ state: "detached" });
+        if (await panel.locator(".cv-body").evaluate(el => el.scrollTop) !== top) throw Error("History lost the page position");
+      };
+      await compareHistory(on, pane, "history");
       await capture("changes");
       if (width > 760) {
         await button(pane, "Focus").click();
         await waitFor(button(pane, "Exit focus"), "Focus");
         await capture("focus");
+        await compareHistory(on, pane, "history-focus");
         await on.keyboard.press("Escape");
         await waitFor(button(pane, "Focus"), "the split again");
       } else {
@@ -6443,6 +6483,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
         await waitFor(library.locator('button[aria-pressed=true]', { hasText: /^B$/ }), "the shared option after sign-in");
         await waitFor(library.getByText("each saving", { exact: true }), "the shared preview");
         await screen(reader, prefix + "library");
+        await compareHistory(reader, library, "library-history");
         const from = reader.url();
         await library.getByRole("link", { name: /^Open task/ }).click();
         await waitFor(reader.locator('[data-canvas-card="checkout"]'), "the task a Library page names");
@@ -6477,6 +6518,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Changes").click();
       await waitFor(pane.locator(".cv-added"), "the task comparison");
       await capture("task-changes");
+      await compareHistory(on, pane, "task-history");
       await button(pane, "Apply to task").click();
       await until("Activity with the task draft", async () => await taskBox.isVisible() && await taskBox.inputValue() === expected);
       if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Task choice not saved");
@@ -6495,6 +6537,31 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await opener.click();
       await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "the long document");
       await capture("long");
+      const paper = pane.locator(".cv-body");
+      const position = await paper.evaluate(el => el.scrollTop = Math.floor(el.scrollHeight / 2));
+      await button(pane, "More").click();
+      await button(on, "History").click();
+      const history = pane.locator(".cv-back");
+      await button(history, "Next").click();
+      await waitFor(history.getByText(/^301–/), "next section of the large diff");
+      await capture("history-long");
+      await button(history, "Back to page").click();
+      await history.waitFor({ state: "detached" });
+      if (Math.abs(await paper.evaluate(el => el.scrollTop) - position) > 1) throw Error("History lost the long Page position");
+      for (const [state, words] of [["list", "No earlier version"], ["unreadable", "Couldn’t read history"]]) {
+        await on.route("**/engine/canvas/pages/checkout?*history=list", route =>
+          route.fulfill({ json: { state, entries: [], limited: false } }), { times: 1 });
+        await button(pane, "More").click();
+        await button(on, "History").click();
+        await waitFor(history.getByText(words, { exact: false }), state);
+        await capture("history-" + state);
+        if (state === "unreadable") {
+          await button(history, "Try again").click();
+          await waitFor(button(history, "Next"), "recovered history");
+        }
+        await button(history, "Back to page").click();
+        await history.waitFor({ state: "detached" });
+      }
       await button(pane, width > 760 ? "Close" : "Done").click();
       await pane.waitFor({ state: "detached" });
       await on.route("**/engine/canvas/pages/checkout?*", route => route.fulfill({ status: 200, body: "unreadable" }), { times: 1 });

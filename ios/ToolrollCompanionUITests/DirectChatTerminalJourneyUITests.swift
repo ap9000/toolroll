@@ -107,6 +107,20 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         option.tap()
         waitFor("Added Add the discounts first")
         shot("canvas-changes-\(mode)")
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["History"].firstMatch.tap()
+        let versions = app.buttons["From version"].firstMatch
+        XCTAssertTrue(versions.waitForExistence(timeout: 10))
+        versions.tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS 'aaaa1111'")).firstMatch.tap()
+        waitFor("Removed First receipt")
+        app.buttons["Compare with"].firstMatch.tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS 'bbbb2222'")).firstMatch.tap()
+        waitFor("Added Discount totals")
+        waitFor("Added Show savings beside each item.")
+        shot("canvas-history-\(mode)")
+        app.buttons["Back to page"].firstMatch.tap()
+        waitFor("Added Add the discounts first")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
         if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }

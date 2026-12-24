@@ -5,6 +5,28 @@ import ToolrollShared
 
 @Suite("Canvas pages")
 struct CanvasPageTests {
+    @Test func historyUsesTheOpenPage() async throws {
+        let server = StubServer { _, index in
+            if index == 0 { return .json(200, #"{"state":"supported"}"#) }
+            return .json(200, #"{"state":"list","entries":[],"limited":false}"#)
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let digest = String(repeating: "a", count: 64)
+        let detail = CanvasPageDetail(project: .init(id: "p1", name: "Work"),
+            page: .init(slug: "layout", path: "docs/pages/layout.md",
+                        frontmatter: .init(title: "Layout", genre: "note", status: "active"), digest: digest, body: ""),
+            canEdit: false, options: [], returns: [])
+        let result = try await client.canvasPageHistory(detail, reference: "list")
+        #expect(result.entries?.isEmpty == true)
+        #expect(server.requests.last?.path == "/engine/canvas/pages/layout")
+        #expect(server.requests.last?.query == "project=p1&digest=\(digest)&history=list")
+        await #expect(throws: CanvasPageHistory.Failure.self) {
+            try await client.canvasPageHistory(detail, reference: "HEAD")
+        }
+    }
+
     @Test func clientContract() async throws {
         let server = StubServer { request, index in
             if request.path == "/engine/canvas/pages" {

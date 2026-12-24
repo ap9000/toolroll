@@ -1,5 +1,6 @@
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
+import { historyReader, historyRequest } from "../page-history.js";
 import * as pages from "../pages.js";
 import type { PageBase, PageProject } from "../contracts/canvas-page.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -7,7 +8,7 @@ import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { settleDeviceIdempotency } from "./store.js";
 import { WORK_LIMITS } from "./work.js";
 
-type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock">;
+type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList">>;
 const missing = (): never => refuse("not_found", "This page was moved or deleted.");
 const stale = (): never => refuse("stale", "This page changed. Check it and apply again.");
 
@@ -21,6 +22,7 @@ function read(repo: string, slug: string) {
 export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageBase = pages.pageBase, mutated?: () => void,
   canvasRepo?: (phone: Phone, id: unknown) => string) {
   const { store, clock } = runtime;
+  const history = historyReader();
   const gate = deviceActors(runtime, { sameWorkspace: true });
   const writes = new ActLimits(WORK_LIMITS);
   const receipts = deviceReceipts(store, clock, gate.admit, {
@@ -34,7 +36,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const person = phone.accountName;
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
     const canEdit = () => !store.isDemo() && store.accountOf(person)?.role === "approver";
-    const rights = () => canEdit() ? { canEdit: true, draftScope: pages.pageDraftScope(store, person) } : { canEdit: false };
+    const rights = (repo: string) => canEdit() && libraryIdentity(repo) ? { canEdit: true, draftScope: pages.pageDraftScope(store, person) } : { canEdit: false };
     function attachedRepo(kind: "thread" | "task", id: string) {
       if (kind === "thread") {
         const row = store.handle.prepare("SELECT repo FROM direct_chat_thread WHERE id=? AND owner=? AND archived_at IS NULL").get(id, person);
@@ -64,19 +66,20 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (method === "canvas.pages.list") {
       const { repo, filter } = attachment();
       const record = visible().find(p => p.path === repo);
-      const id = record && libraryIdentity(repo);
+      const id = record && pages.pageProjectId(repo);
       if (!id || !record) return missing();
       const listing = pages.listPages(repo, filter);
       gate.admit(phone);
-      if (!gate.canSee(phone, repo) || attachment().repo !== repo || libraryIdentity(repo) !== id) return missing();
-      return { ...listing, ok: true, project: { id, name: record.name }, ...rights() };
+      if (!gate.canSee(phone, repo) || attachment().repo !== repo || pages.pageProjectId(repo) !== id) return missing();
+      return { ...listing, ok: true, project: { id, name: record.name }, ...rights(repo) };
     }
 
     // Keep the existing paired Page mutation, including its durable receipts and rate limit.
     const write = method === "canvas.page.choose", operation = params["operation"];
     const creating = operation === "create", editing = creating || operation === "update";
     const keys = ["project", "slug", "idempotencyKey"];
-    onlyKeys(params, !write ? ["project", "slug", "base"] : editing
+    const browsing = !write && (params["history"] !== undefined || params["digest"] !== undefined);
+    onlyKeys(params, browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
@@ -84,12 +87,17 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       return refuse("invalid_params", "Check the page address.");
     }
     if (!/^[a-f0-9]{64}$/.test(id)) return missing();
-    const record = visible().find(p => libraryIdentity(p.path) === id);
+    const identity = write ? libraryIdentity : pages.pageProjectId;
+    const record = visible().find(p => identity(p.path) === id);
     if (!record) return missing();
     const repo = record.path, project: PageProject = { id, name: record.name };
     const check = () => {
       gate.admit(phone);
-      if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || libraryIdentity(repo) !== id) return missing();
+      if (browsing || params["base"] === "head") {
+        const admitted = runtime.admissionList ? runtime.admissionList() : runtime.managedRepos();
+        if (admitted !== null && !admitted.includes(repo)) return missing();
+      }
+      if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || identity(repo) !== id) return missing();
       if (write) {
         gate.approver(phone, "Only approvers can change pages.");
         if (editing && params["draftScope"] !== pages.pageDraftScope(store, person)) return missing();
@@ -102,16 +110,27 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         if (!link.visible || attachedRepo(link.kind, link.id) === repo) return link;
         return { ...link, visible: false, title: null };
       });
-      return { ok: true, project, ...rights(), page, options: pages.pageOptions(page.body), returns };
+      return { ok: true, project, ...rights(repo), page, options: pages.pageOptions(page.body), returns };
     };
 
     if (!write) {
+      if (browsing) {
+        if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
+        const result = await history(repo, slug, id, JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]), params, check);
+        check();
+        if (!result || !pages.pageFileStands(repo, slug, params.digest)) return missing();
+        return result;
+      }
       let base: PageBase | undefined;
       if (params["base"] === "head") {
-        read(repo, slug);
-        check();
-        base = await pageBase(repo, slug);
-        check();
+        const digest = read(repo, slug).digest;
+        const current = () => {
+          check();
+          if (!pages.pageFileStands(repo, slug, digest)) return missing();
+        };
+        current();
+        base = await pageBase(repo, slug, current);
+        current();
       }
       const access = { person, repos: visible().map(p => p.path), includeUnscoped: false, canEdit: false };
       const view = pages.pageView(store, repo, project, slug, access, clock());

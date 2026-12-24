@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { applyLine, pageParts, plainPreview } from "../../contracts/canvas-page.js";
 import type { PageOption, PageReturn, PageSummary as Summary, PageList as Listing, PageRead as Detail } from "../../contracts/canvas-page.js";
@@ -11,7 +11,7 @@ import { threadWhen } from "../views/when.js";
 import { Changes, section } from "./changes.js";
 import { pageLink, Preview } from "./markdown.js";
 import { move, usePane } from "./pane.js";
-import { draftKey, pageRequest } from "./page-drafts.js";
+import { draftKey, draftsEnded, pageRequest } from "./page-drafts.js";
 import { api, read, recover, savedText, Writing } from "./writing.js";
 import { snapshot } from "./snapshot.js";
 export { NewPage } from "./writing.js";
@@ -30,6 +30,9 @@ export type Place = {
   attach?: (file:File) => void;
   activity?: () => void;
 };
+
+const History = lazy(() => import("./history.js").catch(() => ({ default: () =>
+  <div role="alert" className="cv-body">Couldn’t load history. Reload the page to try again.</div> })));
 
 const changed = "This page changed. Check it and apply again.";
 const applied = "Applied. Send the message when you’re ready.";
@@ -314,12 +317,15 @@ function Page({source,summary,initial,context,back}: {
   const controls = <Options options={card.options} current={key} select={choose} />;
   const notice = <div role="status" className="cv-status">{status === applied && saved ? "Send the message when you’re ready." : status}{fallback && <p>{fallback}</p>}</div>;
   const check = saved && <span className="cv-applied"><KIcon name="check" small /> Applied {saved}</span>;
-  const reader = visible && <Reader onSave={(data,before) => {
+  const reader = visible && <Reader unavailable={() => {
+    setDetail(undefined);
+    setError("This page changed or is no longer available.");
+  }} onSave={(data,before) => {
     setDetail({...data,base:{state:"edit",body:before}});
     setChanges(false);
     say("");
   }} {...{open,detail,card,text,changes,setChanges,controls,canEdit,busy,apply,notice,check,error}}
-    unlock={unlock} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => reload(n => n+1)}
+    unlock={unlock} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => initial ? location.reload() : reload(n => n+1)}
     attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
     kind={place?.kind} />;
   if (!context) return reader;
@@ -351,8 +357,8 @@ function Page({source,summary,initial,context,back}: {
   </>;
 }
 
-function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
-  onSave:(data:Detail,before:string) => void;
+function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
+  unavailable:() => void; onSave:(data:Detail,before:string) => void;
   open:Open | null; detail:Detail | undefined; card:Summary; text:string; option:string; controls:React.ReactNode;
   changes:boolean; setChanges:(changes:boolean) => void; apply:(target?:PageReturn) => Promise<void>;
   canEdit:boolean; busy:boolean; close:() => void; notice:React.ReactNode; check:React.ReactNode;
@@ -360,7 +366,23 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
 }) {
   const owner = canEdit && detail?.draftScope;
   const [writing,write] = useState<"new" | "edit" | null>(null);
-  const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close);
+  const [history, showHistory] = useState(false);
+  const entry = useRef<ReturnType<typeof pushPane>>(null);
+  const backToPage = () => {
+    showHistory(false);
+    requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>(".cv-more")?.focus({preventScroll:true}));
+  };
+  const leave = () => entry.current ? entry.current.close() : backToPage();
+  const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,history ? leave : close);
+  useLayoutEffect(() => {
+    if (!history) return;
+    panel.current?.querySelector<HTMLButtonElement>(".cv-back button")?.focus({preventScroll:true});
+    entry.current = pushPane(backToPage);
+    const end = () => { unavailable(); leave(); };
+    window.addEventListener(draftsEnded,end);
+    return () => { entry.current?.stop(); entry.current = null; window.removeEventListener(draftsEnded,end); };
+  },[history]);
+  const browsing = history && !!detail && !error;
   useLayoutEffect(() => {
     if (owner && detail && recover(draftKey(owner,detail.project.id,card.slug),card.slug)) write("edit");
   },[owner,card.slug,detail?.project.id]);
@@ -410,6 +432,7 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
     data-library={!open || undefined} aria-label="Canvas" role={phone && open ? "dialog" : "region"}>
     {writing && owner && detail ? <Writing key={owner + detail.project.id + card.slug} owner={owner} project={detail.project.id}
       {...(writing === "edit" ? {original:detail} : {})} cancel={done} saved={(data,before) => { onSave(data,before); done(); }} /> : <>
+    <div className="cv-surface" inert={browsing}>
     <header className="cv-top" {...bar}>
       {open ? <KButton variant="ghost" label={phone ? "Done" : "Close"} iconOnly="x" onClick={close} />
         : <KLinkButton variant="ghost" lead="back" label="Back to Library" href={back} />}
@@ -419,7 +442,7 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
       {open && !phone && <KButton variant="ghost" label={focus ? "Exit focus" : "Focus"} onClick={() => setFocus(!focus)} />}
       {owner && !error && <KButton className="cv-edit" variant="ghost" label="Edit" disabled={busy || (changes && !detail?.base)}
         onClick={() => { setChanges(false); write("edit"); }} />}
-      {detail && !error && <KButton variant="ghost" label="More" iconOnly="more" disabled={painting}
+      {detail && !error && <KButton className="cv-more" variant="ghost" label="More" iconOnly="more" disabled={painting}
         onClick={e => setMenu({trigger:e.currentTarget,more:true})} />}
     </header>
     {error ? <div role="status" className="cv-body">{error} <KButton label="Try again" onClick={retry} /></div> : <>
@@ -448,8 +471,16 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
         {unlock && option && <KLinkButton className="cv-apply" {...unlock} />}
       </div>
     </>}
+    </div>
+    {browsing && <div className="cv-surface cv-back">
+      <header className="cv-top"><KButton variant="ghost" lead="back" label="Back to page" onClick={leave} /><strong>History</strong></header>
+      <Suspense fallback={<p role="status">Opening history…</p>}>
+        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />
+      </Suspense>
+    </div>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>
       {menu.more ? <>
+        <button type="button" disabled={busy} onClick={() => { setMenu(null); showHistory(true); }}>History</button>
         {owner && <button type="button" disabled={busy} onClick={() => { setMenu(null); write("new"); }}>New page</button>}
         <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>Only people who can sign in</small></button>
         <button type="button" onClick={() => void image(false)}>Save image</button>

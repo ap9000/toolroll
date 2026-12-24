@@ -89,6 +89,10 @@ describe("Pages HTTP API", () => {
     }
     const read = await w.send(base + "/notes?repo=" + encodeURIComponent(w.repo), { cookie: w.cookie });
     expect(JSON.parse(read.body).page).toMatchObject({ digest: expectedDigest, body: body + "End" });
+    const address = base + "/notes?project=" + JSON.parse(read.body).project.id + "&digest=" + expectedDigest + "&history=";
+    const history = await w.send(address + "list", { cookie: w.cookie });
+    expect(JSON.parse(history.body)).toEqual({ state: "list", entries: [], limited: false });
+    expect((await w.send(address + "list&base=head", { cookie: w.cookie })).status).toBe(400);
   });
 
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {

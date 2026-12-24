@@ -13,9 +13,10 @@
 import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  pageBase, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
+import { historyReader, historyRequest } from "../page-history.js";
 import type { PageFailure, PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -54,6 +55,7 @@ export function pageRights(account: ReturnType<ServerRuntime["store"]["accountOf
 
 export function canvasPagesHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
+  const history = historyReader();
 
   function reader(ctx: HandlerContext, afterWait = false): Reader | null {
     const { who } = ctx;
@@ -113,6 +115,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     }
     const parts = tailOf(ctx.url.pathname);
     const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
+    const browsing = !write && (fields.history !== undefined || fields.digest !== undefined);
+    if (browsing && (actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3 ||
+        typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !historyRequest(fields))) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the page history request." });
+    }
     if (write && [fields.repo, fields.project, fields.thread, fields.task].filter(value => value != null).length > 1) {
       return json(400, { ok: false, error: "bad-request", message: "Choose one project, thread or task." });
     }
@@ -220,7 +227,31 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (slugProblem) return json(400, { ok: false, error: "bad-slug", message: slugProblem });
     if (action === "read" || action === "update") {
       if (!write) {
-        const base = ctx.url.searchParams.get("base") === "head" ? await pageBase(project, slug) : undefined;
+        const recheck = () => {
+          const current = reader(ctx, true);
+          if (!current || !current.repos.includes(project) || locate(current, fields, filter)?.project.id !== found.project.id) {
+            throw Error("Page unavailable");
+          }
+        };
+        if (browsing && historyRequest(fields)) {
+          const principal = ctx.who;
+          const scope = JSON.stringify([who.person, principal.via, principal.via === "cookie" ? runtime.sessions.hashOf(principal.session) :
+            [principal.generation, principal.principal?.tokenId]]);
+          const result = await history(project, slug, found.project.id, scope, fields, recheck);
+          try { recheck(); } catch { return missing(); }
+          return result && pageFileStands(project, slug, fields.digest) ? json(200, result) : missing();
+        }
+        let base;
+        if (ctx.url.searchParams.get("base") === "head") {
+          const before = readPage(project, slug);
+          if (!before.ok) return json(before.status, before);
+          const check = () => {
+            recheck();
+            if (!pageFileStands(project, slug, before.page.digest)) throw Error("Page changed");
+          };
+          base = await pageBase(project, slug, check);
+          try { check(); } catch { return missing(); }
+        }
         const current = base ? reader(ctx, true) : who;
         if (!current) return missing();
         const checked = base ? locate(current, fields, filter) : found;

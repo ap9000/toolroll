@@ -146,3 +146,14 @@
 @media (max-width: 760px) {
   .cv-feedback { width: min(680px, 100% - 32px); }
 }
+
+.cv-surface { display: flex; flex-direction: column; min-height: 0; flex: 1; min-width: 0; grid-area: 1 / 1; }
+.cv-surface[inert] { visibility: hidden; }
+.cv-pane:not([hidden]):has(.cv-back) { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.cv-history { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+.cv-history > button { justify-self: start; }
+.cv-history summary, .cv-history button { min-height: 44px; cursor: pointer; }
+.cv-history summary { color: var(--tr-tint-action); padding-block: 10px; }
+.cv-pickers { display: flex; gap: 12px; flex-wrap: wrap; }
+.cv-pickers label { flex: 1 1 210px; min-width: 0; font: var(--tr-type-callout); color: var(--tr-text-secondary); }
+.cv-pickers select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px; border-radius: var(--tr-radius-md); background: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); }

@@ -67,12 +67,13 @@ export function usePane(trigger: HTMLElement | null, close: () => void) {
     };
   }, [trigger, phone]);
   useLayoutEffect(() => {
-    if (!trigger) return;
     const escape = (event: KeyboardEvent) => {
-      if (panel.current?.querySelector(".cv-writing") || !canvasEscape(event)) return;
+      const back = panel.current?.querySelector<HTMLButtonElement>(".cv-back button");
+      if ((!trigger && !back) || panel.current?.querySelector(".cv-writing") || !canvasEscape(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (focus) setFocus(false);
+      if (back) back.click();
+      else if (focus) setFocus(false);
       else dismiss.current();
     };
     window.addEventListener("keydown", escape, true);

@@ -12,6 +12,7 @@ struct CanvasPagePane: View {
     var canFocus = true
     @Environment(\.toolrollThemeColors) private var colors
     @FocusState private var closeFocused: Bool
+    @State private var history = false
 
     private var targets: [CanvasPageReturn] {
         pages.detail?.returns.filter { $0.place != nil } ?? []
@@ -89,6 +90,27 @@ struct CanvasPagePane: View {
             }
         }
         .background(colors.surfaceContent)
+        .sheet(isPresented: $history) {
+            if let detail = pages.detail, let client = pages.source?.client, client === store.client {
+                CanvasPageHistoryView(detail: detail, read: { reference in
+                    do {
+                        let result = try await client.canvasPageHistory(detail, reference: reference)
+                        guard client === store.client, detail == pages.detail else { throw CancellationError() }
+                        return result
+                    } catch ToolrollClientError.unauthenticated, ToolrollClientError.httpStatus(404, _),
+                            ToolrollClientError.httpStatus(403, _) {
+                        if !Task.isCancelled, client === store.client, pages.detail == detail {
+                            history = false
+                            pages.pageUnavailable()
+                        }
+                        throw CancellationError()
+                    }
+                }, changes: { CanvasPageChanges(detail: $0, key: nil) })
+                .id(detail.project.id + detail.page.slug + detail.page.digest)
+            }
+        }
+        .onChange(of: pages.name) { history = false }
+        .onChange(of: store.localSessionCookie?.value) { history = false }
         .task(id: pages.name) { closeFocused = true; await pages.load() }
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
@@ -131,6 +153,7 @@ struct CanvasPagePane: View {
             }
             Menu {
                 if let detail = pages.detail {
+                    Button("History") { history = true }.disabled(pages.applying)
                     Button { Task { await copyLink(detail) } } label: {
                         Text("Copy link")
                         Text("Only people who can sign in")

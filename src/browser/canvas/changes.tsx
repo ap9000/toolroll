@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { pageParts } from "../../contracts/canvas-page.js";
 import type { PageRead as Detail } from "../../contracts/canvas-page.js";
 
@@ -50,15 +50,27 @@ function compare(before: string, after: string) {
   return result;
 }
 
-export function Changes({ base, current, option }: {base: Detail["base"]; current: string; option: string}) {
+export function Changes({ base, current, option, paged = false }: {base: Detail["base"]; current: string; option: string; paged?: boolean}) {
   const lines = useMemo(() => base?.state === "ok" || base?.state === "edit" ? compare(section(base.body, option), current) : [], [base, current, option]);
   if (!base) return <div role="status" className="cv-loading">Reading changes…</div>;
   if (base.state === "unreadable") return <p role="status">Couldn’t read the last saved version.</p>;
   if (base.state === "none") return <p role="status">Nothing saved in git yet, so everything here is new.</p>;
   if (!lines.length) return <p role="status">{base.state === "edit" ? "The title and text are the same." : "No changes since the last commit."}</p>;
-  return <div className="cv-lines">{lines.map(({kind,text}, index) =>
+  return <Rows lines={lines} size={paged ? 300 : lines.length} />;
+}
+
+function Rows({lines,size}: {lines:Line[];size:number}) {
+  const [range, move] = useState<{ lines: Line[]; start: number }>();
+  const start = range?.lines === lines ? range.start : 0;
+  const show = (start: number) => move({lines,start});
+  return <>{lines.length > size && <div className="cv-actions">
+    <button type="button" className="k-link" disabled={!start} onClick={() => show(start-size)}>Previous</button>
+    <span role="status">{start+1}–{Math.min(start+size,lines.length)} of {lines.length}</span>
+    <button type="button" className="k-link" disabled={start+size >= lines.length} onClick={() => show(start+size)}>Next</button>
+  </div>}
+  <div className="cv-lines">{lines.slice(start,start+size).map(({kind,text}, index) =>
     <div key={index} className={`cv-${kind}`}>
       {(kind === "added" || kind === "removed") && <><span className="k-sr">{kind} </span><span aria-hidden>{kind === "added" ? "+" : "−"}</span></>}
       {text}
-    </div>)}</div>;
+    </div>)}</div></>;
 }

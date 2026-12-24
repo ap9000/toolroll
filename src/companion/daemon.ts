@@ -224,6 +224,7 @@ export const CANVAS_WRITE_FEATURE = "canvas.v2";
 /** Capture-bound pin creation with a per-draft retry key. Older phones still use v2. */
 const CANVAS_CAPTURE_FEATURE = "canvas.v3";
 const CANVAS_PAGE_FEATURE = "canvas.v4";
+const CANVAS_HISTORY_FEATURE = "canvas.v5";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
@@ -1774,6 +1775,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_PAGE_FEATURE)) features.push(CANVAS_PAGE_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_HISTORY_FEATURE)) features.push(CANVAS_HISTORY_FEATURE);
     if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);

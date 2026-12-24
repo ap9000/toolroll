@@ -23,6 +23,7 @@ public protocol CanvasDataSource: Sendable {
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail
+    func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory
     func choose(project: String, slug: String, option: String, expectedDigest: String, idempotencyKey: String) async throws -> CanvasPageDetail
     func projects() async throws -> CanvasProjects
     func listing(project: String) async throws -> CanvasListing
@@ -123,6 +124,11 @@ public struct LiveCanvasSource: CanvasDataSource {
         var params = ["project": project, "slug": slug]
         if head { params["base"] = "head" }
         return try await client.call("canvas.page.read", params: params)
+    }
+
+    public func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
+        try await client.call("canvas.page.read", params: ["project": detail.project.id, "slug": detail.page.slug,
+                                                           "history": reference, "digest": detail.page.digest])
     }
 
     public func choose(project: String, slug: String, option: String, expectedDigest: String,

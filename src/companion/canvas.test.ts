@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { gitIn } from "../../test/warm-pool.js";
 import { createPage, readPage } from "../pages.js";
 import { libraryIdentity } from "../library/access.js";
 import { addApprover } from "../scope.js";
@@ -144,6 +145,9 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
     expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
     expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
+    const browsing = { ...target, history: "list", digest: result.page.digest };
+    expect(await s.call("canvas.page.read", browsing)).toMatchObject({ ok: true, result: { state: "unborn" } });
+    await expect(call("canvas.page.read", { ...browsing, history: "HEAD" })).rejects.toMatchObject({ code: "invalid_params" });
     const input = { ...target, expectedDigest: result.page.digest, option: "B", idempotencyKey: "5cd3b964-e8b3-40e7-b276-cc785b567d0e" };
     const choose = (params = input) => call("canvas.page.choose", params);
     await expect(choose({ ...input, option: "C" })).rejects.toMatchObject({ code: "unknown_option" });
@@ -160,6 +164,23 @@ describe("the Canvas reads, as the phone's account", () => {
     await expect(choose()).rejects.toMatchObject({ code: "not_approver" });
     expect(await call("canvas.page.read", target)).toMatchObject({ canEdit: false });
     expect(readPage(mine.repo, slug)).toMatchObject({ page: { frontmatter: { chosen_option: "B" } } });
+  });
+
+  test.each(["device", "project"])("a paired history read discards the version after %s revocation", async change => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    const slug = "receipt", project = libraryIdentity(mine.repo)!;
+    const created = createPage(mine.repo, slug, { actor: "bea", rationale: "Review", now: T0, body: "Total" });
+    if (!created.ok) throw Error(created.message);
+    gitIn(mine.repo, "add", created.page.path);
+    gitIn(mine.repo, "commit", "-qm", "Receipt");
+    const history = (history: string) => call("canvas.page.read", { project, slug, history, digest: created.page.digest });
+    const list = await history("list") as { entries: { ref: string }[] };
+    const ref = list.entries[0]!.ref;
+    expect(await history(ref)).toEqual({ state: "version", title: slug, body: "Total", ref });
+    const pending = history(ref);
+    if (change === "device") revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    else store.handle.prepare("DELETE FROM project WHERE path = ?").run(mine.repo);
+    await expect(pending).rejects.toMatchObject({ code: change === "device" ? "standing_revoked" : "not_found" });
   });
 
   test.each(["device", "project"])("a Page read with HEAD loses access when its %s is revoked", async change => {
@@ -380,7 +401,7 @@ describe("over the daemon's wire", () => {
   test("with them, hello advertises through canvas.v3, and a full capture read in pieces over the wire matches its digest", async () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-dark.png"), png(500, 520, [0, 0, 0], true));
     const { s, hello } = await phoneFor(reads);
-    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE, "canvas.v3", "canvas.v4"]);
+    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE, "canvas.v3", "canvas.v4", "canvas.v5"]);
     const project = idOf(mine.repo);
     const list = await s.call("canvas.list", { project });
     expect(list.ok).toBe(true);
