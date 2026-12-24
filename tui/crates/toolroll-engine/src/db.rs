@@ -116,10 +116,15 @@ pub enum WritePriority {
     P2 = 2,
 }
 
-type WriteTask = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
+// Keep the previous budget of five SQLite waits and four backoffs, but let
+// higher priorities interrupt the wait as soon as they enter the queue.
+const BUSY_BUDGET: Duration = Duration::from_millis(5 * 50 + 15 + 25 + 40 + 60);
+
+type WriteTask = Box<dyn FnOnce(rusqlite::Result<Transaction<'_>>) + Send + 'static>;
 
 struct QueuedWrite {
     enqueued: Instant,
+    busy_since: Option<Instant>,
     priority: WritePriority,
     task: WriteTask,
 }
@@ -137,6 +142,14 @@ impl WriterQueueState {
         self.p0.len() + self.p1.len() + self.p2.len()
     }
 
+    fn lane(&mut self, priority: WritePriority) -> &mut VecDeque<QueuedWrite> {
+        match priority {
+            WritePriority::P0 => &mut self.p0,
+            WritePriority::P1 => &mut self.p1,
+            WritePriority::P2 => &mut self.p2,
+        }
+    }
+
     fn pop_next(&mut self) -> Option<QueuedWrite> {
         if let Some(item) = self.p0.pop_front() {
             return Some(item);
@@ -147,7 +160,9 @@ impl WriterQueueState {
             return self.p2.pop_front();
         }
         if let Some(item) = self.p1.pop_front() {
-            self.p1_streak += 1;
+            if item.busy_since.is_none() {
+                self.p1_streak += 1;
+            }
             return Some(item);
         }
         self.p1_streak = 0;
@@ -497,7 +512,7 @@ impl EngineDb {
                  PRAGMA cache_size = -32768;
                  PRAGMA temp_store = MEMORY;
                  PRAGMA journal_size_limit = 67108864;
-                 PRAGMA busy_timeout = 50;",
+                 PRAGMA busy_timeout = 0;",
             )
             .map_err(|e| format!("configure writer pragmas: {e}"))?;
 
@@ -554,11 +569,41 @@ impl EngineDb {
                             };
                         }
                     };
-                    let Some(item) = next else { break };
-                    let age_ms = item.enqueued.elapsed().as_millis() as u64;
-                    w_metrics.record_writer_queue_age_ms(item.priority as u8, age_ms);
+                    let Some(mut item) = next else { break };
+                    let priority = item.priority;
+                    if item.busy_since.is_none() {
+                        let age_ms = item.enqueued.elapsed().as_millis() as u64;
+                        w_metrics.record_writer_queue_age_ms(priority as u8, age_ms);
+                    }
                     let start = Instant::now();
-                    (item.task)(&mut conn);
+                    let txn = conn.transaction_with_behavior(TransactionBehavior::Immediate);
+                    if txn.as_ref().is_err_and(is_sqlite_busy) {
+                        w_metrics.inc_busy_retry();
+                        let elapsed = item.busy_since.get_or_insert(start).elapsed();
+                        if elapsed < BUSY_BUDGET {
+                            // Only retry BEGIN. Keep the accepted job first in its lane,
+                            // even if the caller disconnects or the queue is now full.
+                            let delay = (elapsed + Duration::from_millis(1))
+                                .min(Duration::from_millis(15))
+                                .min(BUSY_BUDGET - elapsed);
+                            let (lock, cv) = &*wq;
+                            let Ok(mut g) = lock.lock() else { break };
+                            g.lane(priority).push_front(item);
+                            w_metrics.set_writer_queue_depth(g.len() as u64);
+                            if cv
+                                .wait_timeout_while(g, delay, |q| match priority {
+                                    WritePriority::P0 => true,
+                                    WritePriority::P1 => q.p0.is_empty(),
+                                    WritePriority::P2 => q.p0.is_empty() && q.p1.is_empty(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    (item.task)(txn);
                     w_metrics.record_write_txn_ms(start.elapsed().as_millis() as u64);
                 }
             })
@@ -724,45 +769,21 @@ impl EngineDb {
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> Result<T, String> + Send + 'static,
     {
-        const BUSY_BACKOFF_MS: [u64; 4] = [15, 25, 40, 60];
         let (tx, rx) = oneshot::channel();
         let metrics = self.metrics.clone();
-        let task: WriteTask = Box::new(move |conn| {
-            let mut f = Some(f);
-            let mut attempt = 0usize;
-            let outcome = loop {
-                match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                    Ok(txn) => {
-                        let body = f.take().expect("write closure runs once");
-                        break match body(&txn) {
-                            Ok(val) => match txn.commit() {
-                                Ok(()) => Ok(val),
-                                Err(e) => {
-                                    if is_sqlite_busy(&e) {
-                                        metrics.inc_busy_retry();
-                                    }
-                                    Err(format!("commit: {e}"))
-                                }
-                            },
-                            Err(e) => {
-                                let _ = txn.rollback();
-                                Err(e)
-                            }
-                        };
-                    }
-                    Err(e) => {
+        let task: WriteTask = Box::new(move |txn| {
+            let outcome = txn
+                .map_err(|e| format!("begin immediate: {e}"))
+                .and_then(|txn| {
+                    let val = f(&txn)?;
+                    txn.commit().map_err(|e| {
                         if is_sqlite_busy(&e) {
                             metrics.inc_busy_retry();
-                            if attempt < BUSY_BACKOFF_MS.len() {
-                                thread::sleep(Duration::from_millis(BUSY_BACKOFF_MS[attempt]));
-                                attempt += 1;
-                                continue;
-                            }
                         }
-                        break Err(format!("begin immediate: {e}"));
-                    }
-                }
-            };
+                        format!("commit: {e}")
+                    })?;
+                    Ok(val)
+                });
             let _ = tx.send(outcome);
         });
 
@@ -779,14 +800,11 @@ impl EngineDb {
             }
             let queued = QueuedWrite {
                 enqueued: Instant::now(),
+                busy_since: None,
                 priority,
                 task,
             };
-            match priority {
-                WritePriority::P0 => g.p0.push_back(queued),
-                WritePriority::P1 => g.p1.push_back(queued),
-                WritePriority::P2 => g.p2.push_back(queued),
-            }
+            g.lane(priority).push_back(queued);
             self.metrics.set_writer_queue_depth(g.len() as u64);
             cv.notify_one();
         }
@@ -1115,35 +1133,55 @@ mod tests {
         .await
         .expect("create table");
 
-        // Hold an external BEGIN IMMEDIATE lock until the engine records its first busy retry,
-        // then release it so the retry loop completes the write cleanly without aborting.
-        let ext_path = db_path.clone();
-        let m_watch = metrics.clone();
-        let locked = Arc::new(Barrier::new(2));
-        let locked_bg = locked.clone();
+        // Queue a claim and a second background write during the first write's busy retry.
+        let (locked, ready) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
         let holder = thread::spawn(move || {
-            let conn = Connection::open(&ext_path).expect("ext open");
-            conn.execute_batch("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;")
-                .expect("ext lock");
-            locked_bg.wait();
-            let deadline = Instant::now() + Duration::from_secs(2); // guard: bound external lock hold
-            while m_watch.snapshot().sqlite_busy_retries == 0 && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            conn.execute_batch("COMMIT;").expect("ext commit");
+            let conn = Connection::open(db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+            conn.execute_batch("COMMIT").unwrap();
+            conn
         });
-        locked.wait();
-
-        db.write_immediate(WritePriority::P2, |tx| {
-            tx.execute("INSERT INTO kv VALUES ('ok')", [])
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .await
-        .expect("write should succeed after transient busy retry");
-
-        holder.join().expect("holder join");
-        assert!(metrics.snapshot().sqlite_busy_retries >= 1);
+        ready.await.unwrap();
+        let insert = |key| {
+            db.write_immediate(WritePriority::P2, move |tx| {
+                tx.execute("INSERT INTO kv VALUES (?1)", [key])
+                    .map_err(|e| e.to_string())
+            })
+        };
+        let (first, (claim, second)) = tokio::join!(insert("first"), async {
+            let deadline = Instant::now() + Duration::from_secs(2); // guard: bound busy wait
+            while metrics.snapshot().sqlite_busy_retries == 0 && Instant::now() < deadline {
+                tokio::task::yield_now().await;
+            }
+            assert!(metrics.snapshot().sqlite_busy_retries >= 1);
+            let start = Instant::now();
+            let (claim, second, ()) = tokio::join!(
+                biased;
+                db.write_immediate(WritePriority::P0, move |tx| {
+                    tx.execute("INSERT INTO kv VALUES ('claim')", [])
+                        .map_err(|e| e.to_string())?;
+                    Ok(start.elapsed())
+                }),
+                insert("second"),
+                async { release.send(()).unwrap() }
+            );
+            (claim, second)
+        });
+        assert_eq!(first.unwrap(), 1);
+        assert_eq!(second.unwrap(), 1);
+        let conn = holder.join().unwrap();
+        let order: String = conn
+            .query_row(
+                "SELECT group_concat(k, ',' ORDER BY rowid) FROM kv",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        eprintln!("claim wait {:?}, write order {order}", claim.unwrap());
+        assert_eq!(order, "claim,first,second");
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
