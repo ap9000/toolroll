@@ -6,11 +6,13 @@
  * include is refused before git runs, every call is bounded, and the answer errs toward "no answer".
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run } from "../../src/exec.js";
+import { COPY_CONFIG, loadPtySpawn, TerminalHost } from "../../src/live-terminal.js";
 import { checkoutGitSync, lazyFetchSafeGit } from "../../src/teardown-git.js";
 import { readGit } from "../../src/task-base.js";
 import { gitIsAncestor } from "../../src/release-coverage.js";
@@ -46,6 +48,44 @@ describe.skipIf(process.platform === "win32")("an include naming a FIFO", () => 
     expect(ran.code).not.toBe(0);
     expect(Date.now() - started).toBeLessThan(15_000);
   }, 30_000);
+});
+
+test("removing a terminal keeps a copy Git refuses without running its filter", async () => {
+  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(repo, "live"), processes: () => new Map(),
+    programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
+  try {
+    const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });
+    await host.close(id);
+    const file = join(worktree, "a.txt");
+    writeFileSync(file, "two\n");
+    utimesSync(file, 1, 1);
+    writeFileSync(join(worktree, ".gitattributes"), "a.txt filter=record\n");
+    writeFileSync(join(worktree, ".git", "config"), COPY_CONFIG + '[filter "record"]\n\tclean = touch ../filter-used\n');
+    await expect(host.remove(id)).rejects.toThrow();
+    expect(existsSync(join(worktree, "..", "filter-used"))).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("two\n");
+    unlinkSync(join(worktree, ".gitattributes"));
+    writeFileSync(file, "one\n");
+    await expect(host.remove(id)).rejects.toThrow(/couldn't check/i);
+    expect(existsSync(worktree)).toBe(true);
+    writeFileSync(join(worktree, ".git", "config"), COPY_CONFIG);
+    await host.remove(id);
+    expect(existsSync(worktree)).toBe(false);
+  } finally { await host.stop(); }
+});
+
+test("comparison reports omit Git details when the package checkout is refused", async () => {
+  const dist = join(repo, "dist");
+  mkdirSync(dist);
+  const entry = join(dist, "lead-compare-eval.mjs");
+  copyFileSync(new URL("../../dist/lead-compare-eval.js", import.meta.url), entry);
+  for (const file of ["version.js", "teardown-git.js"]) {
+    symlinkSync(new URL(`../../dist/${file}`, import.meta.url), join(dist, file));
+  }
+  const { runLeadCompareEval } = await import(pathToFileURL(entry).href) as typeof import("../../src/lead-compare-eval.js");
+  expect((await runLeadCompareEval()).buildIdentity).toMatchObject({ gitSha: head, dirty: true });
+  git("config", "filter.record.clean", "cat");
+  expect((await runLeadCompareEval()).buildIdentity).toMatchObject({ gitSha: null, dirty: null });
 });
 
 test("a plain repository still reads through the views", async () => {
