@@ -249,7 +249,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
           if (!folder) return missing();
           const { refreshPageBlocks } = await import("../page-blocks.js");
           let result;
-          try { result = refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot); } catch { return missing(); }
+          try { result = await refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot, who.person); } catch { return missing(); }
           return result ? json(200, result) : missing();
         }
         if (browsing && historyRequest(fields)) {

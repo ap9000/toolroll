@@ -259,16 +259,15 @@ function waitingOnQuota(
 
 /** The active unresolved `dispatch-stalled` notification for a task, or null. */
 export function openStalledNotification(store: Store, taskRef: number): OpenStalledNotification | null {
-  // Seek the exact task prefix in the unique key index (the character after ':' is ';').
-  const prefix = dispatchStalledPrefix(taskRef);
+  const head = `${dispatchStalledPrefix(taskRef)}:`;
   const row = store.handle
     .prepare(
       `SELECT id, dedupe_key, subject, body, created_at
        FROM notification
-       WHERE resolved_at IS NULL AND kind = ? AND task_ref = ? AND dedupe_key >= ? AND dedupe_key < ?
+       WHERE resolved_at IS NULL AND kind = ? AND task_ref = ? AND substr(dedupe_key, 1, ?) = ?
        ORDER BY id DESC LIMIT 1`,
     )
-    .get(DISPATCH_STALLED_KIND, taskRef, prefix + ":", prefix + ";");
+    .get(DISPATCH_STALLED_KIND, taskRef, head.length, head);
   if (row === undefined) return null;
   return {
     id: Number(row["id"]),

@@ -5,6 +5,7 @@ import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
 import { mintApiToken } from "../api-tokens.js";
+import { leadClaim } from "../lead-voice.js";
 import { libraryIdentity } from "../library/access.js";
 import { createPage, readPage } from "../pages.js";
 import { createRoadmapItem } from "../roadmap.js";
@@ -117,6 +118,11 @@ test("Page selectors follow current thread ownership, project membership and wri
       { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
       { index: 1, source: "roadmap", rows: [], state: "ok" },
     ] });
+    expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
+    expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
+    expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");
+    store.recordAction({ at: now.toISOString(), actor: "lead for alex", repo: w.repo, taskId: "plan", runId: null,
+      action: "task handed to a person", outcome: "recorded", source: "work" });
     db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
     for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
       const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",

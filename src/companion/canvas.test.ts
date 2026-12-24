@@ -14,6 +14,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { gitIn } from "../../test/warm-pool.js";
 import { createPage, pageProjectId, readPage } from "../pages.js";
+import { leadClaim } from "../lead-voice.js";
 import { libraryIdentity } from "../library/access.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
@@ -152,6 +153,8 @@ describe("the Canvas reads, as the phone's account", () => {
     const rows = await s.call("canvas.page.read", live);
     expect(rows).toMatchObject({ ok: true, result: { blocks: [{ rows: [{ id: task, title: "Layout", status: "Needs you" }] }] } });
     expect(JSON.stringify(rows)).not.toContain(mine.repo);
+    expect(leadClaim(store, { account: principal.accountName, lead: true }, task, new Date()).ok).toBe(true);
+    expect(await s.call("canvas.page.read", live)).toMatchObject({ result: { blocks: [{ rows: [{ id: task, status: "Waiting" }] }] } });
     expect(await refusal(() => call("canvas.page.read", { ...live, project: libraryIdentity(hidden.repo) }))).toEqual(absent);
     const browsing = { ...target, history: "list", digest: result.page.digest };
     expect(await s.call("canvas.page.read", browsing)).toMatchObject({ ok: true, result: { state: "unborn" } });

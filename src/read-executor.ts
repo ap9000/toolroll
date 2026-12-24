@@ -20,6 +20,7 @@ import type { LeadObservation, LeadObservationJob } from './lead-follow.js';
  * running the same builder in-process.
  */
 export type ReadJob =
+  | { kind: 'page-task-status'; now: string; ids: string[]; repo: string; viewer: string | null; root: string }
   | { kind: 'work-index-page'; now: string; access: WorkSummaryAccess; options: WorkIndexOptions }
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
   | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
@@ -144,6 +145,11 @@ export class ReadExecutor {
       if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
       throw error;
     }
+  }
+
+  /** Live Pages always read anew. A receipt can disappear without a change to data_version. */
+  async pageTaskStatus(now: Date, ids: string[], repo: string, viewer: string | null, root: string): Promise<Map<string, string>> {
+    return await this.#run({ kind: 'page-task-status', now: now.toISOString(), ids, repo, viewer, root }, 'interactive') as Map<string, string>;
   }
 
   /** workCountsByProject(store, now, access) on a worker: the console's Tasks count and live beat. */

@@ -121,7 +121,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         const folder = pageFolderId(repo);
         if (!folder) return missing();
         const { refreshPageBlocks } = await import("../page-blocks.js");
-        return refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot) ?? missing();
+        return await refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot, person) ?? missing();
       }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");

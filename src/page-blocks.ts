@@ -1,8 +1,9 @@
 import { MAX_PAGE_BYTES, type PageBlockCapabilities, type PageBlockRow, type PageBlocks, type PageBlocksRequest } from "./contracts/canvas-page.js";
 import { pageBlocksRequest, pageFileStands, pageProjectId, pageReferences, readPage, roadmapEmbed } from "./pages.js";
 import { readPageRoadmap } from "./roadmap-reads.js";
-import { storedTaskHeadlines } from "./flow-card-task.js";
-import { withPageSnapshot } from "./work-reads.js";
+import { readExecutorOf } from "./read-executor.js";
+import { workIndexHeadlines } from "./work-index.js";
+import { WORKSPACE_PLACEMENT_KEY } from "./workspace-revision.js";
 import { pageFolderId } from "./page-history.js";
 import type { Store } from "./store.js";
 
@@ -30,7 +31,10 @@ export function parsePageBlocks(body: string) {
 // Cap the index walk BEFORE filtering out other backends, archived tasks or
 // missing tasks. Newest project references first, even on a very sparse board.
 // Never join a foreign backend's external ID to a built-in task.
-function recentTasks(store: Store, repo: string, now: Date, limit: number, root?: string) {
+async function recentTasks(store: Store, repo: string, now: Date, limit: number, viewer: string | null, root?: string) {
+  const reader = readExecutorOf(store);
+  const placement = store.handle.prepare("SELECT value FROM service_cursor WHERE key=?");
+  const before = placement.get(WORKSPACE_PLACEMENT_KEY)?.value;
   const candidates = store.handle.prepare(`SELECT t.id, substr(t.title,1,401) title, archived.task_ref archived
     FROM (SELECT id, external_id, backend FROM task_ref INDEXED BY task_ref_repo
       WHERE repo=? ORDER BY id DESC LIMIT 101) r
@@ -40,7 +44,14 @@ function recentTasks(store: Store, repo: string, now: Date, limit: number, root?
     task.archived == null && typeof task.id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(task.id)
       ? [{ id: task.id, title: String(task.title) }] : []);
   const selected = visible.slice(0, limit);
-  const headlines = storedTaskHeadlines(store, selected.map(task => task.id), repo, now, root);
+  const ids = selected.map(task => task.id);
+  // Display as of readAt. Only the read worker may open receipts. In-memory
+  // stores have no worker and use the list's store-only reading.
+  const headlines = reader && root !== undefined && ids.length
+    ? await reader.pageTaskStatus(now, ids, repo, viewer, root)
+    : workIndexHeadlines(store, now, ids, repo, viewer);
+  if (before !== placement.get(WORKSPACE_PLACEMENT_KEY)?.value) return null;
+  if (!reader && root !== undefined && [...headlines.values()].includes("Ready")) return null;
   const rows: PageBlockRow[] = [];
   let truncated = candidates.length > 100 || visible.length > limit;
   for (const task of selected) {
@@ -54,9 +65,9 @@ function recentTasks(store: Store, repo: string, now: Date, limit: number, root?
   return { rows, truncated };
 }
 
-/** Synchronous projection of the saved body after the transport has checked
+/** Bounded projection of the saved body after the transport has checked
  * standing, physical identity and digest. No client-provided filters or SQL. */
-export function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date, root?: string): PageBlocks | null {
+export async function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date, root?: string, viewer: string | null = null, current: () => boolean = () => true): Promise<PageBlocks | null> {
   const { project, slug, digest, blocks: requested } = request;
   if (!pageBlocksRequest(request, slug) || requested === "capabilities") return null;
   const parsed = parsePageBlocks(body);
@@ -70,16 +81,20 @@ export function readPageBlocks(store: Store, repo: string, body: string, request
   // Reserve all metadata first, including the longer unavailable state.
   let bytes = Buffer.byteLength(JSON.stringify({ ok: true, result })) + result.blocks.length * ("unavailable".length - "ok".length);
   let remaining = MAX_ROWS;
-  let tasks: ReturnType<typeof recentTasks> | undefined;
+  const limit = Math.max(...indexes.map(i => parsed.blocks[i]!.source === "tasks" ? parsed.blocks[i]!.limit : 0));
+  let tasks: Awaited<ReturnType<typeof recentTasks>> | undefined;
   const boards = new Map<string, ReturnType<typeof readPageRoadmap>>();
   for (const output of result.blocks) {
     const block = parsed.blocks[output.index]!;
     if (!remaining) { output.truncated = true; continue; }
     let rows: PageBlockRow[];
     if (block.source === "tasks") {
-      // Read each selected task once, sharing the task page's indexed family and receipt reads.
-      tasks ??= withPageSnapshot(store, () => recentTasks(store, repo, now,
-        Math.max(...indexes.map(i => parsed.blocks[i]!.source === "tasks" ? parsed.blocks[i]!.limit : 0)), root));
+      if (tasks === undefined) {
+        try { tasks = await recentTasks(store, repo, now, limit, viewer, root); }
+        catch { tasks = null; }
+        if (!current()) return null;
+      }
+      if (!tasks) { output.state = "unavailable"; continue; }
       rows = tasks.rows;
       output.truncated = tasks.truncated;
     } else {
@@ -105,8 +120,8 @@ export function readPageBlocks(store: Store, repo: string, body: string, request
 
 /** Called immediately after loading this module. The caller revalidates the
  * original principal and current project admission, including after the wait. */
-export function refreshPageBlocks(store: Store, repo: string, request: PageBlocksRequest, now: Date,
-  check: () => void, folder: string, root?: string): PageBlocks | PageBlockCapabilities | null {
+export async function refreshPageBlocks(store: Store, repo: string, request: PageBlocksRequest, now: Date,
+  check: () => void, folder: string, root: string | undefined, viewer: string): Promise<PageBlocks | PageBlockCapabilities | null> {
   const current = () => {
     check();
     return pageFolderId(repo) === folder && pageProjectId(repo) === request.project;
@@ -117,6 +132,6 @@ export function refreshPageBlocks(store: Store, repo: string, request: PageBlock
   if (!read.ok || read.page.digest !== digest || !current()) return null;
   const result: PageBlocks | PageBlockCapabilities | null = request.blocks === "capabilities"
     ? { state: "supported", sources: ["tasks", "roadmap"] }
-    : readPageBlocks(store, repo, read.page.body, request, now, root);
+    : await readPageBlocks(store, repo, read.page.body, request, now, root, viewer, current);
   return pageFileStands(repo, slug, digest) && current() ? result : null;
 }
