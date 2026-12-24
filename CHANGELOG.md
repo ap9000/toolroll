@@ -10,7 +10,7 @@ the older format.
 Calmer reviews, clearer task status and a steadier chat.
 
 ### New
-- **Busy machine.** A check that fails because the computer was busy runs once more by itself, and says it did.
+- **Busy machine.** When a builder's quick check fails because the computer was busy, it runs once more by itself.
 
 ### Changed
 - **Task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
