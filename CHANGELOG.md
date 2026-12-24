@@ -13,6 +13,7 @@ the older format.
 - **Canvas Pages.** Tasks refresh without freezing the console and use the Work list’s statuses. Roadmap boards show older work and accurate column totals.
 - **Page privacy.** Roadmap links and data on a Page now show only work from its project.
 - **Page evidence** — Open builds, checks, color-coded file changes and pull requests from Canvas. Saved diffs hide credentials as chat does.
+- **Worker responsiveness.** Toolroll stops promptly during Git checks, protects new work during restarts and prioritizes lease renewals when projects wake together.
 
 ## 0.9.218 — 2026-12-24
 

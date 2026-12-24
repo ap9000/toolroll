@@ -1,3 +1,9 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openStore } from "./store.js";
+import { acquire, currentClaim } from "./claim.js";
+import { register } from "./runner.js";
 import { afterEach, expect, test, vi } from "vitest";
 import { makeFixture, OK, T0 } from "../test/build-checkout.js";
 import { childHosts, insertRepair } from "../test/child-host.js";
@@ -11,6 +17,57 @@ import { adoptStartupRunsForRepo } from "./operate.js";
 import { WorktreePool } from "./worktree.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+test("concurrent projects give the loop a turn while awaiting the startup host scan", async () => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "host-scan-")));
+  const store = openStore(join(stateDir, "orders.db"));
+  try {
+    let yielded = false;
+    setImmediate(() => { yielded = true; });
+    const starts = ["one", "two"].map(repo => adoptStartupRunsForRepo(store, {
+      stateDir, repo: join(stateDir, repo), runner: "worker", token: "", incarnation: repo,
+      pool: stateDir, evidenceRoot: stateDir, clock: () => T0, shouldStop: () => false,
+      shouldHandoff: () => false, progress: () => {},
+    }).then(() => yielded));
+    expect(await Promise.all(starts)).toEqual([true, true]);
+  } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
+});
+
+test.each([false, true])("startup cleanup needs a watch that still holds custody (second watch active: %s)", async active => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "host-custody-")));
+  const store = openStore(join(stateDir, "orders.db"));
+  try {
+    let now = T0, stopped = false;
+    const { token } = register(store, { name: "next", host: "test", repos: [stateDir], now });
+    store.createTask({ id: "work", title: "Check the worker" }, now);
+    const ref = store.refFor("built-in", "work").id;
+    store.placeTask(ref, stateDir);
+    const take = () => {
+      const result = acquire(store, ref, "next", { token, now });
+      if (!result.ok) throw Error(result.reason);
+      return result.claim;
+    };
+    if (active) take(); // The surviving watch should recover an existing processless claim.
+    const census = Promise.withResolvers<unknown>();
+    const scan = vi.spyOn(engine, "execEngineLivenessAsync").mockReturnValue(census.promise);
+    const verify = vi.spyOn(engine, "execEngineLivenessSync").mockReturnValue({ status: "unknown" });
+    const starts = ["one", "two"].map(repo => adoptStartupRunsForRepo(store, {
+      stateDir, repo: join(stateDir, repo), runner: "old", token: "", incarnation: repo,
+      pool: stateDir, evidenceRoot: stateDir, clock: () => now, shouldStop: () => stopped && (repo === "one" || !active),
+      shouldHandoff: () => false, progress: () => {},
+    }));
+    expect(scan).toHaveBeenCalledOnce();
+    stopped = true;
+    now = new Date(+T0 + 1);
+    const successor = active ? null : take();
+    const lookup = vi.spyOn(store, "getRunner");
+    census.resolve({ status: "ok", records: [{ pid: 123, started: "fixture" }], liveRuntimes: [], livePids: [], liveCount: 0 });
+    await Promise.all(starts);
+    expect(currentClaim(store, ref, now)).toEqual(successor);
+    expect(verify).toHaveBeenCalledTimes(active ? 1 : 0);
+    expect(lookup).toHaveBeenCalledTimes(active ? 1 : 0);
+  } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
+});
 
 test.each(["claimed", "unclaimed", "reviewer"])("the losing worker leaves a live %s host to the winner", async kind => {
   const { store, runId, evidence, wt } = makeFixture("turn");

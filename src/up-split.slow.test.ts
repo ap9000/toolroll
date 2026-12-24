@@ -74,7 +74,7 @@ const alive = (pid: number): boolean => { try { process.kill(pid, 0); return tru
 /** This process's role children, by the one argument each carries (and nothing else on its command line). */
 function roles(): { console?: { pid: number; command: string }; worker?: { pid: number; command: string } } {
   const found: Record<string, { pid: number; command: string }> = {};
-  for (const line of execFileSync("/bin/ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n")) {
+  for (const line of execFileSync("/bin/ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }).split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     if (match === null || Number(match[2]) !== process.pid || !match[3]!.includes("up-role-child")) continue;
     const role = match[3]!.trim().split(/\s+/).at(-1)!;
