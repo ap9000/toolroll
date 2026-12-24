@@ -4,10 +4,6 @@ import { keyed } from "../mutation-key.js";
 export type Guardrails = NonNullable<DirectChatDetail["guardrails"]>;
 export type RequestStep = Guardrails["pending"][number];
 
-export const projectCode = "Tests and builds run project code.";
-export const alwaysAsks = "Deleting files or replacing whole files, sending data off this computer, installing software, and using secrets or files outside this chat.";
-export const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
-
 export async function readChat<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/engine/direct-chats" + path, {
     cache: "no-store", headers: { accept: "application/json" }, signal: signal ?? null,

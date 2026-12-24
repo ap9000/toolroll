@@ -1,5 +1,5 @@
 import type { ProjectSettingsView } from "../../settings-data.js";
-import { alwaysAsks, displayName, projectCode } from "../direct-chat/turbo-api.js";
+import { alwaysAsks, displayName, projectCode } from "../direct-chat/turbo-words.js";
 import { KButton, KDisclose, KFormRow, KNote, KSwitch } from "../ui/kit/index.js";
 import { HiddenPostForm, KSettingsSection, SettingsSectionForm } from "./settings-form.js";
 

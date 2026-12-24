@@ -3,7 +3,8 @@ import type { infer as Infer } from "zod";
 import type { directChatStepsSchema } from "../../contracts/engine-api.js";
 import { FormToken } from "../ui/index.js";
 import { KButton, KIcon, KLinkButton, useKMenu } from "../ui/kit/index.js";
-import { alwaysAsks, changeChat, displayName, projectCode, readChat, type Guardrails } from "./turbo-api.js";
+import { changeChat, readChat, type Guardrails } from "./turbo-api.js";
+import { alwaysAsks, displayName, projectCode } from "./turbo-words.js";
 
 type Page = Infer<typeof directChatStepsSchema>;
 type Step = Page["steps"][number];
