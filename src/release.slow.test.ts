@@ -4,7 +4,15 @@ import { retriedInside } from "./check-failure.js";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { openStore, recordReleaseStep, releaseProgressFor } from "./store.js";
+import { checkAttemptOf, openStore, recordCheckAttempt, recordReleaseStep, releaseProgressFor } from "./store.js";
+import { recordRunCheckLevel } from "./check-levels.js";
+import { assignmentBrief, assignmentOf } from "./assignment.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { storeEvidence } from "./evidence.js";
+import { settleReleaseChecks } from "./nightly-check.js";
+import { adjudicate } from "./proof.js";
+import { effectiveCheckFacts, sealVerificationReceipt } from "./verification-evidence.js";
+import { gateStateOf, storeReleaseAdapter } from "./release-adapters.js";
 import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, needsReleaseFiles, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
 import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type World } from "../test/release-world.js";
 
@@ -2106,6 +2114,150 @@ describe("one-tap release approval: what the coordinator tells the plane (truste
 });
 
 describe("toolroll release: early stop on refused check dispatch", () => {
+  const firstPoll = T0 + 15_000;
+  function attempt(verdict: "passed" | "failed" | "not-run" | "partial" | "unavailable" | null = "passed", split = false) {
+    const { s, adapters } = releaseWorld();
+    const store = openStore(":memory:"), root = stateDir(), repo = "/rv";
+    const now = new Date(T0), taskId = gateTaskId("0.9.52", SHA);
+    store.createTask({ id: taskId, title: "Release" }, now);
+    const taskRef = store.lookupRef(taskId)!.id;
+    store.placeTask(taskRef, repo, {}, now);
+    store.setVerifyCommand({ repo, command: "true", timeoutMs: 60_000, approvedBy: "owner" }, now);
+    function start(leaseId: string) {
+      const run = store.startRun({ taskRef, leaseId, runner: "r", branch: "b", worktree: repo, now,
+        route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+      store.stampRun(run, { scopeDigest: DIGEST, baseRevision: SHA });
+      recordRunCheckLevel(store, { id: run, taskId, repo }, "full", "task", now);
+      recordCheckAttempt(store, { run, mode: "full", authority: null, baseRun: null, planDigest: null, snapshotDigest: null,
+        inventoryDigest: "inventory", contextDigest: "context", nonceHash: "nonce" }, now);
+      return run;
+    }
+    const run = start("first");
+    store.recordOutcomeFacts(run, { headRevision: SHA, handoff: "Already on main." });
+    const status = verdict === "partial" ? "failed" : verdict === "unavailable" ? "not-run" : verdict;
+    const exitCode = verdict === "failed" ? 1 : 0;
+    const { result, facts } = effectiveCheckFacts(status === "not-run" ? { configured: true, ran: false, attemptFailed: true }
+      : { configured: true, ran: true, exitCode }, { coverage: verdict === "partial" ? "partial" : "full",
+        check: { attempt: "full", report: null, inventory: null }, composed: null });
+    // Relative to the 05:01:34.500 poll: recorded at :33.132, finished at :33.454, settled at :35.969.
+    const recorded = new Date(firstPoll - 1368), finished = new Date(firstPoll - 1046);
+    if (status !== null && verdict !== "unavailable") {
+      storeEvidence(store, root, run, "check-log", "check.log", Buffer.from("Checks"), "true", recorded, { captureStatus: "ok" });
+      sealVerificationReceipt(store, root, run, SHA, store.liveVerifyCommand(repo)!, result, recorded, undefined, facts!);
+    }
+    if (status !== null) store.recordRunCheck(run, { status, exitCode: result.configured && result.ran ? result.exitCode : null, suites: [] }, recorded);
+    const proof = adjudicate({ directAssessment: true, proofArtifactPresent: false, proofParse: null, handoffPresent: true,
+      terminalDiffPresent: true, terminalDiffCaptureStatus: "ok", diffStat: { captured: true, truncated: false, paths: new Set() },
+      verifyCommand: verdict === null ? { configured: false } : result, screenshots: [], approvedCriteria: [{ id: "check", statement: "Full check passes", evidence: ["check"] }] });
+    store.saveProofVerdict(run, proof.verdict, proof.reasons, recorded, proof.matrix, proof.machineVerdict);
+    // task show reads the assignment before dispatch. The finish can land between those reads.
+    const read = () => ({ task: store.getTask(taskId), runs: store.runsFor(taskRef),
+      assignment: assignmentBrief(assignmentOf(store, taskId, adapters.now(), { principal: "operator", repos: null, includeUnplaced: true }, root)) });
+    const earlier = split ? read() : null;
+    store.transact(() => {
+      store.setTaskState(taskId, "done", finished);
+      store.finishRun(run, { outcome: "no-change", now: finished });
+    });
+    const show = (snapshot = read()) => gateStateOf({ ok: true, scope: { digest: DIGEST, candidate: SHA }, ...snapshot,
+      dispatch: diagnoseTaskDispatch(store, taskId, adapters.now()) });
+    adapters.release!.settling = storeReleaseAdapter(() => store, () => {}, adapters.now).settling!;
+    s.onSleep.push(state => {
+      if (state.step === "approval" || state.step === "check") {
+        state.gate = { ...show(state.step === "approval" && earlier ? earlier : read()), approval: state.gate.approval };
+      }
+    });
+    return { s, adapters, store, run, taskId, show, root, start };
+  }
+
+  test.each([false, true])("waits for a passed no-change release check to settle (finish between reads: %s)", async split => {
+    const { s, adapters, store, run, show, root } = attempt("passed", split);
+    try {
+      const before = show();
+      expect(before).toMatchObject({ result: { run, check: "passed", level: "full", coverage: "full" },
+        dispatch: { code: "needs-verification", detail: expect.stringContaining("Required saved material is missing") } });
+      expect(store.runCheckFor(run)?.status).toBe("passed");
+      expect(checkAttemptOf(store, run)?.settledAt).toBeNull();
+      s.onSleep.unshift(state => {
+        if (state.step === "check") settleReleaseChecks(store, root, new Date(firstPoll + 1469));
+      });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: true, journal: { check: { run, receipt: before.result!.receipt } } });
+      expect(checkAttemptOf(store, run)?.settledAt).toBe(new Date(firstPoll + 1469).toISOString());
+      expect(store.proofVerdictFor(run)).toMatchObject({ verdict: "short", machineVerdict: "verified" });
+      expect(show()).toEqual(before);
+      expect(s.said.filter(line => line.includes("finish saving"))).toHaveLength(1);
+    } finally { store.close(); }
+  });
+
+  test("an unsettled pass stops with the original dispatch diagnosis two minutes from first sight", async () => {
+    const { s, adapters, store, taskId, show } = attempt();
+    try {
+      // Time spent reading the gate must not push the next poll beyond the deadline.
+      s.onSleep.push(state => { if (state.step === "check" && state.now === firstPoll + 15_000) state.now += 500; });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked",
+        message: expect.stringContaining(show().dispatch!.detail + " Check it with `toolroll task show " + taskId + "`") });
+      expect(s.now - firstPoll).toBe(120_000);
+      expect(s.said.filter(line => line.includes("finish saving"))).toHaveLength(1);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test.each(["failed", "partial", "not-run", "unavailable"] as const)("a recorded %s Full check stops immediately", async verdict => {
+    const { s, adapters, store, run, taskId } = attempt(verdict);
+    try {
+      adapters.release!.recheck = async () => ({ action: "stop", class: "deterministic", why: "unit test failed" });
+      const outcome = await runRelease(options(stateDir()), adapters);
+      expect(outcome).toMatchObject({ ok: false, reason: "check-failed", message: expect.stringContaining(verdict === "not-run" || verdict === "unavailable" ? verdict : "unit test failed") });
+      expect(checkAttemptOf(store, run)?.settledAt).toBeNull();
+      expect(await adapters.release!.settling!(taskId, DIGEST, null)).toBe(false);
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test("only an unsettled check of this scope at least as new as the shown result can wait", async () => {
+    const { s, adapters, store, run, taskId, root } = attempt(null);
+    try {
+      const settling = adapters.release!.settling!;
+      expect(await settling(taskId, DIGEST, run - 1)).toBe(true);
+      expect(await settling(taskId, DIGEST, run)).toBe(true);
+      expect(await settling(taskId, DIGEST, run + 1)).toBe(false);
+      expect(await settling(taskId, DIGEST2, null)).toBe(false);
+      expect(await settling("other", DIGEST, null)).toBe(false);
+      s.onSleep.unshift(state => { if (state.step === "check") settleReleaseChecks(store, root, adapters.now()); });
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+      expect(await settling(taskId, DIGEST, null)).toBe(false);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test("an older unsettled pass cannot hide a newer failed check", async () => {
+    const { s, adapters, store, taskId, run, start } = attempt();
+    try {
+      const newer = start("retry");
+      store.recordOutcomeFacts(newer, { headRevision: SHA, handoff: "Retry" });
+      store.recordRunCheck(newer, { status: "failed", exitCode: 1, suites: [] }, new Date(firstPoll));
+      store.saveProofVerdict(newer, "short", [], new Date(firstPoll));
+      store.finishRun(newer, { outcome: "built", now: new Date(firstPoll) });
+      expect(await adapters.release!.settling!(taskId, DIGEST, run)).toBe(false);
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "check-failed" });
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
+  test.each(["cancelled", "failed"] as const)("a %s task stops immediately even with an unsettled pass", async state => {
+    const { s, adapters, store, taskId, start } = attempt("passed", true);
+    try {
+      if (state === "failed") store.finishRun(start("retry"), { outcome: "failed", now: new Date(firstPoll) });
+      store.setTaskState(taskId, state, new Date(firstPoll));
+      expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked" });
+      expect(s.now).toBe(firstPoll);
+      expect(s.calls).toEqual(["fileGate"]);
+    } finally { store.close(); }
+  });
+
   test("stops early with dispatch-blocked, actionable fix command, and waiting mark when check cannot start", async () => {
     const dir = stateDir();
     const { s, adapters } = world();
