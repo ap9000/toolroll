@@ -156,7 +156,7 @@ The summary reports observed concurrency and waits.
 
 The matrix is in `docs/plans/test-matrix.md`. A full pull request run of
 `.github/workflows/ci.yml` divides the Node 24 suite into twelve Ubuntu
-shards and the Mac tests into two shards. The Mac tests cover files that
+shards and the Mac tests into five shards. The Mac tests cover files that
 can behave differently on a Mac plus a smoke test set
 (`scripts/ci-shards.mjs` LANES). The shards report to the
 required `node 24 · ubuntu-latest` and `node 24 · macos-latest` checks (the
