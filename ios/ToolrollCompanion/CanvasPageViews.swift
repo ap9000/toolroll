@@ -354,6 +354,11 @@ private struct PageDocument<Footer: View>: View {
     var editable = true
     var refresh: () -> Void = {}
     @Environment(\.toolrollThemeColors) private var colors
+    private struct Citation: Hashable {
+        let index: Int
+        let session, digest: String
+    }
+    @State private var citation: Citation?
     @State private var history = false
     @State private var writing = false
     @ViewBuilder let footer: () -> Footer
@@ -418,8 +423,13 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
-                            PagePreview(markdown: shown(detail.page.body))
+                            let citations = PageCitations(detail.page.body)
+                            PagePreview(markdown: shown(citations.markdown), citations: citations)
                                 .environment(\.openURL, OpenURLAction { url in
+                                    if let index = PageCitations.index(url) {
+                                        citation = Citation(index: index, session: app.canvasSession, digest: detail.page.digest)
+                                        return .handled
+                                    }
                                     if url.scheme == "canvas-page", let target = url.host {
                                         link = target
                                         return .handled
@@ -517,8 +527,27 @@ private struct PageDocument<Footer: View>: View {
                 .id(current.project.id + current.page.slug + current.page.digest)
             }
         }
-        .onChange(of: app.canvasSession) { history = false }
-        .onChange(of: slug) { history = false }
+        .navigationDestination(item: $citation) { target in
+            if let current = detail, current.page.digest == target.digest, target.session == app.canvasSession {
+                PageEvidenceView(index: target.index) { reference in
+                    guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
+                    do {
+                        let reply = try await app.canvasFetch { try await $0.pageEvidence(current, reference: reference) }
+                        guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
+                        return reply
+                    } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
+                        if !Task.isCancelled, citation == target, current == detail, target.session == app.canvasSession {
+                            citation = nil
+                            detail = nil
+                            failure = "This page changed or is no longer available."
+                        }
+                        throw error
+                    }
+                }
+            } else { Text("This item is unavailable.") }
+        }
+        .onChange(of: app.canvasSession) { history = false; citation = nil }
+        .onChange(of: slug) { history = false; citation = nil }
         .navigationDestination(item: $link) { target in
             if target.range(of: #"^rm-[1-9][0-9]{0,9}$"#, options: .regularExpression) != nil {
                 RoadmapDetailView(appState: app, itemId: target, onOpenTask: { id in
@@ -728,6 +757,8 @@ private struct PageChanges: View {
 
 private struct PagePreview: View {
     let markdown: String
+    var citations: PageCitations?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         if markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -736,7 +767,19 @@ private struct PagePreview: View {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(ChatMarkdown.blocks(markdown).enumerated()), id: \.offset) { _, block in
                     switch block {
-                    case .prose(let text): Text(Self.prose(text)).font(.body).lineSpacing(4)
+                    case .prose(let text):
+                        if let citations, !citations.labels.isEmpty {
+                            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                                let value = citations.links(in: Self.prose(paragraph))
+                                if let url = value.link, PageCitations.index(url) != nil {
+                                    Button { openURL(url) } label: {
+                                        Text(verbatim: String(value.characters)).frame(minWidth: 44, minHeight: 44)
+                                    }
+                                } else {
+                                    Text(value).font(.body).lineSpacing(4)
+                                }
+                            }
+                        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
                     case .code(_, let text):
                         Text(verbatim: text).font(.callout.monospaced()).padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)

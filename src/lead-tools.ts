@@ -3205,7 +3205,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit.",
+    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;

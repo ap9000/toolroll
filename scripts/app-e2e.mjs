@@ -372,7 +372,8 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await title.waitFor();
       await capture("empty");
       await title.fill("Payment notes");
-      await body.fill("Offer a receipt.");
+      await body.fill("Offer a receipt.\n\n[[run:9999999|Prior build]] [[check:9999999|Prior checks]] " +
+        "[[file:9999999/3|Receipt.swift]] [[pr:9999999|Prior pull request]]");
       const loseReply = async route => {
         const answer = await route.fetch();
         if (!answer.ok()) throw Error("First save failed");
@@ -393,6 +394,12 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await untilHydrated(page);
       await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
       await capture("reading");
+      for (const label of ["Prior build", "Prior checks", "Receipt.swift", "Prior pull request"]) {
+        await button(label).click();
+        await pane.getByText("This item is unavailable.", { exact: true }).waitFor();
+        await button("Back to page").click();
+        await button(label).waitFor();
+      }
       const reading = await positions();
       await button("Edit").click();
       await body.waitFor();
@@ -6291,6 +6298,18 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     const thread = new URL(chat).pathname.split("/").pop();
     const project = realpathSync(freshRows(install.db, "SELECT repo FROM direct_chat_thread")[0].repo);
     if (!project.startsWith(realpathSync(install.root) + "/")) throw new Error("Expected the isolated sample project");
+    const { openStore } = await import("../dist/store.js");
+    const { storeEvidence } = await import("../dist/evidence.js");
+    const { sealVerificationReceipt } = await import("../dist/verification-evidence.js");
+    const { citationRun } = await import("../test/page-evidence.mjs");
+    const fixture = openStore(install.db);
+    let build;
+    try {
+      const now = new Date(), id = "receipt-evidence";
+      fixture.createTask({ id, title: "Check receipt discounts" }, now);
+      fixture.placeTask(fixture.lookupRef(id).id, project, {}, now);
+      build = citationRun(fixture, project, join(install.state, "evidence"), now, id, storeEvidence, sealVerificationReceipt);
+    } finally { fixture.close(); }
     const path = "docs/pages/checkout.md";
     const file = join(project, path);
     const write = text => writeFileSync(file, text);
@@ -6299,6 +6318,8 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       "---", "toolroll: page/v1", "title: Checkout layout", "genre: ab-decision", "status: active",
       'updated_at: "2026-12-18T18:30:00Z"', 'thread_ids: ["' + thread + '"]', 'task_ids: ["' + task + '"]', "---",
       "Keep the discount visible before payment.", "",
+      `[[run:${build}|Build]] [[check:${build}|Project checks]] [[file:${build}/0|Cart diff]] [[pr:${build}|Pull request]]`,
+      "[[run:9999999|Older build]]", "",
       '<script>window.canvasRan = true</script> [Details](javascript:alert(1)) ![Receipt](https://canvas-image.invalid/receipt.png)', "",
       "## Option A: Summary", "Show one line above the total.", "",
       "## Option B: Breakdown", "List each discount.", "", "| Item | Amount |", "| --- | ---: |", "| Shipping | $5 |", "",
@@ -6380,6 +6401,26 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await waitFor(pane.getByText("each saving", { exact: true }), "option B");
       if (await pane.getByText("Show the receipt after payment.").count()) throw new Error("Two options shown");
       await capture("breakdown");
+      for (const [label, expectedItem] of [["Build", "Run " + build], ["Project checks", "Checks passed"],
+        ["Cart diff", "cart"], ["Pull request", "example/shop #17"], ["Older build", "This item is unavailable."]]) {
+        const link = button(pane, label);
+        await link.scrollIntoViewIfNeeded();
+        if (await link.evaluate(el => el.offsetHeight < 44 || el.offsetWidth < 44)) throw Error("Small evidence target");
+        const top = await pane.locator(".cv-body").evaluate(el => el.scrollTop);
+        await link.press("Enter");
+        const result = pane.locator(".cv-back");
+        await waitFor(result.getByText(expectedItem, { exact: true }), "open " + label);
+        if (label === "Cart diff") await waitFor(result.getByText(/\+discount/), "the saved diff");
+        if (label === "Pull request") await waitFor(button(result, "Open on GitHub"), "the recorded pull request");
+        await capture("evidence-" + label.replaceAll(" ", "-"));
+        await button(result, "Back to page").click();
+        await result.waitFor({ state: "detached" });
+        await until("focus returned to " + label, () => link.evaluate(el => el === document.activeElement));
+        if (Math.abs(await pane.locator(".cv-body").evaluate(el => el.scrollTop) - top) > 1 ||
+            await box.inputValue() !== draft || await button(pane, "B").getAttribute("aria-pressed") !== "true") {
+          throw Error("Evidence lost the reading position, option or draft");
+        }
+      }
       await button(pane, "Changes").click();
       await waitFor(pane.locator(".cv-added", { hasText: "beside its item" }), "the new line");
       await waitFor(pane.locator(".cv-removed", { hasText: "List each discount." }), "the old line");

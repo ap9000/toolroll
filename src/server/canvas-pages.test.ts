@@ -1,7 +1,10 @@
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
+import { citationRun } from "../../test/page-evidence.mjs";
+import { storeEvidence } from "../evidence.js";
+import { sealVerificationReceipt } from "../verification-evidence.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
 import { mintApiToken } from "../api-tokens.js";
@@ -85,6 +88,51 @@ test("Page selectors follow current thread ownership, project membership and wri
       expect(JSON.parse(result.body).state).toBe("list");
       expect(use).toHaveBeenCalledTimes(1);
     } finally { use.mockRestore(); }
+    const own = citationRun(store, w.repo, w.base, now, "plan", storeEvidence, sealVerificationReceipt);
+    const foreign = citationRun(store, other, w.base, now, "private", storeEvidence, sealVerificationReceipt);
+    const cited = createPage(w.repo, "proofs", { actor: "owner", rationale: "Trace changes", now,
+      body: `[[run:${own}|forged]] [[check:${own}|failed]] [[file:${own}/0|unrelated]] [[pr:${own}|https://evil.invalid/]]
+[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/2|unknown]] [[file:${own}/1|Long diff]]` });
+    if (!cited.ok) throw Error(cited.message);
+    const evidence = root + "/proofs?project=" + project + "&digest=" + cited.page.digest + "&evidence=";
+    const bearer = { authorization: "Bearer " + token.token };
+    const query = async (ref: string, headers: Record<string, string> = viewer) => serverRequest(server, evidence + ref, headers);
+    const scope = JSON.parse((await query("capabilities")).body).scope;
+    expect(scope).toMatch(/^[a-f0-9]{64}$/);
+    const fetchItems = async (key: string) => JSON.parse((await query(scope + "." + key)).body);
+    const result = await fetchItems("0,1,2,3");
+    expect(result.items).toMatchObject([{ title: "Run " + own }, { title: "Checks passed" },
+      { title: "cart", text: expect.stringContaining("+discount") }, { url: "https://github.com/example/shop/pull/17" }]);
+    expect(JSON.stringify(result)).not.toMatch(/forged|evil|unrelated/);
+    const missing = { items: [null] };
+    const long = (await fetchItems("7")).items[0];
+    expect(long).toMatchObject({ title: "orders", shortened: true, parts: 2 });
+    expect(Buffer.byteLength(JSON.stringify(long))).toBeLessThanOrEqual(4096);
+    expect((await fetchItems("7:1")).items[0].text).toContain("+last receipt");
+    expect(await fetchItems("7:2")).toEqual(missing);
+    for (const n of ["4", "5", "6", "8"]) expect(await fetchItems(n)).toEqual(missing);
+    expect(JSON.parse((await query(scope + ".4", alex)).body)).toEqual(missing);
+    const operatorScope = JSON.parse((await query("capabilities", alex)).body).scope;
+    expect(JSON.parse((await query(operatorScope + ".4", alex)).body)).toEqual(missing);
+    for (const bad of ["40", "01", "0,0", "0,1,2,3,4,5,6,7,8,9,10", "1&base=head", "0&history=list", "0&evidence=0"]) {
+      expect((await query(scope + "." + bad)).status).toBe(400);
+    }
+    const key = JSON.parse((await query("capabilities", bearer)).body).scope;
+    expect(JSON.parse((await query(key + ".0", bearer)).body)).toMatchObject({ items: [{ title: "Run " + own }] });
+    expect(JSON.parse((await query(scope + ".0", bearer)).body)).toEqual(missing);
+    store.revokeApiToken(token.id, "guest", now);
+    expect((await query(key + ".0", bearer)).body).not.toContain("Run " + own);
+    for (const file of ["changes.patch", "log"]) writeFileSync(join(w.base, String(own), file), "replaced");
+    db.prepare("UPDATE publication SET pr_url='file:///other' WHERE run=?").run(own);
+    expect(await fetchItems("3")).toEqual(missing);
+    db.prepare("UPDATE publication SET pr_url='https://github.com/other/shop/pull/17', github_repo='other/shop' WHERE run=?").run(own);
+    expect(await fetchItems("1,2,3")).toEqual({ items: [null, null, null] });
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([other]));
+    expect((await query(scope + ".0")).status).toBe(404);
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([w.repo]));
+    db.prepare("UPDATE task_ref SET revision_of='private' WHERE id=?").run(store.lookupRef("plan")!.id);
+    expect(await fetchItems("0")).toEqual(missing);
+    db.prepare("UPDATE task_ref SET revision_of=NULL WHERE id=?").run(store.lookupRef("plan")!.id);
     const history = async (ref: string, headers = viewer) => serverRequest(server, address + ref, headers);
     const listing = JSON.parse((await history("list")).body);
     expect(listing).toMatchObject({ state: "list", entries: [{ commit: gitIn(w.repo, "rev-parse", "HEAD") }] });

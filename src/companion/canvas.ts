@@ -536,7 +536,9 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     call: async (principal, method, params) => {
       const release = limiter.enter(principal.deviceId);
       try {
-        const result = await asDevice(principal, () => read(principal, method, params));
+        const prepared = await asDevice(principal, () => read(principal, method, params));
+        const result = method === "canvas.page.read" && typeof prepared === "function"
+          ? gate.as(principal, () => prepared()) : prepared;
         // The answer as the daemon will send it, envelope included, under the unary limit.
         if (Buffer.byteLength(JSON.stringify({ ok: true, result })) > MAX_LOGICAL_UNARY_RESPONSE_BYTES) {
           throw new CanvasReadError("too_large", "That is too much to send to your phone at once.");

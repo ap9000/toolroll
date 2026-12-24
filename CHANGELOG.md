@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Page evidence** — Open a cited run, check result, saved file diff or pull request and return to the same spot in Canvas.
+
 ## 0.9.218 — 2026-12-24
 
 See how a Page changed over time.

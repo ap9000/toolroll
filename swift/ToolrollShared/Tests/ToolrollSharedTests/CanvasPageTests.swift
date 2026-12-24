@@ -106,3 +106,16 @@ import Testing
     #expect(lines.contains(.removed("Details")))
     #expect(lines.contains(.added("Discount totals")))
 }
+
+@Test func pageCitationGrammar() throws {
+    struct Example: Decodable { let body: String, labels: [String] }
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-citations.json")
+    for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: file)) {
+        let citations = PageCitations(item.body)
+        #expect(citations.labels == item.labels)
+        let rendered = citations.links(in: AttributedString(citations.markdown))
+        #expect(rendered.runs.compactMap { $0.link }.compactMap(PageCitations.index) == Array(item.labels.indices))
+    }
+    #expect(PageCitations(String(repeating: "[[run:1|Build]] ", count: 500)).labels.count == 40)
+    #expect(PageCitations("[[run:1|" + String(repeating: "a", count: 161) + "]]").labels.isEmpty)
+}

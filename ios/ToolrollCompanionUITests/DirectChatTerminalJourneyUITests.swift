@@ -99,6 +99,20 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
         shot("canvas-page-\(mode)")
+        for (label, title) in [("Build", "Run 482"), ("Project checks", "Checks passed"),
+                               ("Checkout.swift", "Checkout.swift"), ("Pull request", "example/shop #17")] {
+            let link = app.buttons[label].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(link.frame.height, 43.9)
+            let y = link.frame.midY
+            link.tap()
+            waitFor(title)
+            shot("canvas-evidence-\(label)-\(mode)")
+            app.navigationBars["Evidence"].buttons.firstMatch.tap()
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            XCTAssertEqual(link.frame.midY, y, accuracy: 1)
+            XCTAssertTrue(option.isSelected)
+        }
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")

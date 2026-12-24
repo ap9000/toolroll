@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.PageCitations
 
 public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
     public let id: String
@@ -260,6 +261,7 @@ struct NativeMarkdownView: View {
     var blockSpacing: CGFloat?
     var canvasPage = false
     var renderingImage = false
+    var citations: PageCitations?
 
     private var blocks: [MarkdownBlock] {
         MarkdownBlockParser.parse(markdown)
@@ -321,7 +323,7 @@ struct NativeMarkdownView: View {
                             inlineText(row.joined(separator: "   |   ")).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage)
+                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage, citations: citations)
                     }
 
                 case .list(let ordered, let items):
@@ -368,7 +370,7 @@ struct NativeMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
-        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             for run in attr.runs {
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     attr[run.range].font = .system(size: max(11.5, bodyFontSize - 1), design: .monospaced)
@@ -437,6 +439,7 @@ private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
     let canvasPage: Bool
+    let citations: PageCitations?
 
     var body: some View {
         let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
@@ -483,7 +486,7 @@ private struct MarkdownTableView: View {
 
     private func inlineCell(_ raw: String, bold: Bool) -> some View {
         let base: Text
-        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             base = Text(attr)
         } else {
             base = Text(raw)

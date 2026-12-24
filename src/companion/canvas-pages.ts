@@ -1,5 +1,6 @@
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
+import { citationRequest, readCitations } from "../page-citations.js";
 import { historyReader, historyRequest } from "../page-history.js";
 import * as pages from "../pages.js";
 import type { PageBase, PageProject } from "../contracts/canvas-page.js";
@@ -8,7 +9,7 @@ import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { settleDeviceIdempotency } from "./store.js";
 import { WORK_LIMITS } from "./work.js";
 
-type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList">>;
+type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList" | "runVisible" | "evidenceRoot">>;
 const missing = (): never => refuse("not_found", "This page was moved or deleted.");
 const stale = (): never => refuse("stale", "This page changed. Check it and apply again.");
 
@@ -78,8 +79,9 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const write = method === "canvas.page.choose", operation = params["operation"];
     const creating = operation === "create", editing = creating || operation === "update";
     const keys = ["project", "slug", "idempotencyKey"];
-    const browsing = !write && (params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
+    const citing = !write && params["evidence"] !== undefined;
+    const browsing = !write && (citing || params["history"] !== undefined || params["digest"] !== undefined);
+    onlyKeys(params, browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
@@ -114,6 +116,13 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     };
 
     if (!write) {
+      if (citing) {
+        if (!citationRequest(params)) return refuse("invalid_params", "Check the page request.");
+        const reader = JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]);
+        // Resolve after the outer device guard has finished waiting, immediately before framing.
+        const request = { evidence: params.evidence, digest: params.digest };
+        return () => readCitations(runtime, repo, slug, id, reader, request, check) ?? missing();
+      }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
         const result = await history(repo, slug, id, JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]), params, check);

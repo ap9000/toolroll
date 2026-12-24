@@ -5,6 +5,36 @@ import ToolrollShared
 
 @Suite("Canvas pages")
 struct CanvasPageTests {
+    @Test func evidenceOpensTheSelectedResultAndKeepsTheDocument() async throws {
+        let scope = String(repeating: "c", count: 64)
+        let titles = ["Run 482", "Checks passed", "Checkout.swift", "example/shop #17"]
+        let server = StubServer { _, index in
+            if index.isMultiple(of: 2) { return .json(200, #"{"scope":"\#(scope)"}"#) }
+            return .json(200, #"{"items":[{"title":"\#(titles[index / 2])","text":"Saved result"}]}"#)
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let digest = String(repeating: "a", count: 64)
+        let body = "[[run:482|Build]] [[check:482|Check]] [[file:482/3|File]] [[pr:482|Pull request]]"
+        let detail = CanvasPageDetail(project: .init(id: "p1", name: "Work"),
+            page: .init(slug: "layout", path: "docs/pages/layout.md",
+                        frontmatter: .init(title: "Layout", genre: "note", status: "active"), digest: digest, body: body),
+            canEdit: false, options: [], returns: [])
+        let citations = PageCitations(body)
+        let document = CanvasPageMarkdown.inline(citations.markdown, citations: citations)
+        let links = document.runs.compactMap { $0.link }.compactMap(PageCitations.index)
+        #expect(links == [0, 1, 2, 3])
+        for index in links {
+            let capability = try await client.canvasPageEvidence(detail, reference: "capabilities")
+            let ref = try #require(capability.scope) + ".\(index):0"
+            let reply = try await client.canvasPageEvidence(detail, reference: ref)
+            #expect(reply.items?[0]?.title == titles[index])
+            #expect(server.requests.last?.query == "project=p1&digest=\(digest)&evidence=\(ref)")
+            #expect(CanvasPageMarkdown.inline(citations.markdown, citations: citations) == document)
+        }
+    }
+
     @Test func historyUsesTheOpenPage() async throws {
         let server = StubServer { _, index in
             if index == 0 { return .json(200, #"{"state":"supported"}"#) }

@@ -53,6 +53,17 @@ extension ToolrollClient {
         return result
     }
 
+    public func canvasPageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply {
+        guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              reference.wholeMatch(of: /capabilities|[a-f0-9]{64}\.[1-3]?[0-9]:[0-9]{1,4}/) != nil else {
+            throw ToolrollClientError.refused("This item is unavailable.")
+        }
+        let path = try Self.pagesPath(detail.page.slug, scope: .project(detail.project.id))
+        var request = try makeRequest(path: path + "&digest=" + detail.page.digest + "&evidence=" + reference)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return try await send(request, as: PageEvidenceReply.self, allowRedirects: false, preserveForbidden: true)
+    }
+
     public func canvasPageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
         let path = try Self.pagesPath(detail.page.slug, scope: .project(detail.project.id))
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
