@@ -4,12 +4,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { journalFile, readJournal, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, type CheckRun, type GateState, type HomebrewState, type ReleaseAdapters } from "./release.js";
+import { gateTaskId, journalFile, readJournal, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, type CheckRun, type GateState, type HomebrewState, type ReleaseAdapters } from "./release.js";
 import type { MainProof } from "./release-main.js";
 import { DatabaseSync } from "node:sqlite";
 import { purposeCheckMode, readReleaseCheckPurpose } from "./contracts/release-terms.js";
 import { liveSchemaProblem } from "./release-cli.js";
-import { githubJson, mainReads, prepareRelease, type Exec } from "./release-adapters.js";
+import { recordReleaseCi } from "./release-approval.js";
+import { releaseCiOf } from "./release-refusal.js";
+import { githubJson, mainReads, prepareRelease, releaseAdapters, type Exec } from "./release-adapters.js";
 import { world as branchWorld } from "../test/release-world.js";
 import { openStore, SCHEMA_VERSION } from "./store.js";
 import { bumpVersion, changelogWith, firstParentAfter, harnessChanges, mainJournalFile, sameRelease } from "./release-main.js";
@@ -125,6 +127,177 @@ describe("toolroll release <version>: a release from main", () => {
     expect(s.said.join("\n")).toMatch(/\.github\/workflows\/ci\.yml.*--full --new/);
   });
 
+  test("a matching task filed elsewhere stops the gate and the suggested restart uses an unused id", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    s.gateId = id;
+    s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = task => gate(task === id + "-2" ? id : task);
+    adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
+    const stopped = await runRelease(options(dir), adapters);
+    expect(stopped).toMatchObject({ ok: false, step: "gate", resume: "toolroll release 0.9.119 --repo /rv --new" });
+    expect(s.calls).toEqual(["prove"]);
+    expect(await runRelease(options(dir, { fresh: true }), adapters)).toMatchObject({ ok: true });
+    expect(s.gateId).toBe(id + "-3");
+  });
+
+  test.each(["filed", "approved"] as const)("starting over on the same commit puts its own %s task away before asking again", async at => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    const put: string[] = [];
+    adapters.release!.supersede = async input => { expect(s.filed).toHaveLength(1); put.push(input.taskId); return { state: "done", steps: ["approval revoked"] }; };
+    const file = adapters.toolroll.fileGate.bind(adapters.toolroll);
+    if (at === "filed") adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
+    else s.firstParent = [{ ok: true, after: [] }, { ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false });
+    expect(s.gateId).toBe(id);
+    adapters.toolroll.fileGate = file;
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = async task => task === id + "-2" && s.gateId === id ? { ...NOT_FILED } : gate(task);
+    s.firstParent = [{ ok: true, after: [] }];
+    await runRelease(options(dir, { fresh: true }), adapters);
+    expect(put).toEqual([id]);
+    expect(s.gateId).toBe(id + "-2");
+  });
+
+  test("a deploy that upgrades the database is still followed by the approval check, read by the deployed build", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll), deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
+    let upgraded = false;
+    adapters.toolroll.deploy = async (...args) => { const result = await deploy(...args); upgraded = true; return result; };
+    const readers: (string | undefined)[] = [];
+    adapters.toolroll.gate = async (id, bin) => {
+      if (upgraded) { readers.push(bin); if (bin === undefined) throw new Error("this build can't open the upgraded database"); }
+      return gate(id);
+    };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.calls).toContain("switchLinks");
+    const bin = join(readJournal(mainJournalFile(dir, "0.9.119"))!.deploy!.runtime, "bin.js");
+    expect(readers).toEqual([bin, bin]);
+  });
+
+  test("the deployed build named for a read is the one that runs", async () => {
+    const ran: string[][] = [];
+    const run: Exec = async (file, args) => { ran.push([file, ...args]); return { code: 0, stdout: JSON.stringify({ ok: true, scope: {} }), stderr: "" }; };
+    await releaseAdapters({ checkout: "/rv", run }).toolroll.gate("release-1", "/runtime/dist/bin.js");
+    expect(ran).toEqual([[process.execPath, "/runtime/dist/bin.js", "task", "show", "release-1", "--json"]]);
+  });
+
+  test("a stop after a collision never makes a restart touch the task or choose its id", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    s.gateId = id;
+    s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+    adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
+    adapters.toolroll.gate = async task => task === id ? { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" } : gate(task);
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "conflict" });
+    s.firstParent = [{ ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "drift" });
+    s.firstParent = [{ ok: true, after: [] }];
+    expect(await runRelease(options(dir, { fresh: true }), adapters)).toMatchObject({ ok: true });
+    expect(s.gateId).toBe(id + "-2");
+  });
+
+  test("a collision at task add cannot become a lost answer on resume", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const run: Exec = async () => {
+      s.gateId = gateTaskId("0.9.119", M);
+      s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+      return { code: 1, stdout: JSON.stringify({ ok: false, reason: "exists" }), stderr: "" };
+    };
+    const { toolroll } = releaseAdapters({ checkout: "/rv", run });
+    adapters.toolroll.fileGate = toolroll.fileGate.bind(toolroll);
+    for (const attempt of ["start", "resume"]) {
+      expect(await runRelease(options(dir), adapters), attempt).toMatchObject({ ok: false, step: "gate", reason: "conflict" });
+    }
+    expect(s.calls).toEqual(["prove", "prove"]);
+  });
+
+  test("a lost filing answer resumes the same task and records its proof before approval", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const file = adapters.toolroll.fileGate.bind(adapters.toolroll);
+    adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "gate" });
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.filed).toHaveLength(1);
+    expect(s.proved[0]).toBe(`${s.gateId}@3`);
+  });
+
+  test.each([true, false])("earlier failures reach the approval card before the request (whole history %s)", async complete => {
+    const dir = stateDir(), { s, adapters } = world();
+    const job = { ...s.headChecks[0]!, name: "macos shard 3/5", id: 301 };
+    s.headChecks.push({ ...job, conclusion: "failure" }, { ...job, id: 302 });
+    adapters.github.complete = async (_, sha) => complete && sha === HEAD;
+    const seen: unknown[] = [];
+    adapters.release!.ready = {
+      ci: async input => { seen.push(input); }, asked: async () => { seen.push("asked"); },
+      verified: async () => {}, stopped: async () => {},
+    };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    const words = "macos shard 3/5 failed once, then passed on a re-run";
+    expect(seen).toEqual([expect.objectContaining({ candidate: M, state: "passed", history: expect.stringContaining(words) }), "asked"]);
+    expect(readJournal(mainJournalFile(dir, "0.9.119"))?.main).toMatchObject({ failures: [{ id: 301, name: job.name }], complete });
+    expect(s.said.join("\n")).toContain(words);
+    expect(s.said.join("\n").includes("history is incomplete")).toBe(!complete);
+  });
+
+  test("many failed jobs survive in the journal and the summary round-trips through the action ledger", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    for (let i = 0; i < 100; i++) {
+      const job = { ...s.headChecks[0]!, name: i === 0 ? 'macOS "build"' : `shard ${i} ${'"'.repeat(100)}`, id: 301 + i * 2 };
+      s.headChecks.push({ ...job, conclusion: "failure" }, { ...job, id: job.id + 1 });
+    }
+    const store = openStore(":memory:");
+    try {
+      const taskId = gateTaskId("0.9.119", M);
+      store.createTask({ id: taskId, title: "Verify release" }, new Date(T0));
+      adapters.release!.ready = {
+        ci: async input => { recordReleaseCi(store, { ...input, now: new Date(T0) }); },
+        asked: async () => {}, verified: async () => {}, stopped: async () => {},
+      };
+      expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+      const main = readJournal(mainJournalFile(dir, "0.9.119"))!.main!;
+      expect(main.failures).toHaveLength(100);
+      expect(main.history).toContain('macOS "build" failed once, then passed on a re-run. 99 more failed attempts.');
+      expect(releaseCiOf(store, taskId, M)).toMatchObject({ state: "passed", history: main.history, failed: [], runs: [] });
+    } finally { store.close(); }
+  });
+
+  test.each(["link", "tag"] as const)("lost standing before %s stops publication, even after deployment", async step => {
+    for (const change of ["inactive", "scope", "proof", "signer"]) {
+      const dir = stateDir(), { s, adapters } = world();
+      const invalidate = () => {
+        if (change === "inactive") s.gate.approval!.active = false;
+        if (change === "scope") s.gate.scopeDigest = "changed";
+        if (change === "proof") s.gate.approval!.person = { ok: false, why: "no proof" };
+        if (change === "signer") s.gate.approval!.by = "other";
+      };
+      const links = adapters.toolroll.cliLinks.bind(adapters.toolroll), prove = adapters.github.main!.prove.bind(adapters.github.main!);
+      adapters.toolroll.cliLinks = async () => { if (step === "link") invalidate(); return links(); };
+      adapters.github.main!.prove = async (...args) => {
+        const result = await prove(...args);
+        if (step === "tag" && s.calls.includes("switchLinks")) invalidate();
+        return result;
+      };
+      expect(await runRelease(options(dir), adapters), change).toMatchObject({ ok: false, step, message: expect.stringContaining("this Mac") });
+      expect(s.calls.includes("switchLinks")).toBe(step === "tag");
+      expect(s.tags.size).toBe(0);
+      expect(s.calls).not.toContain("propose");
+    }
+  });
+
+  test("a lost tag answer can finish publication after the approver leaves", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const tag = adapters.github.createTag.bind(adapters.github);
+    adapters.github.createTag = async (...args) => { await tag(...args); throw new Error("interrupted"); };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "tag" });
+    s.gate.approval!.active = false;
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.calls.filter(call => call === "createTag")).toHaveLength(1);
+  });
+
   test("commits appended to main after the release commit change nothing: they go in the next release", async () => {
     const { s, adapters } = world();
     s.firstParent = [{ ok: true, after: [] }, { ok: true, after: [LATER] }];
@@ -177,7 +350,7 @@ describe("toolroll release <version>: a release from main", () => {
   test("resuming an interrupted deploy proves the release commit again before recovering it", async () => {
     const dir = stateDir();
     const { s, adapters } = world();
-    const deploy = adapters.toolroll.deploy;
+    const deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
     let lost = true;
     adapters.toolroll.deploy = async input => { if (lost) { lost = false; s.calls.push("deploy-lost"); throw new Error("the coordinator was killed during the deploy"); } return deploy(input); };
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "deploy" });

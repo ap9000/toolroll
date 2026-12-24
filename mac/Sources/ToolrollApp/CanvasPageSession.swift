@@ -149,6 +149,12 @@ final class CanvasPageSession {
         if !keepMessage { message = nil }
     }
 
+    func pageUnavailable() {
+        loadID = UUID()
+        detail = nil
+        failure = "This page changed or is no longer available."
+    }
+
     func load(again: Bool = false) async {
         guard let name, let client = source?.client, let project = list?.project.id,
               !writing, !applying, again || detail == nil || (changes && detail?.base == nil) else { return }

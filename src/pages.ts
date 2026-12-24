@@ -7,14 +7,10 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { parseDocument } from "yaml";
-import { checkoutGitEnv, HARDENED_GIT_ARGS } from "./agent-fence.js";
-import { run } from "./exec.js";
-import { canonicalProject } from "./project.js";
-import { identityOf } from "./project-learning.js";
-import { checkoutGit, recordedCommonDir } from "./teardown-git.js";
-import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
+export { pageBase, pageProjectId } from "./page-history.js";
+import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
   type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
 import { readRoadmapBoard, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
@@ -84,7 +80,7 @@ export function pageDraftScope(store: Store, person: string): string {
 }
 
 /** Splits and validates a page file. */
-function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
+export function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!match) return fail(422, "no-frontmatter", "The page has no frontmatter block.");
   let data: Record<string, unknown>;
@@ -238,60 +234,6 @@ function allPages(project: string): PageRecord[] {
 
 export function pageOptions(body: string): PageOption[] {
   return pageParts(body).options.map(({ key, title }) => ({ key, title }));
-}
-
-function checkoutOf(project: string): string | null {
-  if (canonicalProject(project) !== project) throw new Error("Project moved");
-  for (let at = project; ; at = dirname(at)) {
-    if (lstatSync(join(at, ".git"), { throwIfNoEntry: false })) return at;
-    if (dirname(at) === at) return null;
-  }
-}
-
-/** Library identity binds the recorded path to the physical Git database. A folder without Git binds to itself. */
-export function pageProjectId(project: string): string | null {
-  try {
-    const top = checkoutOf(project);
-    const common = top === null ? project : recordedCommonDir(top);
-    return identityOf(project, common, lstatSync(common));
-  } catch { return null; }
-}
-
-export async function pageBase(project: string, slug: string): Promise<PageBase> {
-  const unreadable = { state: "unreadable" } as const;
-  if (pageSlugProblem(slug)) return unreadable;
-  try {
-    const top = checkoutOf(project);
-    if (!top) return { state: "none" };
-    const common = recordedCommonDir(top);
-    const path = relative(top, join(project, "docs", "pages", slug + ".md")).split(sep).join("/");
-    const read = checkoutGit(run, "read", { repo: top });
-    const git = (...args: string[]) => {
-      for (const rel of ["objects/info/alternates", "objects/info/http-alternates", "info/grafts"]) {
-        if (lstatSync(join(common, rel), { throwIfNoEntry: false })) throw new Error("Indirect Git objects");
-      }
-      return read("git", [...HARDENED_GIT_ARGS, "--no-replace-objects", "--literal-pathspecs", ...args], {
-        cwd: top, envAllowlist: [], env: { ...checkoutGitEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-          GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }, timeoutMs: 5000, maxBuffer: MAX_PAGE_BYTES,
-      });
-    };
-    const head = await git("log", "-1", "--no-show-signature", "--format=%H%x00%cI", "HEAD", "--");
-    if (head.code !== 0) {
-      const ref = await git("rev-parse", "--verify", "--quiet", "HEAD");
-      return ref.code === 1 && !ref.timedOut && !ref.signal ? { state: "none" } : unreadable;
-    }
-    const [commit, committedAt] = head.stdout.trimEnd().split("\0");
-    if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || !committedAt || !Number.isFinite(Date.parse(committedAt))) return unreadable;
-    const tree = await git("ls-tree", "-lz", commit, "--", path);
-    if (tree.code !== 0) return unreadable;
-    if (!tree.stdout) return { state: "none" };
-    const entry = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t([^\0]+)\0$/.exec(tree.stdout);
-    if (!entry || entry[3] !== path || Number(entry[2]) > MAX_PAGE_BYTES) return unreadable;
-    const blob = await git("cat-file", "blob", entry[1]!);
-    if (blob.code !== 0 || Buffer.byteLength(blob.stdout) !== Number(entry[2])) return unreadable;
-    const parsed = parsePage(slug, blob.stdout);
-    return parsed.ok ? { state: "ok", body: parsed.page.body, commit, committedAt } : unreadable;
-  } catch { return unreadable; }
 }
 
 export type PageWrite = {

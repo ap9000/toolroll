@@ -802,8 +802,10 @@ public final class WorkbenchStore {
     private let pageDraftDirectory: URL
     private var pageDraftIdentity: (account: String, install: String)?
     private(set) var pageDrafts: CanvasPageDraftStore?
+    private(set) var pageSessionID = UUID()
 
     func resetPageDrafts(session: String? = nil) {
+        pageSessionID = UUID()
         pageDraftIdentity = nil
         pageDrafts?.endSession()
         pageDrafts = session.flatMap { key in

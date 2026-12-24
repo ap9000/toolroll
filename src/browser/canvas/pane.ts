@@ -5,8 +5,8 @@ import { openOverlay } from "../ui/kit/index.js";
 
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function canvasEscape(event: KeyboardEvent) {
-  return bareEscape(event) && !(event.target instanceof HTMLSelectElement) &&
+export function canvasEscape(event: KeyboardEvent, history = false) {
+  return bareEscape(event) && (history || !(event.target instanceof HTMLSelectElement)) &&
     !document.querySelector('[role=dialog]:not([data-canvas-pane]):not([hidden]),dialog[open],[role=menu]:not([hidden]),[aria-expanded=true][aria-haspopup]');
 }
 
@@ -36,12 +36,13 @@ export function move(card: HTMLElement, opening: boolean, update: () => void) {
   transition.ready.then(clear, clear);
 }
 
-export function usePane(trigger: HTMLElement | null, close: () => void) {
+export function usePane(trigger: HTMLElement | null, close: () => void, leaveHistory?: () => void) {
   const panel = useRef<HTMLElement>(null);
   const [focus, setFocus] = useState(false);
   const [phone, setPhone] = useState(() => matchMedia("(max-width: 760px)").matches);
   const dismiss = useRef(close);
-  dismiss.current = close;
+  dismiss.current = leaveHistory ?? close;
+  const history = !!leaveHistory;
   useLayoutEffect(() => {
     if (!trigger) return;
     const mq = matchMedia("(max-width: 760px)");
@@ -65,19 +66,19 @@ export function usePane(trigger: HTMLElement | null, close: () => void) {
       node.hidden = false;
       node.removeAttribute("aria-modal");
     };
-  }, [trigger, phone]);
+  // A phone overlay can also be dismissed by its scrim. Restore the page overlay when History leaves.
+  }, [trigger, phone, phone && history]);
   useLayoutEffect(() => {
-    if (!trigger) return;
     const escape = (event: KeyboardEvent) => {
-      if (panel.current?.querySelector(".cv-writing") || !canvasEscape(event)) return;
+      if ((!trigger && !history) || panel.current?.querySelector(".cv-writing") || !canvasEscape(event, history)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (focus) setFocus(false);
+      if (focus && !history) setFocus(false);
       else dismiss.current();
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [trigger, focus]);
+  }, [trigger, focus, history]);
 
   const drag = useRef<{id:number; start:number; last:number; time:number; speed:number} | null>(null);
   function finish(event: PointerEvent, cancelled: boolean) {

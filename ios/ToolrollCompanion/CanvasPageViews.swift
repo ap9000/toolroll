@@ -354,6 +354,7 @@ private struct PageDocument<Footer: View>: View {
     var editable = true
     var refresh: () -> Void = {}
     @Environment(\.toolrollThemeColors) private var colors
+    @State private var history = false
     @State private var writing = false
     @ViewBuilder let footer: () -> Footer
     @State private var changes = false
@@ -467,6 +468,9 @@ private struct PageDocument<Footer: View>: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("More", systemImage: "ellipsis") {
+                        if app.usesDemoData || app.macFeatures?.contains("canvas.v5") == true {
+                            Button("History", systemImage: "clock") { history = true }
+                        }
                         if let url {
                             Button { UIPasteboard.general.url = url } label: {
                                 Label("Copy link", systemImage: "link")
@@ -493,6 +497,28 @@ private struct PageDocument<Footer: View>: View {
                 }
             }
         }
+        .navigationDestination(isPresented: $history) {
+            if let current = detail {
+                let session = app.canvasSession
+                CanvasPageHistoryView(detail: current, read: { reference in
+                    do {
+                        let result = try await app.canvasFetch { try await $0.pageHistory(current, reference: reference) }
+                        guard app.canvasSession == session, detail == current else { throw CancellationError() }
+                        return result
+                    } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
+                        if !Task.isCancelled, app.canvasSession == session, detail == current {
+                            history = false
+                            detail = nil
+                            failure = "This page changed or is no longer available."
+                        }
+                        throw error
+                    }
+                }, changes: { PageChanges(detail: $0, option: nil) })
+                .id(current.project.id + current.page.slug + current.page.digest)
+            }
+        }
+        .onChange(of: app.canvasSession) { history = false }
+        .onChange(of: slug) { history = false }
         .navigationDestination(item: $link) { target in
             if target.range(of: #"^rm-[1-9][0-9]{0,9}$"#, options: .regularExpression) != nil {
                 RoadmapDetailView(appState: app, itemId: target, onOpenTask: { id in

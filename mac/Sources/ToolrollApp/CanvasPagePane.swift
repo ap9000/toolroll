@@ -12,6 +12,7 @@ struct CanvasPagePane: View {
     var canFocus = true
     @Environment(\.toolrollThemeColors) private var colors
     @FocusState private var closeFocused: Bool
+    @State private var history: UUID?
 
     private var targets: [CanvasPageReturn] {
         pages.detail?.returns.filter { $0.place != nil } ?? []
@@ -53,7 +54,8 @@ struct CanvasPagePane: View {
     }
 
     private var reader: some View {
-        VStack(spacing: 0) {
+        let session = store.pageSessionID
+        return VStack(spacing: 0) {
             toolbar.frame(minHeight: 24).padding(12).background(.bar)
             if let message = pages.paneMessage { Text(message).font(.callout) }
             ScrollView {
@@ -89,6 +91,35 @@ struct CanvasPagePane: View {
             }
         }
         .background(colors.surfaceContent)
+        .sheet(isPresented: Binding(get: { history == session }, set: { if !$0 { history = nil } })) {
+            if history == session, session == store.pageSessionID,
+               let detail = pages.detail, let client = pages.source?.client, client === store.client {
+                CanvasPageHistoryView(detail: detail, read: { reference in
+                    guard session == store.pageSessionID else { throw CancellationError() }
+                    let cookie = store.localSessionCookie?.value
+                    do {
+                        let result = try await client.canvasPageHistory(detail, reference: reference)
+                        guard session == store.pageSessionID, client === store.client, detail == pages.detail else { throw CancellationError() }
+                        return result
+                    } catch let error as ToolrollClientError {
+                        guard !Task.isCancelled, session == store.pageSessionID, client === store.client,
+                              pages.detail == detail else { throw CancellationError() }
+                        switch error {
+                        case .unauthenticated:
+                            guard cookie == store.localSessionCookie?.value else { throw CancellationError() }
+                            store.resetPageDrafts()
+                        case .httpStatus(404, _), .httpStatus(403, _): break
+                        default: throw error
+                        }
+                        history = nil
+                        pages.pageUnavailable()
+                        throw CancellationError()
+                    }
+                }, changes: { CanvasPageChanges(detail: $0, key: nil) })
+                .id(detail.project.id + detail.page.slug + detail.page.digest)
+            }
+        }
+        .onChange(of: pages.name) { history = nil }
         .task(id: pages.name) { closeFocused = true; await pages.load() }
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
@@ -131,6 +162,7 @@ struct CanvasPagePane: View {
             }
             Menu {
                 if let detail = pages.detail {
+                    Button("History") { history = store.pageSessionID }.disabled(pages.applying)
                     Button { Task { await copyLink(detail) } } label: {
                         Text("Copy link")
                         Text("Only people who can sign in")

@@ -1,9 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
+import { mintApiToken } from "../api-tokens.js";
 import { libraryIdentity } from "../library/access.js";
 import { createPage, readPage } from "../pages.js";
 import { addApprover } from "../scope.js";
@@ -74,6 +75,30 @@ test("Page selectors follow current thread ownership, project membership and wri
         expect(JSON.parse(read.body)).toMatchObject({ ...context, page: { digest: made.page.digest } });
       }
     }
+    const address = root + "/layout?project=" + project + "&digest=" + made.page.digest + "&history=";
+    const token = mintApiToken();
+    store.createApiToken({ id: token.id, account: "guest", name: "history", secretHash: token.hash, access: "read",
+      expiresAt: new Date(now.getTime() + 86_400_000).toISOString(), by: "guest" }, now);
+    const use = vi.spyOn(store, "touchApiToken");
+    try {
+      const result = await serverRequest(server, address + "list", { authorization: "Bearer " + token.token });
+      expect(JSON.parse(result.body).state).toBe("list");
+      expect(use).toHaveBeenCalledTimes(1);
+    } finally { use.mockRestore(); }
+    const history = async (ref: string, headers = viewer) => serverRequest(server, address + ref, headers);
+    const listing = JSON.parse((await history("list")).body);
+    expect(listing).toMatchObject({ state: "list", entries: [{ commit: gitIn(w.repo, "rev-parse", "HEAD") }] });
+    expect(listing).not.toHaveProperty("page");
+    const ref = listing.entries[0].ref;
+    expect(JSON.parse((await history(ref)).body)).toMatchObject({ state: "version", title: "layout", body: made.page.body });
+    expect(JSON.parse((await history(ref, alex)).body)).toEqual({ state: "expired" });
+    for (const bad of ["HEAD", "list&base=head", "list&history=list", "list&path=README", "list&repo=x"]) {
+      expect((await history(bad)).status).toBe(400);
+    }
+    const revoked = history(ref);
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([other]));
+    expect((await revoked).status).toBe(404);
+    db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([w.repo]));
     const changes = await serverRequest(server, root + "/layout?task=plan&base=head", alex);
     expect(JSON.parse(changes.body).base).toMatchObject({ state: "ok", body: made.page.body });
     const write = (headers: typeof alex, fields: object, path = "") => serverRequest(server, root + path, headers, {
@@ -139,6 +164,13 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(JSON.parse((await serverRequest(server, root + "?project=" + project, alex)).body).canEdit).toBe(false);
     expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);
     expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
+    const current = JSON.parse(saved.body).page.digest;
+    const list = () => serverRequest(server, address.replace(made.page.digest, current) + "list", alex);
+    const pending = list();
+    renameSync(join(w.repo, ".git"), join(w.base, "previous.git"));
+    gitIn(w.repo, "init", "-q");
+    expect((await pending).status).toBe(404);
+    expect((await list()).status).toBe(404);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();

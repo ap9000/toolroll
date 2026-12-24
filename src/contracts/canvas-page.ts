@@ -37,6 +37,13 @@ export type ResolvedLink =
       columns: { id: string; name: string; total: number; items: { id: string; title: string; priority: number }[] }[] };
 
 export type PageProject = { id: string; name: string };
+/** Optional Page read. Each reply carries either metadata or one plain document, never embeds. */
+export type PageVersion = { ref: string; commit: string; committedAt: string; author: string; deleted: boolean };
+export type PageHistory =
+  | { state: "list"; entries: PageVersion[]; next?: string; limited: boolean }
+  | { state: "version"; ref: string; title: string; body: string }
+  | { state: "supported" | "no-git" | "unborn" | "expired" | "moved" | "invalid" | "oversized" | "unreadable" };
+export type PageHistoryRequest = { history: string; digest: string };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
   | { state: "edit"; body: string }

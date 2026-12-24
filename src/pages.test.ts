@@ -6,6 +6,7 @@ import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
 } from "./pages.js";
+import { historyReader, pageProjectId } from "./page-history.js";
 import { gitIn } from "../test/warm-pool.js";
 import { applyLine, pageParts } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
@@ -280,7 +281,7 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
   });
 });
 
-test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized"])("Page at HEAD — %s", async mode => {
+test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized", "invalid UTF-8"])("Page at HEAD — %s", async mode => {
   const { repo, store } = world();
   store.close();
   const project = mode === "subfolder" ? join(repo, "packages", "site [one]") : repo;
@@ -293,13 +294,21 @@ test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink
     rmSync(path);
     symlinkSync("../../README.md", path);
   }
+  if (mode === "invalid UTF-8") writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from([0xff])]));
   if (mode === "oversized") writeFileSync(path, "x".repeat(256 * 1024 + 1));
   if (mode !== "no git" && mode !== "unborn") {
     if (mode !== "uncommitted") gitIn(repo, "add", ".");
     gitIn(repo, "commit", "-qm", "Save notes", "--allow-empty");
   }
   rmSync(path);
-  createPage(project, "notes", { ...who, body: "Local edit\n" });
+  const current = createPage(project, "notes", { ...who, body: "Local edit\n" });
+  if (!current.ok) throw Error(current.message);
+  if (mode === "no git" || mode === "unborn" || mode === "uncommitted") {
+    const result = await historyReader()(project, "notes", pageProjectId(project)!, "reader",
+      { history: "list", digest: current.page.digest }, () => {});
+    expect(result).toEqual(mode === "uncommitted" ? { state: "list", entries: [], limited: false }
+      : { state: mode === "unborn" ? "unborn" : "no-git" });
+  }
   const base = await pageBase(project, "notes");
   if (mode === "committed" || mode === "subfolder") {
     expect(base).toEqual({ state: "ok", commit: gitIn(repo, "rev-parse", "HEAD"), committedAt: gitIn(repo, "log", "-1", "--format=%cI"), body: "Original\n" });

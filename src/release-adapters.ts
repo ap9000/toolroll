@@ -20,7 +20,7 @@ import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, typ
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAdapter, MainProtection, PullRequest, ReleaseAdapters } from "./release.js";
 import { readReleaseFiles } from "./release-files.js";
-import { needsReleaseFiles, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
+import { GateTaskOccupied, needsReleaseFiles, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
 import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, usedReleaseBranch, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
 import { activeUpdateWork } from "./update-gate.js";
@@ -272,10 +272,11 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   // The build running this release, never a PATH lookup: until the link step, `toolroll` on PATH is still the previous
   // build, which refuses a database the deployment migrated, so a release resumed after its deploy couldn't read its task.
   const cli = options.cli ?? ownCli();
-  const toolroll = async (...args: string[]): Promise<Json> => {
-    const result = await run(cli[0]!, [...cli.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
+  const asked = async (by: readonly string[], ...args: string[]): Promise<Json> => {
+    const result = await run(by[0]!, [...by.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
     try { return object(JSON.parse(result.stdout)); } catch { throw new Error(`toolroll ${args[0]} ${args[1] ?? ""} answered no JSON (exit ${result.code}): ${(result.stderr || result.stdout).trim().slice(0, 300)}`); }
   };
+  const toolroll = (...args: string[]) => asked(cli, ...args);
   const refused = (answer: Json) => `${String(answer["message"] ?? answer["reason"] ?? "refused")}`;
   /** gh for every CI and merge-base read (auto-approve-green.md): found only in the system's own folders, never the
    * caller's PATH (a test hands its own). */
@@ -478,15 +479,17 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
           return typeof candidate === "string" && /^[0-9a-f]{40}$/.test(candidate) ? candidate : null;
         } catch { return null; }
       },
-      async gate(taskId) {
-        const answer = await toolroll("task", "show", taskId);
+      async gate(taskId, bin) {
+        const by = bin === undefined ? cli : [process.execPath, bin];
+        const answer = await asked(by, "task", "show", taskId);
         if (textOr(object(answer["scope"])["approvedBy"]) === null) return gateStateOf(answer);
-        const people = await toolroll("people", "list");
+        const people = await asked(by, "people", "list");
         if (people["ok"] !== true || !Array.isArray(people["accounts"])) throw new Error(`Cannot verify the release approver: ${refused(people)}`);
         return gateStateOf(answer, people["accounts"]);
       },
       async fileGate(input) {
         const added = await toolroll("task", "add", input.title, "--id", input.taskId, "--repo", input.checkout, "--checks", "full");
+        if (added["ok"] !== true && added["reason"] === "exists") throw new GateTaskOccupied();
         if (added["ok"] !== true) throw new Error(`task add: ${refused(added)}`);
         const scoped = await toolroll("task", "scope", input.taskId, "--candidate", input.candidate, "--goal", input.goal, "--acceptance", input.acceptance,
           ...(input.release === undefined ? [] : ["--release", `${input.release.version}:${input.release.pr}:${input.release.branch}`, ...(input.release.noCarry ? ["--no-carry"] : []),

@@ -107,6 +107,28 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         option.tap()
         waitFor("Added Add the discounts first")
         shot("canvas-changes-\(mode)")
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["History"].firstMatch.tap()
+        func choose(_ version: String, in name: String) {
+            let menu = app.buttons[name].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(menu.frame.height, 43.9)
+            menu.tap()
+            let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", version)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", version), object: menu)
+            XCTAssertEqual(XCTWaiter().wait(for: [chosen], timeout: 10), .completed)
+        }
+        waitFor("Removed Checkout")
+        choose("aaaa1111", in: "From version")
+        waitFor("Removed First receipt")
+        choose("bbbb2222", in: "Compare with")
+        waitFor("Added Discount totals")
+        waitFor("Added Show savings beside each item.")
+        shot("canvas-history-\(mode)")
+        app.navigationBars["History"].buttons.firstMatch.tap()
+        waitFor("Added Add the discounts first")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)
         if UIDevice.current.userInterfaceIdiom == .pad { bar.buttons["Done"].tap() }

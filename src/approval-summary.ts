@@ -24,7 +24,7 @@ import { makesNoPlan, NO_READINESS, PLANNED_FIRST_REASON, projectRoute, routeFro
 import { sandboxTermsWords } from "./project-sandbox.js";
 import { qualityModeTitle, type QualityMode } from "./quality.js";
 import { termWords } from "./computer-use/term.js";
-import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
+import { approvalOf, chainTermsLines, checksOnlyRelease, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
 import { writesWords } from "./writes-mode.js";
 import { quotaRoutingReasonForRoute } from "./model-routing.js";
 import type { RevisionLineage, Store } from "./store.js";
@@ -589,7 +589,7 @@ export function describeScope(scope: Scope, readiness: ReadinessLookup = NO_READ
   evidence: string | null = null, context: SummaryContext | null = null): string[] {
   const route = routeFromJson(scope.proposedRouteJson ?? null);
   // Readiness is volatile and never part of the yes: said beside the terms when an agent is reported unavailable.
-  const halted = route !== null && projectRoute(route, readiness).halted;
+  const halted = route !== null && !checksOnlyRelease(scope) && projectRoute(route, readiness).halted;
   return [
     ...summaryLines(approvalSummaryOf(scope, { ...(context ?? NO_CONTEXT), evidence })),
     ...(halted ? ["  Note         An agent here is reported unavailable: nothing runs until it is back or you change the agent."] : []),

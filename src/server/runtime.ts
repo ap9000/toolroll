@@ -94,7 +94,7 @@ export interface ServerRuntime {
   familyTasksInView: (project: string | null, state?: TaskState, limit?: number) => (Task & { repo: string | null; })[];
   clock: () => Date;
   taskRooms: TaskRooms;
-  identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
+  identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }, recordTokenUse?: boolean) => Who | null;
   liveCeiling: () => { repos: string[]; roots: readonly string[]; canon?: (path: string) => string | null };
   /** Repositories this console added from outside every projects folder (pages.ts projectsOpen, a password typed now):
    * `admit` puts one, proved and admitted by its caller, in the live ceiling now. */

@@ -166,6 +166,12 @@ struct DemoCanvasSource: CanvasDataSource {
         try await demoPage.read(project, slug, head)
     }
 
+    func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
+        let current = try await demoPage.read(detail.project.id, detail.page.slug, false)
+        guard current.page.digest == detail.page.digest else { throw CompanionRPCError(code: "not_found", message: "") }
+        return CanvasPageHistory.demo(reference)
+    }
+
     func choose(project: String, slug: String, option: String, expectedDigest: String,
                 idempotencyKey: String) async throws -> CanvasPageDetail {
         try await demoPage.choose(project, slug, option, expectedDigest, idempotencyKey)

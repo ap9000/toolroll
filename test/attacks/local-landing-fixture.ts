@@ -71,6 +71,8 @@ beforeAll(() => {
   const project = join(template, "project");
   mkdirSync(project);
   git(project, "init", "-q", "-b", "main");
+  // No background maintenance: the template is copied file by file, and Git's lock can vanish mid-copy.
+  git(project, "config", "maintenance.auto", "false");
   write(join(project, "a.txt"), "one\n");
   git(project, "add", "-A");
   git(project, "commit", "-qm", "initial");

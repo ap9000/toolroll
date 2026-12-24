@@ -53,6 +53,22 @@ extension ToolrollClient {
         return result
     }
 
+    public func canvasPageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
+        let path = try Self.pagesPath(detail.page.slug, scope: .project(detail.project.id))
+        guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              reference.wholeMatch(of: /list|[vn][a-f0-9]{48}/) != nil else {
+            throw CanvasPageHistory.Failure("invalid")
+        }
+        let address = path + "&digest=" + detail.page.digest + "&history="
+        if reference == "list" {
+            struct Support: Decodable { let state: String? }
+            let result = try await send(makeRequest(path: address + "capabilities"), as: Support.self, allowRedirects: false, preserveForbidden: true)
+            guard result.state == "supported" else { throw CanvasPageHistory.Failure("unsupported") }
+            try Task.checkCancellation()
+        }
+        return try await send(makeRequest(path: address + reference), as: CanvasPageHistory.self, allowRedirects: false, preserveForbidden: true)
+    }
+
     public func saveCanvasPage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail {
         var fields = edit.fields
         fields["idempotencyKey"] = edit.idempotencyKey

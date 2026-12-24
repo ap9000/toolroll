@@ -38,7 +38,7 @@ import { nightlyTaskRef, releaseTaskRef } from "./store.js";
 import { type ProofVerdict, type VerifyCommandFacts } from "./proof.js";
 import { verificationEvidence, failedVerificationEvidence } from "./verification-evidence.js";
 import { classifyGateFailure, describeGateFailure, gateFailureSummary, type GateFailureClass } from "./gate-failure.js";
-import { propose, approve, liveReleaseOf, releaseCheckScope } from "./scope.js";
+import { propose, approve, checksOnlyRelease, liveReleaseOf, releaseCheckScope } from "./scope.js";
 import { headWithin } from "./names.js";
 import { recordExecClass } from "./route-store.js";
 import {
@@ -344,10 +344,9 @@ function disposeBuildOutcomeLocked(
     });
     if (sealed.ok && sealed.arm === "disowned") return { kind: "disowned" };
     if (sealed.ok) {
-      // A concluded success ends the failure streak and its backoff — and
-      // proves the credential, clearing any quota stamp.
       store.resetStrikes(taskRef);
-      store.clearQuota(runner, provider, model ?? "", store.getRun(runId)?.authMode ?? undefined);
+      // A release check did not use the credential, so its success cannot clear an agent's quota.
+      if (!checksOnlyRelease(store.getScope(taskId), repo)) store.clearQuota(runner, provider, model ?? "", store.getRun(runId)?.authMode ?? undefined);
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
       // Settle builder finding replies (HandoffResult.findingReplies + mailbox) BEFORE queuing automatic review
       // so any verified answers are already recorded when the reviewer pass settles.

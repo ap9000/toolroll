@@ -93,3 +93,16 @@ import Testing
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     #expect(CanvasPageDraftStore(directory: folder).load(owner: "one", project: "shop", slug: "p-8") == nil)
 }
+
+@Test func pageHistoryMatchesRequestedVersion() throws {
+    let response = ###"{"state":"version","ref":"first","title":"Receipts","body":"## A: Short\nTotal\n## B: Long\nDetails"}"###
+    let version = try JSONDecoder().decode(CanvasPageHistory.self, from: Data(response.utf8))
+    #expect(throws: CanvasPageHistory.Failure.self) { try version.document(for: "other") }
+    let before = try version.document(for: "first")
+    let after = try CanvasPageHistory.demo("bbbb2222").document(for: "bbbb2222")
+    let lines = CanvasPageDiff.lines(old: before.title + "\n" + before.body, new: after.title + "\n" + after.body)
+    #expect(lines.contains(.removed("Receipts")))
+    #expect(lines.contains(.removed("Total")))
+    #expect(lines.contains(.removed("Details")))
+    #expect(lines.contains(.added("Discount totals")))
+}
