@@ -1090,7 +1090,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     taskView = { ...taskView, ship, release, mergeReady };
     if (machine) {
       const card = taskView.status;
-      if (words !== null && card !== null && card.status.headline === "Building") taskView.status = { ...card, status: { ...card.status, sentence: words } };
+      if (words !== null && card !== null && (card.status.headline === "Building" || card.status.headline === "Checking")) taskView.status = { ...card, status: { ...card.status, sentence: words } };
       taskView.activity = null;
       taskView.steering = null;
       if (taskView.release != null) taskView.journey = null;
