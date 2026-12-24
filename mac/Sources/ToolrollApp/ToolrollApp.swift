@@ -1,8 +1,23 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.WhatsNew
 import struct ToolrollShared.WhatsNewFeed
 import ToolrollSharedUI
+
+private struct WhatsNewWindow: View {
+    let feed: WhatsNewFeed
+    let load: @MainActor (String?) async throws -> WhatsNew?
+
+    var body: some View {
+        WhatsNewView(feed: feed, load: load)
+            .foregroundStyle(ToolrollPalette.ink)
+            .tint(ToolrollPalette.signal)
+            .workspaceBackground()
+            .workspaceTheme()
+            .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+    }
+}
 
 @MainActor
 final class ToolrollWindowCoordinator: NSObject, NSWindowDelegate {
@@ -25,17 +40,12 @@ final class ToolrollWindowCoordinator: NSObject, NSWindowDelegate {
         }
 
         let binding = store.connectionBinding
-        let view = WhatsNewView(feed: feed) { before in
+        let view = WhatsNewWindow(feed: feed) { before in
             guard let current = store.client, store.connectionBinding == binding else {
                 throw ToolrollClientError.unauthenticated
             }
             return try await current.fetchWhatsNew(before: before)
         }
-        .foregroundStyle(ToolrollPalette.ink)
-        .tint(ToolrollPalette.signal)
-        .workspaceBackground()
-        .workspaceTheme()
-        .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
 
         let window = whatsNewWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 768, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)

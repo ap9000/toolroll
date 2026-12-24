@@ -4,6 +4,7 @@ import ToolrollSharedUI
 
 struct PhoneWhatsNew: View {
     let appState: CompanionAppState
+    @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
         Group {
@@ -21,7 +22,8 @@ struct PhoneWhatsNew: View {
         }
         .id(appState.chatScope)
         .foregroundStyle(ToolrollTheme.ink)
-        .background(ToolrollTheme.paper)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(colors.surfaceWindow)
         .navigationTitle("What's new")
         .navigationBarTitleDisplayMode(.inline)
     }

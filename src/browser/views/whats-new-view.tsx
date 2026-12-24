@@ -30,7 +30,7 @@ export function WhatsNewView({ view }: { view: WhatsNew }) {
       const saved = sessionStorage.getItem(seenKey) ?? last;
       // A date from the old page covers every release that day.
       const previous = /^\d{4}-\d\d-\d\d$/.test(saved)
-        ? versions.find(v => v.date <= saved)?.version ?? "" : saved;
+        ? versions.find(v => v.date <= saved)?.version ?? saved : saved;
       sessionStorage.setItem(seenKey, previous);
       setSeen(previous);
       if (!before && (!versionPattern.test(last) || compareVersions(last, newest) < 0)) localStorage.setItem(seenKey, newest);
