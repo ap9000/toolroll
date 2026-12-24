@@ -1758,11 +1758,13 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
   const fields = { repo: "r1", slug, rationale: "Document the checkout policy." };
   script(
     { role: "lead", when: [/^Draft the checkout policy/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create a page" } }] },
       { text: "I’ll put the policy in a Page.", calls: [{ name: "page_create", arguments: {
         ...fields, title: "Checkout pricing", body: "## Discounts\nOne per order.\n\n## Refunds\nWithin 14 days." } }] },
       { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
     ] } },
     { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "edit a page" } }] },
       { text: "", calls: [{ name: "page_write", arguments: { ...fields,
         title: "Checkout pricing for returning customers and international orders during the winter sale",
         body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } }] },
