@@ -126,6 +126,8 @@
   display: block;
   width: 100%;
   field-sizing: content;
+  min-height: 0;
+  max-height: none;
   resize: none;
   overflow: hidden;
   appearance: none;
