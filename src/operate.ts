@@ -7787,8 +7787,8 @@ async function runWatchLoop(args: {
     if (beating || heartbeatStopped || leaseLost) return;
     beating = true;
     try {
-      const ttlMs = draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS;
-      const nextBeatMs = draining ? drainBeatMs : heartbeatEveryMs;
+      // Read when used: a stop can begin while this beat waits for the database.
+      const nextBeatMs = (): number => draining ? drainBeatMs : heartbeatEveryMs;
       // Lease proofs take priority over background passes on this connection and retry across short off-loop slices
       // (no synchronous lock wait, up to 3 s total) so transient startup or housekeeping writers never starve
       // custody proof or freeze the event loop. Admission pauses as soon as the first proof is busy.
@@ -7802,7 +7802,8 @@ async function runWatchLoop(args: {
           if (free && !writerRecentlyBusy(store)) {
             try {
               const renewed = loopLag.during("lease", () =>
-                briefly(store, () => renewWatchLeaseAuthed(store, { runner, token, repo, owner: incarnation, ttlMs }, new Date()), 0));
+                briefly(store, () => renewWatchLeaseAuthed(store,
+                  { runner, token, repo, owner: incarnation, ttlMs: draining ? shutdownLeaseTtlMs : WATCH_LEASE_MS }, new Date()), 0));
               return { answer: renewed, problem: null, busy: false };
             } catch (error) {
               if (!isDatabaseBusy(error)) {
@@ -7838,7 +7839,7 @@ async function runWatchLoop(args: {
         if (busyBeats === 1) progress(`watch: ${runner} on ${repo}: the database is busy, so this worker can't prove it still holds the project yet — no new work starts until it can`);
         // Tiny jitter spreads retries across project loops after a transient lock so they don't re-align on one tick.
         const jitterMs = Math.floor(Math.random() * 150);
-        scheduleBeat(Math.min(nextBeatMs, 500 * 2 ** Math.min(busyBeats - 1, 4)) + jitterMs);
+        scheduleBeat(Math.min(nextBeatMs(), 500 * 2 ** Math.min(busyBeats - 1, 4)) + jitterMs);
         return;
       }
       if (answer !== null && answer.ok) {
@@ -7872,7 +7873,7 @@ async function runWatchLoop(args: {
           }
         }
         busyBeats = 0;
-        scheduleBeat(nextBeatMs);
+        scheduleBeat(nextBeatMs());
         return;
       }
       leaseLostReason = answer === null ? "error" : answer.reason;

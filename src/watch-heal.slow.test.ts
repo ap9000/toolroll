@@ -1449,6 +1449,43 @@ describe("self-healing: the watch survives a busy storm", () => {
       observer.close();
     }
   });
+
+  test("a renewal already waiting for the database when the watch stops keeps the short lease, not a full one", async () => {
+    const { runnerToken, approverToken } = await setup();
+    const observer = openStore(db);
+    let stopNow = false, enteredAgent = false;
+    let storm: ReturnType<typeof lockHolder> | null = null;
+    let releaseAgent!: () => void;
+    const allowAgent = new Promise<void>(resolve => { releaseAgent = resolve; });
+    const running = watch(runnerToken, () => stopNow, {
+      agentRunner: async (file, args, options) => { enteredAgent = true; await allowAgent; return agent(file, args, options); },
+      watchHeartbeatMs: 6_000,
+    }, ["--json"]);
+    const renewedAt = () => String(observer.handle.prepare("SELECT heartbeat_at FROM watch_lease WHERE runner = ?").get("builder-1")!["heartbeat_at"]);
+    const leaseLeft = () => Date.parse(watchLeaseRow(observer, "builder-1", repo)!.expiresAt) - Date.now();
+    try {
+      await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
+      await approve("t-drain", approverToken);
+      await until(() => enteredAgent, taskProgress(observer, "t-drain"));
+      storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", ["builder-1"]);
+      await storm.locked;
+      // The next renewal is due within 6 s and then waits up to 3 s for this lock: stop inside that wait.
+      const due = Date.parse(renewedAt()) + 6_000;
+      await until(() => Date.now() > due + 1_000);
+      stopNow = true;
+      await until(() => Date.now() > due + 1_800);
+      await storm.release();
+      storm = null;
+      await until(() => renewedAt() >= new Date(due).toISOString());
+      expect(leaseLeft()).toBeLessThan(10_000);
+    } finally {
+      releaseAgent();
+      await storm?.release().catch(() => {});
+      stopNow = true;
+      await running.catch(() => EXIT.failed);
+      observer.close();
+    }
+  });
 });
 
 /**

@@ -21,6 +21,7 @@ Calmer reviews, clearer task status and a steadier chat.
 - **Chat keeps your place** as new replies arrive, and Jump to latest goes straight to the newest message.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - **Task and project chats** show pins and earlier messages again.
+- **Stopping a worker** frees its project within seconds, even when the database is busy.
 
 ## 0.9.219 — 2026-12-24
 
