@@ -246,10 +246,14 @@ test("the deadline kills the real process group and a later sweep finishes parti
   expect(lastSweep(store)!.parts.every(one => one.problem?.includes("exceeded its time limit"))).toBe(true);
   expect(nextSweepAt(store)).toBe(new Date(at.getTime() + 1000 + RETRY_MS).toISOString());
   const observations = sweepObservations(root);
+  // Recovery must identify the dead journal owner. A background ioreg can time out,
+  // leaving the Mac's identity unknown. The heartbeat test covers the background policy.
+  observations.write([], { foreground: true });
   cleanups.push(observations.restore);
   const retry = observeSweep();
   dailyStorageSweep(store, { databaseFile, pool: null, tempRoots: [] }, () => new Date(at.getTime() + 1000 + RETRY_MS), retry.supervisor);
   expect((await retry.completed).ok).toBe(true);
+  expect(lastSweep(store)!.parts.find(part => part.kind === "dependencies")).toMatchObject({ failed: 0 });
   expect(quarantineEntries(depsRoot)).toEqual([]);
   expect(existsSync(original)).toBe(false);
 });

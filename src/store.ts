@@ -2379,10 +2379,27 @@ export class Store {
     return this.cachedDatabaseFile === null || this.openedFileIdentity !== null && this.fileIdentity() === this.openedFileIdentity;
   }
 
+  // A reply need not wait for its usage report, but a short-lived caller can close
+  // this connection before the next turn. Run each pending report once while it is open.
+  private readonly pendingTelemetry = new Map<NodeJS.Immediate, () => void>();
+  deferTelemetry(write: () => void): void {
+    if (this.closed) return;
+    const pending = setImmediate(() => {
+      this.pendingTelemetry.delete(pending);
+      write();
+    });
+    this.pendingTelemetry.set(pending, write);
+  }
+
   private closed = false;
   get isClosed(): boolean { return this.closed; }
   close(): void {
     if (this.closed) return;
+    for (const [pending, write] of this.pendingTelemetry) {
+      clearImmediate(pending);
+      write();
+    }
+    this.pendingTelemetry.clear();
     try { this.requestWriter?.stop(); }
     catch (error) { console.error("Could not save pending requests", error); }
     finally {
