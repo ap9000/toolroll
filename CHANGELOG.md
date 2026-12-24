@@ -10,7 +10,6 @@ the older format.
 - **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.
 - Workflow reviews now distinguish quoted text from steps, fields, routes and values filled in at run time.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
-- The main button on a task, such as Define the task, is readable again in chat and Work.
 
 ## 0.9.219 — 2026-12-24
 
@@ -33,6 +32,8 @@ Pages you can reach, write and watch from anywhere, including the Lead chat.
 - **Chat on a computer** no longer jumps as it opens on a busy machine.
 - **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
 - **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
+- **Task buttons** such as Define the task are readable again in chat and Work.
+- **After a crash**, the helper that checks protected folders stops too.
 
 ## 0.9.218 — 2026-12-24
 
