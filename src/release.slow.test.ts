@@ -2160,7 +2160,8 @@ describe("toolroll release: early stop on refused check dispatch", () => {
     });
     const show = (snapshot = read()) => gateStateOf({ ok: true, scope: { digest: DIGEST, candidate: SHA }, ...snapshot,
       dispatch: diagnoseTaskDispatch(store, taskId, adapters.now()) });
-    adapters.release!.settling = storeReleaseAdapter(() => store, () => {}, adapters.now).settling!;
+    const stored = storeReleaseAdapter(() => store, () => {}, adapters.now);
+    Object.assign(adapters.release!, { settling: (task: string, digest: string, shown: number | null) => stored.settling!(task, digest, shown) });
     s.onSleep.push(state => {
       if (state.step === "approval" || state.step === "check") {
         state.gate = { ...show(state.step === "approval" && earlier ? earlier : read()), approval: state.gate.approval };
@@ -2219,7 +2220,7 @@ describe("toolroll release: early stop on refused check dispatch", () => {
   test("only an unsettled check of this scope at least as new as the shown result can wait", async () => {
     const { s, adapters, store, run, taskId, root } = attempt(null);
     try {
-      const settling = adapters.release!.settling!;
+      const settling = (task: string, digest: string, shown: number | null) => adapters.release!.settling!(task, digest, shown);
       expect(await settling(taskId, DIGEST, run - 1)).toBe(true);
       expect(await settling(taskId, DIGEST, run)).toBe(true);
       expect(await settling(taskId, DIGEST, run + 1)).toBe(false);

@@ -49,7 +49,7 @@ function paperHeight(field: HTMLTextAreaElement, text: string) {
   return height;
 }
 
-function fit(field: HTMLTextAreaElement) {
+function sizeToText(field: HTMLTextAreaElement) {
   if (!CSS.supports("field-sizing: content")) {
     field.style.height = paperHeight(field, field.value) + "px";
     field.scrollTop = 0;
@@ -95,8 +95,8 @@ export function Writing({owner,project,original,cancel,saved}: {
     const body = ref.current, name = heading.current, scroll = pane.current;
     if (!writing || !body || !name || !scroll) return;
     const resize = () => {
-      fit(name);
-      fit(body);
+      sizeToText(name);
+      sizeToText(body);
       revealCaret(document.activeElement === name ? name : body, scroll);
     };
     (current ? body : name).focus({preventScroll:true});
@@ -105,8 +105,8 @@ export function Writing({owner,project,original,cancel,saved}: {
     return () => observer.disconnect();
   }, [writing, current]);
 
-  useLayoutEffect(() => { if (heading.current) fit(heading.current); }, [draft.title, writing]);
-  useLayoutEffect(() => { if (ref.current) fit(ref.current); }, [draft.body, writing]);
+  useLayoutEffect(() => { if (heading.current) sizeToText(heading.current); }, [draft.title, writing]);
+  useLayoutEffect(() => { if (ref.current) sizeToText(ref.current); }, [draft.body, writing]);
 
   function endOfPage(y: number) {
     const body = ref.current;
