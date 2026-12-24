@@ -29,7 +29,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import type { AcceptanceCriterion } from "./contracts/scope.js";
 import { register } from "./runner.js";
 import { adjudicate, changedListProblems, coverageWords, foldReview, semanticCoverage, type CriterionMatrixRow } from "./proof.js";
-import { captureReviewContext, citesSuppliedProvenance, parseReviewContext, REVIEW_CONTEXT_LIMITS, LEGACY_REVIEW_CONTEXT_LIMITS, reviewContextRules, reviewContextCustodyProblem, serializeReviewContext, type ReviewContextInventory } from "./review-context.js";
+import { sealedReviewContext, captureReviewContext, citesSuppliedProvenance, parseReviewContext, REVIEW_CONTEXT_LIMITS, LEGACY_REVIEW_CONTEXT_LIMITS, reviewContextRules, reviewContextCustodyProblem, serializeReviewContext, type ReviewContextInventory } from "./review-context.js";
 import { parseReview } from "./reviewer.js";
 import { evidenceRange, evidenceRequest, isEvidenceOnlyReply } from "./review-evidence.js";
 import { sealedDiffStatFacts } from "./builder.js";
@@ -307,9 +307,13 @@ describe("inherited review context (v51)", () => {
     expect(result!.inventory.handoff?.content).toContain("Inspect the retry boundary");
     expect(parseReviewContext(serializeReviewContext(result!.inventory))).toMatchObject({ ok: true });
     expect(reviewContextCustodyProblem(f.store, f.evidenceRoot, result!.inventory)).toBeNull();
+    const mounted = () => sealedReviewContext(f.store, f.evidenceRoot, f.sourceRun, f.shas.source);
+    expect(mounted()?.items.get("ctx-1")).toBe(LIMIT_TS);
+    expect(sealedReviewContext(f.store, f.evidenceRoot, f.sourceRun, "0".repeat(40))).toBeNull();
     const handoff = f.store.artifactsFor(f.sourceRun).find(one => one.kind === "handoff")!;
     writeFileSync(join(f.evidenceRoot, handoff.key), "changed notes");
     expect(reviewContextCustodyProblem(f.store, f.evidenceRoot, result!.inventory)).toMatch(/builder notes no longer verify/);
+    expect(mounted()).toBeNull();
   });
 
   test("first review: two connections still admit one reviewer and cannot request a second successful review", async () => {

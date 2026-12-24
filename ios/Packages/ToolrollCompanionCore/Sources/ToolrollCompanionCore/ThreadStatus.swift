@@ -153,6 +153,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         id = .task(row.id)
         title = row.title
         let kind = row.kind
+        let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))
         agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"
         // The fleet and work reads can land in either order. A newer answer from the
         // same run supersedes "Running", never a decision already on the work row.
@@ -161,7 +162,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
             case ("needs-you", "question"): (.asking, "Has a question")
             case ("failed", _): (.stuck, "Failed")
             case ("stopped", _): (.stuck, "Stopped")
-            case ("done", _): (.fine, "Checking status")
+            case ("done", _) where !afterBuild: (.fine, "Checking status")
             default: nil
             }
             if let (state, word) = outcome {
@@ -174,7 +175,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
                 return
             }
         }
-        let active = kind == .running && tile?.isActive == true
+        let active = kind == .running && !afterBuild && tile?.isActive == true
         steps = active ? (tile?.stepStates ?? []).map { ThreadStep(title: nil, state: $0) } : []
         signal = active ? RelativeTime.date(tile?.signalAt) : nil
         retryAt = RelativeTime.date(row.waiting?.retryAt)

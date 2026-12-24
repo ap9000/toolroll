@@ -2322,6 +2322,143 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
           throw new Error(`${label} task history changed on reply: ${before} → ${after}`);
         await on.goto("about:blank");
       }
+
+      // Wake the same mounted task chat after more than a full live window, then change its
+      // conversation while the old page is in flight. The task URL stays the same throughout.
+      const scope = scopes[1];
+      for (const [label, on] of [["desktop", page], ["phone", phone]]) {
+        await on.goto(`${base}/chat?task=${task}`);
+        await untilHydrated(on);
+        if (label === "phone") await on.getByRole("button", { name: "Back to chat" }).click();
+        const earlier = on.locator("[data-show-earlier]");
+        const rows = on.locator("#chat-thread [data-item^='lm:']");
+        const keys = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.item));
+        const wake = () => on.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        const batch = (title, length, detail = "") => {
+          const thread = fixture.liveLeadThreadFor(session.approver, scope).id;
+          return Array.from({ length }, (_, i) => {
+            const text = `${title} receipt #${i + 1} for the ${label} report.${detail}`;
+            return `lm:${fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text }, new Date())}`;
+          });
+        };
+        const loaded = (await keys())[0];
+        const scroller = on.locator(".lc-scroll-body");
+        const toTop = async () => {
+          await scroller.evaluate(node => { node.scrollTop = 0; });
+          await settle(on);
+        };
+        await toTop();
+        await earlier.click();
+        await until(`${label} loaded task history`, async () => (await keys())[0] !== loaded);
+        await toTop();
+        const away = fixture.transact(() => batch("Reviewed", 185));
+        await wake();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} reply after waking`);
+        if ((await keys()).join() !== away.slice(-20).join()) throw new Error(`${label} joined disconnected chat windows`);
+        // Trim off the first visible message without a scroll event to establish a new anchor.
+        away.push(...batch("Matched", 1));
+        await wake();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} trimmed window`);
+        await settle(on);
+        if (await scroller.evaluate(node => node.scrollTop !== 0)) throw new Error(`${label} left the top during reset or trim`);
+        // Measure synchronous history reads only. The textarea sizes itself independently.
+        const reads = await scroller.evaluate(node => {
+          const input = document.querySelector("[data-workspace-composer] textarea");
+          const draft = input.value;
+          let count = 0;
+          const type = text => {
+            Reflect.set(HTMLTextAreaElement.prototype, "value", text, input);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          Object.defineProperty(node, "scrollHeight", { configurable: true, get() { count++; return Reflect.get(Element.prototype, "scrollHeight", this); } });
+          try {
+            for (let i = 0; i < 50; i++) type(input.value + "i");
+            if (input.value.length !== draft.length + 50) throw new Error("The draft lost keystrokes");
+            return count;
+          } finally {
+            delete node.scrollHeight;
+            type(draft);
+          }
+        });
+        if (reads) throw new Error(`${label} typing measured the unchanged history ${reads} times`);
+
+        // A broken response must leave the same page available. Read through the limit,
+        // jump back, and check that the live cursor still retrieves the evicted rows.
+        await on.route("**/engine/chat/thread/*?*before=*", route => route.fulfill({ status: 204 }), { times: 1 });
+        await earlier.click();
+        await waitFor(on.locator("[data-show-earlier]:enabled"), `${label} retry history`);
+        for (const count of [60, 100, 140, 180]) {
+          await toTop();
+          const first = on.locator(`[data-item="${(await keys())[0]}"]`);
+          const top = (await first.boundingBox()).y;
+          await earlier.click();
+          await waitFor(on.locator(`[data-item="${away.at(-count)}"]`), `${label} recovered receipt ${count}`);
+          await settle(on);
+          const moved = (await first.boundingBox()).y - top;
+          if (Math.abs(moved) > 2) throw new Error(`${label} Show earlier moved the reader ${moved}px at ${count}`);
+          if ((await keys()).join() !== away.slice(-count).slice(0, 160).join()) throw new Error(`${label} wrong history range at ${count}`);
+        }
+        // A full window of new, long replies makes the live page taller than the detached page.
+        const detached = await keys();
+        const form = on.locator("[data-chat-version]");
+        const version = await form.getAttribute("data-chat-version");
+        away.push(...fixture.transact(() => batch("Audited", 21, "\n\n" + Array.from({ length: 80 }, (_, i) => `- Line ${i + 1} matches the statement.`).join("\n"))));
+        await wake();
+        await until(`${label} live window changed`, async () => await form.getAttribute("data-chat-version") !== version);
+        if ((await keys()).join() !== detached.join()) throw new Error(`${label} new replies displaced earlier messages`);
+        await on.getByRole("button", { name: "Jump to latest" }).click();
+        await waitFor(on.locator(`[data-item="${away.at(-1)}"]`), `${label} back at latest receipt`);
+        await settle(on);
+        const gap = await scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+        if (Math.abs(gap) > 1) throw new Error(`${label} Jump to latest stopped ${gap}px short`);
+        await earlier.click();
+        await waitFor(on.locator(`[data-item="${away.at(-60)}"]`), `${label} recovered earlier page`);
+        if ((await keys()).join() !== away.slice(-60).join()) throw new Error(`${label} lost receipts after returning to latest`);
+
+        // Until this page arrives, a new conversation can already own the same task address.
+        const release = Promise.withResolvers();
+        let held = false;
+        await on.route("**/engine/chat/thread/*?*before=*", async route => {
+          const response = await route.fetch();
+          held = true;
+          await release.promise;
+          await route.fulfill({ response });
+        }, { times: 1 });
+        await earlier.click();
+        let fresh;
+        try {
+          await until(`${label} earlier page in flight`, () => held);
+          if (!fixture.startNewLeadThread(session.approver, scope, new Date()).ok) throw new Error("Task conversation still busy");
+          await wake();
+          await until(`${label} empty conversation`, async () => await rows.count() === 0 && await earlier.count() === 0);
+          fresh = fixture.transact(() => {
+            fixture.openLeadThread(session.approver, session.ceilingDigest, new Date(), scope);
+            return batch("Filed", 25);
+          });
+          await wake();
+          await waitFor(on.locator(`[data-item="${fresh.at(-1)}"]`), `${label} new task conversation`);
+        } finally {
+          const oldPage = held ? on.waitForResponse(res => res.url().includes("before=")) : Promise.resolve(null);
+          release.resolve();
+          await oldPage;
+        }
+        await settle(on);
+        if ((await keys()).join() !== fresh.slice(-20).join() || !await earlier.isEnabled())
+          throw new Error(`${label} inherited the previous conversation's page or loading state`);
+
+        await earlier.scrollIntoViewIfNeeded();
+        await settle(on);
+        const anchor = rows.first();
+        const first = await anchor.getAttribute("data-item");
+        const top = (await anchor.boundingBox()).y;
+        await earlier.click();
+        await waitFor(on.locator(`[data-item="${fresh[0]}"]`), `${label} first new receipt`);
+        await settle(on);
+        const moved = (await on.locator(`[data-item="${first}"]`).boundingBox()).y - top;
+        if (Math.abs(moved) > 2 || (await keys()).slice(-50).join() !== [...away.slice(-25), ...fresh].join())
+          throw new Error(`${label} wrong earlier cursor or reading position moved ${moved}px`);
+        await on.goto("about:blank");
+      }
     } finally { fixture.close(); }
     return { desktop: desk, phone: small, liveMessage };
   } finally {

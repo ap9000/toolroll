@@ -362,6 +362,8 @@ public enum Vocabulary {
         public static let needsYou = Mark(word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let waiting = Mark(word: "Waiting", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let building = Mark(word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let checking = Mark(word: "Checking", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let reviewing = Mark(word: "Reviewing", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
         public static let ready = Mark(word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
         public static let complete = Mark(word: "Complete", sf: "checkmark", web: "status-done", tui: "✔", role: "status.done", filled: true)
         public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)

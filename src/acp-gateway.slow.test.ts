@@ -4,8 +4,10 @@
  * inside the OS fence. Success is the prompt's end_turn answer and a clean exit; everything else fails closed, and an
  * agent that isn't checked, or whose files changed since, never starts.
  */
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -102,6 +104,25 @@ function run(mode: string, extra: { idleTimeoutMs?: number; timeoutMs?: number; 
 }
 const ran = () => existsSync(join(worktree, ".ran"));
 const agentLog = () => existsSync(join(worktree, ".agent.log")) ? readFileSync(join(worktree, ".agent.log"), "utf8").trim().split("\n") : [];
+
+// Node uses duplex socket pairs for child pipes on macOS. Fill more than a socket buffer
+// after stdout closes: only a holder still reading the stderr peer can drain it.
+if (process.platform === "darwin") test("the detached holder waits for stderr after stdout closes", async () => {
+  const child = spawn(process.execPath, [FIXTURE], { cwd: worktree, env: { FAKE_ACP: "escaped-pipe-holder" } });
+  child.stdout.resume();
+  child.stdin.write(JSON.stringify({ id: 1, method: "session/prompt", params: { prompt: [{ text: "check" }] } }) + "\n");
+  const [code] = await once(child, "exit");
+  expect(code).toBe(0);
+  child.stdout.destroy();
+  const stderr = child.stderr;
+  if (!(stderr instanceof Socket)) throw new Error("Expected a duplex stderr socket");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      stderr.once("error", reject);
+      stderr.write(Buffer.alloc(2 ** 21), error => error ? reject(error) : resolve());
+    });
+  } finally { stderr.destroy(); }
+});
 
 describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", () => {
   test("a checked agent builds: the handshake, the sealed model, the brief, end_turn, a clean close — and the run says so", async () => {

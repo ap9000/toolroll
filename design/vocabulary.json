@@ -5,6 +5,8 @@
     "needsYou": {"word": "Needs you", "sf": "questionmark", "web": "status-needs", "tui": "?", "role": "status.needs", "filled": true},
     "waiting": {"word": "Waiting", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
     "building": {"word": "Building", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
+    "checking": {"word": "Checking", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
+    "reviewing": {"word": "Reviewing", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
     "ready": {"word": "Ready", "sf": "checkmark", "web": "status-done", "tui": "✓", "role": "status.done", "filled": true},
     "complete": {"word": "Complete", "sf": "checkmark", "web": "status-done", "tui": "✔", "role": "status.done", "filled": true},
     "failed": {"word": "Failed", "sf": "exclamationmark.triangle", "web": "status-error", "tui": "✗", "role": "status.failed", "filled": true},

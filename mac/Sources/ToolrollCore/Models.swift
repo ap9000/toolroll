@@ -77,7 +77,7 @@ public enum TaskStatusTone: String, Codable, Sendable, Equatable {
         switch raw.lowercased() {
         case "needs", "need", "decide", "decision", "approval", "waiting-you", "needs_you", "needs-you", "ink":
             self = .needs
-        case "running", "live", "active", "working", "blue":
+        case "running", "live", "active", "working", "blue", "planning", "building", "checking", "checks-running", "reviewing", "review-pending":
             self = .running
         case "queued", "waiting", "pending", "muted":
             self = .queued
@@ -292,7 +292,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
 
-        if let sObj = try? c.decode(WireStatus.self, forKey: .status) {
+        let wire = try? c.decode(WireStatus.self, forKey: .status)
+        if let sObj = wire {
             status = TaskStatusTone(workTone: sObj.tone, token: sObj.token ?? group)
         } else if let sStr = try? c.decode(String.self, forKey: .status) {
             status = TaskStatusTone(fromWire: sStr)
@@ -305,7 +306,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         } else if let wStr = try? c.decode(String.self, forKey: .word) {
             word = wStr
         } else {
-            word = ""
+            word = wire?.label ?? ""
         }
     }
 }

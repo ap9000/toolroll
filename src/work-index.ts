@@ -35,7 +35,7 @@ import { MARKER } from './worktree.js';
 import { ADD_TESTS_ACTION, CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
-import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
+import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
 import { agentlessCommand, DETACHED_PROJECT, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
@@ -176,8 +176,10 @@ const REVIEW_PENDING = `CASE WHEN c.result_id IS NULL THEN 0 ELSE EXISTS(SELECT 
 const SETTLED = `c.state IN ('done','cancelled','failed')`;
 const unlessSettled = (sql: string) => `CASE WHEN ${SETTLED} THEN NULL ELSE ${sql} END`;
 /** The index codes that wait on nobody: finished or running work, and every wait (needs-you.ts CODE_READING). */
-export const WAITING_CODES: readonly string[] = ['cancelled', 'complete', 'running', 'queued',
-  ...['stopping', 'reviewing', 'review-pending', 'updating', 'retry-scheduled', 'plan-retry', 'getting-code', 'waiting-dependency', 'worker-at-capacity', 'watch-stalled', 'release-check-quiet', 'planning-ready', 'scouting-ready'].filter(code => isWaitCode(code))];
+export const WAITING_CODES: readonly string[] = Object.keys(CODE_READING).filter(code => {
+  const stage = CODE_READING[code]!.stage;
+  return code === 'cancelled' || ['waiting', 'queued', 'building', 'checking', 'reviewing', 'complete'].includes(stage);
+});
 const WAITING_SQL = WAITING_CODES.map(code => `'${code}'`).join(',');
 /** The words on a state's own act (a need's act wears its need's label). */
 const STATE_ACT_LABEL: Readonly<Record<string, string>> = {
@@ -448,7 +450,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} AND sent_back_to IS NULL person_need,
     ${ARCHIVED} archived,c.member_moved_item moved_item_id,
     CASE WHEN sent_back_to IS NOT NULL THEN 4 WHEN code='complete' THEN 3 WHEN code='cancelled' THEN 4 WHEN code='running' THEN 1
-      WHEN ${CUSTODY_WAITS} OR code IN (${WAITING_SQL.replace(/'(?:cancelled|complete|running)',/g, '')}) THEN 2 ELSE 0 END rank,
+      WHEN lead_claim=1 OR ${CUSTODY_WAITS} OR code IN (${WAITING_SQL}) THEN 2 ELSE 0 END rank,
     ${ASK_RANK} ask_rank,${ASK_GROUP_SQL} ask_group,
     CASE WHEN code='complete' AND sent_back_to IS NULL THEN completed.at ELSE family_updated END sort_at,
     completed.actor checked_actor,completed.at checked_at,completed.outcome checked_digest,completed.detail checked_detail
@@ -763,6 +765,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     'earlier_id',earlier_id,'route_change',(SELECT rc.words FROM route_change rc JOIN task_scope rs ON rs.task_id=page.id AND rs.digest=rc.scope_digest AND rs.approved_digest IS NOT rs.digest WHERE rc.task_ref=page.ref_id),'retry_stopped',(SELECT stopped FROM retry_episode WHERE task_ref=page.ref_id),'retry_stopped_run',(SELECT stopped_run FROM retry_episode WHERE task_ref=page.ref_id),'broken',broken,'live_run',live_run,'result_id',page_result_id,'result_outcome',(SELECT outcome FROM run WHERE id=page_result_id),'attempt_reason',(SELECT substr(reason,1,1000) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),
     'publication_url',(SELECT pr_url FROM publication WHERE run=page_result_id),
     'result_role',(SELECT role FROM run WHERE id=page_result_id),'result_head',(SELECT head_revision FROM run WHERE id=page_result_id),'live_role',(SELECT role FROM run WHERE id=page.live_run),
+    'live_phase',(SELECT phase FROM run WHERE id=page.live_run AND outcome IS NULL),
     'check_status',(SELECT status FROM run_check WHERE run=page_result_id),
     'check_commands',CASE WHEN code='complete' THEN json_object('started',(SELECT started_at FROM run WHERE id=page_result_id),
       'full',(SELECT approved_at FROM verify_command WHERE repo IS page.repo AND revoked_at IS NULL),
@@ -1370,7 +1373,6 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     const words = notInstalledWords(s(row, 'missing_agent') ?? '');
     if (words !== null) { label = words.title; detail = words.sentence; }
   }
-  if (code === 'running' && n(row, 'version_count') > 1) label = 'Building again';
   if (code === 'project-detached') detail = DETACHED_PROJECT.detail;
   // Replaced, never "Cancelled": the successor is one tap away.
   const replacement = code === 'cancelled' ? s(row, 'replaced_by') : null;
@@ -1406,7 +1408,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     access: read ? 'read' : principal === 'operator' ? 'operator-control' : ['answer-decision', 'answer-agent', 'write-scope', 'unhold'].includes(actionCode) ? 'proposal-only' : 'operator-handoff',
     retry: actionCode === 'reconcile-run' ? 'reconcile-before-retry' : read ? 'read-again' : 'refresh-before-acting' };
   // The one shared status: the headline and sentence every surface uses.
-  const coded = stageOfCode(code, { needsPerson: personNeed, planning: s(row, 'live_role') === 'planner', operatorHold: s(row, 'hold_kind') === 'operator' });
+  const coded = stageOfCode(code === 'running' && s(row, 'live_phase') === 'verifying-proof' ? 'checking' : code, { needsPerson: personNeed, planning: s(row, 'live_role') === 'planner', operatorHold: s(row, 'hold_kind') === 'operator' });
   const reading: { stage: typeof coded.stage; need?: NeedKey | undefined; wait?: WaitKey | undefined } = process !== null
     ? 'wait' in process ? { stage: 'waiting', wait: process.wait } : { stage: 'needs-you', need: process.need }
     // Not read here (no process probe): Toolroll's own stop check settles it, so it waits on no one.

@@ -12,6 +12,11 @@ the older format.
 - Workflow reviews group your request and steps, keep actions in reach and show errors beside each answer.
 - **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.
 - **Workflow reviews.** Emails and instructions keep their punctuation, with each extra line marked so it can’t look like a new step.
+- Checks that fail because the machine was busy run once more by themselves, and builds check against the latest main.
+- **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Clearer task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+- **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 
 ## 0.9.219 — 2026-12-24
