@@ -142,6 +142,25 @@ describe("toolroll release <version>: a release from main", () => {
     expect(s.gateId).toBe(id + "-3");
   });
 
+  test.each(["filed", "approved"] as const)("starting over on the same commit puts its own %s task away before asking again", async at => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    const put: string[] = [];
+    adapters.release!.supersede = async input => { expect(s.filed).toHaveLength(1); put.push(input.taskId); return { state: "done", steps: ["approval revoked"] }; };
+    const file = adapters.toolroll.fileGate;
+    if (at === "filed") adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
+    else s.firstParent = [{ ok: true, after: [] }, { ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false });
+    expect(s.gateId).toBe(id);
+    adapters.toolroll.fileGate = file;
+    const gate = adapters.toolroll.gate;
+    adapters.toolroll.gate = async task => task === id + "-2" && s.gateId === id ? { ...NOT_FILED } : gate(task);
+    s.firstParent = [{ ok: true, after: [] }];
+    await runRelease(options(dir, { fresh: true }), adapters);
+    expect(put).toEqual([id]);
+    expect(s.gateId).toBe(id + "-2");
+  });
+
   test("a collision at task add cannot become a lost answer on resume", async () => {
     const dir = stateDir(), { s, adapters } = world();
     const run: Exec = async () => {

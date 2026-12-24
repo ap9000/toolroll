@@ -770,10 +770,11 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
   };
   /**
    * `--new` sets the earlier release aside (release-supersede.ts) before starting over, when the new release won't use
-   * its task again: its check failed, CI failed after its deploy (both get a task of their own for the same commit), or
-   * its branch moved (a new commit). The intent is written to the earlier journal first; each step is then the plane's,
+   * its task again: this journal filed it, its check failed, CI failed after its deploy (each gets a task of its own for
+   * the same commit), or its branch moved (a new commit). The intent is written to the earlier journal first; each step is then the plane's,
    * re-read and safe to repeat, until the task is stopped, cancelled, put away and holds no approval or release.
    */
+  const needsOwnTask = (old: ReleaseJournal) => old.needsApproval === true || old.intents.gate !== undefined || old.stopped?.reason === "check-failed";
   const supersede = async (old: ReleaseJournal): Promise<void> => {
     const plane = adapters.release;
     if (plane?.supersede === undefined) return;
@@ -782,13 +783,15 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     // here on finishes it on the next run, --new or not.
     if (old.superseding == null) {
       old.superseding = { at: adapters.now().toISOString(), task: old.task.id, scopeDigest: old.task.scopeDigest, authority: old.authority ?? null,
-        apart: old.needsApproval === true || old.stopped?.reason === "check-failed" ? true : null, steps: [], done: null };
+        apart: needsOwnTask(old) ? true : null, steps: [], done: null };
       keep();
     }
     const record = old.superseding;
+    // Recorded by an older coordinator, which kept the task for the same commit: this one won't, so it is put away.
+    if (record.apart !== true && needsOwnTask(old)) { record.apart = true; record.done = null; keep(); }
     if (record.done !== null) return;
     if (record.apart === null) {
-      // A moved branch is a new commit, so a new task: the earlier one is set aside. The same commit keeps its task.
+      // A moved branch is a new commit, so a new task: the earlier one is set aside. A commit whose task was never filed keeps its id.
       const head = old.mode === "main" ? old.candidate.sha : (await waitFor("quiet", `${old.branch}'s head on GitHub`, async () => ({ head: await adapters.repo.remoteHead(old.branch) }))).head;
       record.apart = head !== old.candidate.sha;
       keep();
@@ -842,7 +845,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       say(`Kept the earlier release journal at ${aside}.`);
       freshApproval = journal.needsApproval === true;
       supersededTask = journal.task.id;
-      if (occupied || journal.intents.gate !== undefined || journal.stopped?.reason === "check-failed" || journal.superseding?.apart === true) freshTaskFor = journal.candidate.sha;
+      if (occupied || needsOwnTask(journal) || journal.superseding?.apart === true) freshTaskFor = journal.candidate.sha;
       journal = null;
     }
     if (journal?.step === "done") {
