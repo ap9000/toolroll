@@ -14,13 +14,13 @@ import { verificationEvidence } from "./verification-evidence.js";
 
 /** Whether a saved file diff may hold a private key, in any armor, or the note its first line was already replaced with:
  * the rest of the block then has nothing left that marks it, so no line of that file is shown. A change inside a block
- * shows neither end of it, so a line that is only key text counts too, quoted, commented or joined to the next with +.
+ * shows neither end of it, so a line that is only key text (not a row of slashes) counts too, quoted, commented or joined.
  * Read line by line with bounded patterns: a very long line costs no more than its length. */
 const KEY_MARK = /(?:BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY|PuTTY-User-Key-File|Private-Lines:|\[redacted: (?:putty-)?private-key detected/;
 const holdsPrivateKey = (diff: string): boolean => diff.split("\n").some(line => {
   if (KEY_MARK.test(line)) return true;
   const run = /[A-Za-z0-9+/]{60,}/.exec(line)?.[0];
-  return run !== undefined && /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run) && !/[A-Za-z0-9]/.test(line.replace(run, "").replace(/\\[rnt]/g, ""));
+  return run !== undefined && new Set(run).size > 4 && !/[A-Za-z0-9]/.test(line.replace(run, "").replace(/\\[rnt]/g, ""));
 });
 
 type Runtime = Pick<ServerRuntime, "store"> & Partial<Pick<ServerRuntime, "runVisible" | "evidenceRoot">>;

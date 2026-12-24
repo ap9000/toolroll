@@ -97,8 +97,8 @@ test("Page selectors follow current thread ownership, project membership and wri
     const removedKey = file("old-key.asc", edge("-BEGIN PGP") + " BLOCK", "-" + keyBody.toLowerCase(), "-short tail");
     const patch = [`diff --git a/${name} b/${name}`, "index 111..222", "--- a/" + name, "+++ b/" + name,
       "@@ -0,0 +1,3004 @@ " + credential, "+" + credential,
-      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("middle-of-key.ts", ` "${"Ab3/".repeat(16)}\\r\\n" +`, ` "short\\n" +`)
-      + file("commented-key.ts", `+ // ${"Cd4+".repeat(16)}`) + file("long-line.ts", "+" + "\r".repeat(60_000), "+" + "BEGIN ".repeat(10_000), "+" + "/".repeat(80), `+const sha = "${"ab12".repeat(16)}";`) + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
+      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("middle-of-key.ts", ` "${"Ab3/xK9q".repeat(8)}\\r\\n" +`, ` "short\\n" +`)
+      + file("commented-key.ts", `+ // ${"0c9d4e7f".repeat(8)}`) + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
     const command = "npm\u202e test";
     const own = citationRun(store, w.repo, w.base, now, "plan", storeEvidence, sealVerificationReceipt, { extraPatch: patch, command });
     store.createTask({ id: "lint", title: "Check\u202e formatting" }, now);
@@ -114,11 +114,12 @@ test("Page selectors follow current thread ownership, project membership and wri
       return citationRun(store, w.repo, w.base, now, id, storeEvidence, sealVerificationReceipt, { extraPatch, command });
     };
     const cut = cutRun("cut-line", upTo("-" + half, file("tail.txt", "+kept")));
+    const longLines = cutRun("long-lines", () => file("long-line.ts", "+" + "\r".repeat(60_000), "+" + "BEGIN ".repeat(10_000), "+" + "/".repeat(80), `+const sha = "${"ab12".repeat(16)}";`));
     const cutName = cutRun("cut-name", before => upTo("diff --git a/" + half, "")(before));
     const foreign = citationRun(store, other, w.base, now, "private", storeEvidence, sealVerificationReceipt);
     const cited = createPage(w.repo, "proofs", { actor: "owner", rationale: "Trace changes", now,
       body: `[[run:${own}|forged]] [[check:${own}|failed]] [[file:${own}/0|unrelated]] [[pr:${own}|https://evil.invalid/]]
-[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/99|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Key middle]] [[file:${own}/7|Comment]] [[file:${own}/8|Long line]] [[file:${own}/9|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
+[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/99|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Key middle]] [[file:${own}/7|Comment]] [[file:${longLines}/2|Long line]] [[file:${own}/8|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
     if (!cited.ok) throw Error(cited.message);
     const evidence = root + "/proofs?project=" + project + "&digest=" + cited.page.digest + "&evidence=";
     const bearer = { authorization: "Bearer " + token.token };
@@ -163,7 +164,7 @@ test("Page selectors follow current thread ownership, project membership and wri
       for (const key of [n, n + ":0"]) {
         const wire = JSON.stringify(await fetchItems(key));
         expect(wire).toContain("may hold a private key");
-        for (const secret of [keyBody, keyBody.toLowerCase(), "short tail", "BEGIN", "Ab3/", "Cd4+", "Ef5/"]) expect(wire.includes(secret)).toBe(false);
+        for (const secret of [keyBody, keyBody.toLowerCase(), "short tail", "BEGIN", "Ab3/", "0c9d4e7f"]) expect(wire.includes(secret)).toBe(false);
       }
     }
     // Ordinary long lines hide nothing, and none of them makes the check slow.
