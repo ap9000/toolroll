@@ -719,6 +719,46 @@ struct CanvasProjectPages: View {
     }
 }
 
+struct PhoneReplyPage: View {
+    let app: CompanionAppState
+    let page: LeadPage
+    let editable: Bool
+    let refresh: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var transition
+    @AccessibilityFocusState private var focused: Bool
+    @State private var presented = false
+
+    var body: some View {
+        let card = Button { presented = true } label: { LeadPageLabel(page) }
+            .buttonStyle(.plain)
+            .accessibilityFocused($focused)
+            .accessibilityIdentifier("lead.page.\(page.id)")
+        if #available(iOS 18.0, *), !reduceMotion {
+            card.matchedTransitionSource(id: page.id, in: transition)
+                .sheet(isPresented: $presented, onDismiss: restore) {
+                    reader.navigationTransition(.zoom(sourceID: page.id, in: transition))
+                }
+        } else {
+            card.sheet(isPresented: $presented, onDismiss: restore) { reader.transition(.opacity) }
+        }
+    }
+
+    private var reader: some View {
+        NavigationStack {
+            if let project = page.project, let slug = page.slug {
+                LinkedPage(app: app, project: .init(id: project, name: ""), slug: slug,
+                           close: { presented = false }, editable: editable && !app.isOffline)
+            }
+        }
+    }
+
+    private func restore() {
+        focused = true
+        refresh()
+    }
+}
+
 private struct LinkedPage: View {
     let app: CompanionAppState
     let project: CanvasPageProject

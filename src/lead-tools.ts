@@ -77,7 +77,8 @@ import { diagnoseTaskDispatch } from "./dispatch.js";
 import { agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
-import { attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
+import { recordReplyPage } from "./lead-pages.js";
+import { pageProjectId, type PageWrite, attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
 import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapRankedQueue, readRoadmapSchema } from "./roadmap-reads.js";
 import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "./decide-deck.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
@@ -934,8 +935,15 @@ function pageProjectOf(ctx: LeadToolContext, repo: unknown): string | null {
   return ctx.who.repos.length === 1 ? ctx.who.repos[0]! : null;
 }
 
-function pageWriter(ctx: LeadToolContext, rationale: string): { actor: string; rationale: string; now: Date } {
-  return { actor: "lead for " + ctx.who.name, rationale, now: ctx.now };
+function pageWriter(ctx: LeadToolContext, repo: string, rationale: string, mode: "write" | "detach" | "attach" = "write"): PageWrite {
+  const { turn } = ctx;
+  const writer = { actor: "lead for " + ctx.who.name, rationale, now: ctx.now };
+  if (turn === undefined || mode === "detach") return writer;
+  const project = pageProjectId(repo);
+  if (!project) throw Error("This project is unavailable.");
+  return { ...writer, published(before, after) {
+    recordReplyPage(ctx.store, turn, repo, project, before, after, mode === "attach");
+  } };
 }
 
 function pageFields(args: { title?: string | undefined; genre?: string | undefined; body?: string | undefined; thread_id?: string | undefined; task_id?: string | undefined }) {
@@ -3196,43 +3204,43 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (docs/pages/<slug>.md) from one of 6 genres: note, spec, roadmap, user-journey, ab-decision, deck. Pass thread_id or task_id to attach it to that Direct Chat thread or task. Say why in rationale; you are recorded as its writer.",
+    description: "Create a Page (docs/pages/<slug>.md) from one of 6 genres: note, spec, roadmap, user-journey, ab-decision, deck. Pass thread_id or task_id to attach it to that Direct Chat thread or task. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
-      const made = createPage(project, args.slug, { ...pageFields(args), ...pageWriter(ctx, args.rationale) });
+      const made = createPage(project, args.slug, { ...pageFields(args), ...pageWriter(ctx, project, args.rationale) });
       return made.ok ? { ok: true, body: { page: made.page, ...pageDetail(ctx, project, made.page), said: `Created page ${made.page.slug}.` } } : { ok: false, message: made.message };
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For this project’s recent tasks or Roadmap, put [[live:tasks limit=8]] (1–20) or [[roadmap:board=global view=list]] on its own line. Use up to six blocks. Include a short description for readers who see plain Markdown.",
+    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For this project’s recent tasks or Roadmap, put [[live:tasks limit=8]] (1–20) or [[roadmap:board=global view=list]] on its own line. Use up to six blocks. Include a short description for readers who see plain Markdown. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
       const saved = updatePage(project, args.slug, { ...pageFields(args),
         ...(args.status !== undefined ? { status: args.status } : {}),
         ...(args.expected_digest !== undefined ? { expectedDigest: args.expected_digest } : {}),
-        ...(args.chosen_option !== undefined ? { chosenOption: args.chosen_option } : {}), ...pageWriter(ctx, args.rationale) });
+        ...(args.chosen_option !== undefined ? { chosenOption: args.chosen_option } : {}), ...pageWriter(ctx, project, args.rationale) });
       return saved.ok ? { ok: true, body: { page: saved.page, ...pageDetail(ctx, project, saved.page), said: `Updated page ${saved.page.slug}.` } } : { ok: false, message: saved.message };
     },
   },
   page_link: {
-    description: "Link one Page to another Page by adding the target slug to its links (idempotent). Say why in rationale.",
+    description: "Link one Page to another Page by adding the target slug to its links (idempotent). Say why in rationale. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
-      const linked = linkPage(project, args.slug, args.target, pageWriter(ctx, args.rationale));
+      const linked = linkPage(project, args.slug, args.target, pageWriter(ctx, project, args.rationale));
       return linked.ok ? { ok: true, body: { page: linked.page, added: linked.added, said: linked.added ? `Linked ${linked.page.slug} to ${args.target}.` : `${linked.page.slug} already links to ${args.target}.` } } : { ok: false, message: linked.message };
     },
   },
   page_attach: {
-    description: "Attach a Page to a Direct Chat thread (thread_id) and/or a task (task_id), so that thread or task lists it and the Page knows where to return; detach: true removes the attachment. Idempotent. Say why in rationale.",
+    description: "Attach a Page to a Direct Chat thread (thread_id) and/or a task (task_id), so that thread or task lists it and the Page knows where to return; detach: true removes the attachment. Idempotent. Say why in rationale. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
       const attached = attachPage(project, args.slug, {
         ...(args.thread_id !== undefined ? { threadId: args.thread_id } : {}), ...(args.task_id !== undefined ? { taskId: args.task_id } : {}),
-      }, args.detach === true, pageWriter(ctx, args.rationale));
+      }, args.detach === true, pageWriter(ctx, project, args.rationale, args.detach ? "detach" : "attach"));
       if (!attached.ok) return { ok: false, message: attached.message };
       const verb = args.detach === true ? "Detached" : "Attached";
       return { ok: true, body: { page: attached.page, changed: attached.changed, ...pageDetail(ctx, project, attached.page),

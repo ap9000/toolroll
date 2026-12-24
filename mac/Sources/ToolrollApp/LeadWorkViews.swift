@@ -2,6 +2,9 @@ import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
+import struct ToolrollShared.LeadPageRef
+import struct ToolrollShared.LeadPageBatch
+import struct ToolrollShared.LeadPage
 
 @MainActor
 @Observable
@@ -320,6 +323,18 @@ struct LeadTranscript: View {
     let wide: Bool
     @State private var memory = LeadThreadMemory()
     @State private var scroll = ScrollState()
+    @State private var pages = CanvasPageSession()
+    @State private var window = LeadPageWindow()
+    @Namespace private var pageTransition
+    @FocusState private var pageFocus: String?
+    @FocusState private var composer: Bool
+    @Environment(\.controlActiveState) private var active
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var refs: [LeadPageRef] { store.leadChat.messages.flatMap { $0.pageRefs ?? [] } }
+    private var pageTicket: String {
+        "\(store.pageSessionID)-\(store.sseConnected)-\(active)-\(window.revision)-\(window.requested(refs))"
+    }
     @State private var viewport: CGFloat = 0
     @State private var showsJump = false
     @State private var hasNewReply = false
@@ -450,6 +465,26 @@ struct LeadTranscript: View {
                 syncJumpState()
             }
         }
+        .modifier(CanvasPageSplit(store: store, pages: pages, scope: .project(""), running: store.leadIsWorking,
+                                  namespace: pageTransition, composer: $composer, hasComposer: false, reply: true))
+        .onChange(of: store.pageSessionID) { pages.close(); window = LeadPageWindow() }
+        .onChange(of: pages.open) { _, open in
+            if !open { pageFocus = pages.opener; window.revision += 1 }
+        }
+        .task(id: pageTicket) {
+            guard !refs.isEmpty else { pages.close(); window = LeadPageWindow(); return }
+            let demo = store.activeProfile.isDemo
+            guard demo || store.client != nil else { return }
+            await LeadPageWindow.load(window.requested(refs), into: $window) { ids in
+                if demo { return LeadPageBatch(cards: LeadPage.examples.filter { ids.contains($0.id) }) }
+                guard let client = store.client else { throw CancellationError() }
+                do { return try await client.replyPages(ids) }
+                catch ToolrollClientError.unreachable { throw URLError(.notConnectedToInternet) }
+            }
+            guard !Task.isCancelled else { return }
+            pages.setReplyAccess(window.canEdit)
+            if pages.open, !window.cards.contains(where: { "reply-\($0.id)" == pages.opener && $0.slug != nil }) { pages.close() }
+        }
     }
 
     private func follow(_ proxy: ScrollViewProxy) {
@@ -485,6 +520,23 @@ struct LeadTranscript: View {
             }
         } else {
             messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: 0)
+        }
+        if let refs = message.pageRefs {
+            LeadPageRows(refs, window: $window) { page in
+                let id = "reply-\(page.id)"
+                Button {
+                    pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
+                                    demo: store.activeProfile.isDemo, editable: window.canEdit)
+                } label: { LeadPageLabel(page) }
+                .buttonStyle(.plain)
+                .focused($pageFocus, equals: id)
+                .disabled(pages.writing || pages.applying)
+                .background {
+                    if !reduceMotion && !(pages.open && pages.opener == id) {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    }
+                }
+            }
         }
     }
 

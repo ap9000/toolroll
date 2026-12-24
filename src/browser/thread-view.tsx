@@ -54,7 +54,7 @@ export function threadItemsOf(messages: readonly BrowserMessage[], viewer: strin
     sender: message.role === "operator" ? { kind: "person", name: viewer } : { kind: "lead", leadId: null, name: message.automatic ? "Automatic update" : leadName },
     // The page's blocks carry more kinds (a queued state, a question with buttons); its own row draws those.
     blocks: message.blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code" || block.kind === "steer") as ThreadMessage["blocks"],
-    cards: [], attachments: [],
+    cards: [], attachments: [], ...(message.pageRefs ? { pageRefs: message.pageRefs } : {}),
   }));
 }
 
@@ -82,7 +82,7 @@ const senderName = (sender: ThreadMessage["sender"]): string => sender.kind === 
 
 /** A message the page did not open with (shown earlier, or another person's in a shared thread): named, with its words,
  * files and what the lead proposed in it, read-only. */
-function MessageRow({ item }: { item: ThreadMessage }) {
+export function MessageRow({ item }: { item: ThreadMessage }) {
   const name = senderName(item.sender);
   return <article className="lc-msg lc-lead tv-msg" data-message-key={item.key} aria-label={name}>
     <header className="lc-who"><Mark sender={item.sender} /><b>{name}</b><When at={item.at} />{item.pending && <span className="tv-pending">Queued</span>}</header>
@@ -91,7 +91,7 @@ function MessageRow({ item }: { item: ThreadMessage }) {
     </ul>}
     <div className="lc-body"><ReplyBlocks blocks={item.blocks as BrowserReplyBlock[]} wrapCopy /></div>
     {item.cards.length > 0 && <ul className="tv-cards" aria-label="Proposed">
-      {item.cards.map(card => <li key={card.id} className="tv-card"><span>{card.label}</span><span className="tv-card-state">{cardState(card.state)}</span></li>)}
+      {item.cards.map(card => <li key={card.id} className="tv-card"><span>{card.label}</span><span className="tv-card-state">{card.taskHeadline ?? cardState(card.state)}</span></li>)}
     </ul>}
   </article>;
 }

@@ -258,6 +258,7 @@ export function pageOptions(body: string): PageOption[] {
 }
 
 export type PageWrite = {
+  published?: (before: PageRecord | null, after: PageRecord) => void;
   title?: string; genre?: string; status?: string; body?: string; links?: string[];
   /** Replace the attached threads / tasks (empty list detaches all). */
   threadIds?: string[]; taskIds?: string[];
@@ -331,9 +332,11 @@ export function createPage(project: string, slug: unknown, input: PageWrite): Re
   const genre = (input.genre ?? "note") as PageGenre;
   const title = (input.title ?? name).trim();
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
-  return writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
+  const result = writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
     thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body));
+  if (result.ok) input.published?.(null, result.page);
+  return result;
 }
 
 export function updatePage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
@@ -348,7 +351,7 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
   const f = current.page.frontmatter;
-  return writeAtomic(dir, slug as string, renderPage({
+  const result = writeAtomic(dir, slug as string, renderPage({
     title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
     updated_at: input.now.toISOString(), updated_by: input.actor.trim(), rationale: input.rationale.trim(),
     links: input.links !== undefined ? [...new Set(input.links)] : f.links,
@@ -356,6 +359,8 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
     task_ids: input.taskIds !== undefined ? [...new Set(input.taskIds)] : f.task_ids,
     chosen_option: input.chosenOption !== undefined ? input.chosenOption : f.chosen_option,
   }, input.body ?? current.page.body), current.page.digest);
+  if (result.ok) input.published?.(current.page, result.page);
+  return result;
 }
 
 /** Adds target to the page's frontmatter links (idempotent). The body is untouched. */

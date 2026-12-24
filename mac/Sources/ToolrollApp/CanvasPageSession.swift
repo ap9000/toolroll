@@ -106,7 +106,7 @@ final class CanvasPageSession {
     }
 
     func refresh() async {
-        guard let source, let client = source.client else { return }
+        guard let source, let client = source.client, opener?.hasPrefix("reply-") != true else { return }
         if case .thread(let id) = source.scope, !ToolrollClient.isHex32ThreadId(id) { return }
         if source.scope == .task("") { return }
         let id = UUID()
@@ -122,6 +122,32 @@ final class CanvasPageSession {
             listFailed = false
         } catch {
             if self.source == source, refreshID == id, !Task.isCancelled { listFailed = true }
+        }
+    }
+
+    func setReplyAccess(_ editable: Bool) {
+        if opener?.hasPrefix("reply-") == true { list?.canEdit = editable }
+    }
+
+    func showReply(_ page: LeadPage, client: ToolrollClient?, demo: Bool, editable: Bool) {
+        guard !writing, !applying, let project = page.project, let slug = page.slug else { return }
+        if list?.project.id != project { close() }
+        let identity = CanvasPageProject(id: project, name: "")
+        let scope = CanvasPageScope.project(project)
+        source = Source(scope: scope, client: client)
+        refreshID = UUID()
+        list = CanvasPageList(project: identity, canEdit: editable, pages: [], total: 0)
+        selections = [:]
+        show(slug)
+        opener = "reply-\(page.id)"
+        if demo {
+            let options = page.options ?? []
+            let body = options.isEmpty ? "Refund each order using the amount on the receipt." :
+                "## Option A: Per item\nRound the discount on each item.\n\n## Option B: Per order\nRound once, after adding all discounts."
+            detail = CanvasPageDetail(project: identity, page: .init(slug: slug, path: "docs/pages/\(slug).md",
+                frontmatter: .init(title: page.title ?? "Page", genre: options.isEmpty ? "note" : "ab-decision",
+                                   status: "draft", chosenOption: page.chosenOption), digest: "demo", body: body),
+                canEdit: false, options: options, returns: [])
         }
     }
 
@@ -168,6 +194,7 @@ final class CanvasPageSession {
             guard fresh.project.id == project else { throw ToolrollClientError.unauthenticated }
             if let detail, detail.page.digest != fresh.page.digest { note(Self.stale) }
             if head && fresh.base == nil { failure = "Couldn’t read the last saved version." }
+            if opener?.hasPrefix("reply-") == true { list?.draftScope = fresh.draftScope }
             detail = fresh
         } catch {
             guard id == loadID, !Task.isCancelled else { return }

@@ -101,6 +101,13 @@ private actor DemoPage {
 
     func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
         if id == project.id, let note = notes[name] { return note }
+        if id == project.id, name == "refunds" {
+            var value = CanvasPageDetail(project: project, page: .init(slug: name, path: "docs/pages/refunds.md",
+                frontmatter: .init(title: "Refund policy", genre: "note", status: "draft"),
+                digest: "refunds", body: "Refund each order using the amount on the receipt."), canEdit: true, options: [], returns: [])
+            value.draftScope = owner
+            return value
+        }
         guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
         let body = "See the [[check:482|rounding checks]] for half-cent discounts.\n\n[[run:482|Build]]\n\n[[check:482|Project checks]]\n\n" +
             "[[file:482/3|Checkout.swift]]\n\n[[pr:482|Pull request]]\n\n" + options.map {
@@ -155,6 +162,19 @@ private actor DemoPage {
 
 struct DemoCanvasSource: CanvasDataSource {
     private let demoPage = DemoPage()
+
+    func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {
+        var cards = LeadPage.examples.filter { ids.contains($0.id) }
+        for index in cards.indices {
+            if let slug = cards[index].slug {
+                let detail = try await demoPage.read("demo-shop", slug, false)
+                cards[index].title = detail.page.frontmatter.title
+                cards[index].chosenOption = detail.page.frontmatter.chosenOption
+                cards[index].options = detail.options
+            }
+        }
+        return LeadPageBatch(cards: cards, canEdit: true)
+    }
 
     func pages(canvas: String) async throws -> CanvasPageList { await demoPage.list(nil) }
 

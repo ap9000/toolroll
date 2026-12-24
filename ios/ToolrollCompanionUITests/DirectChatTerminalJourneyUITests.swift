@@ -76,6 +76,33 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         }
     }
 
+    func testLeadReplyPagesAndTasks() throws {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--scheme", mode])
+            let lead = app.tabBars.buttons["Lead"].firstMatch
+            XCTAssertTrue(lead.waitForExistence(timeout: 20))
+            lead.tap()
+            let card = app.buttons["lead.page.3"].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            let position = card.frame.midY
+            shot("lead-pages-\(mode)")
+            card.tap()
+            XCTAssertTrue(app.segmentedControls.buttons["B"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Edit"].firstMatch.exists)
+            shot("lead-page-open-\(mode)")
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertEqual(position, card.frame.midY, accuracy: 2)
+            for status in ["Done", "Stopped", "Failed", "Ready", "Needs you", "Building", "Waiting", "Planning", "Queued"] {
+                let task = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", status)).firstMatch
+                if !task.exists { app.swipeDown() }
+                XCTAssertTrue(task.waitForExistence(timeout: 10), status)
+            }
+            shot("lead-task-states-\(mode)")
+            app.terminate()
+        }
+    }
+
     func testCanvasPagePreservesThreadAndAppendsChoice() throws {
         for mode in ["light", "dark"] { try checkCanvasPage(mode) }
     }

@@ -19,6 +19,7 @@ import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V229_TABLES } from "./terminal-schema.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "./query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "./lead-thread-summary-schema.js";
+import { V238_DDL } from "./lead-pages-schema.js";
 import { V237_DDL } from "./turbo-schema.js";
 import { V236_EFFORT_COLUMN } from "./phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "./lead-work-schema.js";
@@ -41,10 +42,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 237;
+export const BASELINE_SCHEMA_VERSION = 238;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "6cafdea0f3846e2f9a2d2372a2042830bb6df15f36429c660504d8b93288f037";
+export const BASELINE_SHAPE_SHA256 = "65b7b205db074e6a46bb777318a895586c08c620012f276405875844fe93223f";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4496,6 +4497,7 @@ CREATE INDEX action_ledger_action ON action_ledger(action, id) WHERE action = 'c
 ${V231_LEDGER_RUN_INDEX_DDL};
 ${V232_ALL_ADDED_DDL.map(ddl => `${ddl};`).join("\n")}
 ${V237_DDL.map(ddl => `${ddl};`).join("\n")}
+${V238_DDL.map(ddl => `${ddl};`).join("\n")}
 ${V233_ALL_ADDED_DDL.map(ddl => `${ddl};`).join("\n")}
 CREATE TABLE "phase_config" (
   scope      TEXT NOT NULL,

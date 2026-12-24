@@ -1,3 +1,4 @@
+import { replyPageIds, replyPages } from "../lead-pages.js";
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
 import { projectRowKnown } from "../store.js";
@@ -66,6 +67,17 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     }
 
     if (method === "canvas.pages.list") {
+      if (params["replies"] !== undefined) {
+        onlyKeys(params, ["replies"]);
+        const ids = replyPageIds(params["replies"]);
+        if (!ids) return refuse("invalid_params", "Check the page references.");
+        const projects = () => gate.approver(phone, "Sign in again.").repos.filter(repo => gate.canSee(phone, repo));
+        const before = projects();
+        const cards = replyPages(store, person, before, ids);
+        gate.admit(phone);
+        if (JSON.stringify(before) !== JSON.stringify(projects())) return missing();
+        return { cards, canEdit: canEdit() };
+      }
       const { repo, filter } = attachment();
       const record = visible().find(p => p.path === repo);
       const id = record && pages.pageProjectId(repo);

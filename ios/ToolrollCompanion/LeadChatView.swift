@@ -71,8 +71,7 @@ struct ThreadUpdates: ViewModifier {
         content
             .task(id: leadTaskTicket) {
                 guard leadTaskTicket != nil else { return }
-                await appState.loadInbox(.all, quiet: true)
-                if !sidebar && !Task.isCancelled { await appState.loadLiveFleet() }
+                await chat.refresh()
             }
             .task(id: listTicket) {
                 guard listTicket != nil else { return }
@@ -283,6 +282,13 @@ struct LeadChatView: View {
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var folds = WorkFolds()
+    @State private var replyPages = LeadPageWindow()
+    @Environment(\.scenePhase) private var pagePhase
+
+    private var pageRefs: [LeadPageRef] { chat.chat?.messages.flatMap { $0.pageRefs ?? [] } ?? [] }
+    private var pageTicket: String {
+        "\(appState.canvasSession)-\(chat.thread.key)-\(pagePhase)-\(appState.isOffline)-\(replyPages.revision)-\(replyPages.requested(pageRefs))"
+    }
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
@@ -471,6 +477,13 @@ struct LeadChatView: View {
 
     var body: some View {
         conversationSheets
+        .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }
+        .task(id: pageTicket) {
+            guard pagePhase == .active, !appState.isOffline else { return }
+            await LeadPageWindow.load(replyPages.requested(pageRefs), into: $replyPages) { ids in
+                try await appState.canvasFetch { try await $0.replyPages(ids) }
+            }
+        }
         .task(id: appState.macFeatures) { await chat.loadTeamLeads() }
         .sheet(isPresented: $showNewShell) {
             let store = appState.phoneTerminals
@@ -1012,7 +1025,7 @@ struct LeadChatView: View {
         }
     }
 
-    private func row(_ item: ChatTimelineItem) -> some View {
+    @ViewBuilder private func row(_ item: ChatTimelineItem) -> some View {
         ChatMessageRow(
             item: item,
             leadName: chat.chat?.leadName ?? "Lead",
@@ -1037,10 +1050,6 @@ struct LeadChatView: View {
                 else { chat.direct.id = id }
             } : nil,
             threads: chat.directList ?? [], offline: appState.isOffline,
-            taskCard: { id in
-                guard !appState.isOffline, let row = appState.row(id), row.kind == .running else { return nil }
-                return ThreadCard(row, tile: appState.liveTile(for: id))
-            },
             onConfirmCard: { chat.confirmCard($0) },
             onDismissCard: { chat.dismissCard($0) },
             onApproveCard: { dismissKeyboard(); chat.approve($0) },
@@ -1057,6 +1066,11 @@ struct LeadChatView: View {
         )
         .id(item.id)
         .geometryGroup()
+        if case .message(let message) = item, let refs = message.pageRefs {
+            LeadPageRows(refs, window: $replyPages) { page in
+                PhoneReplyPage(app: appState, page: page, editable: replyPages.canEdit, refresh: { replyPages.revision += 1 })
+            }
+        }
     }
 
     /// What follows the last message: a task's own messages, then the answer being written.

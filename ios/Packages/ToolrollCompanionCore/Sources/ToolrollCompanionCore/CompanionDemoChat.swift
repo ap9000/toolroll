@@ -402,6 +402,15 @@ actor DemoChatBook {
             ),
             PhoneChatMessage(id: 5, role: .assistant, text: "**Tidy the footer links** finished. Its checks passed, and nothing else was waiting on it.",
                              createdAt: later, work: ChatWork(ms: 0, fold: "“Tidy the footer links” finished"), automatic: true),
+            PhoneChatMessage(id: 51, role: .assistant, text: "I drafted the policy and added a discount example.", createdAt: later,
+                pageRefs: [.init(id: 1, latest: true, options: false), .init(id: 2, latest: false, options: true)]),
+            PhoneChatMessage(id: 52, role: .assistant, text: "Here’s where the checkout tasks stand.", createdAt: later,
+                cards: LeadPage.taskExamples.enumerated().map { index, example in
+                    PhoneChatCard(id: 100 + index, kind: "control", label: example.0, state: "pending",
+                                  task: "checkout-\(index)", taskHeadline: example.1)
+                }),
+            PhoneChatMessage(id: 53, role: .assistant, text: "I added the refund calculation to both options.", createdAt: later,
+                pageRefs: [.init(id: 3, latest: true, options: true)]),
         ]
     }
 }

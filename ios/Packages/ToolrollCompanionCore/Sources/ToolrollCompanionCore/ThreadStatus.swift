@@ -161,7 +161,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
             case ("needs-you", "question"): (.asking, "Has a question")
             case ("failed", _): (.stuck, "Failed")
             case ("stopped", _): (.stuck, "Stopped")
-            case ("done", _): (.fine, "Done")
+            case ("done", _): (.fine, "Checking status")
             default: nil
             }
             if let (state, word) = outcome {
@@ -185,7 +185,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         case .stopped, .failed: status = .stuck
         case .queued: status = .waiting
         case .running: status = steps.contains { $0.state == "blocked" } ? .stuck : tile?.isPaused == true ? .waiting : .working
-        case .done: status = .fine
+        case .ready, .done: status = .fine
         }
         if let progress = ThreadLive.progress(steps), tile?.isPaused != true {
             summary = "\(agent), \(progress)"

@@ -705,7 +705,8 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
 }
 
 export function leadProposalCardData(proposal: LeadProposal, inert: boolean, decision: Decision | null): BrowserActionCard {
-  return proposalCardData({ id: proposal.id, kind: proposal.kind, payload: proposal.payload, state: proposal.state, outcome: proposal.outcome, by: { mate: true }, actionBase: "/chat/proposal" }, inert, decision);
+  const card = proposalCardData({ id: proposal.id, kind: proposal.kind, payload: proposal.payload, state: proposal.state, outcome: proposal.outcome, by: { mate: true }, actionBase: "/chat/proposal" }, inert, decision);
+  return proposal.taskHeadline ? { ...card, taskHeadline: proposal.taskHeadline } : card;
 }
 
 export function teamProposalCardData(
@@ -835,6 +836,7 @@ export function leadBrowserMessages(
       .map(one => leadProposalCardData(one, rows.pending !== null, rows.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null));
     return {
       id: message.id, role: message.role, text: message.text, blocks,
+      ...(message.pageRefs ? { pageRefs: message.pageRefs } : {}),
       ...(message.automatic ? { automatic: true } : {}),
       ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
       ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
@@ -867,10 +869,10 @@ export function replacedBrowserMessages(previous: ReplacedThread): BrowserMessag
 export function leadChatVersion(rows: LeadThreadRows): string {
   const focus = rows.focusTask;
   const facts = [
-    rows.messages.map(one => [one.id, one.role, one.turn]),
+    rows.messages.map(one => [one.id, one.role, one.turn, one.pageRefs]),
     rows.queue === undefined ? null : [...rows.queue.values()].map(one => [one.message, one.status, one.revision, one.error]),
     rows.previous == null ? null : rows.previous.messages.map(one => one.id),
-    rows.proposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
+    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     rows.coordinatorProposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     [...rows.decisions.values()].map(one => [one.id, one.state, one.choice ?? null]),
     rows.pending === null ? null : [rows.pending.id, rows.pending.steps],

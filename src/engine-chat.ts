@@ -392,6 +392,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
         id: proposal.id,
         kind: proposal.kind,
         label: title === "" ? label : title,
+        ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline } : {}),
         state: "pending",
         data: false,
         lines: [],
@@ -465,6 +466,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
     id: proposal.id,
     kind: proposal.kind,
     label,
+    ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline } : {}),
     state: proposal.state as LeadChatCard["state"],
     data: false,
     lines,
@@ -541,6 +543,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       : m.text;
     return {
       id: m.id,
+      ...(m.pageRefs ? { pageRefs: m.pageRefs } : {}),
       role: m.role,
       text,
       ...(m.automatic ? { automatic: true } : {}),

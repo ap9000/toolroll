@@ -149,6 +149,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let direct: DirectCard?
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
+    public let taskHeadline: String?
     public let kind: String
     public let label: String
     public let state: String
@@ -170,12 +171,13 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
-                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false) {
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil) {
         self.display = nil
         self.direct = nil
         self.approval = truncated ? nil : approval
         self.needsUnlock = !truncated && needsUnlock
         self.id = id
+        self.taskHeadline = taskHeadline
         self.kind = kind
         self.label = label
         self.state = state
@@ -188,11 +190,12 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
+    private enum CodingKeys: String, CodingKey { case taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "action"
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? "Proposal"
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "pending"
@@ -213,6 +216,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(taskHeadline, forKey: .taskHeadline)
         try c.encode(id, forKey: .id); try c.encode(kind, forKey: .kind); try c.encode(label, forKey: .label); try c.encode(state, forKey: .state)
         try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)
         try c.encodeIfPresent(task, forKey: .task); try c.encode(truncated, forKey: .truncated); try c.encode(canConfirm, forKey: .canConfirm)
@@ -497,6 +501,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     /// The idempotency key, when this phone sent the message.
     public let key: String?
     public let delivery: ChatDelivery?
+    public let pageRefs: [LeadPageRef]?
     public let cards: [PhoneChatCard]
     /// The person's attachments (an operator message) or the lead's result images (an assistant message).
     public let attachments: [PhoneChatAttachment]
@@ -504,7 +509,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let work: ChatWork?
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil, work: ChatWork? = nil,
-                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil) {
+                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil, pageRefs: [LeadPageRef]? = nil) {
         self.ask = ask
         self.work = work
         self.id = id
@@ -519,11 +524,12 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.earlierUpdate = earlierUpdate
         self.details = details
         self.delivery = delivery
+        self.pageRefs = pageRefs
         self.cards = cards
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask, work }
+    private enum CodingKeys: String, CodingKey { case pageRefs, id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask, work }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -542,6 +548,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         ask = try? c.decodeIfPresent(ChatAsk.self, forKey: .ask)
         work = (try? c.decodeIfPresent(ChatWork.self, forKey: .work)).flatMap { $0.ms == nil ? nil : $0 }
         // A card this build can't read is dropped, never fatal for the message.
+        pageRefs = try? c.decodeIfPresent([LeadPageRef].self, forKey: .pageRefs)
         cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
         attachments = ((try? c.decodeIfPresent([Lenient<PhoneChatAttachment>].self, forKey: .attachments)) ?? nil)?.compactMap(\.value) ?? []
     }

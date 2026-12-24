@@ -1444,6 +1444,7 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
 
 public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public let id: Int
+    public let taskHeadline: String?
     public let kind: String
     public let label: String
     public let state: String
@@ -1466,9 +1467,10 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = []
+        links: [LeadChatLink] = [], taskHeadline: String? = nil
     ) {
         self.id = id
+        self.taskHeadline = taskHeadline
         self.kind = kind
         self.label = label
         self.state = state
@@ -1484,6 +1486,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "card"
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
@@ -1507,11 +1510,12 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let at: String?
     public let activity: String?
     public let work: LeadWork?
+    public let pageRefs: [LeadPageRef]?
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
+        case pageRefs, id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
     }
 
     public init(
@@ -1523,7 +1527,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         work: LeadWork? = nil,
         automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil,
         cards: [LeadChatCard] = [],
-        ask: LeadChatAsk? = nil
+        ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil
     ) {
         self.id = id
         self.role = role
@@ -1534,6 +1538,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         self.automatic = automatic
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
+        self.pageRefs = pageRefs
         self.cards = cards
         self.ask = ask
     }
@@ -1550,6 +1555,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
         earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
         automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
+        pageRefs = try? c.decodeIfPresent([LeadPageRef].self, forKey: .pageRefs)
         cards = (try? c.decodeIfPresent([LeadChatCard].self, forKey: .cards)) ?? []
         ask = try? c.decodeIfPresent(LeadChatAsk.self, forKey: .ask)
     }
@@ -1565,6 +1571,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(automatic, forKey: .automatic)
         try c.encodeIfPresent(updateTitle, forKey: .updateTitle)
         try c.encodeIfPresent(earlierUpdate, forKey: .earlierUpdate)
+        try c.encodeIfPresent(pageRefs, forKey: .pageRefs)
         if !cards.isEmpty { try c.encode(cards, forKey: .cards) }
         try c.encodeIfPresent(ask, forKey: .ask)
     }

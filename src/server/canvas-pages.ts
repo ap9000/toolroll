@@ -1,3 +1,4 @@
+import { replyPageIds, replyPages } from "../lead-pages.js";
 /**
  * Canvas Phase 1, slice 1: the Pages HTTP API. Pages live in a project's docs/pages/<slug>.md; the project is `repo` (a
  * canonical path) or, by default, the only project the reader can see. Reads need a signed-in reader; writes need an
@@ -118,6 +119,16 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     }
     const parts = tailOf(ctx.url.pathname);
     const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
+    if (!write && fields.replies !== undefined) {
+      const ids = replyPageIds(fields.replies);
+      if (!ids || ctx.url.searchParams.size !== 1 || actionOf(ctx.route.id) !== "list") return json(400, { ok: false });
+      const principal = runtime.leadPrincipal(ctx.who, "read");
+      if (!principal) return json(403, { ok: false });
+      const cards = replyPages(store, who.person, who.repos.filter(repo => principal.repos.includes(repo)), ids);
+      const current = reader(ctx, true);
+      if (!current || JSON.stringify(current.repos) !== JSON.stringify(who.repos)) return json(403, { ok: false });
+      return json(200, { cards, canEdit: current.canEdit && !store.isDemo() });
+    }
     const live = fields.blocks !== undefined ? pageBlocksRequest(fields, parts[0]) : null;
     if (fields.blocks !== undefined && (!live || write || actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3)) {
       return json(400, { ok: false, error: "bad-request", message: "Check the page blocks request." });

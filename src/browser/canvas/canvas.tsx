@@ -22,7 +22,9 @@ export const ensureStyles = createLazyStyleLoader(() => typeof __SO_CANVAS_CSS__
 type Access = Pick<Detail, "project" | "canEdit" | "signIn">;
 export type Place = {
   id:string;
-  kind:"thread" | "task";
+  kind:"thread" | "task" | "chat";
+  reply?: HTMLElement;
+  refresh?: () => void;
   competing:boolean;
   readOnly?:boolean;
   onOpen: () => void;
@@ -52,7 +54,7 @@ function Options({options, current, select}: {options:PageOption[]; current:stri
 }
 
 function messageBox(place: Place) {
-  return document.querySelector<HTMLTextAreaElement>(place.kind === "thread" ? "#direct-chat-reply" :
+  return document.querySelector<HTMLTextAreaElement>(place.kind === "chat" ? "[data-workspace-composer] textarea" : place.kind === "thread" ? "#direct-chat-reply" :
     "#task-activity :is(#task-message, [data-steer-note] textarea)");
 }
 
@@ -141,13 +143,13 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
   useEffect(() => { if (open && place.competing) close(); }, [place.competing,open]);
 
   function show(slug:string, trigger:HTMLElement, resume = false) {
-    const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page]");
+    const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page],[data-workspace-chat]");
     const card = trigger.closest<HTMLElement>("[data-canvas-card]");
     if (!host || !card) return;
     if (entry.current && host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) return;
     active.current = trigger;
     if (entry.current) { setOpen({slug,host,trigger}); return; }
-    const scroll = host.querySelector("[data-direct-chat-scroll-body]") ?? host.closest(".so-page-content") ?? host;
+    const scroll = host.querySelector("[data-direct-chat-scroll-body],.lc-scroll-body") ?? host.closest(".so-page-content") ?? host;
     const top = scroll.scrollTop;
     const back = () => {
       if (host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) {
@@ -156,12 +158,13 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
         return;
       }
       entry.current = null;
-      const origin = active.current ?? trigger;
+      const origin = place.reply ? host.querySelector<HTMLElement>('[data-page-ref="' + place.id + '"]') ?? trigger : active.current ?? trigger;
       move(origin.closest<HTMLElement>("[data-canvas-card]") ?? card,false,() => {
         setOpen(null);
         queueMicrotask(() => {
           if (!host.isConnected) return;
           scroll.scrollTop = top;
+          current.current.refresh?.();
           origin.focus({preventScroll:true});
           const next = then.current;
           then.current = undefined;
@@ -180,6 +183,14 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     });
   }
 
+  useEffect(() => {
+    const trigger = place.reply, page = list.pages[0];
+    if (!trigger || !page) return;
+    let alive = true;
+    queueMicrotask(() => { if (alive && !entry.current) show(page.slug, trigger); });
+    return () => { alive = false; };
+  }, [place.reply]);
+
   // Back from a live task lands on the pane's existing history entry.
   useLayoutEffect(() => {
     const place = history.state?.canvasReturn;
@@ -194,6 +205,7 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     if (open && !list.pages.slice(0,3).some(page => page.slug === open.slug)) close();
   }, [list,open]);
   if (!cards.length && !receipt) return null;
+  if (place.reply && cards[0]) return <Page source={list} summary={cards[0]} context={context} />;
   return <div className="cv-cards">
     {receipt && <div className="cv-status" role="status">{receipt}</div>}
     {cards.map(summary => <Page key={list.project.id + summary.slug} source={list} summary={summary} context={context} />)}
@@ -298,7 +310,7 @@ function Page({source,summary,initial,context,back}: {
       if (!data.canEdit) { setDetail(data); say("You can no longer apply this page."); return; }
       const latest = data.options.find(o => o.key === key) ?? null;
       // Only the exact version on screen is applied.
-      if (data.page.digest !== card.digest || (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
+      if (data.page.digest !== card.digest || (place && place.kind !== "chat" && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
         setDetail(data);
         say(changed);
         return;
@@ -348,6 +360,7 @@ function Page({source,summary,initial,context,back}: {
     attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
     kind={place?.kind} />;
   if (!context) return reader;
+  if (context.place.reply) return open ? createPortal(reader, open.host) : null;
   return <>
     <article className="cv-card" data-canvas-card={slug}>
       <div><strong>{card.title}</strong>

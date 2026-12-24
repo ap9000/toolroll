@@ -16,6 +16,7 @@
  *   access predicate (`seesRepo`, `localOwner`, `admitted`) inside `server/live.ts`
  *   right before delivery. Nothing unauthorized ever leaves the server.
  */
+import { REPLY_TASK_FINGERPRINT } from "../lead-reply-status.js";
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
 import type { BrowserMessage, BrowserThreadExtra } from "../browser-workspace.js";
@@ -45,6 +46,7 @@ const ENGINE_DIRTY_CURSOR_KEY = "engine-dirty:v1";
 
 const CHAT_ONLY_TABLES: ReadonlySet<string> = new Set([
   "lead_message",
+  "lead_turn_page_ref",
   "mate_turn",
   "lead_proposal",
   "lead_queue",
@@ -62,6 +64,7 @@ const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
 ]);
 const CHAT_WATCH_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,
+  "task", "task_ref", "task_act", "task_scope", "run", "run_check", "hold",
   "decision",
 ]);
 const LIVE_NOW_TABLES: ReadonlySet<string> = new Set([
@@ -604,12 +607,14 @@ export class WorkspaceDeltaTracker {
 export const THREAD_CHAT_FINGERPRINT_SQL = `SELECT
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(pending), 0) || ':' || COALESCE(SUM(length(text)), 0)
      FROM lead_message WHERE thread = ?1) AS msgs,
+  (SELECT COALESCE(MAX(id),0) || ':' || COALESCE(SUM(revision),0) FROM lead_turn_page_ref WHERE thread=?1) AS pages,
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || steps || ':' || COALESCE(finished_at, '') || ':' || COALESCE(failure_reason, '')), '')
      FROM (SELECT id, state, steps, finished_at, failure_reason
              FROM mate_turn WHERE approver = ?2 AND thread = ?1 ORDER BY id DESC LIMIT 16)) AS turns,
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || COALESCE(resolved_at, '') || ':' || length(COALESCE(outcome_json, ''))), '')
      FROM (SELECT id, state, resolved_at, outcome_json
              FROM lead_proposal WHERE thread = ?1 ORDER BY id ASC)) AS props,
+  ${REPLY_TASK_FINGERPRINT} AS tasks,
   (SELECT COALESCE(MAX(turn), 0) || ':' || COUNT(*) FROM lead_ask WHERE thread = ?1) AS asks,
   (SELECT COALESCE(group_concat(message || ':' || status || ':' || revision || ':' || COALESCE(error, '')), '')
      FROM (SELECT message, status, revision, error
@@ -636,7 +641,7 @@ export type ThreadChatFingerprints = {
 /** Fast indexed per-thread fingerprint split into content vs per-person read mark (N7). */
 export function threadChatFingerprints(store: Store, threadId: number, approver: string): ThreadChatFingerprints {
   const row = store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL).get(threadId, approver) as Record<string, unknown> | undefined;
-  const content = `${String(row?.["msgs"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}|${String(row?.["pins"] ?? "")}|${String(row?.["asides"] ?? "")}|${String(row?.["anchors"] ?? "")}`;
+  const content = `${String(row?.["tasks"] ?? "")}|${String(row?.["msgs"] ?? "")}|${String(row?.["pages"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}|${String(row?.["pins"] ?? "")}|${String(row?.["asides"] ?? "")}|${String(row?.["anchors"] ?? "")}`;
   const readMarkRaw = String(row?.["read_mark"] ?? "");
   const sep = readMarkRaw.indexOf("\u001f");
   const readMark: ChatReadMark | null = sep > 0

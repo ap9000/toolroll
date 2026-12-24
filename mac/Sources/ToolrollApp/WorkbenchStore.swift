@@ -8355,6 +8355,9 @@ public final class WorkbenchStore {
         case .everything:
             await refreshAll()
         case .workList:
+            if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
+                await refreshLeadChat()
+            }
             await refreshWorkList()
             await loadOptionsReceipts()
         case .fleet:

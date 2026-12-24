@@ -19,6 +19,7 @@ public enum CanvasPagePlace: Hashable, Sendable {
 
 /// Where the Canvas comes from: the Mac (RPCs, src/companion/canvas.ts) or the built-in demo.
 public protocol CanvasDataSource: Sendable {
+    func replyPages(_ ids: [Int]) async throws -> LeadPageBatch
     func pages(canvas: String) async throws -> CanvasPageList
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
@@ -47,6 +48,8 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
+    func replyPages(_ ids: [Int]) async throws -> LeadPageBatch { throw CanvasPageSaveFailure.reconnect }
+
     func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to drop Canvas pins.")
     }
@@ -102,6 +105,10 @@ public struct LiveCanvasSource: CanvasDataSource {
         let offset: Int
         let length: Int
         let key: String?
+    }
+
+    public func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {
+        try await client.call("canvas.pages.list", params: ["replies": ids.map(String.init).joined(separator: ",")])
     }
 
     public func pages(canvas: String) async throws -> CanvasPageList {
