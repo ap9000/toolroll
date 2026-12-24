@@ -35,10 +35,9 @@ struct TurboModeSheet: View {
         if rails.governed {
             let paused = rails.state == "paused"
             if let note = rails.note { Text(verbatim: note) }
+            if paused { Text("Every step asks until you resume.") }
             Section {
-                if paused {
-                    Text("Every step asks until you resume.")
-                } else if rails.scopes.isEmpty {
+                if rails.scopes.isEmpty {
                     Text("No routine steps selected.").foregroundStyle(.secondary)
                 } else {
                     ForEach(rails.scopes) { scope in Text(verbatim: scope.label) }
@@ -57,13 +56,11 @@ struct TurboModeSheet: View {
                     .disabled(!enabled || saving)
                 }
             } header: {
-                if !paused { Text("Runs on its own") }
+                Text(paused ? "Runs on its own when resumed" : "Runs on its own")
             } footer: {
-                if !paused {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Always asks").bold()
-                        Text(TurboWords.alwaysAsks)
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Always asks").bold()
+                    Text(TurboWords.alwaysAsks)
                 }
             }
             Section {
@@ -77,20 +74,20 @@ struct TurboModeSheet: View {
                 }
                 .accessibilityIdentifier("turbo.activity")
             }
+            if let releases = rails.releases {
+                Section {
+                    LabeledContent("Automatic releases", value: releaseStatus(releases))
+                        .fixedSize(horizontal: false, vertical: true)
+                } footer: {
+                    if let note = releases.note { Text(verbatim: note) }
+                }
+            }
         } else {
             Text(verbatim: rails.note ?? "Turbo mode covers Claude chats only for now.")
         }
-        Section {
-            LabeledContent("Automatic releases", value: releaseStatus)
-                .fixedSize(horizontal: false, vertical: true)
-        } footer: {
-            if let note = rails.releases?.note { Text(verbatim: note) }
-            else if rails.releases == nil { Text("Check Turbo mode in project settings on your Mac.") }
-        }
     }
 
-    private var releaseStatus: String {
-        guard let releases = rails.releases else { return "Unavailable" }
+    private func releaseStatus(_ releases: TurboReleases) -> String {
         if releases.active { return "On" }
         guard releases.enabled else { return "Off" }
         return rails.state == "paused" ? "Paused" : "Inactive"
@@ -126,16 +123,19 @@ private struct TurboActivity: View {
                     }
                 }
             }
-            if fetching {
-                ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Loading activity")
-            } else if let error {
-                Text(error).foregroundStyle(ToolrollTheme.danger)
-                Button("Try again") { fetchPage() }
-            } else if next != nil {
-                Button("Show more") { fetchPage() }
-            } else if steps.isEmpty {
-                Text("Nothing yet.").foregroundStyle(.secondary)
+            Group {
+                if fetching {
+                    ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Loading activity")
+                } else if let error {
+                    Text(error).foregroundStyle(ToolrollTheme.danger)
+                    Button("Try again") { fetchPage() }
+                } else if next != nil {
+                    Button("Show more") { fetchPage() }
+                } else if steps.isEmpty {
+                    Text("Nothing yet.").foregroundStyle(.secondary)
+                }
             }
+            .themedRowSurface()
         }
         .listStyle(.insetGrouped)
         .themedGroupedSurface()
@@ -207,21 +207,25 @@ struct TurboStepCard: View {
             let canExpand = expanded || more != nil || fullHeight > previewHeight + 1
             if scrollAll {
                 let limit = max(88, availableHeight * 0.62)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        title
-                        command(step: step, more: more)
-                        if canExpand {
-                            Button(expanded ? "Show less" : "Show all") { expanded.toggle() }.font(.callout).frame(minHeight: 44)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            title
+                            command(step: step, more: more)
+                            if canExpand {
+                                Button(expanded ? "Show less" : "Show all") { expanded.toggle() }.font(.callout).frame(minHeight: 44)
+                            }
+                            why(reason)
+                            actions(canAllow: input != nil)
                         }
-                        why(reason)
-                        actions(canAllow: input != nil)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
                     }
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(limit, explanationHeight ?? limit))
+                    .onChange(of: error) { _, message in
+                        if message != nil { proxy.scrollTo("answerError", anchor: .top) }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(limit, explanationHeight ?? limit))
-                .id(error)
             } else {
                 CommandScroll(limit: max(66, availableHeight * 0.4 - reasonHeight - (canExpand ? 52 : 8)),
                               toggle: canExpand ? (expanded ? "Show less" : "Show all", { expanded.toggle() }) : nil) {
@@ -267,7 +271,13 @@ struct TurboStepCard: View {
     private func why(_ reason: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: reason).font(.callout).foregroundStyle(.primary.opacity(0.8))
-            if let error { Text(verbatim: error).font(.callout).foregroundStyle(ToolrollTheme.danger) }
+            if let error {
+                HStack(alignment: .firstTextBaseline) {
+                    StatusGlyph(.failed)
+                    Text(verbatim: error).font(.callout).foregroundStyle(.primary)
+                }
+                .id("answerError")
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -278,7 +288,7 @@ struct TurboStepCard: View {
                 .lineLimit(expanded || type.isAccessibilitySize ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { previewHeight = $0 }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if !expanded { previewHeight = $0 } }
                 .background {
                     Text(verbatim: step).fixedSize(horizontal: false, vertical: true).hidden()
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
@@ -287,6 +297,8 @@ struct TurboStepCard: View {
                 .textSelection(.enabled)
             if expanded, let more {
                 Text(verbatim: more).font(.body.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

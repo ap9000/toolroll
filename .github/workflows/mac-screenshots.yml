@@ -64,7 +64,7 @@ jobs:
         working-directory: mac
         env:
           TOOLROLL_WINDOW_OUT: ${{ runner.temp }}/mac-screenshots
-          TOOLROLL_WINDOW_ONLY: main,home,lead,roadmap,fleet,chat,canvas,automations,settings-appearance,turbo-settings,turbo-popover,turbo-card,turbo-paused,turbo-long,turbo-hidden
+          TOOLROLL_WINDOW_ONLY: main,home,lead,roadmap,fleet,chat,canvas,automations,settings-appearance,turbo-settings,turbo-popover,turbo-card,turbo-paused,turbo-long,turbo-minimum,turbo-hidden
         run: |
           set -euo pipefail
           mkdir -p "$TOOLROLL_WINDOW_OUT"

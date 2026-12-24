@@ -1,9 +1,12 @@
 import type { ProjectSettingsView } from "../../settings-data.js";
 import { alwaysAsks, displayName } from "../direct-chat/turbo-api.js";
-import { KButton, KFormRow, KNote, KSwitch } from "../ui/kit/index.js";
+import { KButton, KDisclose, KFormRow, KNote, KSwitch } from "../ui/kit/index.js";
 import { HiddenPostForm, KSettingsSection, SettingsSectionForm } from "./settings-form.js";
 
 const reminder = "Always asks before " + alwaysAsks.toLowerCase();
+const otherPermissions = "Claude also asks about project tools, pushes, merges, publishing, deployments, changes to Git, hooks or agent settings and steps Toolroll can’t verify.";
+const projectCode = "Tests and builds run project code.";
+const agentPermissions = "Other agents run without asking. Claude asks separately in Terminal.";
 const releaseTerms = "Toolroll approves a release when GitHub's checks pass and nothing sensitive changed. Changes to sign-in, permissions, security or data still wait for you.";
 type Settings = NonNullable<ProjectSettingsView["turbo"]>;
 
@@ -47,9 +50,9 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
       {row}{fields}
     </HiddenPostForm>;
     const labels = selected.map(s => s.label).join(", ");
-    const confirm = scope ? `Approve “${label}” automatically from the next step.`
+    const confirm = scope ? `Approve “${label}” automatically from the next step.${scope.id === "checks" ? " " + projectCode : ""}`
       : enabled ? "Turn off Turbo mode from the next message. Claude will use its usual permissions."
-      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} ${reminder} Other agents are unchanged. Claude asks separately in Terminal.`;
+      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} ${reminder} ${projectCode} ${agentPermissions}`;
     return <SettingsSectionForm key={id} form={{ id, action, hidden, proof: "project-turbo", confirm, save: null, fields: [] }}>
       {row}{hidden.action !== "off" && fields}
     </SettingsSectionForm>;
@@ -68,6 +71,10 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
       </div>
       {turbo.releases && <ReleaseToggle repo={repo} turbo={turbo} />}
       <KNote>{reminder}</KNote>
+      <KDisclose summary="Other permissions">
+        <KNote>{otherPermissions}</KNote>
+        <KNote>{projectCode} {agentPermissions}</KNote>
+      </KDisclose>
     </>}
   </KSettingsSection>;
 }

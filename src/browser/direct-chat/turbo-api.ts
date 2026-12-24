@@ -4,7 +4,7 @@ import { keyed } from "../mutation-key.js";
 export type Guardrails = NonNullable<DirectChatDetail["guardrails"]>;
 export type RequestStep = Guardrails["pending"][number];
 
-export const alwaysAsks = "Deleting or overwriting files, sending data off this computer, installing software, and using secrets or files outside this chat.";
+export const alwaysAsks = "Deleting files or replacing whole files, sending data off this computer, installing software, and using secrets or files outside this chat.";
 export const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
 export async function readChat<T>(path: string, signal?: AbortSignal): Promise<T> {

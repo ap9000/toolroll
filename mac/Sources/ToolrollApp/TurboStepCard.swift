@@ -8,7 +8,7 @@ struct TurboStepCard: View {
     let threadID: String
     let step: TurboRequest
     let count: Int
-    private static let commandLimit: CGFloat = 120 // Eight callout lines.
+    private static let commandLimit: CGFloat = 120
     @State private var problem: String?
 
     var body: some View {
@@ -22,9 +22,8 @@ struct TurboStepCard: View {
                     Text("1 of \(count)").font(.footnote).monospacedDigit().foregroundStyle(.primary.opacity(0.8))
                 }
             }
-            CommandScroll(limit: Self.commandLimit) {
+            CommandScroll(limit: Self.commandLimit, reduceMotion: WorkspaceThemeEngine.shared.config.reducedMotion) {
                 Text(verbatim: text.full)
-                    .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -32,8 +31,10 @@ struct TurboStepCard: View {
                 .font(.callout).foregroundStyle(.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
             if let problem {
-                Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(ToolrollPalette.danger)
+                HStack(alignment: .firstTextBaseline) {
+                    StatusGlyph(.failed)
+                    Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).foregroundStyle(.primary)
+                }
             }
             HStack(spacing: 12) {
                 if text.canAllow {

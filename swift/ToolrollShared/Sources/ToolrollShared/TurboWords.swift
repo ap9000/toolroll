@@ -1,5 +1,5 @@
 public enum TurboWords {
-    public static let alwaysAsks = "Deleting or overwriting files, sending data off this computer, installing software, and using secrets or files outside this chat."
+    public static let alwaysAsks = "Deleting files or replacing whole files, sending data off this computer, installing software, and using secrets or files outside this chat."
 
     public static func automaticCount(_ count: Int) -> String {
         (count < 1000 ? String(count) : "1,000+") + " automatic"

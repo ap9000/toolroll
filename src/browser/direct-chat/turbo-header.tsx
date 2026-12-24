@@ -151,6 +151,6 @@ function Details({ rails, thread, button }: DetailsProps) {
 export function TurboHeader(props: DetailsProps) {
   const { rails } = props;
   return <HeaderPopover turbo paused={rails.state === "paused"} label={rails.line} summary={<>{rails.line}<KIcon name="chevron" small /></>}>
-    {rails.governed ? <Details {...props} /> : rails.note}
+    {rails.governed ? <Details {...props} /> : rails.note ?? "Turbo mode covers Claude chats only for now."}
   </HeaderPopover>;
 }

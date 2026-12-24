@@ -63,9 +63,11 @@ struct TurboPopover: View {
                     }
                     Spacer()
                     if let chat = store.chatThreads.first(where: { $0.id == threadID }) {
-                        Button("Project settings…") {
+                        Button {
                             dismiss()
                             store.openProjectSettings(projectName: chat.projectName)
+                        } label: {
+                            Text("Project settings…").frame(minHeight: 28).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(accent)
@@ -145,8 +147,8 @@ struct TurboActivity: View {
 
     private func detail(_ step: TurboStep) -> String {
         let label = switch step.outcome {
-        case "auto": step.scopeLabel ?? "Approved automatically"
-        case "allowed": step.by.map { "Allowed by " + $0 } ?? "Allowed once"
+        case "auto": step.scopeLabel ?? "Automatic"
+        case "allowed": step.by.map { "Allowed by " + $0 } ?? "Allowed"
         case "denied": "Not allowed"
         case "expired": "Expired"
         case "withdrawn": "Withdrawn"

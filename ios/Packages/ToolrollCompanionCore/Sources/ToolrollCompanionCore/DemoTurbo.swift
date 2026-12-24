@@ -11,13 +11,18 @@ struct DemoTurbo {
     init(now: Date = Date()) {
         func time(_ offset: TimeInterval) -> String { now.addingTimeInterval(offset).ISO8601Format() }
         let secret = "The input may contain a secret."
+        let fixtures = [
+            "summary", "discounts", "taxes", "shipping", "coupons", "refund", "returns", "exchanges", "balance", "totals",
+            "subtotal", "tax-exempt", "store-credit", "split-payment", "cash", "card", "free-shipping", "shipping-rates",
+            "credits", "gift-cards", "delivery", "pickup", "billing", "payments", "rounding", "fees", "invoice", "receipt"
+        ].map { "tests/fixtures/checkout/legacy-\($0).json" }.joined(separator: " ")
         pending = [
             TurboRequest(id: 5, digest: "demo-push", title: "git push origin checkout",
                          reason: "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.",
                          detail: #"{"tool":"Bash","input":{"command":"git push origin checkout"}}"#, hidden: false, askedAt: time(-45)),
             TurboRequest(id: 6, digest: "demo-delete", title: "Delete old checkout fixtures",
                          reason: "This would delete work.",
-                         detail: #"{"tool":"Bash","input":{"command":"rm tests/fixtures/checkout/legacy-summary.json tests/fixtures/checkout/legacy-discounts.json tests/fixtures/checkout/legacy-taxes.json tests/fixtures/checkout/legacy-shipping.json tests/fixtures/checkout/legacy-coupons.json tests/fixtures/checkout/legacy-refund.json tests/fixtures/checkout/legacy-receipt.json"}}"#,
+                         detail: #"{"tool":"Bash","input":{"command":"rm \#(fixtures)"}}"#,
                          hidden: false, askedAt: time(-44)),
             TurboRequest(id: 7, digest: "demo-hidden", title: "Requested a tool", reason: secret,
                          detail: secret, hidden: true, askedAt: time(-43))

@@ -45,7 +45,10 @@ final class TurboModeJourneyUITests: JourneyCase {
                 tap("Pause")
                 waitFor("Every step asks until you resume.")
                 waitFor("Resume")
-                waitGone("Always asks")
+                waitFor("Runs on its own when resumed")
+                for label in ["Read files", "Edit files", "Run tests and builds", "Local git", "Always asks"] {
+                    waitFor(label)
+                }
                 waitGone("Inactive")
                 let paused = NSPredicate(format: "label CONTAINS %@ OR value == %@", "Paused", "Paused")
                 XCTAssertTrue(app.descendants(matching: .any).matching(paused).firstMatch.exists)
@@ -64,8 +67,26 @@ final class TurboModeJourneyUITests: JourneyCase {
                 waitFor("legacy-receipt.json")
                 XCTAssertTrue(app.staticTexts["This would delete work."].firstMatch.isHittable)
                 shot("turbo-\(scheme)-long")
-                tap("More below")
+                tap("Show less")
+                tap("Show all")
+                let viewport = app.scrollViews["turbo.command"].firstMatch
+                let command = viewport.descendants(matching: .any).matching(
+                    NSPredicate(format: "label CONTAINS %@", "legacy-receipt.json")
+                ).firstMatch
+                let more = button("More below")
+                XCTAssertTrue(more.waitForExistence(timeout: 10))
+                XCTAssertTrue(command.exists)
+                XCTAssertGreaterThan(command.frame.height, 2 * viewport.frame.height)
+                while more.exists {
+                    let before = command.frame.minY - viewport.frame.minY
+                    let height = viewport.frame.height
+                    more.tap()
+                    let moved = before - (command.frame.minY - viewport.frame.minY)
+                    XCTAssertGreaterThan(moved, 0)
+                    XCTAssertLessThan(moved, height)
+                }
                 waitGone("More below")
+                XCTAssertLessThanOrEqual(command.frame.maxY, viewport.frame.maxY)
                 answer("Allow once")
                 waitFor("The input may contain a secret.")
                 waitGone("Allow once")

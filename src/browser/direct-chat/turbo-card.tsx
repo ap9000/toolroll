@@ -49,14 +49,17 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const [below, setBelow] = useState(false);
+  const more = useRef<HTMLButtonElement>(null);
   const preview = useRef<HTMLPreElement>(null);
   const { main, extra, reason, hidden } = stepText(step);
   useLayoutEffect(() => {
     const el = preview.current!;
     if (!expanded) el.scrollTop = 0;
     const measure = () => {
-      if (!expanded) setClipped(el.scrollHeight > el.clientHeight + 1);
-      setBelow(expanded && el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+      if (!expanded) setClipped(el.scrollHeight > el.clientHeight);
+      const hasMore = expanded && el.scrollTop + el.clientHeight < el.scrollHeight;
+      if (!hasMore && document.activeElement === more.current) el.focus({ preventScroll: true });
+      setBelow(hasMore);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -64,6 +67,13 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
     el.addEventListener("scroll", measure, { passive: true });
     return () => { observer.disconnect(); el.removeEventListener("scroll", measure); };
   }, [main, expanded]);
+
+  function pageCommand() {
+    const el = preview.current!;
+    const line = Math.ceil(parseFloat(getComputedStyle(el).lineHeight));
+    more.current?.focus({ preventScroll: true });
+    el.scrollTop += Math.max(1, el.clientHeight - line);
+  }
 
   async function decide(decision: "allow" | "deny") {
     if (busy || stale || leaving || (hidden && decision === "allow")) return;
@@ -87,13 +97,12 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
       // Allow wrapping without inserting invisible characters into selected or copied commands.
       command.split(/(?<=[/-])(?=[^/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)
     }</pre>
-    <p className="dc-turbo-note">{reason}</p>
     {(clipped || extra) && <div className="dc-ask-more">
       <button type="button" className="k-link" aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show all"}</button>
-      {below && <button type="button" className="k-link"
-        onClick={() => { const el = preview.current!; el.scrollTop = el.scrollHeight; el.focus(); }}>More below</button>}
+      {below && <button ref={more} type="button" className="k-link" onClick={pageCommand}>More below</button>}
     </div>}
+    <p className="dc-turbo-note">{reason}</p>
     <div className="dc-ask-buttons">
       {!hidden && <KButton label="Allow once" variant="primary" disabled={disabled} busy={busy === "allow" && "Allowing…"}
         onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} onClick={() => void decide("allow")} />}

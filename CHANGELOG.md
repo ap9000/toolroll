@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Turbo mode** makes chat approvals easier to review and adds a switch for safe releases in project settings.
+- **Turbo mode** pages through long commands, shows paused permissions on iPhone and adds a safe releases switch in project settings.
 
 ## 0.9.214 — 2026-12-23
 

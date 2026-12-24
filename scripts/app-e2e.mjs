@@ -5687,7 +5687,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
     await waitForSampleProject(on);
 
-    const alwaysAsks = "Deleting or overwriting files, sending data off this computer, installing software, and using secrets or files outside this chat.";
+    const alwaysAsks = "Deleting files or replacing whole files, sending data off this computer, installing software, and using secrets or files outside this chat.";
     const pictures = async (name, target) => {
       for (const colorScheme of ["light", "dark"]) {
         await on.emulateMedia({ colorScheme });
@@ -5747,6 +5747,9 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
     await pictures("settings", settings);
     if (!(await settings.innerText()).includes("Always asks before " + alwaysAsks.toLowerCase())) throw Error("Missing Turbo limits in settings");
+    await settings.getByText("Other permissions", { exact: true }).click();
+    await waitFor(settings.locator("details").getByText(/Tests and builds run project code/), "project code disclosure");
+    await settings.getByText("Other permissions", { exact: true }).click();
     const releases = settings.getByRole("switch", { name: "Ship safe releases automatically" });
     await waitFor(releases, "automatic release setting");
     if (await releases.getAttribute("aria-checked") !== "false") throw Error("Expected release approval to start off");
@@ -5829,7 +5832,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     const detailUrl = install.base + "/engine" + chat;
     const sample = await (await on.request.get(detailUrl)).json();
     const original = sample.guardrails.pending[0];
-    const long = "git push origin " + "discount-".repeat(45) + "rounding";
+    const long = "git push origin " + "discount-".repeat(350) + "rounding";
     const hidden = { ...original, id: 900002, title: "Requested a tool", hidden: true,
       detail: "The input may contain a secret.", reason: "The input may contain a secret." };
     sample.guardrails.pending = [
@@ -5842,11 +5845,29 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await card.getByRole("button", { name: "Show all" }).click();
     await waitFor(card.getByText(long), "the entire long command");
     await pictures("synthetic-long", card);
-    // A command taller than the phone's card says there is more until its end has been in view.
+    if (!await card.locator("pre + .dc-ask-more + .dc-turbo-note + .dc-ask-buttons").count()) throw Error("Command controls separated from command");
     const back = on.viewportSize();
-    await on.setViewportSize({ width: 390, height: 844 });
     const moreBelow = card.getByRole("button", { name: "More below" });
-    await moreBelow.click();
+    const commandBox = card.locator("pre");
+    const position = () => commandBox.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight }));
+    for (const viewport of [back, { width: 390, height: 844 }]) {
+      await on.setViewportSize(viewport);
+      await commandBox.evaluate(el => { el.scrollTop = 0; });
+      await waitFor(moreBelow, "more of the command");
+      let before = await position();
+      if (before.top !== 0 || before.end <= 2 * before.height) throw Error("Expected a multi-page command");
+      while (await moreBelow.isVisible()) {
+        await moreBelow.click();
+        await settle(on);
+        const after = await position();
+        const moved = after.top - before.top;
+        if (!(moved > 0 && moved < before.height)) throw Error(`More below moved ${moved}px in a ${before.height}px viewport`);
+        const focus = await moreBelow.isVisible() ? moreBelow : commandBox;
+        if (!await focus.evaluate(el => el === document.activeElement)) throw Error("Lost focus paging the command");
+        before = after;
+      }
+      if (before.top + before.height < before.end) throw Error("More below disappeared before the last line");
+    }
     await waitFor(moreBelow, "the end of the command", { state: "hidden" });
     await on.setViewportSize(back);
     await on.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
@@ -5868,9 +5889,10 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     for (const agent of ["Codex", "Gemini"]) {
       const line = agent + " runs without asking";
       sample.thread.provider = agent.toLowerCase();
-      sample.guardrails = { ...sample.guardrails, governed: false, line, note: "Turbo mode covers Claude chats only for now." };
+      const coverage = "Turbo mode covers Claude chats only for now.";
+      sample.guardrails = { ...sample.guardrails, governed: false, line, note: agent === "Codex" ? null : coverage };
       await waitFor(header.filter({ hasText: line }), line);
-      await waitFor(popover.filter({ hasText: sample.guardrails.note }), "agent coverage");
+      await waitFor(popover.filter({ hasText: coverage }), "agent coverage");
       if (await activity.count()) throw Error("Uncovered agent shows Turbo activity");
       await pictures("synthetic-" + agent.toLowerCase(), popover);
     }

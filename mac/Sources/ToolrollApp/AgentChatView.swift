@@ -385,7 +385,7 @@ public struct AgentChatView: View {
                 if let step = thread.pendingStep {
                     TurboStepCard(store: store, threadID: thread.id, step: step,
                                   count: thread.guardrails?.pending.count ?? 1)
-                        .id(step.id)
+                        .id("\(step.id)-\(step.digest)")
                         .transition(.opacity)
                 }
             }
