@@ -8904,11 +8904,11 @@ async function runWatchLoop(args: {
     return { ok: false, reason: "lease-lost", lost: leaseLostReason ?? "error", detail: `the watch lease for ${runner} on ${repo} stopped renewing — ${renewalRefusedWords(leaseLostReason ?? "error")}`, ticks, built, broke: brokeCount };
   }
   // A stop that could not save its last writes says so, whatever an unfinished recovery pass also reported.
-  const unsavedStop = args.isStopping() && (!episodeEnded || !leaseReleased || !acpCheckCleared);
+  const unsavedStop = !episodeEnded || !leaseReleased || !acpCheckCleared;
   if (reconciliationFailure !== null && !unsavedStop) {
     return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount, busy: reconciliationBusy };
   }
-  if (!episodeEnded || !leaseReleased || !acpCheckCleared) {
+  if (unsavedStop) {
     const missing = [
       ...(!acpCheckCleared ? ["stranded ACP check cleanup"] : []),
       ...(!episodeEnded ? ["episode end"] : []),
@@ -21243,7 +21243,10 @@ function startupSweep(store: Store, stateDir: string, clock: () => Date, settleC
       // Claimed runs that never started a process go back to the queue with no strike.
       try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
-  })().finally(() => { startupSweeps.set(store, { done }); });
+  })().finally(() => {
+    // A cleanup every watch abandoned is not done: the next watch runs it.
+    if (stopped()) startupSweeps.delete(store); else startupSweeps.set(store, { done });
+  });
   startupSweeps.set(store, { done, waiters });
   return done;
 }

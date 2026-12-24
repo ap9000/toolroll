@@ -5,14 +5,22 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.220 — 2026-12-24
 
-- Checks that fail because the machine was busy run once more by themselves, and builds check against the latest main.
-- **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
-- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
-- **Clearer task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+Calmer reviews, clearer task status and a steadier chat.
+
+### New
+- **Busy machine.** A check that fails because the computer was busy runs once more by itself, and says it did.
+
+### Changed
+- **Task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
 - **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
-- Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
+- **Builds** check against the latest main.
+
+### Fixed
+- **Chat keeps your place** as new replies arrive, and Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Task and project chats** show pins and earlier messages again.
 
 ## 0.9.219 — 2026-12-24
 
