@@ -2395,11 +2395,12 @@ export class Store {
   get isClosed(): boolean { return this.closed; }
   close(): void {
     if (this.closed) return;
-    for (const [pending, write] of this.pendingTelemetry) {
-      clearImmediate(pending);
-      write();
-    }
+    const reports = [...this.pendingTelemetry];
     this.pendingTelemetry.clear();
+    for (const [pending, write] of reports) {
+      clearImmediate(pending);
+      try { write(); } catch (error) { console.error("Could not save a usage report", error); }
+    }
     try { this.requestWriter?.stop(); }
     catch (error) { console.error("Could not save pending requests", error); }
     finally {
