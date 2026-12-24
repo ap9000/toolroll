@@ -220,9 +220,9 @@ export async function runChatTurn(
       const identity = initial?.["pid"] === null ? lookupProcessSpawn(defaultCustodyIO(), process.pid) : null;
       // Resolve without holding the writer. Only the launch mode read inside the transaction decides if this is required.
       const clonePath = initial?.["clone_path"];
-      let resolved: string | undefined, resolveError: unknown;
+      let resolved: string | null = null;
       if (turn.provider === "claude" && typeof clonePath === "string") {
-        try { resolved = realpathSync.native(clonePath); } catch (error) { resolveError = error; }
+        try { resolved = realpathSync.native(clonePath); } catch { /* A folder that can't be resolved never matches, so the turn is refused below. */ }
       }
       opened.store.transact(() => {
         const row = readRecord();
@@ -231,9 +231,7 @@ export async function runChatTurn(
         // The permission channel is fixed at launch. Keep its mode with this turn across host restarts.
         if (turn.provider === "claude") opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
         if (turbo) {
-          if (row["clone_path"] !== clonePath) throw Error(initError);
-          if (resolveError) throw resolveError;
-          if (resolved !== turn.cwd) throw Error(initError);
+          if (row["clone_path"] !== clonePath || resolved !== turn.cwd) throw Error(initError);
         }
         if (row["pid"] === null) {
           if (!identity || identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
