@@ -2160,7 +2160,7 @@ describe("toolroll release: early stop on refused check dispatch", () => {
     });
     const show = (snapshot = read()) => gateStateOf({ ok: true, scope: { digest: DIGEST, candidate: SHA }, ...snapshot,
       dispatch: diagnoseTaskDispatch(store, taskId, adapters.now()) });
-    const stored = storeReleaseAdapter(() => store, () => {}, adapters.now);
+    const stored = storeReleaseAdapter(() => store, () => {}, () => adapters.now());
     Object.assign(adapters.release!, { settling: (task: string, digest: string, shown: number | null) => stored.settling!(task, digest, shown) });
     s.onSleep.push(state => {
       if (state.step === "approval" || state.step === "check") {
