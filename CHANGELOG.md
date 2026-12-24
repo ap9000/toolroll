@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Live lists on Pages.** Read and refresh recent tasks and Roadmap items in Canvas on web, Mac and iPhone.
 - **Page refreshes.** Closing a Page cancels pending task refreshes. Demo Pages now show Ready tasks.
 - **Canvas Pages.** Tasks refresh without freezing the console and use the Work list’s statuses. Roadmap boards show older work and accurate column totals.
 - **Page privacy.** Roadmap links and data on a Page now show only work from its project.

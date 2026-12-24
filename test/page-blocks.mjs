@@ -1,0 +1,134 @@
+import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { createPage } from "../dist/pages.js";
+import { ensureGlobalBoard } from "../dist/roadmap.js";
+import { openStore } from "../dist/store.js";
+
+// Synthetic project work in the Pages journey's throwaway world.
+export function livePage(world, project) {
+  const repo = realpathSync(world.repo);
+  if (!repo.startsWith(realpathSync(world.root) + "/")) throw Error("Expected the isolated Pages project");
+  const now = new Date();
+  const slug = "receipt-delivery";
+  const tasks = "[[live:tasks limit=8]]";
+  const roadmap = "[[roadmap:board=global view=list]]";
+  const made = createPage(repo, slug, { actor: "reader", rationale: "Follow delivery", now,
+    title: "Receipt delivery", body: "## Roadmap\n" + roadmap + "\n\n## Recent tasks\n" + tasks });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages", slug + ".md");
+  const original = readFileSync(file, "utf8");
+  const fixture = openStore(world.db);
+  const db = fixture.handle;
+  const titles = ["Collect examples", "Add tax lines", "Add shipping details", "Show order numbers",
+    "Check totals", "Check the date on receipts sent to customers in a different time zone",
+    "Round the discount", "Print a sample receipt", "Send a receipt"];
+  const ids = titles.map((_, i) => "page-receipt-" + i);
+  titles.forEach((title, i) => {
+    fixture.createTask({ id: ids[i], title }, now);
+    fixture.placeTask(fixture.lookupRef(ids[i]).id, repo, {}, now);
+  });
+  ensureGlobalBoard(fixture, now);
+  const item = db.prepare(`INSERT INTO roadmap_item(board_id,column_id,repo,title,position,created_via,content_provenance,actor_person,created_at,updated_at)
+    VALUES('global','inbox',?,'Email receipts',1,'console','person','reader',?,?)`).run(repo, now.toISOString(), now.toISOString()).lastInsertRowid;
+  const change = updated => {
+    db.prepare("UPDATE task SET title=? WHERE id=?").run(updated ? "Email a PDF receipt" : titles.at(-1), ids.at(-1));
+    db.prepare("UPDATE roadmap_item SET column_id=? WHERE id=?").run(updated ? "done" : "inbox", item);
+  };
+  const url = world.base + "/canvas/" + slug + "?project=" + project.id;
+  const selection = address => address.pathname.endsWith("/pages/" + slug) && /^[0-5]/.test(address.searchParams.get("blocks"));
+  const probe = address => address.pathname.endsWith("/pages/" + slug) && address.searchParams.get("blocks") === "capabilities";
+  const panel = tab => tab.locator('[data-canvas-pane="' + slug + '"]');
+  const checkRows = async (tab, updated, offline = false) => {
+    const view = panel(tab);
+    await view.locator('a[href="/t/' + ids.at(-1) + '"]').getByText(updated ? "Email a PDF receipt" : titles.at(-1)).waitFor();
+    await view.locator(".cv-row", { hasText: "Email receipts" }).getByText(updated ? "Done" : "Inbox", { exact: true }).waitFor();
+    if (!offline) await view.getByText(/^Updated /).first().waitFor();
+    await view.getByText("Showing the 8 most recent", { exact: true }).waitFor();
+    if (await view.locator("a.cv-row").count() !== 8) throw Error("Expected eight recent tasks");
+  };
+  return {
+    async read(tab, capture) {
+      change(false);
+      let release;
+      const ready = new Promise(resolve => { release = resolve; });
+      await tab.route(probe, async route => { await ready; await route.continue(); }, { times: 1 });
+      const view = panel(tab);
+      const refresh = view.getByRole("button", { name: "Refresh", exact: true }).first();
+      try {
+        await tab.goto(url, { waitUntil: "domcontentloaded" });
+        await view.getByLabel("Loading", { exact: true }).first().waitFor();
+        await capture("live-loading");
+      } finally { release(); }
+      await checkRows(tab, false);
+      await capture("live-rows");
+      const size = await refresh.boundingBox();
+      if (!size || size.width < 44 || size.height < 44) throw Error("Small Refresh target");
+      change(true);
+      await refresh.focus();
+      await tab.keyboard.press("Enter");
+      await checkRows(tab, true);
+      await capture("live-updated");
+      await tab.route(selection, route => route.abort("internetdisconnected"), { times: 1 });
+      await refresh.click();
+      await view.getByText(/Couldn't refresh. Showing/).first().waitFor();
+      await checkRows(tab, true, true);
+      await capture("live-offline");
+      await refresh.click();
+      await view.getByText(/Couldn't refresh. Showing/).first().waitFor({ state: "hidden" });
+      const task = view.getByRole("link", { name: /Add tax lines/ });
+      await task.scrollIntoViewIfNeeded();
+      await task.focus();
+      const offset = () => view.locator(".cv-body").evaluate(node => node.scrollTop);
+      const top = await offset();
+      await capture("live-truncated");
+      await tab.keyboard.press("Enter");
+      await tab.waitForURL(address => address.pathname === "/t/" + ids[1]);
+      await tab.locator("[data-task-page]").waitFor();
+      await tab.goBack();
+      await task.waitFor();
+      await capture("live-back");
+      if (Math.abs(await offset() - top) > 1) throw Error("Lost the Page scroll position");
+      const simulate = state => tab.route(selection, async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        for (const block of data.blocks) Object.assign(block, { state, rows: [], truncated: false });
+        await route.fulfill({ response, json: { ...data, truncated: false } });
+      }, { times: 1 });
+      await simulate("unavailable");
+      await tab.reload();
+      await view.getByText("These tasks can't be shown right now.").waitFor();
+      await capture("live-unavailable");
+      await simulate("ok");
+      await view.getByRole("button", { name: "Try again" }).first().click();
+      await view.getByText("Nothing on the Roadmap yet.").waitFor();
+      await view.getByText("No recent tasks in this project.").waitFor();
+      await capture("live-empty");
+      await refresh.click();
+      await checkRows(tab, true);
+      await view.getByRole("button", { name: "Edit", exact: true }).click();
+      const body = await view.getByLabel("Markdown", { exact: true }).inputValue();
+      if (!body.includes(tasks) || !body.includes(roadmap)) throw Error("Editor lost the source");
+      await capture("live-source");
+      await tab.route(probe, route => route.fulfill({ json: {} }), { times: 1 });
+      await tab.goto(url);
+      await view.getByText(tasks, { exact: true }).waitFor();
+      await view.getByText(roadmap, { exact: true }).waitFor();
+      await capture("live-older");
+      if (readFileSync(file, "utf8") !== original) throw Error("Refresh changed the saved Page");
+    },
+    async viewer(tab) {
+      await tab.goto(url);
+      await checkRows(tab, true);
+      if (await panel(tab).getByRole("button", { name: "Edit", exact: true }).count()) throw Error("Reader offered Edit");
+    },
+    close() {
+      try {
+        db.prepare("DELETE FROM roadmap_item WHERE id=?").run(item);
+        for (const id of ids) {
+          db.prepare("DELETE FROM task_ref WHERE backend='built-in' AND external_id=?").run(id);
+          db.prepare("DELETE FROM task WHERE id=?").run(id);
+        }
+      } finally { fixture.close(); rmSync(file, { force: true }); }
+    },
+  };
+}

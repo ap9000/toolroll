@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 import struct ToolrollShared.CanvasPageDraft
+import struct ToolrollShared.CanvasPageDetail
+import struct ToolrollShared.PageBlock
+import struct ToolrollShared.PageBlocksReply
+import class ToolrollShared.PageBlockReader
 @testable import ToolrollApp
 @testable import ToolrollCore
 
@@ -28,7 +32,9 @@ func canvasPageRenewal() throws {
     #expect(store.pageSessionID == history)
     #expect(store.localSessionCookie?.value == renewed)
     #expect(store.pageDrafts?.load(owner: "one", project: "shop", slug: "notes") == draft)
+    store.pageReturnPosition = ("notes", 175)
     login("sam", "first.db", renewed)
+    #expect(store.pageReturnPosition == nil)
     #expect(store.pageSessionID != history)
     let changedHistory = store.pageSessionID
     let changed = try #require(store.pageDrafts)
@@ -300,4 +306,39 @@ func canvasCaptureSave() async throws {
     }
     #expect(editor.isEmpty)
     #expect(store.draftCanvasPins.count == 1)
+}
+
+
+@Test("A Page keeps its last task on a failed refresh and drops a cancelled response")
+@MainActor
+func canvasPageRefresh() async {
+    let detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
+        page: .init(slug: "notes", path: "docs/pages/notes.md",
+                    frontmatter: .init(title: "Notes", genre: "note", status: "active"), digest: "saved",
+                    body: "[[live:tasks limit=8]]\n[[roadmap:view=list]]"), canEdit: false, options: [], returns: [])
+    let parsed = PageBlock.parse(detail.page.body)
+    let reader = PageBlockReader()
+    reader.visible = [0]
+    let date = Date(timeIntervalSince1970: 1_700_000_000)
+    let row = PageBlocksReply.Row(id: "cart", title: "Check the discount", status: "Ready")
+    let reply = PageBlocksReply(detail: detail, requested: "0", at: date, blocks: [.init(index: 0, block: parsed[0], rows: [row])])
+    await reader.load(.first, detail: detail, parsed: parsed) { ref in
+        ref == "capabilities" ? PageBlocksReply(supported: true) : reply
+    }?.value
+    #expect(reader.saved[0]?.block.rows.first?.id == "cart")
+    #expect(reader.saved[1] == nil)
+    let fresh = reader.load(.foreground, detail: detail, parsed: parsed, now: date.addingTimeInterval(60)) { _ in reply }
+    #expect(fresh == nil)
+    await reader.load(.foreground, detail: detail, parsed: parsed, now: date.addingTimeInterval(61)) { _ in
+        throw URLError(.notConnectedToInternet)
+    }?.value
+    #expect(reader.saved[0]?.date == date)
+    #expect(reader.failed == [0])
+    await reader.load(.refresh, detail: detail, parsed: parsed) { _ in
+        reader.stop()
+        return reply
+    }?.value
+    #expect(reader.failed == [0])
+    await reader.load(.refresh, detail: detail, parsed: parsed) { _ in reply }?.value
+    #expect(reader.failed.isEmpty)
 }

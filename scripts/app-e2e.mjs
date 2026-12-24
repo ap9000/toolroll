@@ -356,6 +356,8 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
   }));
   let path;
   const created = [];
+  const { livePage } = await import("../test/page-blocks.mjs");
+  const live = livePage(w, project);
   try {
     for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
       await page.setViewportSize({ width, height });
@@ -366,6 +368,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
           [...node.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1))) throw Error("Canvas overflow");
         await page.screenshot({ path: join(folder, ["canvas-write", state, width, colorScheme].join("-") + ".png") });
       };
+      await live.read(page, capture);
       await page.goto(base + "/library?kind=page&project=" + project.id);
       await untilHydrated(page);
       await page.getByRole("button", { name: "New page", exact: true }).click();
@@ -521,6 +524,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
     sql("UPDATE approver SET role='viewer' WHERE name='sam'");
     const reader = await signIn("sam");
     try {
+      await live.viewer(reader);
       await reader.goto(base + path);
       const view = reader.locator("[data-canvas-pane]");
       await view.getByText("Send a link or print the receipt.").waitFor();
@@ -528,6 +532,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
     } finally { await reader.context().close(); }
   } finally {
     sql("UPDATE approver SET role='approver' WHERE name='sam'");
+    live.close();
     for (const file of created) rmSync(file, { force: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: "light" });

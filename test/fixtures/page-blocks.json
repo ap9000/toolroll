@@ -26,5 +26,9 @@
   {
     "body": "[example\n[[live:tasks limit=8]]\n](url)\n``example\n[[roadmap:board=global view=list]]\n``\n[[live:tasks limit=2]]",
     "blocks": [{"line":6,"source":"tasks","limit":2}]
+  },
+  {
+    "body": "## Option A\r[[roadmap: view=list board=release-1]]\r## Option B\r[[live:tasks limit=8]]\r## Notes\r[[roadmap:view=list view=list]]\r[[ live:tasks limit=8 ]]\r[[roadmap:board=invalid! view=list]]",
+    "blocks": [{"line":1,"source":"roadmap","board":"release-1","limit":20},{"line":3,"source":"tasks","limit":8}]
   }
 ]

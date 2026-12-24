@@ -368,6 +368,7 @@ private struct PageDocument<Footer: View>: View {
     @State private var failure: String?
     @State private var retry = 0
     @State private var link: String?
+    @State private var linkedTask: String?
     @Environment(\.openRoute) private var openRoute
 
     private var pageTitle: String { detail?.page.frontmatter.title ?? title }
@@ -424,8 +425,7 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
-                            let citations = PageCitations(detail.page.body)
-                            PagePreview(markdown: shown(citations.markdown), citations: citations)
+                            document(detail, session: app.canvasSession)
                                 .environment(\.openURL, OpenURLAction { url in
                                     if let index = PageCitations.index(url) {
                                         citation = Citation(index: index, session: app.canvasSession, digest: detail.page.digest)
@@ -512,17 +512,8 @@ private struct PageDocument<Footer: View>: View {
             if let current = detail {
                 let session = app.canvasSession
                 CanvasPageHistoryView(detail: current, read: { reference in
-                    do {
-                        let result = try await app.canvasFetch { try await $0.pageHistory(current, reference: reference) }
-                        guard app.canvasSession == session, detail == current else { throw CancellationError() }
-                        return result
-                    } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
-                        if !Task.isCancelled, app.canvasSession == session, detail == current {
-                            history = false
-                            detail = nil
-                            failure = "This page changed or is no longer available."
-                        }
-                        throw error
+                    try await guardedRead(current, session: session, visible: { history }) {
+                        try await $0.pageHistory(current, reference: reference)
                     }
                 }, changes: { PageChanges(detail: $0, option: nil) })
                 .id(current.project.id + current.page.slug + current.page.digest)
@@ -535,24 +526,17 @@ private struct PageDocument<Footer: View>: View {
                     close()
                     openRoute(.task(task))
                 }) { reference in
-                    guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
-                    do {
-                        let reply = try await app.canvasFetch { try await $0.pageEvidence(current, reference: reference) }
-                        guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
-                        return reply
-                    } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
-                        if !Task.isCancelled, citation == target, current == detail, target.session == app.canvasSession {
-                            citation = nil
-                            detail = nil
-                            failure = "This page changed or is no longer available."
-                        }
-                        throw error
+                    try await guardedRead(current, session: target.session, visible: { citation == target }) {
+                        try await $0.pageEvidence(current, reference: reference)
                     }
                 }
             } else { Text("This item is unavailable.") }
         }
-        .onChange(of: app.canvasSession) { history = false; citation = nil }
-        .onChange(of: slug) { history = false; citation = nil }
+        .onChange(of: app.canvasSession) { history = false; citation = nil; linkedTask = nil }
+        .onChange(of: slug) { history = false; citation = nil; linkedTask = nil }
+        .navigationDestination(item: $linkedTask) { id in
+            TaskDetailView(appState: app, taskId: id)
+        }
         .navigationDestination(item: $link) { target in
             if target.range(of: #"^rm-[1-9][0-9]{0,9}$"#, options: .regularExpression) != nil {
                 RoadmapDetailView(appState: app, itemId: target, onOpenTask: { id in
@@ -566,8 +550,45 @@ private struct PageDocument<Footer: View>: View {
         .task(id: "\(reload)-\(retry)-\(changes)") { await load() }
     }
 
+    @ViewBuilder private func document(_ current: CanvasPageDetail, session: String) -> some View {
+        if current.page.body.contains("[[live:") || current.page.body.contains("roadmap:") {
+            PageBlocksView(detail: current, option: option, active: !history && citation == nil && link == nil && linkedTask == nil,
+                read: { reference in
+                    try await guardedRead(current, session: session, visible: { !changes && !writing }) {
+                        try await $0.pageBlocks(current, reference: reference)
+                    }
+                }, openTask: { id in
+                    guard session == app.canvasSession, current == detail else { return }
+                    linkedTask = id
+                }, markdown: { PagePreview(markdown: $0, citations: $1) })
+                .id(current.project.id + current.page.slug + current.page.digest).id(session)
+        } else {
+            let citations = PageCitations(current.page.body)
+            PagePreview(markdown: shown(citations.markdown), citations: citations)
+        }
+    }
+
     private func shown(_ body: String) -> String {
         CanvasPageParts.split(body).body(for: option)
+    }
+
+    private func guardedRead<T: Sendable>(_ current: CanvasPageDetail, session: String, visible: () -> Bool,
+        read: @escaping @Sendable (any CanvasDataSource) async throws -> T) async throws -> T {
+        @MainActor func valid() -> Bool { !Task.isCancelled && visible() && app.canvasSession == session && detail == current }
+        guard valid() else { throw CancellationError() }
+        do {
+            let result = try await app.canvasFetch(read)
+            guard valid() else { throw CancellationError() }
+            return result
+        } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
+            if valid() {
+                history = false
+                citation = nil
+                detail = nil
+                failure = "This page changed or is no longer available."
+            }
+            throw error
+        }
     }
 
     private func load() async {

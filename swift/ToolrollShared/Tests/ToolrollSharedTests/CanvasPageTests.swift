@@ -119,3 +119,11 @@ import Testing
     #expect(PageCitations(String(repeating: "[[run:1|Build]] ", count: 500)).labels.count == 40)
     #expect(PageCitations("[[run:1|" + String(repeating: "a", count: 161) + "]]").labels.isEmpty)
 }
+
+@Test func pageBlockGrammar() throws {
+    struct Example: Decodable { let body: String, blocks: [PageBlock] }
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-blocks.json")
+    for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: file)) {
+        #expect(PageBlock.parse(item.body) == item.blocks)
+    }
+}

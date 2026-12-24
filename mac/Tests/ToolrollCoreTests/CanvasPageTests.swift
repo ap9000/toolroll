@@ -49,6 +49,42 @@ struct CanvasPageTests {
         }
     }
 
+    @Test func blocksMatchTheSavedLinesAndVisibleSelection() async throws {
+        let digest = String(repeating: "a", count: 64)
+        let detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
+            page: .init(slug: "notes", path: "docs/pages/notes.md",
+                        frontmatter: .init(title: "Notes", genre: "note", status: "active"), digest: digest,
+                        body: "[[live:tasks limit=8]]\n\n[[roadmap:view=list]]"),
+            canEdit: false, options: [], returns: [])
+        let server = StubServer { _, index in
+            if index == 0 { return .json(200, #"{"state":"supported","sources":["tasks","roadmap"]}"#) }
+            if index == 2 { return .json(400, "{}") }
+            return .json(200, """
+                {"project":"shop","slug":"notes","digest":"\(digest)","requested":"0,1","readAt":"2026-12-24T05:29:00.000Z",
+                 "blocks":[{"index":0,"line":0,"source":"tasks","state":"ok","truncated":false,
+                 "rows":[{"id":"cart","title":"Check discounts","status":"Ready"}]},
+                 {"index":1,"line":2,"source":"roadmap","state":"ok","truncated":false,"rows":[]}]}
+                """)
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let probe = try await client.canvasPageBlocks(detail, reference: "capabilities")
+        #expect(probe.supported)
+        let reply = try await client.canvasPageBlocks(detail, reference: "0,1")
+        let parsed = PageBlock.parse(detail.page.body)
+        let (_, blocks) = try reply.checked(detail, indexes: [0, 1], parsed: parsed)
+        #expect(blocks[0].rows.first?.status == "Ready")
+        #expect(blocks[1].rows.isEmpty)
+        #expect(server.requests.last?.query == "project=shop&digest=\(digest)&blocks=0,1")
+        #expect(throws: PageBlocksReply.Failure.self) { try reply.checked(detail, indexes: [1], parsed: parsed) }
+        #expect(throws: PageBlocksReply.Failure.self) {
+            try reply.checked(detail, indexes: [0, 1], parsed: PageBlock.parse("\n" + detail.page.body))
+        }
+        let older = try await client.canvasPageBlocks(detail, reference: "capabilities")
+        #expect(!older.supported)
+    }
+
     @Test func historyUsesTheOpenPage() async throws {
         let server = StubServer { _, index in
             if index == 0 { return .json(200, #"{"state":"supported"}"#) }

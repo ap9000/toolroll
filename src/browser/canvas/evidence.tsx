@@ -3,11 +3,12 @@ import type { PageRead } from "../../contracts/canvas-page.js";
 import { pageCitations, type PageEvidence } from "../../contracts/page-citations.js";
 import { KButton, KLinkButton } from "../ui/kit/index.js";
 import { DiffRows, section } from "./changes.js";
-import { Preview } from "./markdown.js";
-import { pageRequest } from "./page-drafts.js";
+import { BlockPreview, markBlocks } from "./blocks.js";
+import { pageReader } from "./read.js";
 
 // Keep labels out of the Markdown parser (including table splitting, URL recognition and wiki links).
-export function CitedPreview({ detail, option, open }: {
+export function CitedPreview({ detail, option, open, active, unavailable }: {
+  active: boolean; unavailable: () => void;
   detail: PageRead; option: string; open: (index: number, trigger: HTMLElement) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -20,7 +21,7 @@ export function CitedPreview({ detail, option, open }: {
       const ref = refs[n]!;
       text = text.slice(0,ref.start) + prefix + n + "Z" + text.slice(ref.end);
     }
-    return { text, prefix, refs };
+    return { ...markBlocks(body, text, prefix), prefix, refs };
   }, [body]);
   const text = section(marked.text, option);
   useLayoutEffect(() => {
@@ -49,7 +50,7 @@ export function CitedPreview({ detail, option, open }: {
   return <div ref={root} onClick={event => {
     const target = event.target;
     if (target instanceof HTMLButtonElement && target.dataset.citation) open(Number(target.dataset.citation), target);
-  }}><Preview text={text} project={detail.project.id} /></div>;
+  }}><BlockPreview {...{ detail, option, active, unavailable, text, marked }} /></div>;
 }
 
 const localTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -72,25 +73,14 @@ export default function Evidence({ detail, index, unavailable }: { detail: PageR
     pending.current = request;
     external.current = !!tab;
     show(undefined);
-    const read = async (evidence: string) => {
-      const query = new URLSearchParams({ project: detail.project.id, digest: detail.page.digest, evidence });
-      const result = await pageRequest("/engine/canvas/pages/" + encodeURIComponent(detail.page.slug) + "?" + query, { signal, cache: "no-store" });
-      signal.throwIfAborted();
-      if (!result.ok) {
-        if ([401,403,404].includes(result.status) || result.type === "opaqueredirect") unavailable();
-        throw Error();
-      }
-      const value = await result.json();
-      signal.throwIfAborted();
-      return value;
-    };
+    const read = pageReader<{ scope?: string; items: (PageEvidence | null)[] }>(detail, "evidence", signal, unavailable);
     try {
       const { scope: current } = await read("capabilities");
-      if (signal.aborted || !/^[a-f0-9]{64}$/.test(current)) throw Error();
+      if (signal.aborted || !current || !/^[a-f0-9]{64}$/.test(current)) throw Error();
       if (scope.current && scope.current !== current) { unavailable(); throw Error(); }
       scope.current = current;
       const result = await read(current + "." + index + ":" + part);
-      const next: PageEvidence | null = result.items[0];
+      const next = result.items[0];
       if (!next?.kind || signal.aborted || result.items.length !== 1) throw Error();
       if (tab) {
         if (next.kind !== "pr" || item?.kind !== "pr" || next.url !== item.url || !/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(next.url)) throw Error();

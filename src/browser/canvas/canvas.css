@@ -175,3 +175,18 @@
 .cv-back .cv-history p { margin: 0; font: var(--tr-type-body); }
 .cv-back .cv-history .cv-time { color: var(--tr-text-secondary); }
 .cv-back .cv-history code { font: var(--tr-type-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-pane .cv-block { font: var(--tr-type-library-body); overflow-wrap: anywhere; margin-bottom: 1em; }
+.cv-block .cv-row, .cv-block .cv-refresh {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px;
+  color: inherit; text-decoration: none;
+}
+.cv-block .cv-row + .cv-row { border-top: 1px solid var(--tr-separator); }
+.cv-block .cv-row bdi { padding-block: 6px; min-width: 0; }
+.cv-block .cv-row bdi + bdi { flex: none; max-width: 45%; text-align: end; color: var(--tr-text-secondary); }
+.cv-block a.cv-row:hover bdi:first-child { text-decoration: underline; }
+.cv-block .cv-refresh, .cv-block .cv-limit { font: var(--tr-type-callout); color: var(--tr-text-secondary); }
+.cv-block .cv-refresh { justify-content: flex-start; gap: 6px; }
+.cv-pane .cv-refresh button {
+  flex: none; min-width: 44px; min-height: 44px; padding: 0; background: none; border: none;
+  display: grid; place-items: center; color: var(--tr-tint-action); cursor: pointer; font: inherit; white-space: nowrap;
+}

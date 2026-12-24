@@ -19,6 +19,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { openStore, verifiedAuthor } from "./store.js";
 import { ensureGlobalBoard } from "./roadmap.js";
 import { parsePageBlocks, readPageBlocks } from "./page-blocks.js";
+import { checkedBlocks } from "./contracts/page-blocks.js";
 import { MAX_PAGE_BYTES } from "./contracts/canvas-page.js";
 
 const fixtures: { body: string; blocks: unknown[] }[] = JSON.parse(readFileSync("test/fixtures/page-blocks.json", "utf8"));
@@ -240,6 +241,14 @@ test("refresh uses indexed project seeks and bounds both rows and serialized byt
     const result = (await refresh("0,1,2,3,4,5"))!;
     const statements = sql.mock.calls.map(([statement]) => statement);
     sql.mockRestore();
+    const expected = { ...request, blocks: result.requested };
+    const parsed = parsePageBlocks(body).blocks;
+    expect(checkedBlocks(result, expected, parsed)).toEqual(result);
+    for (const changed of [{ project: digest }, { digest: project }, { slug: "other" }, { requested: "0" },
+      { readAt: "invalid" }, { readAt: "5" }, { blocks: result.blocks.slice(1) }, ...[{ index: 1 }, { line: 1 }, { source: "roadmap" },
+        { rows: [{ title: "Missing identity" }] }].map(fields => ({ blocks: [{ ...result.blocks[0], ...fields }, ...result.blocks.slice(1)] }))]) {
+      expect(() => checkedBlocks({ ...result, ...changed }, expected, parsed)).toThrow();
+    }
     expect(result.truncated).toBe(true);
     expect(result.blocks.map(block => block.rows.length)).toEqual([20, 20, 20, 0, 0, 0]);
     expect(result.blocks.every(block => block.truncated)).toBe(true);

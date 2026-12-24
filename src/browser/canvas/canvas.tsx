@@ -140,7 +140,7 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
   useLayoutEffect(() => () => entry.current?.stop(), []);
   useEffect(() => { if (open && place.competing) close(); }, [place.competing,open]);
 
-  function show(slug:string, trigger:HTMLElement) {
+  function show(slug:string, trigger:HTMLElement, resume = false) {
     const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page]");
     const card = trigger.closest<HTMLElement>("[data-canvas-card]");
     if (!host || !card) return;
@@ -169,9 +169,10 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
         });
       });
     };
-    const item = pushPane(back);
+    const item = pushPane(back, resume);
     if (!item) return;
     entry.current = item;
+    if (resume) { current.current.onOpen(); setOpen({slug,host,trigger}); return; }
     move(card,true,() => {
       if (entry.current !== item) return;
       current.current.onOpen();
@@ -179,6 +180,14 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     });
   }
 
+  // Back from a live task lands on the pane's existing history entry.
+  useLayoutEffect(() => {
+    const place = history.state?.canvasReturn;
+    if (entry.current || !place?.attached || place.project !== list.project.id) return;
+    const page = list.pages.slice(0,3).find(p => p.slug === place.slug && p.digest === place.digest);
+    const trigger = page && document.querySelector<HTMLElement>(`[data-canvas-card="${CSS.escape(page.slug)}"] .cv-open`);
+    if (page && trigger) show(page.slug, trigger, true);
+  }, [list]);
   const context = {place,open,show,close};
   const cards = list.pages.slice(0,3);
   useEffect(() => {
@@ -215,7 +224,11 @@ function Page({source,summary,initial,context,back}: {
   const [error,setError] = useState("");
   const [status,say] = useState("");
   const [busy,setBusy] = useState(false);
-  const [selected,select] = useState(() => initial?.option || (initial && new URLSearchParams(location.search).get("option")) || "");
+  const [selected,select] = useState(() => {
+    const place = typeof window !== "undefined" && window.history.state?.canvasReturn;
+    if (place && place.project === project && place.slug === slug && place.digest === summary.digest) return String(place.option);
+    return initial?.option || (initial && new URLSearchParams(location.search).get("option")) || "";
+  });
   const [changes,setChanges] = useState(false);
   const [retry,reload] = useState(0);
   const open = context?.open?.slug === slug ? context.open : null;
@@ -465,7 +478,8 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
             <h1 className="cv-title">{card.title}</h1>
             <div ref={preview} hidden={changes}>{detail.page.body.includes("[[") ?
               <Suspense fallback={<p role="status">Opening…</p>}>
-                <CitedPreview detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
+                <CitedPreview key={detail.project.id + card.slug + detail.page.digest + option}
+                  active={!changes && !browsing} unavailable={unavailable} detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
               </Suspense> : <Preview text={text} project={detail.project.id} />}</div>
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />

@@ -23,6 +23,7 @@ public protocol CanvasDataSource: Sendable {
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail
+    func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply
     func pageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply
     func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory
     func choose(project: String, slug: String, option: String, expectedDigest: String, idempotencyKey: String) async throws -> CanvasPageDetail
@@ -127,14 +128,25 @@ public struct LiveCanvasSource: CanvasDataSource {
         return try await client.call("canvas.page.read", params: params)
     }
 
-    public func pageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply {
+    private func pageRead<T: Decodable & Sendable>(_ detail: CanvasPageDetail, field: String, reference: String) async throws -> T {
         try await client.call("canvas.page.read", params: ["project": detail.project.id, "slug": detail.page.slug,
-                                                           "evidence": reference, "digest": detail.page.digest])
+                                                           field: reference, "digest": detail.page.digest])
+    }
+
+    public func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
+        do { return try await pageRead(detail, field: "blocks", reference: reference) }
+        catch let error as CompanionRPCError where reference == "capabilities" &&
+            ["invalid_params", CompanionRPCError.routeNotAllowed, CompanionRPCError.unsupported].contains(error.code) {
+            return PageBlocksReply(supported: false)
+        }
+    }
+
+    public func pageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply {
+        try await pageRead(detail, field: "evidence", reference: reference)
     }
 
     public func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
-        try await client.call("canvas.page.read", params: ["project": detail.project.id, "slug": detail.page.slug,
-                                                           "history": reference, "digest": detail.page.digest])
+        try await pageRead(detail, field: "history", reference: reference)
     }
 
     public func choose(project: String, slug: String, option: String, expectedDigest: String,

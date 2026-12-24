@@ -140,6 +140,24 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             XCTAssertEqual(link.frame.midY, y, accuracy: 1)
             XCTAssertTrue(option.isSelected)
         }
+        let row = button("Make the refresh cookie strict")
+        XCTAssertTrue(scrollToExist(row))
+        XCTAssertTrue(scrollToExist(element(containing: "Receipt discounts")))
+        waitFor("Next up")
+        let refresh = app.buttons["Refresh"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.9)
+        refresh.tap()
+        waitFor("Updated ")
+        shot("canvas-live-\(mode)")
+        clearOfDock(row)
+        let y = row.frame.midY
+        row.tap()
+        waitFor("Needs your approval")
+        waitFor("Make the refresh cookie strict")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.frame.midY, y, accuracy: 1)
         let changes = app.segmentedControls.buttons["Changes"].firstMatch
         changes.tap()
         waitFor("Added Add the discounts first")

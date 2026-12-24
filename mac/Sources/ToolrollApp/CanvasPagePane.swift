@@ -20,6 +20,7 @@ struct CanvasPagePane: View {
         let index: Int
     }
     @State private var citation: Citation?
+    @State private var position = PageScrollPosition()
 
     private var targets: [CanvasPageReturn] {
         pages.detail?.returns.filter { $0.place != nil } ?? []
@@ -75,7 +76,7 @@ struct CanvasPagePane: View {
                         if pages.changes {
                             CanvasPageChanges(detail: detail, key: pages.selected?.key)
                         } else {
-                            CanvasPageDocument(detail: detail, option: pages.selected)
+                            document(detail, session: session)
                                 .environment(\.openURL, OpenURLAction(handler: openLink))
                         }
                     } else {
@@ -102,19 +103,8 @@ struct CanvasPagePane: View {
             if history == session, session == store.pageSessionID,
                let detail = pages.detail, let client = pages.source?.client, client === store.client {
                 CanvasPageHistoryView(detail: detail, read: { reference in
-                    guard session == store.pageSessionID else { throw CancellationError() }
-                    let cookie = store.localSessionCookie?.value
-                    do {
-                        let result = try await client.canvasPageHistory(detail, reference: reference)
-                        guard session == store.pageSessionID, client === store.client, detail == pages.detail else { throw CancellationError() }
-                        return result
-                    } catch let error as ToolrollClientError {
-                        guard !Task.isCancelled, session == store.pageSessionID, client === store.client,
-                              pages.detail == detail else { throw CancellationError() }
-                        try Self.handlePageRefusal(error, cookie: cookie, store: store)
-                        history = nil
-                        pages.pageUnavailable()
-                        throw CancellationError()
+                    try await guardedRead(detail, client: client, session: session, visible: { history == session }) {
+                        try await client.canvasPageHistory(detail, reference: reference)
                     }
                 }, changes: { CanvasPageChanges(detail: $0, key: nil) })
                 .id(detail.project.id + detail.page.slug + detail.page.digest)
@@ -129,22 +119,8 @@ struct CanvasPagePane: View {
                     citation = nil
                     Task { await pages.navigate(.task(task), store: store) }
                 }) { reference in
-                    @MainActor func current() -> Bool {
-                        !Task.isCancelled && citation?.id == target.id && target.session == store.pageSessionID &&
-                            client === store.client && pages.detail == target.detail
-                    }
-                    guard current() else { throw CancellationError() }
-                    let cookie = store.localSessionCookie?.value
-                    do {
-                        let result = try await client.canvasPageEvidence(target.detail, reference: reference)
-                        guard current() else { throw CancellationError() }
-                        return result
-                    } catch let error as ToolrollClientError {
-                        guard current() else { throw CancellationError() }
-                        try Self.handlePageRefusal(error, cookie: cookie, store: store)
-                        citation = nil
-                        pages.pageUnavailable()
-                        throw error
+                    try await guardedRead(target.detail, client: client, session: target.session, visible: { citation?.id == target.id }) {
+                        try await client.canvasPageEvidence(target.detail, reference: reference)
                     }
                 }
             } else {
@@ -161,6 +137,51 @@ struct CanvasPagePane: View {
             if changes { Task { await pages.load() } }
         }
         .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load(again: true) } }
+    }
+
+    @ViewBuilder private func document(_ detail: CanvasPageDetail, session: UUID) -> some View {
+        if let client = pages.source?.client, client === store.client,
+           detail.page.body.contains("[[live:") || detail.page.body.contains("roadmap:") {
+            let key = detail.project.id + detail.page.digest + detail.page.slug + (pages.selected?.key ?? "")
+            PageBlocksView(detail: detail, option: pages.selected?.key, active: history == nil && citation == nil,
+                read: { reference in
+                    try await guardedRead(detail, client: client, session: session, visible: { !pages.changes && !pages.writing }) {
+                        try await client.canvasPageBlocks(detail, reference: reference)
+                    }
+                }, openTask: { id in
+                    guard session == store.pageSessionID, client === store.client, detail == pages.detail else { return }
+                    store.pageReturnPosition = (key, position.offset)
+                    Task { await pages.navigate(.task(id), store: store) }
+                }, markdown: { text, citations in
+                    NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false, citations: citations)
+                })
+                .font(.system(size: 15))
+                .background(PageScrollAnchor(position: position, store: store, key: key))
+                .id(key).id(session)
+        } else {
+            CanvasPageDocument(detail: detail, option: pages.selected)
+        }
+    }
+
+    private func guardedRead<T: Sendable>(_ detail: CanvasPageDetail, client: ToolrollClient, session: UUID,
+        visible: () -> Bool, read: () async throws -> T) async throws -> T {
+        @MainActor func current() -> Bool {
+            !Task.isCancelled && visible() && session == store.pageSessionID && client === store.client && pages.detail == detail
+        }
+        guard current() else { throw CancellationError() }
+        let cookie = store.localSessionCookie?.value
+        do {
+            let result = try await read()
+            guard current() else { throw CancellationError() }
+            return result
+        } catch let error as ToolrollClientError {
+            guard current() else { throw CancellationError() }
+            try Self.handlePageRefusal(error, cookie: cookie, store: store)
+            history = nil
+            citation = nil
+            pages.pageUnavailable()
+            throw CancellationError()
+        }
     }
 
     static func handlePageRefusal(_ error: ToolrollClientError, cookie: String?, store: WorkbenchStore) throws {
@@ -370,4 +391,40 @@ struct CanvasPagePane: View {
             pages.note(attach ? "Couldn’t attach the image." : "Couldn’t save the image.")
         }
     }
+}
+
+/// The task uses the normal workspace selection, which tears down the Page.
+/// Keep only its offset and saved identity. Restore as the document acquires its height.
+@MainActor private final class PageScrollPosition {
+    weak var anchor: NSView?
+    var offset: CGFloat { anchor?.enclosingScrollView?.documentVisibleRect.minY ?? 0 }
+}
+
+private struct PageScrollAnchor: NSViewRepresentable {
+    let position: PageScrollPosition
+    let store: WorkbenchStore
+    let key: String
+
+    final class Anchor: NSView {
+        var target: CGFloat?
+        override func layout() {
+            super.layout()
+            guard let target, let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
+            let bottom = max(0, doc.bounds.height - scroll.documentVisibleRect.height)
+            doc.scroll(NSPoint(x: 0, y: min(target, bottom)))
+            if bottom >= target { self.target = nil }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        position.anchor = anchor
+        if let place = store.pageReturnPosition, place.key == key {
+            anchor.target = place.offset
+            store.pageReturnPosition = nil
+        }
+        return anchor
+    }
+
+    func updateNSView(_ nsView: Anchor, context: Context) {}
 }

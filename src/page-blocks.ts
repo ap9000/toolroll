@@ -1,5 +1,7 @@
-import { MAX_PAGE_BYTES, type PageBlockCapabilities, type PageBlockRow, type PageBlocks, type PageBlocksRequest } from "./contracts/canvas-page.js";
-import { pageBlocksRequest, pageFileStands, pageProjectId, pageReferences, readPage, roadmapEmbed } from "./pages.js";
+import { parsePageBlocks } from "./contracts/page-blocks.js";
+export { parsePageBlocks } from "./contracts/page-blocks.js";
+import { type PageBlockCapabilities, type PageBlockRow, type PageBlocks, type PageBlocksRequest } from "./contracts/canvas-page.js";
+import { pageBlocksRequest, pageFileStands, pageProjectId, readPage } from "./pages.js";
 import { readPageRoadmap } from "./roadmap-reads.js";
 import { readExecutorOf } from "./read-executor.js";
 import { workIndexHeadlines } from "./work-index.js";
@@ -9,24 +11,6 @@ import type { Store } from "./store.js";
 
 const MAX_ROWS = 60;
 const MAX_BYTES = 48 * 1024;
-type Block = { line: number; limit: number } & ({ source: "tasks" } | { source: "roadmap"; board: string });
-
-/** One complete reference per line. Indexes count only recognized blocks.
- * Shared examples for native parsers live in test/fixtures/page-blocks.json. */
-export function parsePageBlocks(body: string) {
-  const blocks: Block[] = [];
-  if (body.length > MAX_PAGE_BYTES || Buffer.byteLength(body) > MAX_PAGE_BYTES) return { blocks, truncated: true };
-  for (const { line, content, standalone } of pageReferences(body)) {
-    if (!standalone) continue;
-    const tasks = /^live:tasks limit=([1-9]|1[0-9]|20)$/.exec(content);
-    const roadmap = roadmapEmbed(content);
-    if (!tasks && roadmap?.view !== "list") continue;
-    if (blocks.length === 6) return { blocks, truncated: true };
-    blocks.push(tasks ? { line, source: "tasks", limit: Number(tasks[1]) }
-      : { line, source: "roadmap", board: roadmap!.board, limit: 20 });
-  }
-  return { blocks, truncated: false };
-}
 
 // Cap the index walk BEFORE filtering out other backends, archived tasks or
 // missing tasks. Newest project references first, even on a very sparse board.

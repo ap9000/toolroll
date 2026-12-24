@@ -12,7 +12,7 @@ public struct PageCitations: Sendable {
     private static let token = try! NSRegularExpression(pattern: prefix + "([0-9]{1,2})Z")
 
     // Match ECMAScript trim and URL boundaries exactly. An ordinal selects the record on the server.
-    private static let spaces = CharacterSet(charactersIn:
+    static let spaces = CharacterSet(charactersIn:
         "\u{9}\u{a}\u{b}\u{c}\u{d} \u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}")
         .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200a}"))
 
