@@ -5,17 +5,26 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.219 — 2026-12-24
 
-- **Pages in Lead chat.** Open Pages from replies and see each task’s current status on web, Mac and iPhone.
-- **Canvas Pages.** Code examples stay plain, and Pages open even when live lists are unavailable.
-- **Pages on iPhone.** Open Pages from For you or Lead, start with an outline and format as you write. Chat now moves with the keyboard.
-- **Live lists on Pages.** Read and refresh recent tasks and Roadmap items in Canvas on web, Mac and iPhone.
-- **Page refreshes.** Closing a Page cancels pending task refreshes. Demo Pages now show Ready tasks.
-- **Canvas Pages.** Tasks refresh without freezing the console and use the Work list’s statuses. Roadmap boards show older work and accurate column totals.
-- **Page privacy.** Roadmap links and data on a Page now show only work from its project.
-- **Page evidence** — Open builds, checks, color-coded file changes and pull requests from Canvas. Saved diffs hide credentials as chat does.
-- **Worker responsiveness.** Toolroll stops promptly during Git checks, protects new work during restarts and prioritizes lease renewals when projects wake together.
+Pages you can reach, write and watch from anywhere, including the Lead chat.
+
+### New
+- **Pages in Lead chat.** When the Lead writes or edits a Page, its card appears in the reply on web, Mac and iPhone.
+  Open it beside the chat, and go back to the same place.
+- **Pages on iPhone.** Open Pages from For you or Lead, search every project, and start from an outline or ask the Lead.
+  Format as you write and tick checklists.
+- **Live lists on Pages.** Tasks and Roadmap items on a Page show where they stand now, on web, Mac and iPhone.
+- **Evidence on Pages.** Open builds, checks, file changes and pull requests from a Page.
+  Saved file changes hide passwords and keys, as chat does.
+
+### Changed
+- **Task cards in Lead chat** always say where the task stands, and say Done only when it's complete.
+
+### Fixed
+- **iPhone chat** moves smoothly with the keyboard.
+- **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
+- **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
 
 ## 0.9.218 — 2026-12-24
 
