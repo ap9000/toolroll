@@ -956,6 +956,38 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
   await phone.locator("form#put-away").waitFor({ timeout: 15_000 });
   await settle(phone);
   await phone.screenshot({ path: join(w.out, "put-away-preview-phone.png") });
+  // The same tasks can be selected and archived by hand on both screens.
+  for (const screen of [page, phone]) {
+    for (const stale of [true, false]) {
+      await gotoSettled(screen, `${base}/?view=needs-you`);
+      await untilHydrated(screen);
+      const search = screen.getByRole("searchbox", { name: "Search this page" });
+      await search.fill("no such task here");
+      await screen.getByText("No matches on this page.").waitFor();
+      await search.fill("Old");
+      if (!(await screen.locator("[data-work-select-toggle]").count())) await screen.getByLabel("More task tools").click();
+      await screen.getByRole("button", { name: "Select", exact: true }).first().click();
+      for (const id of ["tidy-old-copy", "tidy-old-banner"]) await screen.locator(`[data-work-pick="${id}"]`).check();
+      await screen.locator("[data-work-select-bar]").getByRole("button", { name: "Archive", exact: true }).click();
+      const confirm = screen.getByRole("button", { name: "Archive 2 tasks" });
+      await confirm.waitFor();
+      if (stale) sql(`UPDATE task SET title = 'Old launch banner for ${"international subscribers ".repeat(5)}' WHERE id = 'tidy-old-banner'`);
+      if (await screen.evaluate(() => document.querySelector(".so-work-batch").scrollWidth > document.querySelector(".so-work-batch").clientWidth)) throw new Error("Archive preview overflowed");
+      await confirm.click();
+      if (stale) {
+        await screen.locator("[data-work-said]").filter({ hasText: "Stopped at" }).waitFor();
+        if (archivedNow().length) throw new Error("A changed selection was archived");
+      }
+    }
+    await screen.locator("[data-work-said]").getByText("2 archived.").waitFor();
+    sql("UPDATE task SET title = 'Old launch banner' WHERE id = 'tidy-old-banner'");
+    if (archivedNow().length !== 2) throw new Error("The selection was not archived");
+    if (await screen.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Work overflowed");
+    for (const id of ["tidy-old-copy", "tidy-old-banner"]) {
+      await screen.goto(`${base}/?view=archived`);
+      await Promise.all([screen.waitForNavigation(), screen.locator(`[data-row="${id}"] [data-tidy-act="restore"] button`).click()]);
+    }
+  }
   await putPhoneDown();
 });
 

@@ -27,7 +27,8 @@ import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
 import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
+import { buildReviewLines } from "./review-switch.js";
+import { backfillReviewFindings, attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { captureReviewContext, sealedReviewContext } from "./review-context.js";
@@ -634,7 +635,7 @@ describe("HIGH findings (c2)", () => {
     ["HIGH", "Any signed-in user can raise the payout limit without approval."],
     ["MEDIUM", "An existing restore path deletes all saved payouts."],
     ["LOW", "An older publish path skips the required check."],
-  ] as const)("a protected risk reported as %s on the last review goes to the person, and only the LOW beside it is filed as a follow-up", async (severity, scenario) => {
+  ] as const)("a protected risk reported as %s on the last review goes to the person, and the LOW beside it stays on the result", async (severity, scenario) => {
     const { second: round2 } = await revisionOfSendBack();
     // Round 2 still has a HIGH: the second (last) automatic send-back.
     await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
@@ -644,17 +645,15 @@ describe("HIGH findings (c2)", () => {
     const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
     const reports = await pass(reviewer([severity === "HIGH" ? security : { ...security, severity, invariantClass: "trust-boundary" }, low]));
-    const [followUp] = followUpTasks();
-    expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: `2 findings, 1 high; follow-up ${followUp}` }]);
-    expect(followUpTasks()).toHaveLength(1);
+    expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: "2 findings, 1 high" }]);
+    expect(followUpTasks()).toEqual([]);
     expect(store.revisionsFromRun(second)).toEqual([]);
-    expect(buildReviewOf(store, second)).toMatchObject({ sentBackAs: null, high: [security], followUps: [low], followUpTask: followUp });
+    expect(buildReviewOf(store, second)).toMatchObject({ sentBackAs: null, high: [security], followUps: [low], followUpTask: null });
     const current = assignment("work");
     expect(current).toMatchObject({ state: "ready-to-check", activeTaskId: revision });
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${security.scenario}`);
     expect(current.readiness?.blockers.map(one => one.key)).toContain("high");
-    expect(store.getScope(followUp!)?.goal).toContain(`LOW src/payouts.ts:1 — ${low.scenario}`);
-    expect(store.getScope(followUp!)?.goal).not.toContain(security.scenario);
+    expect(findingsOfTask(store, revision).find(one => one.summary === low.scenario)).toMatchObject({ followUpTask: null });
   });
 
   test("the revision note keeps detail within the shared revise-note limit", () => {
@@ -745,7 +744,10 @@ describe("MEDIUM and LOW never block (c3)", () => {
     const scope = store.getScope(followUp)!;
     expect(scope.approvedBy).toBeNull();
     expect(scope.goal).toContain(`MEDIUM src/payouts.ts:1 — ${race.scenario}`);
-    expect(scope.goal).toContain(`LOW src/payouts.ts:2 — ${low.scenario}`);
+    expect(scope.goal).not.toContain(low.scenario);
+    backfillReviewFindings(store, now());
+    expect(findingsOfTask(store, revision).find(one => one.summary === low.scenario)).toMatchObject({ followUpTask: null });
+    expect(buildReviewLines(buildReviewOf(store, second))[0]).not.toContain("2 suggested follow-ups filed");
     // No second send-back; the review names the follow-up.
     expect(store.revisionsFromRun(second)).toEqual([]);
     expect(buildReviewOf(store, first)!.followUpTask).toBeNull();
@@ -774,11 +776,13 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(brief).toContain("even if pre-existing");
   });
 
-  test("filing is idempotent per reviewed run", async () => {
-    const { revision, second } = await revisionOfSendBack();
+  test("filing is idempotent across runs and revisions in a family", async () => {
+    const { first, revision, second } = await revisionOfSendBack();
     await pass(reviewer([race]));
     const [followUp] = followUpTasks();
     expect(fileReviewFollowUp(store, { run: second, taskId: revision, repo: REPO, findings: [race, low] }, now())).toBe(followUp);
+    expect(followUp).toBeTruthy();
+    expect(fileReviewFollowUp(store, { run: first, taskId: "work", repo: REPO, findings: [race] }, now())).toBe(followUp);
     expect(followUpTasks()).toEqual([followUp]);
   });
 

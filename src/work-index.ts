@@ -52,6 +52,10 @@ export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
 export type AfterCheck = 'failed' | 'stale' | 'unreadable';
 export type WorkIndexItem = {
+  /** A single shared ask, with a bounded preview of the admitted families it holds. */
+  blocker?: { count: number; tasks: string[]; reason: string };
+  signInProvider?: string;
+  archiveVersion?: string;
   rootId: string;
   activeTaskId: string;
   title: string;
@@ -130,6 +134,17 @@ export type WorkProjectCounts = { repo: string | null; totals: WorkIndexCounts; 
 export const WORK_INDEX_PAGE_LIMIT = 40;
 export const WORK_INDEX_MAX_LIMIT = 100;
 
+/** Bind Archive to the same versions, plans and attempts displayed in Work. Re-read under archiveTaskFamily's lock. */
+const archiveFacts = (refs: string) => `(SELECT json_group_array(json_array(r.id,r.repo,t.id,t.title,t.state,t.updated_at,
+    s.digest,s.approved_at,(SELECT MAX(id) FROM run WHERE task_ref=r.id),
+    (SELECT MAX(id) FROM hold WHERE task_ref=r.id)) ORDER BY r.id)
+  FROM task_ref r JOIN task t ON t.id=r.external_id LEFT JOIN task_scope s ON s.task_id=t.id
+  WHERE r.id IN (SELECT value FROM json_each(${refs})))`;
+const archiveHash = (facts: string) => createHash('sha256').update(facts).digest('hex');
+export function archiveVersionOf(store: Store, refs: readonly number[]): string {
+  return archiveHash(String(store.handle.prepare(`SELECT ${archiveFacts('?')} facts`).get(JSON.stringify(refs))?.['facts']));
+}
+
 const EMPTY: WorkIndexCounts = { all: 0, 'needs-you': 0, ready: 0, running: 0, queued: 0, completed: 0, archived: 0 };
 const NO_GROUPS: WorkIndexGroupCounts = { decide: 0, review: 0, unblock: 0, building: 0, rest: 0 };
 const NO_ASKS: Record<WorkAskGroup, number> = { release: 0, approve: 0, answer: 0, wrong: 0, review: 0, other: 0 };
@@ -154,10 +169,10 @@ const GATE_PAUSE_ON_TASK = pauseOnTaskProviders('p', 'c.ref_id');
 
 type StopFact = NonNullable<ReturnType<Store['stopQuiescenceFact']>>;
 /** Index codes that wait on a person, as their need, where the index reads one the dispatch codes don't. */
-const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earlier-active', 'process-needs-attention', 'invalid-scope', 'decision-queue', 'history-problem']
+const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earlier-active', 'process-needs-attention', 'invalid-scope', 'history-problem']
   .map(code => [code, CODE_READING[code]!.need!] as const));
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
-const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'decision-queue', 'result-needs-attention',
+const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'project-detached', 'storage-blocked', 'launch-blocked'];
 const DETACHED = `EXISTS(SELECT 1 FROM dispatch_skip WHERE task_ref=f.ref_id AND reason='project-detached' AND ended_at IS NULL)`;
@@ -198,10 +213,10 @@ const ASK_RANK = `CASE WHEN code IN (${codesOf('decide')}) THEN 0 WHEN code IN (
 /** Home's ask group of a row, by its code alone, so a row's group and its group's count are one rule: a plan waiting
  * for its yes, a question, a build that failed or stopped unexpectedly, a saved result to review (ASK_RANK's Review),
  * and everything else that waits on a person. Read on Needs you rows only. */
-const ASK_GROUP_SQL = `CASE WHEN code='needs-approval' AND c.id IN (SELECT value FROM json_each($releaseTasks)) THEN 'release' WHEN code='needs-approval' THEN 'approve' WHEN code IN ('waiting-decision','decision-queue') THEN 'answer'
+const ASK_GROUP_SQL = `CASE WHEN code='needs-approval' AND c.id IN (SELECT value FROM json_each($releaseTasks)) THEN 'release' WHEN code='needs-approval' THEN 'approve' WHEN code='waiting-decision' THEN 'answer'
       WHEN code IN ('failed','waiting-incident','plan-stopped','planning-stopped','vanished-run') THEN 'wrong' WHEN code IN (${codesOf('review')}) AND NOT custody_unresolved THEN 'review' ELSE 'other' END`;
-/** Where a row sits in the list: Decide, Review, Unblock, then building, then the rest by recency. */
-const ORDER = `(CASE WHEN rank=0 THEN ask_rank WHEN rank=1 THEN 3 ELSE 4 END)`;
+/** Where a row sits in the list: shared blockers, Decide, Review, Unblock, then building, then the rest by recency. */
+const ORDER = `(CASE WHEN rank=0 AND affected>1 THEN -1 WHEN rank=0 THEN ask_rank WHEN rank=1 THEN 3 ELSE 4 END)`;
 /** When what a family needs now began: the newest of its plan's proposal, its question, its hold, its result and its
  * stop (each fixed once written, so an unrelated edit never moves it), else its last change. */
 const ASK_AT = `COALESCE(NULLIF(MAX(COALESCE(proposed_at,''),COALESCE(finished_at,''),
@@ -225,7 +240,7 @@ const FREE_WORKER = `w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.as
 const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIALIZED (
   SELECT t.id, t.title, t.state, t.created_at, t.updated_at, r.id ref_id, r.repo,
     r.revision_of, r.revision_brief_artifact, r.assigned_runner, r.plan,
-    r.deliverable, r.coordinator_cid, r.capability_requirements, r.park_rate, r.auth_wait_pause
+    r.deliverable, r.coordinator_cid, r.capability_requirements, r.auth_wait_pause
   FROM ${selected ? 'json_each($refs) pick CROSS JOIN task_ref r ON r.id=pick.value CROSS JOIN' : 'task_ref r JOIN'} task t ON t.id = r.external_id
   WHERE r.backend = 'built-in' AND ((r.repo IS NULL AND $unplaced = 1)
     OR (r.repo IS NOT NULL AND ($all = 1 OR r.repo IN (SELECT value FROM json_each($repos)))))
@@ -433,7 +448,6 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN signed_out IS NOT NULL AND (gate_signed_out OR NOT (plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0))) THEN 'signed-out'
     WHEN no_agent>0 AND plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'signed-out'
     WHEN missing_agent IS NOT NULL THEN 'agent-not-installed'
-    WHEN (plan='requested' OR park_rate>0) AND (SELECT COUNT(*) FROM decision WHERE state<>'answered' AND answered_at IS NULL)>=5 THEN 'decision-queue'
     WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'planning-ready'
     -- Plane-enforced quiet (release-quiet.ts): a build or research waits while a release check runs on this Mac.
     WHEN ${RELEASE_CHECK_RUNNING_SQL} THEN 'release-check-quiet'
@@ -444,17 +458,31 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
 ), claimed AS MATERIALIZED (
   SELECT c.*,CASE WHEN $leadOf IS NULL OR code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
     CASE WHEN state='done' AND code IN ('ready-to-check','result-needs-attention') AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL AND stop_run IS NULL AND reviewing=0 AND held_findings=0 AND question_id IS NULL AND hold_id IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
+), causes AS (
+  -- Group only after permission, project, state and lead filters. Keep a real task as the action target.
+  SELECT c.*,CASE
+    WHEN member_archived OR lead_claim=1 THEN root_ref
+    WHEN code='signed-out' THEN json_array(code,signed_out,CASE WHEN signed_out IS NULL THEN no_agent END)
+    WHEN code IN ('no-worker-online','no-worker-registered') THEN json_array(code,repo,assigned_runner)
+    WHEN code='storage-blocked' THEN json_array(code,repo,hold_reason)
+    ELSE root_ref END cause
+  FROM claimed c WHERE ($state IS NULL OR c.state=$state) AND ($leadId IS NULL OR EXISTS(SELECT 1 FROM team_task_owner own WHERE own.task_ref=c.root_ref AND own.lead=$leadId))
+), grouped AS (
+  SELECT c.*,MAX(root_ref) OVER same_cause<>root_ref shared_wait,COUNT(*) OVER same_cause affected,
+    CASE WHEN typeof(cause)='text' THEN json_group_array(root_id) OVER
+      (same_cause ORDER BY root_ref DESC ROWS BETWEEN CURRENT ROW AND ${WORK_INDEX_PAGE_LIMIT-1} FOLLOWING) END held_tasks
+  FROM causes c WINDOW same_cause AS (PARTITION BY cause)
 ), ranked AS MATERIALIZED (
   -- A task the person's lead is on (lead-voice.ts) waits on nobody: it leaves Needs you until the claim ends or lapses.
-  SELECT c.*,code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} AND sent_back_to IS NULL needs,
-    code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} AND sent_back_to IS NULL person_need,
+  SELECT c.*,NOT shared_wait AND code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} AND sent_back_to IS NULL needs,
+    NOT shared_wait AND code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} AND sent_back_to IS NULL person_need,
     ${ARCHIVED} archived,c.member_moved_item moved_item_id,
     CASE WHEN sent_back_to IS NOT NULL THEN 4 WHEN code='complete' THEN 3 WHEN code='cancelled' THEN 4 WHEN code='running' THEN 1
-      WHEN lead_claim=1 OR ${CUSTODY_WAITS} OR code IN (${WAITING_SQL}) THEN 2 ELSE 0 END rank,
+      WHEN shared_wait OR lead_claim=1 OR ${CUSTODY_WAITS} OR code IN (${WAITING_SQL}) THEN 2 ELSE 0 END rank,
     ${ASK_RANK} ask_rank,${ASK_GROUP_SQL} ask_group,
     CASE WHEN code='complete' AND sent_back_to IS NULL THEN completed.at ELSE family_updated END sort_at,
     completed.actor checked_actor,completed.at checked_at,completed.outcome checked_digest,completed.detail checked_detail
-  FROM claimed c LEFT JOIN action_ledger completed ON completed.id=c.checked_id WHERE ($state IS NULL OR c.state=$state) AND ($leadId IS NULL OR EXISTS(SELECT 1 FROM team_task_owner own WHERE own.task_ref=c.root_ref AND own.lead=$leadId))
+  FROM grouped c LEFT JOIN action_ledger completed ON completed.id=c.checked_id
 )`;
 
 const PROJECTION = projectionSql(false);
@@ -690,7 +718,7 @@ function readCursor(value: string | null | undefined, scope: string): Cursor | n
   try {
     if (value.length > 1024 || !/^[\w-]+$/.test(value)) throw Error();
     const c = JSON.parse(Buffer.from(value, 'base64url').toString()) as Cursor;
-    if (c.version !== 3 || c.scope !== scope || !Number.isSafeInteger(c.rank) || c.rank < 0 || c.rank > 4 ||
+    if (c.version !== 3 || c.scope !== scope || !Number.isSafeInteger(c.rank) || c.rank < -1 || c.rank > 4 ||
       !Number.isSafeInteger(c.root) || c.root < 1 || typeof c.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(c.at)) throw Error();
     return c;
   } catch { throw new WorkIndexCursorError(); }
@@ -761,6 +789,8 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const rowJson = (kept: boolean) => `json_object('archived',archived,'moved_item_id',moved_item_id,'archived_by',(SELECT by FROM task_archive WHERE task_ref=page.ref_id),
     'archived_kind',(SELECT by_kind FROM task_archive WHERE task_ref=page.ref_id),'archived_reason',(SELECT reason FROM task_archive WHERE task_ref=page.ref_id),
     'archived_at',(SELECT at FROM task_archive WHERE task_ref=page.ref_id),'root_ref',root_ref,'root_id',root_id,'id',id,'root_title',root_title,'repo',repo,
+    'archive_facts',CASE WHEN needs AND affected=1 AND NOT broken THEN ${archiveFacts('page.fam_refs')} END,
+    'affected',affected,'shared_wait',shared_wait,'held_tasks',CASE WHEN needs AND affected>1 THEN held_tasks END,
     'state',state,'created_at',created_at,'family_updated',family_updated,'version_count',version_count,'earlier_active',earlier_active,
     'earlier_id',earlier_id,'route_change',(SELECT rc.words FROM route_change rc JOIN task_scope rs ON rs.task_id=page.id AND rs.digest=rc.scope_digest AND rs.approved_digest IS NOT rs.digest WHERE rc.task_ref=page.ref_id),'retry_stopped',(SELECT stopped FROM retry_episode WHERE task_ref=page.ref_id),'retry_stopped_run',(SELECT stopped_run FROM retry_episode WHERE task_ref=page.ref_id),'broken',broken,'live_run',live_run,'result_id',page_result_id,'result_outcome',(SELECT outcome FROM run WHERE id=page_result_id),'attempt_reason',(SELECT substr(reason,1,1000) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),
     'publication_url',(SELECT pr_url FROM publication WHERE run=page_result_id),
@@ -805,7 +835,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   // back to every column (a family's root_ref is its one row). Each project's totals ride on a row of their own.
   const keptSql = () => `, picked AS MATERIALIZED (
     SELECT root_ref,list_at,ROW_NUMBER() OVER (ORDER BY ${LIST_ORDER}) page_order
-    FROM (SELECT root_ref,list_at,rank,ask_rank FROM (SELECT ranked.*,${LIST_AT} list_at FROM ranked) r
+    FROM (SELECT root_ref,list_at,rank,ask_rank,affected FROM (SELECT ranked.*,${LIST_AT} list_at FROM ranked) r
       WHERE ${IN_PAGE} ORDER BY ${LIST_ORDER} LIMIT $limit)
   ), page AS (
     SELECT r.*,p.list_at,p.page_order,1 is_row,COALESCE(r.result_id,(SELECT id FROM run WHERE task_ref=r.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)) page_result_id
@@ -1487,6 +1517,17 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     chip: !putAside && need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
     primaryAction: movedToRoadmap !== null ? null : primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
     evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }), ...(movedToRoadmap === null ? {} : { movedToRoadmap }) };
+  if (code === 'signed-out' && s(row, 'signed_out')) item.signInProvider = String(row['signed_out']).split(':')[0]!;
+  if (row['archive_facts'] != null) item.archiveVersion = archiveHash(JSON.stringify(row['archive_facts']));
+  if (n(row, 'shared_wait')) {
+    item.status.label = 'Waiting';
+    item.status.tone = 'muted';
+  } else if (need && n(row, 'affected') > 1) {
+    const tasks = JSON.parse(String(row['held_tasks'])) as string[];
+    const count = n(row, 'affected');
+    item.blocker = { count, tasks, reason: code === 'no-worker-online' ? 'Builder offline' : code === 'no-worker-registered' ? 'No builder for this project' : detail };
+    item.status.detail = `${count} tasks waiting · ${detail} ${tasks.join(', ')}${count > tasks.length ? '…' : ''}`;
+  }
   const sentBackTo = s(row, 'sent_back_to');
   if (!custody && sentBackTo === null && item.ask === 'review' && (ready !== null || holdUp !== null)) {
     item.review = reviewOutcomeOf({ ...(ready ?? { checks: own === 'failed' ? { status: 'failed', head: null, exitCode: null } : null }),
