@@ -998,6 +998,7 @@ describe("transient spawn failures are retried, bounded — a process that never
     expect(attempts).toBe(4);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("EAGAIN");
+    expect(result).toMatchObject({ transientSpawnFailure: true });
   });
 
   test("a real failure is answered at once — no retry hides an exit code or a missing binary", async () => {
