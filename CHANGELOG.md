@@ -20,6 +20,7 @@ See how a Page changed over time.
 ### Fixed
 - **Release checks** start even when Claude or Codex is signed out, because they don't use an agent.
 - **Builders on a busy computer** try once more when Toolroll's engine is slow to start, instead of stopping.
+- **Chats** save each change in one step, so deleting, stopping or updating one is quicker on a busy disk.
 
 ## 0.9.217 — 2026-12-24
 

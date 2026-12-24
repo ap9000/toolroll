@@ -450,8 +450,8 @@ export class DirectChatHost {
   }
   private touchAndNotify(threadId: string, turnId: string | null = null, event: DirectChatNotification["event"] = "change", extraSql?: { sql: string; vals: unknown[] }): void {
     const stamp = this.now().toISOString();
-    if (extraSql) this.qRun(`UPDATE direct_chat_thread SET ${extraSql.sql}, updated_at = ? WHERE id = ?`, ...extraSql.vals, stamp, threadId);
-    else this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
+    // One save: outside a transaction, the workspace revision this moves would be a second wait for the disk.
+    this.store.savepoint(() => this.qRun(`UPDATE direct_chat_thread SET ${extraSql ? `${extraSql.sql}, ` : ""}updated_at = ? WHERE id = ?`, ...(extraSql?.vals ?? []), stamp, threadId));
     this.onNotify({ threadId, turnId, event });
   }
   startPolling(intervalMs = 80): void {
