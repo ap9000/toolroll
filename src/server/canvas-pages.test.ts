@@ -119,75 +119,73 @@ test("Page selectors follow current thread ownership, project membership and wri
       expect(JSON.parse(result.body).state).toBe("list");
       expect(use).toHaveBeenCalledTimes(1);
     } finally { use.mockRestore(); }
-    {
-      for (const limit of ["", "0", "1.5", "1e1", "-1", "101", "8&limit=5"]) {
-        const data = root + "/data?project=" + project + "&source=tasks_runs&limit=" + limit;
-        expect((await serverRequest(server, data, viewer)).status).toBe(400);
-      }
-      store.createTask({ id: "unplaced", title: "Unassigned" }, now);
-      for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
-        const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
-        expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
-      }
-      const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
-        body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
-      if (!dashboard.ok) throw Error(dashboard.message);
-      const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
-      for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
-        const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
-        expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
-        expect(denied.body).not.toContain("plan");
-      }
-      for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
-        expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
-      }
-      const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
-      const scans = vi.spyOn(store, "listProjects");
-      const probe = await serverRequest(server, live + "capabilities", viewer);
-      expect.soft(scans).toHaveBeenCalledTimes(1);
-      scans.mockRestore();
-      expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
-      expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
-        { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
-        { index: 1, source: "roadmap", rows: [], state: "ok" },
-      ] });
-      const reader = new ReadExecutor(join(w.base, "pages.db"), 1);
-      const detach = attachReadExecutor(store, reader);
-      try {
-        const read = reader.pageTaskStatus.bind(reader);
-        let ended = false;
-        server.prependOnceListener("request", (_, response) => {
-          reader.pageTaskStatus = async (...args) => {
-            const pending = read(...args);
-            response.emit("close");
-            try { return await pending; }
-            catch (error) { ended = error instanceof Error && error.message === "The request ended."; throw error; }
-          };
-        });
-        await refresh();
-        expect(ended).toBe(true);
-      } finally { detach(); await reader.close(); }
-      expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
-      expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
-      expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");
-      store.recordAction({ at: now.toISOString(), actor: "lead for alex", repo: w.repo, taskId: "plan", runId: null,
-        action: "task handed to a person", outcome: "recorded", source: "work" });
-      db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
-      for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
-        const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",
-          repos: null, includeUnscoped: true, role: "approver", now }, { title, repo, idempotencyKey: title });
-        expect(item.ok).toBe(true);
-      }
-      for (const headers of [alex, viewer]) {
-        expect(await refresh(headers)).toMatchObject({ blocks: [
-          { rows: [{ id: "plan", status: "Failed" }] }, { rows: [{ title: "Delivery", status: "Inbox" }] },
-        ] });
-      }
-      expect(readPage(w.repo, "work")).toEqual(dashboard);
-      const absent = await serverRequest(server, live.replace("/work?", "/absent?") + "0", viewer);
-      expect(absent.status).toBe(404);
-      expect((await serverRequest(server, live.replace(dashboard.page.digest, "0".repeat(64)) + "0", viewer)).body).toBe(absent.body);
+    for (const limit of ["", "0", "1.5", "1e1", "-1", "101", "8&limit=5"]) {
+      const data = root + "/data?project=" + project + "&source=tasks_runs&limit=" + limit;
+      expect((await serverRequest(server, data, viewer)).status).toBe(400);
     }
+    store.createTask({ id: "unplaced", title: "Unassigned" }, now);
+    for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
+      const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
+      expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
+    }
+    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
+      body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
+    if (!dashboard.ok) throw Error(dashboard.message);
+    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
+    for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
+      const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
+      expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
+      expect(denied.body).not.toContain("plan");
+    }
+    for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
+      expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
+    }
+    const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
+    const scans = vi.spyOn(store, "listProjects");
+    const probe = await serverRequest(server, live + "capabilities", viewer);
+    expect.soft(scans).toHaveBeenCalledTimes(1);
+    scans.mockRestore();
+    expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
+    expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
+      { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
+      { index: 1, source: "roadmap", rows: [], state: "ok" },
+    ] });
+    const reader = new ReadExecutor(join(w.base, "pages.db"), 1);
+    const detach = attachReadExecutor(store, reader);
+    try {
+      const read = reader.pageTaskStatus.bind(reader);
+      let ended = false;
+      server.prependOnceListener("request", (_, response) => {
+        reader.pageTaskStatus = async (...args) => {
+          const pending = read(...args);
+          response.emit("close");
+          try { return await pending; }
+          catch (error) { ended = error instanceof Error && error.message === "The request ended."; throw error; }
+        };
+      });
+      await refresh();
+      expect(ended).toBe(true);
+    } finally { detach(); await reader.close(); }
+    expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
+    expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
+    expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");
+    store.recordAction({ at: now.toISOString(), actor: "lead for alex", repo: w.repo, taskId: "plan", runId: null,
+      action: "task handed to a person", outcome: "recorded", source: "work" });
+    db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
+    for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
+      const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",
+        repos: null, includeUnscoped: true, role: "approver", now }, { title, repo, idempotencyKey: title });
+      expect(item.ok).toBe(true);
+    }
+    for (const headers of [alex, viewer]) {
+      expect(await refresh(headers)).toMatchObject({ blocks: [
+        { rows: [{ id: "plan", status: "Failed" }] }, { rows: [{ title: "Delivery", status: "Inbox" }] },
+      ] });
+    }
+    expect(readPage(w.repo, "work")).toEqual(dashboard);
+    const absent = await serverRequest(server, live.replace("/work?", "/absent?") + "0", viewer);
+    expect(absent.status).toBe(404);
+    expect((await serverRequest(server, live.replace(dashboard.page.digest, "0".repeat(64)) + "0", viewer)).body).toBe(absent.body);
     const credential = "ghp_" + "C".repeat(36), name = "ghp_" + "N".repeat(36);
     const keyBody = "Private" + "Material".repeat(2);
     const edge = (word: string) => "-----" + word + " PRIVATE KEY-----";
