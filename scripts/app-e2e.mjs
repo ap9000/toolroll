@@ -5842,6 +5842,13 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await card.getByRole("button", { name: "Show all" }).click();
     await waitFor(card.getByText(long), "the entire long command");
     await pictures("synthetic-long", card);
+    // A command taller than the phone's card says there is more until its end has been in view.
+    const back = on.viewportSize();
+    await on.setViewportSize({ width: 390, height: 844 });
+    const moreBelow = card.getByRole("button", { name: "More below" });
+    await moreBelow.click();
+    await waitFor(moreBelow, "the end of the command", { state: "hidden" });
+    await on.setViewportSize(back);
     await on.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
     const path = "src/" + "checkout/discounts/".repeat(10) + "rounding.ts";
     sample.guardrails.pending[0] = { ...original, id: 900004, detail: JSON.stringify({ tool: "Read", input: { file_path: path } }) };

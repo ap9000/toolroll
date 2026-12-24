@@ -203,20 +203,30 @@ struct TurboStepCard: View {
             let scrollAll = type.isAccessibilitySize
             if !scrollAll { title }
             // Only the command scrolls. Why it asks stays beside the buttons that answer it.
-            let limit = scrollAll ? max(88, availableHeight * 0.62) : max(66, availableHeight * 0.4 - reasonHeight - 8)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if scrollAll { title }
-                    command(step: step, more: input?.more)
-                    if scrollAll { why(reason) }
-                    if scrollAll { actions(canAllow: input != nil) }
+            let more = input?.more
+            let canExpand = expanded || more != nil || fullHeight > previewHeight + 1
+            if scrollAll {
+                let limit = max(88, availableHeight * 0.62)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        title
+                        command(step: step, more: more)
+                        if canExpand {
+                            Button(expanded ? "Show less" : "Show all") { expanded.toggle() }.font(.callout).frame(minHeight: 44)
+                        }
+                        why(reason)
+                        actions(canAllow: input != nil)
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
                 }
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(limit, explanationHeight ?? limit))
-            .id(error)
-            if !scrollAll {
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(limit, explanationHeight ?? limit))
+                .id(error)
+            } else {
+                CommandScroll(limit: max(66, availableHeight * 0.4 - reasonHeight - (canExpand ? 52 : 8)),
+                              toggle: canExpand ? (expanded ? "Show less" : "Show all", { expanded.toggle() }) : nil) {
+                    command(step: step, more: more)
+                }
                 why(reason).onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { reasonHeight = $0 }
                 actions(canAllow: input != nil)
             }
@@ -277,11 +287,6 @@ struct TurboStepCard: View {
                 .textSelection(.enabled)
             if expanded, let more {
                 Text(verbatim: more).font(.body.monospaced()).textSelection(.enabled)
-            }
-            if expanded || more != nil || fullHeight > previewHeight + 1 {
-                Button { expanded.toggle() } label: {
-                    Text(expanded ? "Show less" : "Show all").font(.callout).frame(minHeight: 44)
-                }
             }
         }
     }

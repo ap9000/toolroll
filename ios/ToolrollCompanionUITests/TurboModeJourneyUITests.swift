@@ -64,6 +64,8 @@ final class TurboModeJourneyUITests: JourneyCase {
                 waitFor("legacy-receipt.json")
                 XCTAssertTrue(app.staticTexts["This would delete work."].firstMatch.isHittable)
                 shot("turbo-\(scheme)-long")
+                tap("More below")
+                waitGone("More below")
                 answer("Allow once")
                 waitFor("The input may contain a secret.")
                 waitGone("Allow once")

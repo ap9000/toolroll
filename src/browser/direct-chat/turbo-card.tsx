@@ -48,17 +48,21 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
+  const [below, setBelow] = useState(false);
   const preview = useRef<HTMLPreElement>(null);
   const { main, extra, reason, hidden } = stepText(step);
   useLayoutEffect(() => {
     const el = preview.current!;
-    if (expanded) return;
-    el.scrollTop = 0;
-    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    if (!expanded) el.scrollTop = 0;
+    const measure = () => {
+      if (!expanded) setClipped(el.scrollHeight > el.clientHeight + 1);
+      setBelow(expanded && el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
+    el.addEventListener("scroll", measure, { passive: true });
+    return () => { observer.disconnect(); el.removeEventListener("scroll", measure); };
   }, [main, expanded]);
 
   async function decide(decision: "allow" | "deny") {
@@ -84,8 +88,12 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
       command.split(/(?<=[/-])(?=[^/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)
     }</pre>
     <p className="dc-turbo-note">{reason}</p>
-    {(clipped || extra) && <button type="button" className="k-link" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show all"}</button>}
+    {(clipped || extra) && <div className="dc-ask-more">
+      <button type="button" className="k-link" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show all"}</button>
+      {below && <button type="button" className="k-link"
+        onClick={() => { const el = preview.current!; el.scrollTop = el.scrollHeight; el.focus(); }}>More below</button>}
+    </div>}
     <div className="dc-ask-buttons">
       {!hidden && <KButton label="Allow once" variant="primary" disabled={disabled} busy={busy === "allow" && "Allowing…"}
         onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} onClick={() => void decide("allow")} />}

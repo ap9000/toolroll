@@ -9,7 +9,6 @@ struct TurboStepCard: View {
     let step: TurboRequest
     let count: Int
     private static let commandLimit: CGFloat = 120 // Eight callout lines.
-    @State private var commandHeight = commandLimit
     @State private var problem: String?
 
     var body: some View {
@@ -23,16 +22,12 @@ struct TurboStepCard: View {
                     Text("1 of \(count)").font(.footnote).monospacedDigit().foregroundStyle(.primary.opacity(0.8))
                 }
             }
-            ScrollView {
+            CommandScroll(limit: Self.commandLimit) {
                 Text(verbatim: text.full)
                     .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: min(commandHeight, Self.commandLimit))
             Text(verbatim: text.reason)
                 .font(.callout).foregroundStyle(.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)

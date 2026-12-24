@@ -1264,7 +1264,8 @@
 }
 /* Keep the actions in view while the expanded command scrolls. */
 .dc .dc-ask pre[data-expanded=true] { max-height: 28dvh; overflow-y: auto; }
-.dc .dc-ask > .k-link { justify-self: start; min-height: 28px; padding: 0; border: 0; background: none; }
+.dc-ask-more { display: flex; justify-content: space-between; gap: 16px; }
+.dc .dc-ask-more .k-link { min-height: 28px; padding: 0; border: 0; background: none; }
 .dc-composer-area:has(.dc-ask) {
   max-height: 100%;
   overflow-y: auto;
@@ -1276,7 +1277,7 @@
 }
 @media (max-width: 760px) {
   .dc .dc-header-meta:has(.dc-turbo) > span { display: none; }
-  .dc .dc-turbo > summary, .dc .dc-activity-toggle, .dc .dc-ask > .k-link,
+  .dc .dc-turbo > summary, .dc .dc-activity-toggle, .dc .dc-ask-more .k-link,
   .dc .dc-header:has(.dc-turbo) :is(.k-btn-icon, .k-seg > button), .dc .dc-turbo .k-btn { min-height: 44px; }
   .dc .dc-header:has(.dc-turbo) .k-btn-icon { min-width: 44px; }
   .dc .dc-ask-buttons .k-btn {
