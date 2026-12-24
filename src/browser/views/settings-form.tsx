@@ -368,7 +368,12 @@ function problemFromHtml(page: string): string | null {
   }
 }
 
-export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec; children?: React.ReactNode }): React.ReactElement {
+export function SettingsSectionForm({ form, children, confirmation }: {
+  form: SettingsFormSpec;
+  children?: React.ReactNode;
+  /** Show the terms even if the session already satisfies the proof. */
+  confirmation?: { title: string; action: string };
+}): React.ReactElement {
   const pagePath = usePagePath();
   const [stepUpValue, setStepUpValue] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -579,7 +584,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     setRefusal(null);
     setUnconfirmed(false);
     if (submitter instanceof HTMLButtonElement && submitter.hasAttribute("formaction")) { send(snapshot, [], submitter); return; }
-    if (proofApplies(snapshot) && needsPasswordPrompt()) {
+    if (proofApplies(snapshot) && (confirmation || needsPasswordPrompt())) {
       const trigger = submitter ?? saveTrigger();
       pendingRef.current = true;
       setPopover({ kind: "proof", snapshot, submitter, trigger });
@@ -733,7 +738,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         <KOverlay
           id={popId}
           kind="popover"
-          title="Confirm with your password"
+          title={confirmation?.title ?? "Confirm with your password"}
           trigger={popover.trigger}
           onClose={() => {
             pendingRef.current = false;
@@ -751,7 +756,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
             <StepUpField proof={form.proof} value={stepUpValue} onChange={setStepUpValue} autoFocus id={`${formId || "k-sform"}-pop-proof`} />
           </div>
           <KActs>
-            <KButton variant="primary" data-k-sconfirm="" label={saveLabel} onClick={confirmProof} />
+            <KButton variant="primary" data-k-sconfirm="" label={confirmation?.action ?? saveLabel} onClick={confirmProof} />
             <KButton variant="ghost" data-k-close="" label="Cancel" />
           </KActs>
         </KOverlay>

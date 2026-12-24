@@ -279,15 +279,32 @@ const SAMPLE_FOCUS: BrowserFocusTask = {
 };
 
 test("Turbo changes bind the project, version and whole scope selection, with proof for wider access", () => {
-  const project = (enabled: boolean) => renderWithContext(createElement(TurboSettings, {
+  const project = (enabled: boolean, releases = false, canChange = true) => renderWithContext(createElement(TurboSettings, {
     repo: "/projects/shop",
-    turbo: { enabled, version: 7, canChange: true, pausedAt: null, pausedBy: null, changed: null, scopes: [
+    turbo: { enabled, version: 7, canChange: true, pausedAt: null, pausedBy: null, changed: null,
+      releases: { enabled: releases, canChange, active: releases, note: null }, scopes: [
       { id: "read", label: "Read files", enabled: true },
       { id: "edit", label: "Edit files", enabled: false },
       { id: "git", label: "Local git", enabled: true },
     ] },
   }), { passwordless: true });
   const on = project(true);
+  const releaseForm = (html: string) => html.split("</form>").find(part => part.includes('name="action" value="releases"'));
+  expect(releaseForm(project(false))).toBeUndefined();
+  expect(releaseForm(project(true, false, false))).toBeUndefined();
+  for (const [html, value] of [[on, "on"], [project(true, true), "off"]] as const) {
+    const form = releaseForm(html);
+    expect(form).toContain('action="/settings/project/turbo"');
+    expect(form).toContain('name="value" value="' + value + '"');
+    expect(form).toContain('name="repo" value="/projects/shop"');
+    expect(form).toContain('name="version" value="7"');
+    expect(form).not.toContain('name="scope"');
+    expect(form?.includes('type="password"')).toBe(value === "on");
+    if (value === "on") {
+      expect(form).toContain('data-k-sform="project-turbo"');
+      expect(form).toContain("Changes to sign-in, permissions, security or data still wait for you.");
+    }
+  }
   for (const [form, proof, scopes] of [
     [project(false), true, ["read", "git"]],
     [on.split("</form>")[0]!, true, []],

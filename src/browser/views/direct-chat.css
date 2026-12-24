@@ -119,6 +119,11 @@
 }
 .dc .dc-header-actions .k-seg {
   min-height: 30px;
+  background: light-dark(var(--tr-surface-raised), var(--tr-surface-field));
+}
+.dc .dc-header-actions .k-seg > [aria-pressed="true"] {
+  background: light-dark(var(--tr-surface-cell), var(--tr-surface-raised));
+  color: var(--tr-text-primary);
 }
 .dc .dc-header-actions .k-seg > button {
   min-height: 26px;
@@ -1133,10 +1138,14 @@
   color: inherit;
   padding: 0;
   cursor: pointer;
+  gap: 4px;
+  font-weight: 500;
 }
-.dc .dc-turbo > summary[data-paused] { color: var(--tr-text-primary); }
+.dc .dc-turbo > summary[data-paused] { color: var(--tr-text-primary); font-weight: 600; }
+.dc .dc-turbo[open] > summary svg { transform: rotate(180deg); }
 .dc .dc-turbo > summary:hover { text-decoration: underline; }
 .dc-turbo .dc-usage-pop {
+  border: 0;
   left: 16px;
   right: auto;
   top: calc(100% + 4px);
@@ -1152,21 +1161,25 @@
   gap: 12px;
   padding: 16px;
   font: var(--tr-type-body);
+  font-variant-numeric: tabular-nums;
   line-height: 1.5;
   backdrop-filter: var(--tr-backdrop);
 }
-.dc .dc-turbo :is(h3, h4), .dc .dc-ask-title {
+.dc .dc-turbo h4, .dc .dc-ask-title {
   margin: 0;
   font: var(--tr-type-headline);
   line-height: 1.4;
 }
 .dc .dc-turbo-note {
   margin: 0;
-  font: var(--tr-type-footnote);
+  font: var(--tr-type-callout);
+  font-variant-numeric: tabular-nums;
   line-height: 1.45;
   color: var(--tr-text-secondary);
 }
-.dc-turbo .dc-usage-pop > .k-btn { justify-self: start; }
+.dc .dc-turbo h4 { margin-bottom: 4px; }
+.dc .dc-activity .dc-turbo-note, .dc .dc-ask-title .dc-turbo-note { font-size: 0.875em; }
+.dc-turbo-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .dc .dc-activity-toggle {
   display: flex;
   align-items: center;
@@ -1175,8 +1188,10 @@
   min-height: 32px;
   color: inherit;
   font: inherit;
-  padding: 0;
+  padding: 8px 0 0;
   border: 0;
+  border-top: 1px solid var(--so-line);
+  border-radius: 0;
   background: none;
 }
 .dc-activity-toggle span { margin-left: auto; }
@@ -1215,10 +1230,26 @@
   justify-content: space-between;
   gap: 8px;
 }
-.dc-ask-buttons { justify-content: flex-start; }
+.dc-ask-buttons { justify-content: flex-start; flex-wrap: wrap; margin-top: 4px; }
+.dc .dc-ask-buttons .k-btn-primary {
+  color: var(--tr-tint-on-action);
+  background: var(--tr-tint-action);
+}
+.dc .dc-ask-error {
+  margin: 0;
+  font: var(--tr-type-body);
+  color: var(--tr-text-primary);
+  overflow-wrap: anywhere;
+}
+.dc .dc-ask > .dc-turbo-note {
+  font: var(--tr-type-callout);
+  line-height: 1.45;
+  color: var(--tr-text-primary);
+}
 .dc .dc-ask pre {
   margin: 0;
-  background: none;
+  /* Named themes give workspace pre blocks their own paper. Keep the question surface here. */
+  background: transparent !important;
   border: 0;
   padding: 0;
   font: var(--tr-type-mono);
@@ -1226,11 +1257,13 @@
   color: inherit;
   user-select: text;
   white-space: pre-wrap;
+  word-break: normal;
   overflow-wrap: anywhere;
   max-height: 6em;
   overflow: hidden;
 }
-.dc .dc-ask pre[data-expanded=true] { max-height: 40dvh; overflow-y: auto; }
+/* Keep the actions in view while the expanded command scrolls. */
+.dc .dc-ask pre[data-expanded=true] { max-height: 28dvh; overflow-y: auto; }
 .dc .dc-ask > .k-link { justify-self: start; min-height: 28px; padding: 0; border: 0; background: none; }
 .dc-composer-area:has(.dc-ask) {
   max-height: 100%;
@@ -1244,14 +1277,16 @@
 @media (max-width: 760px) {
   .dc .dc-header-meta:has(.dc-turbo) > span { display: none; }
   .dc .dc-turbo > summary, .dc .dc-activity-toggle, .dc .dc-ask > .k-link,
-  .dc .dc-header:has(.dc-turbo) .k-btn-icon { min-height: 44px; }
+  .dc .dc-header:has(.dc-turbo) :is(.k-btn-icon, .k-seg > button), .dc .dc-turbo .k-btn { min-height: 44px; }
   .dc .dc-header:has(.dc-turbo) .k-btn-icon { min-width: 44px; }
   .dc .dc-ask-buttons .k-btn {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-height: 50px;
-    min-width: 0;
+    min-width: max-content;
     padding-inline: 4px;
     white-space: nowrap;
   }
   .dc .dc-ask { padding: 12px; }
+  .dc .dc-ask pre { font: var(--tr-type-body); font-family: var(--tr-font-mono); line-height: 1.5; }
+  .dc .dc-ask pre[data-expanded=true] { max-height: 20dvh; }
 }

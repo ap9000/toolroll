@@ -94,6 +94,7 @@ struct TurboChatTests {
         let html = #"""
         <script type="application/json" id="standing-orders-workspace-data" nonce="abc">
         {"view":{"kind":"settings-project","view":{"repo":"/shop","turbo":{"enabled":true,"version":7,"canChange":true,
+        "releases":{"enabled":false,"canChange":true,"active":false,"note":null},
         "scopes":[{"id":"read","label":"Read files","enabled":true},{"id":"edit","label":"Edit files","enabled":false}]}}}}
         </script>
         """#
@@ -115,8 +116,16 @@ struct TurboChatTests {
         _ = try await client.setProjectTurbo(snapshot, enabled: false, selection: [], password: "example")
         let off = ToolrollClient.parseProjectSettingsHTML(html.replacingOccurrences(of: #""enabled":true"#, with: #""enabled":false"#), repo: "/shop")
         _ = try await client.setProjectTurbo(off, enabled: true, selection: ["read"], password: "example")
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.setTurboReleases(snapshot, enabled: true, password: "")
+        }
+        _ = try await client.setTurboReleases(snapshot, enabled: true, password: "example")
+        let shipping = html.replacingOccurrences(of: #""releases":{"enabled":false"#, with: #""releases":{"enabled":true"#)
+        _ = try await client.setTurboReleases(ToolrollClient.parseProjectSettingsHTML(shipping, repo: "/shop"), enabled: false, password: "unused")
         let calls = server.requests
-        try #require(calls.count == 4)
+        try #require(calls.count == 6)
+        #expect(calls[4].form["action"] == "releases" && calls[4].form["value"] == "on" && calls[4].form["password"] == "example")
+        #expect(calls[5].form["action"] == "releases" && calls[5].form["value"] == "off" && calls[5].form["password"] == nil)
         #expect(calls.allSatisfy { $0.path == "/settings/project/turbo" && $0.form["version"] == "7" && $0.form["repo"] == "/shop" })
         #expect(calls[0].form["password"] == nil && calls[0].form["scope"] == nil)
         #expect(calls[1].formPairs.filter { $0.0 == "scope" }.map { $0.1 } == ["read", "edit"])

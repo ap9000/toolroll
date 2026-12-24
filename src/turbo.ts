@@ -14,9 +14,11 @@ export function turboProject(store: Store, repo: string) {
     changed: row ? { by: String(row["updated_by"]), at: String(row["updated_at"]) } : null,
   };
 }
+export type TurboReleases = { enabled: boolean; canChange: boolean; active: boolean; note: string | null };
 export function turboSettings(store: Store, repo: string, canChange: boolean) {
   const { selected, ...project } = turboProject(store, repo);
-  return { ...project, canChange, scopes: scopes.map(id => ({ id, label: scopeLabels[id], enabled: selected.includes(id) })) };
+  const releases: TurboReleases = { enabled: false, canChange, active: false, note: null };
+  return { ...project, canChange, releases, scopes: scopes.map(id => ({ id, label: scopeLabels[id], enabled: selected.includes(id) })) };
 }
 type Result = { ok: true; said: string } | { ok: false; status: number; error: string };
 const fail = (error: string, status = 409): Result => ({ ok: false, status, error });

@@ -1,10 +1,31 @@
 import type { ProjectSettingsView } from "../../settings-data.js";
+import { alwaysAsks, displayName } from "../direct-chat/turbo-api.js";
 import { KButton, KFormRow, KNote, KSwitch } from "../ui/kit/index.js";
 import { HiddenPostForm, KSettingsSection, SettingsSectionForm } from "./settings-form.js";
 
-const alwaysAsks = "deleting work, sending anything off this computer, installs, and touching secrets or files outside this chat.";
-const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+const reminder = "Always asks before " + alwaysAsks.toLowerCase();
+const releaseTerms = "Toolroll approves a release when GitHub's checks pass and nothing sensitive changed. Changes to sign-in, permissions, security or data still wait for you.";
 type Settings = NonNullable<ProjectSettingsView["turbo"]>;
+
+function ReleaseToggle({ repo, turbo }: { repo: string; turbo: Settings }) {
+  const { enabled, active, canChange, note } = turbo.releases;
+  const label = "Ship safe releases automatically";
+  const id = "turbo-releases";
+  const action = "/settings/project/turbo";
+  const hidden = { repo, action: "releases", value: enabled ? "off" : "on", version: String(turbo.version) };
+  const status = note ?? (enabled && !active ? "Automatic releases are inactive." : null);
+  const row = <KFormRow label={label} variant="inline"
+    hint={<>Sensitive changes still need your approval.{status && <> {status}</>}</>}>
+    <KSwitch label={label} on={enabled} disabled={!canChange}
+      onChange={() => (document.getElementById(id) as HTMLFormElement | null)?.requestSubmit()} />
+  </KFormRow>;
+  if (!canChange) return row;
+  if (enabled) return <HiddenPostForm id={id} action={action} hiddenFields={hidden}>{row}</HiddenPostForm>;
+  return <SettingsSectionForm confirmation={{ title: "Turn on automatic releases?", action: "Turn on" }}
+    form={{ id, action, hidden, proof: "project-turbo", confirm: releaseTerms, save: null, fields: [] }}>
+    {row}
+  </SettingsSectionForm>;
+}
 
 export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }) {
   const action = "/settings/project/turbo";
@@ -14,7 +35,7 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
     const on = scope?.enabled ?? enabled;
     const label = scope?.label ?? "Approve routine steps automatically";
     const row = <KFormRow label={label} variant="inline" hint={scope ? undefined :
-      "Routine steps in this project's Claude chats run on their own. Risky ones always ask you first."}>
+      "Applies to Claude chats in this project."}>
       <KSwitch label={label} on={on} disabled={!canChange}
         onChange={() => (document.getElementById(id) as HTMLFormElement | null)?.requestSubmit()} />
     </KFormRow>;
@@ -28,7 +49,7 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
     const labels = selected.map(s => s.label).join(", ");
     const confirm = scope ? `Approve “${label}” automatically from the next step.`
       : enabled ? "Turn off Turbo mode from the next message. Claude will use its usual permissions."
-      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} Always asks before ${alwaysAsks} Other agents are unchanged. Claude asks separately in Terminal.`;
+      : `Turn on Turbo mode from the next message. ${labels ? "Allow " + labels + "." : "No routine steps selected."} ${reminder} Other agents are unchanged. Claude asks separately in Terminal.`;
     return <SettingsSectionForm key={id} form={{ id, action, hidden, proof: "project-turbo", confirm, save: null, fields: [] }}>
       {row}{hidden.action !== "off" && fields}
     </SettingsSectionForm>;
@@ -40,7 +61,13 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
         <KButton type="submit" label="Resume" />
       </HiddenPostForm>}
     </KFormRow>}
-    {enabled && scopes.map(scope => toggle(scope))}
-    {enabled && <KNote>Always asks before {alwaysAsks}</KNote>}
+    {enabled && <>
+      <div className="turbo-scopes" role="group" aria-label="Routine steps">
+        {scopes.map(scope => toggle(scope))}
+        {!scopes.some(scope => scope.enabled) && <KNote>No routine steps selected.</KNote>}
+      </div>
+      {turbo.releases && <ReleaseToggle repo={repo} turbo={turbo} />}
+      <KNote>{reminder}</KNote>
+    </>}
   </KSettingsSection>;
 }

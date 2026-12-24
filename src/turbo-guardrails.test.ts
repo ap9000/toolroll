@@ -130,6 +130,7 @@ test.each([...auto.map(command => [command,"auto"] as const), ...ask.map(command
 test.each([
   ["Read",{file_path:"src/app.ts"},"auto"],["Write",{file_path:"src/new/a",content:"hi"},"auto"],
   ["Edit",{file_path:"src/app.ts",old_string:"a",new_string:"b"},"auto"],["Read",{file_path:"outside/file"},"ask"],
+  ["Write",{file_path:"src/clean/kept.ts",content:"hi"},"ask"],["Edit",{file_path:"src/clean/kept.ts",old_string:"x",new_string:"y"},"auto"],
   ["Write",{file_path:"broken/new",content:"hi"},"ask"],["Read",{file_path:".env"},"ask"],["Edit",{file_path:"x"},"ask"],
   ["Glob",{pattern:"**/*.ts"},"auto"],["Glob",{pattern:"**/.env*"},"ask"],["Grep",{pattern:"foo",path:".."},"ask"],
   ["Glob",{path:"src",pattern:"escape/app.ts"},"ask"],["Grep",{pattern:"--pre=cmd"},"ask"],

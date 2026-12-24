@@ -81,7 +81,8 @@ jobs:
         run: |
           bash ios/scripts/capture-ci-screenshots.sh \
             "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/ToolrollCompanion.app" \
-            "$RUNNER_TEMP/ios-screenshots"
+            "$RUNNER_TEMP/ios-screenshots" \
+            "$RUNNER_TEMP/dd"
       - name: Upload iOS screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

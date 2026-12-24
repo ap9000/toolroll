@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useContext, useLayoutEffect, useRef, useState } from "react";
 import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
 import type { changeChat, RequestStep } from "./turbo-api.js";
@@ -73,15 +73,19 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
     }
     refresh();
   }
+  const command = expanded && extra ? main + "\n" + extra : main;
   const disabled = !!busy || stale || leaving;
   return <>
     <div className="dc-ask-title">
-      <strong>Allow this step?</strong>{count > 1 && <span className="dc-turbo-note">1 of {count}</span>}
+      <strong>Allow this step?</strong>{count > 1 && <span className="dc-turbo-note tabular-nums">1 of {count}</span>}
     </div>
-    <pre ref={preview} data-expanded={expanded} tabIndex={expanded ? 0 : undefined}>{main}{expanded && extra && "\n" + extra}</pre>
+    <pre ref={preview} data-expanded={expanded} tabIndex={expanded ? 0 : undefined}>{
+      // Allow wrapping without inserting invisible characters into selected or copied commands.
+      command.split(/(?<=[/-])(?=[^/-])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)
+    }</pre>
+    <p className="dc-turbo-note">{reason}</p>
     {(clipped || extra) && <button type="button" className="k-link" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show all"}</button>}
-    <p className="dc-turbo-note">{reason}</p>
     <div className="dc-ask-buttons">
       {!hidden && <KButton label="Allow once" variant="primary" disabled={disabled} busy={busy === "allow" && "Allowing…"}
         onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} onClick={() => void decide("allow")} />}
@@ -107,7 +111,7 @@ export function TurboCard({ thread, pending, refresh, change }: Props) {
     animation.onfinish = () => setShown(pending);
     return () => animation.cancel();
   }, [leaving, pending]);
-  const problem = error && <p role="alert" className="dc-turbo-note">{error.message}</p>;
+  const problem = error && <p role="alert" className="dc-ask-error">{error.message}</p>;
   return <div aria-live="polite">
     {error && error.id !== step?.id && problem}
     {step && <div ref={card} className="dc-ask" data-step={step.id}>

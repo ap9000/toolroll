@@ -252,11 +252,12 @@ jobs:
           done
           echo "journeys exited $journeys_code, contract suite $contracts_code, decide deck $deck_code"
           [ "$journeys_code" = 0 ] && [ "$contracts_code" = 0 ] && [ "$deck_code" = 0 ]
-      - if: ${{ failure() }}
+      # Keep full failure reports. Successful app journeys publish only the Turbo review images.
+      - if: ${{ failure() || (success() && github.job == 'journeys') }}
         uses: actions/upload-artifact@v4
         with:
           name: journeys-${{ env.LANE }}
-          path: ${{ runner.temp }}/journeys
+          path: ${{ runner.temp }}/journeys${{ job.status == 'success' && '/**/turbo-*.png' || '' }}
           retention-days: 7
 
   journeys-flows:

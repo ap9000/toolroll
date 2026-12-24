@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import enum ToolrollShared.TurboWords
 import struct ToolrollShared.DirectChatGuardrails
 import struct ToolrollShared.TurboStep
 import struct ToolrollShared.DirectChatStepsResponse
@@ -9,6 +10,9 @@ struct TurboPopover: View {
     let store: WorkbenchStore
     let threadID: String
     let rules: DirectChatGuardrails
+    @Environment(\.toolrollSecondary) private var muted
+    @Environment(\.toolrollButtonAccent) private var accent
+    @Environment(\.dismiss) private var dismiss
     @State private var activity = false
 
     var body: some View {
@@ -22,45 +26,49 @@ struct TurboPopover: View {
                 .buttonStyle(.plain)
                 TurboActivity { try await store.loadTurboSteps(threadID, before: $0) }
             } else {
+                let paused = rules.state == "paused"
+                if let note = rules.note { Text(verbatim: note).foregroundStyle(muted) }
+                if paused { Text("Every step asks until you resume.").font(.headline) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Turbo mode").font(.headline)
-                    Text("Routine steps run on their own. Risky ones ask you first.").foregroundStyle(.secondary)
-                    if let note = rules.note { Text(verbatim: note) }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Runs on its own").font(.headline)
-                    if rules.scopes.isEmpty {
-                        Text("None").foregroundStyle(.secondary)
-                    }
+                    Text(paused ? "Runs on its own when resumed" : "Runs on its own").font(.headline)
+                    if rules.scopes.isEmpty { Text("No routine steps selected.").foregroundStyle(muted) }
                     ForEach(rules.scopes) { scope in Text(verbatim: scope.label) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Always asks").font(.headline)
-                    Text(rules.state == "paused" ? "Every step asks until you resume." :
-                            "Deleting work, sending anything off this computer, installs, secrets, and files outside this chat.")
-                        .foregroundStyle(.secondary)
+                    Text(TurboWords.alwaysAsks)
+                        .foregroundStyle(muted)
                 }
                 Button { activity = true } label: {
                     HStack(spacing: 4) {
-                        Text("Steps approved automatically")
+                        Text("Activity")
                         Spacer(minLength: 0)
-                        Text(rules.autoCount < 1000 ? "\(rules.autoCount)" : "1,000+").monospacedDigit()
+                        Text(TurboWords.automaticCount(rules.autoCount)).monospacedDigit()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                     .frame(minHeight: 28)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if rules.canPause || rules.canResume {
-                    let action: TurboAction = rules.canPause ? .pause : .resume
-                    HStack {
+                HStack {
+                    if rules.canPause || rules.canResume {
+                        let action: TurboAction = rules.canPause ? .pause : .resume
                         Button(action == .pause ? "Pause" : "Resume") {
                             Task { await store.changeTurbo(threadID, action: action) }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ThemeButtonStyle(.secondary, compact: false))
                         .disabled(store.turboSending.contains(threadID))
                         .help(action == .pause ? "Pause Turbo mode for this project" : "Resume Turbo mode for this project")
                         if store.turboSending.contains(threadID) { ProgressView().controlSize(.small) }
+                    }
+                    Spacer()
+                    if let chat = store.chatThreads.first(where: { $0.id == threadID }) {
+                        Button("Project settings…") {
+                            dismiss()
+                            store.openProjectSettings(projectName: chat.projectName)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accent)
                     }
                 }
             }
@@ -89,7 +97,7 @@ struct TurboActivity: View {
                         ForEach(days[day] ?? []) { step in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: step.summary).lineLimit(1).truncationMode(.middle)
-                                Text(verbatim: detail(step)).font(.footnote).foregroundStyle(.secondary)
+                                Text(verbatim: detail(step)).monospacedDigit().font(.footnote).foregroundStyle(.secondary)
                             }
                             .listRowSeparator(.hidden)
                         }

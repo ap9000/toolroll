@@ -384,11 +384,12 @@ public struct AgentChatView: View {
             ZStack {
                 if let step = thread.pendingStep {
                     TurboStepCard(store: store, threadID: thread.id, step: step,
-                                  count: thread.guardrails?.pending.count ?? 1, maxTextHeight: chatSize.height * 0.4)
+                                  count: thread.guardrails?.pending.count ?? 1)
                         .id(step.id)
                         .transition(.opacity)
                 }
             }
+            .layoutPriority(1)
             .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeOut(duration: 0.15),
                        value: thread.pendingStep?.id)
             composerFooter
@@ -452,7 +453,7 @@ public struct AgentChatView: View {
     private func turboButton(_ line: String, paused: Bool) -> some View {
         Button { isPosturePopoverOpen.toggle() } label: {
             Text(verbatim: line)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.callout.weight(paused ? .semibold : .medium))
                 .foregroundStyle(paused ? ToolrollPalette.ink : ToolrollPalette.muted)
                 .padding(.horizontal, 7)
                 .frame(minHeight: 28)
@@ -1562,11 +1563,15 @@ public struct AgentChatView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 9))
-                            Text("Stop")
+                            if thread.guardrails == nil || chatSize.width >= 380 {
+                                Text("Stop")
+                            }
                         }
                         .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .accessibilityLabel("Stop")
+                    .help("Stop")
                     .keyboardShortcut(.cancelAction)
                 }
                 if !draft.isQueued {

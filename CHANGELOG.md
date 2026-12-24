@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Turbo mode** makes chat approvals easier to review and adds a switch for safe releases in project settings.
+
 ## 0.9.214 — 2026-12-23
 
 See what's new in Toolroll, day by day.

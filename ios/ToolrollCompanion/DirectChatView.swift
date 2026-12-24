@@ -55,6 +55,7 @@ struct DirectChatView: View {
     @State private var readError: String?
     @State private var writeError: String?
     @State private var busy = false
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
     @State private var turboFailure: (action: TurboAction, message: String)?
@@ -277,8 +278,10 @@ struct DirectChatView: View {
                 if let rails {
                     Button { showingTurbo = true } label: {
                         VStack(spacing: 0) {
-                            Text(info.title).font(.headline).foregroundStyle(.primary)
-                            Text(rails.line).font(.caption)
+                            if !dynamicType.isAccessibilitySize {
+                                Text(info.title).font(.headline).foregroundStyle(.primary)
+                            }
+                            Text(rails.line).font(.caption.weight(rails.state == "paused" ? .semibold : .regular))
                                 .foregroundStyle(rails.state == "paused" ? ToolrollTheme.ink : ToolrollTheme.muted)
                                 .layoutPriority(1)
                         }

@@ -2,7 +2,7 @@
 # Captures deterministic PNG screenshots of key ToolrollCompanion views on an iOS Simulator
 # using only built-in Xcode / xcrun simctl tooling (no third-party UI drivers required).
 #
-# Usage: ios/scripts/capture-ci-screenshots.sh <path-to-ToolrollCompanion.app> <output-dir>
+# Usage: ios/scripts/capture-ci-screenshots.sh <path-to-ToolrollCompanion.app> <output-dir> [derived-data]
 set -euo pipefail
 
 app_path="${1:?usage: capture-ci-screenshots.sh <ToolrollCompanion.app> <output-dir>}"
@@ -304,3 +304,17 @@ for mode in light dark; do
 done
 
 python3 "$wait_helper" verify "$out_dir" "$(IFS=,; echo "${screen_ids[*]}")"
+
+# CI reuses the booted phone for the interactive demo. JourneyCase writes PNGs beside the static shots.
+if [ -n "${3:-}" ]; then
+  TEST_RUNNER_E2E_OUT="$out_dir" xcodebuild test \
+    -project ios/ToolrollCompanion.xcodeproj -scheme ToolrollCompanion \
+    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$3" \
+    -parallel-testing-enabled NO -only-testing:ToolrollCompanionUITests/TurboModeJourneyUITests \
+    CODE_SIGNING_ALLOWED=NO
+  for mode in light dark; do
+    for screen in status card details activity paused long hidden; do
+      test -s "$out_dir/turbo-$mode-$screen.png"
+    done
+  done
+fi

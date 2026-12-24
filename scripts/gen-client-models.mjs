@@ -1113,6 +1113,9 @@ const SWIFT_IDENTIFIABLE_KEY = {
 
 // Companion enrichment fields & compatibility adjustments for Swift
 const SWIFT_COMPANION_ENRICHMENTS = {
+  DirectChatGuardrails: [
+    { name: "releases", swiftType: "TurboReleases", optional: true },
+  ],
   StepCards: [
     { name: "passkey", swiftType: "StepPasskeyHints", optional: true },
     { name: "finish", swiftType: "StepFinish", optional: true },

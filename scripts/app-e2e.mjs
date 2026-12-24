@@ -5687,6 +5687,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
     await waitForSampleProject(on);
 
+    const alwaysAsks = "Deleting or overwriting files, sending data off this computer, installing software, and using secrets or files outside this chat.";
     const pictures = async (name, target) => {
       for (const colorScheme of ["light", "dark"]) {
         await on.emulateMedia({ colorScheme });
@@ -5694,17 +5695,41 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
           await on.setViewportSize({ width, height });
           await settle(on);
           await target.scrollIntoViewIfNeeded();
+          await on.evaluate(() => document.fonts.ready.then(() => undefined));
+          await settle(on);
           const problem = await target.evaluate(el => {
             const box = el.getBoundingClientRect();
             if (document.documentElement.scrollWidth > innerWidth + 1 || box.left < -1 || box.right > innerWidth + 1) return "horizontal overflow";
+            const light = rgb => {
+              const channels = rgb.match(/[\d.]+/g).slice(0, 3).map(v => Number(v) / 255)
+                .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+              return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+            };
+            for (const button of document.querySelectorAll('.dc-ask .k-btn-primary, .dc-header .k-seg > [aria-pressed="true"]')) {
+              const style = getComputedStyle(button);
+              const a = light(style.color), b = light(style.backgroundColor);
+              if (!((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5)) return "low contrast on " + button.innerText;
+            }
+            if (el.matches("#turbo") && getComputedStyle(el.querySelector(".turbo-scopes")).borderBottomColor !==
+                getComputedStyle(el.querySelector(".k-frow")).borderBottomColor) return "scope divider";
+            const toggle = el.querySelector(".dc-activity-toggle");
+            if (toggle && getComputedStyle(toggle).borderTopColor !== getComputedStyle(document.querySelector(".dc-header")).borderBottomColor) return "activity divider";
             if (el.matches(".dc-ask")) {
               const composer = document.querySelector(".dc-composer").getBoundingClientRect();
               if (box.bottom > composer.top || composer.bottom > innerHeight + 1) return "composer overlap";
+              if (el.querySelector(".dc-ask-buttons").getBoundingClientRect().bottom > box.bottom + 1) return "actions clipped";
               if ([...el.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1 || (innerWidth === 390 && b.offsetHeight < 44))) return "button size";
+              const command = getComputedStyle(el.querySelector("pre"));
+              const reason = getComputedStyle(el.querySelector("p.dc-turbo-note"));
+              if (command.backgroundColor !== "rgba(0, 0, 0, 0)") return "opaque command";
+              if (innerWidth === 390 && (parseFloat(command.fontSize) < parseFloat(getComputedStyle(el.querySelector(".dc-ask-title")).fontSize)
+                || parseFloat(command.fontSize) <= parseFloat(reason.fontSize))) return "small command";
+              const a = light(reason.color), b = light(getComputedStyle(el).backgroundColor);
+              if (!((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5)) return "low contrast reason";
             }
           });
           if (problem) throw Error(`${name} at ${width}: ${problem}`);
-          await on.screenshot({ path: join(w.out, `turbo-${name}-${colorScheme}-${width}.png`) });
+          await on.screenshot({ path: join(w.out, `turbo-${name}-${colorScheme}-${width}.png`), animations: "disabled" });
         }
       }
       await on.setViewportSize({ width: 1280, height: 800 });
@@ -5721,6 +5746,15 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     const { settings, mode } = await turnOnTurbo(on, install.base, password);
     if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
     await pictures("settings", settings);
+    if (!(await settings.innerText()).includes("Always asks before " + alwaysAsks.toLowerCase())) throw Error("Missing Turbo limits in settings");
+    const releases = settings.getByRole("switch", { name: "Ship safe releases automatically" });
+    await waitFor(releases, "automatic release setting");
+    if (await releases.getAttribute("aria-checked") !== "false") throw Error("Expected release approval to start off");
+    await releases.click();
+    const confirmation = on.locator("#turbo-releases-pop");
+    await waitFor(confirmation.getByText(/Changes to sign-in, permissions, security or data still wait for you/), "release terms");
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    if (await releases.getAttribute("aria-checked") !== "false") throw Error("Cancelling changed release approval");
 
     const prompt = "Check the discount and push the fix";
     await on.goto(`${install.base}/direct-chats`);
@@ -5745,6 +5779,20 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     // The stand-in cannot reach git push until npm test has been approved.
     await ask("git push");
     await pictures("ask", card);
+    await on.evaluate(async () => {
+      const response = await fetch("/settings/general?appearance=1&palette=fern-print");
+      const { css } = await response.json();
+      if (!css) throw Error("Missing Fern Print palette");
+      const style = document.createElement("style");
+      style.textContent = css;
+      document.head.append(style);
+      const root = document.documentElement;
+      const before = getComputedStyle(root).getPropertyValue("--tr-surface-window");
+      root.dataset.theme = "fern-print";
+      root.dataset.accent = "theme";
+      if (before === getComputedStyle(root).getPropertyValue("--tr-surface-window")) throw Error("Theme did not apply");
+    });
+    await pictures("synthetic-theme", card);
     await on.goto(install.base + "/");
     await untilHydrated(on);
     const waiting = on.locator('[data-card^="turbo:"]');
@@ -5762,7 +5810,10 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await on.getByText("Turbo mode on", { exact: true }).click();
     const activity = on.locator(".dc-activity-toggle");
     await waitFor(activity, "automatic step count");
-    if (await activity.locator(".tabular-nums").innerText() !== "2") throw Error("Expected two automatic approvals");
+    if (await activity.locator(".tabular-nums").innerText() !== "2 automatic" ||
+        (await activity.textContent()).trim() !== "Activity 2 automatic") throw Error("Expected two automatic approvals in Activity");
+    if (!await on.locator(".dc-turbo").getByText(alwaysAsks, { exact: true }).count()) throw Error("Missing Turbo limits in chat");
+    await pictures("details", on.locator(".dc-turbo .dc-usage-pop"));
     await activity.click();
     const list = on.locator(".dc-activity");
     await waitFor(list.getByText("Not allowed", { exact: false }), "the denied push");
@@ -5774,7 +5825,6 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await send("Run the tests once more");
     await ask("npm test");
     await pictures("paused", card);
-
     // Additional read-only display fixtures during the same wait. Never answer a substituted card.
     const detailUrl = install.base + "/engine" + chat;
     const sample = await (await on.request.get(detailUrl)).json();
@@ -5793,27 +5843,65 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await waitFor(card.getByText(long), "the entire long command");
     await pictures("synthetic-long", card);
     await on.evaluate(() => { document.documentElement.style.removeProperty("font-size"); });
+    const path = "src/" + "checkout/discounts/".repeat(10) + "rounding.ts";
+    sample.guardrails.pending[0] = { ...original, id: 900004, detail: JSON.stringify({ tool: "Read", input: { file_path: path } }) };
+    await waitFor(card.getByText("Read " + path), "long file path");
+    await pictures("synthetic-path", card);
     sample.guardrails.pending.shift();
     await waitFor(card.getByText(hidden.reason), "hidden input");
     if (await button("Allow once").count()) throw Error("Hidden input offered approval");
     await pictures("synthetic-hidden", card);
+    const header = on.locator(".dc-turbo-line");
+    const popover = on.locator(".dc-turbo .dc-usage-pop");
+    sample.guardrails = { ...sample.guardrails, state: "on", line: "Turbo mode on", scopes: [], pending: [], canResume: false, canPause: true };
+    await waitFor(header.filter({ hasText: "Turbo mode on" }), "Turbo without routine steps");
+    await header.click();
+    await waitFor(popover.getByText("No routine steps selected."), "empty selection");
+    await pictures("synthetic-no-scopes", popover);
+    for (const agent of ["Codex", "Gemini"]) {
+      const line = agent + " runs without asking";
+      sample.thread.provider = agent.toLowerCase();
+      sample.guardrails = { ...sample.guardrails, governed: false, line, note: "Turbo mode covers Claude chats only for now." };
+      await waitFor(header.filter({ hasText: line }), line);
+      await waitFor(popover.filter({ hasText: sample.guardrails.note }), "agent coverage");
+      if (await activity.count()) throw Error("Uncovered agent shows Turbo activity");
+      await pictures("synthetic-" + agent.toLowerCase(), popover);
+    }
+    await on.keyboard.press("Escape");
     await on.unroute(detailUrl);
     await ask("npm test");
 
     const stepsUrl = detailUrl + "/steps";
-    await on.route(stepsUrl, route => route.fulfill({ status: 503, json: { error: "Activity unavailable." } }));
-    await on.locator(".dc-turbo-line").click();
+    const pendingActivity = Promise.withResolvers();
+    await on.route(stepsUrl, async route => {
+      await pendingActivity.promise;
+      await route.fulfill({ status: 503, json: { error: "Activity unavailable." } });
+    });
+    await header.click();
     await activity.click();
+    try {
+      await waitFor(list.getByRole("status"), "loading activity");
+      await pictures("synthetic-loading", popover);
+    } finally {
+      pendingActivity.resolve();
+    }
     await waitFor(list.getByRole("button", { name: "Try again" }), "failed activity");
     await pictures("synthetic-failure", on.locator(".dc-turbo .dc-usage-pop"));
     await on.unroute(stepsUrl);
     await on.route(stepsUrl, route => route.fulfill({ json: { steps: [], next: null } }));
     await list.getByRole("button", { name: "Try again" }).click();
-    await waitFor(list.getByText("Nothing yet."), "empty activity");
+    await waitFor(list.filter({ hasText: "Nothing yet." }), "empty activity");
     await pictures("synthetic-empty", on.locator(".dc-turbo .dc-usage-pop"));
     await on.unroute(stepsUrl);
     await on.keyboard.press("Escape");
     await ask("npm test");
+    const answerUrl = install.base + "/engine" + chat + "/steps/*";
+    await on.route(answerUrl, route => route.fulfill({ status: 503, json: { error: "Couldn’t save. Try again." } }));
+    await button("Don't allow").click();
+    await waitFor(card.getByRole("alert"), "answer failure");
+    await pictures("synthetic-error", card);
+    await on.unroute(answerUrl);
+
     await button("Don't allow").click();
     await ask("git push");
     await button("Don't allow").click();

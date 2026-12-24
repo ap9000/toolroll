@@ -62,6 +62,7 @@ func turboDirectRead() throws {
       "chat":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agent":"Claude","title":"Review totals","project":"Shop","changed":1,"readOnly":false},
       "version":"v1","running":true,"stopping":false,"held":false,"earlier":false,"turns":[],
       "guardrails":{"state":"on","governed":true,"line":"Turbo mode on","canPause":true,"canResume":false,"autoCount":1,"scopes":[],
+        "releases":{"enabled":true,"canChange":false,"active":false,"note":"Paused"},
         "pending":[
           {"id":3,"digest":"edit","title":"Edit file","reason":"Check this edit.","hidden":false,"askedAt":"2026-12-20T12:00:00Z",
            "detail":"{\"tool\":\"Edit\",\"input\":{\"file_path\":\"src/app.ts\",\"old_string\":\"x\",\"new_string\":\"y\",\"replace_all\":true}}"},
@@ -73,6 +74,8 @@ func turboDirectRead() throws {
         Issue.record("Missing direct chat")
         return
     }
+    #expect(read.guardrails?.releases?.enabled == true)
+    #expect(read.guardrails?.releases?.active == false)
     let pending = try #require(read.guardrails?.pending)
     let edit = try #require(pending.first?.displayInput)
     #expect(edit.step == "Edit src/app.ts")

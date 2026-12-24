@@ -15,15 +15,17 @@ struct TurboModeSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                details.listRowSeparator(.hidden)
+                details.themedRowSurface()
             }
-            .listStyle(.plain)
-            .navigationTitle(rails.governed ? "Turbo mode" : "")
+            .listStyle(.insetGrouped)
+            .themedGroupedSurface()
+            .navigationTitle(rails.line)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .themedSheetBackground()
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
     }
@@ -31,50 +33,67 @@ struct TurboModeSheet: View {
     @ViewBuilder
     private var details: some View {
         if rails.governed {
-            if rails.state != "paused" {
-                Text("Routine steps run on their own. Risky ones ask you first.")
-                    .foregroundStyle(.secondary)
-            }
-            if let note = rails.note { Text(note).foregroundStyle(.secondary) }
-            if rails.state != "paused", !rails.scopes.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Runs on its own").font(.headline)
-                    ForEach(rails.scopes) { scope in Text(scope.label) }
+            let paused = rails.state == "paused"
+            if let note = rails.note { Text(verbatim: note) }
+            Section {
+                if paused {
+                    Text("Every step asks until you resume.")
+                } else if rails.scopes.isEmpty {
+                    Text("No routine steps selected.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(rails.scopes) { scope in Text(verbatim: scope.label) }
                 }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Always asks").font(.headline)
-                Text(rails.state == "paused" ? "Every step asks until you resume." :
-                    "Deleting work, sending anything off this computer, installs, secrets, and files outside this chat.")
-                    .foregroundStyle(.secondary)
-            }
-            NavigationLink {
-                TurboActivity(load: load)
-            } label: {
-                LabeledContent("Steps approved automatically") {
-                    Text(rails.autoCount < 1000 ? "\(rails.autoCount)" : "1,000+").monospacedDigit()
-                }
-            }
-            .accessibilityIdentifier("turbo.activity")
-            if let error { Text(error).font(.footnote).foregroundStyle(ToolrollTheme.danger) }
-            if rails.canPause || rails.canResume {
-                Button {
-                    change(rails.canPause ? .pause : .resume)
-                } label: {
-                    HStack {
-                        if saving { ProgressView().controlSize(.small) }
-                        Text(rails.canPause ? "Pause" : "Resume")
+                if let error { Text(verbatim: error).foregroundStyle(ToolrollTheme.danger) }
+                if rails.canPause || rails.canResume {
+                    Button {
+                        change(rails.canPause ? .pause : .resume)
+                    } label: {
+                        HStack {
+                            Text(rails.canPause ? "Pause" : "Resume")
+                            if saving { ProgressView().controlSize(.small) }
+                        }
+                        .frame(minHeight: 44)
                     }
-                    .frame(maxWidth: .infinity)
+                    .disabled(!enabled || saving)
                 }
-                .controlSize(.large)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!enabled || saving)
+            } header: {
+                if !paused { Text("Runs on its own") }
+            } footer: {
+                if !paused {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Always asks").bold()
+                        Text(TurboWords.alwaysAsks)
+                    }
+                }
             }
-        } else if let note = rails.note {
-            Text(note).foregroundStyle(.secondary)
+            Section {
+                NavigationLink {
+                    TurboActivity(load: load)
+                } label: {
+                    LabeledContent("Activity") {
+                        Text(TurboWords.automaticCount(rails.autoCount)).monospacedDigit()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("turbo.activity")
+            }
+        } else {
+            Text(verbatim: rails.note ?? "Turbo mode covers Claude chats only for now.")
         }
+        Section {
+            LabeledContent("Automatic releases", value: releaseStatus)
+                .fixedSize(horizontal: false, vertical: true)
+        } footer: {
+            if let note = rails.releases?.note { Text(verbatim: note) }
+            else if rails.releases == nil { Text("Check Turbo mode in project settings on your Mac.") }
+        }
+    }
+
+    private var releaseStatus: String {
+        guard let releases = rails.releases else { return "Unavailable" }
+        if releases.active { return "On" }
+        guard releases.enabled else { return "Off" }
+        return rails.state == "paused" ? "Paused" : "Inactive"
     }
 }
 
@@ -95,11 +114,12 @@ private struct TurboActivity: View {
                 Section {
                     ForEach(days[day] ?? []) { step in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: step.summary).lineLimit(1).truncationMode(.middle)
-                            Text(verbatim: detail(step)).font(.footnote).foregroundStyle(.secondary)
+                            Text(verbatim: step.summary).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: detail(step)).monospacedDigit().font(.footnote).foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
                     }
+                    .themedRowSurface()
                 } header: {
                     if days.count > 1 {
                         Text(day == .distantPast ? "Unknown date" : day.formatted(date: .abbreviated, time: .omitted))
@@ -117,7 +137,8 @@ private struct TurboActivity: View {
                 Text("Nothing yet.").foregroundStyle(.secondary)
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
+        .themedGroupedSurface()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: page) {
@@ -171,59 +192,80 @@ struct TurboStepCard: View {
     @State private var explanationHeight: CGFloat?
     @State private var fullHeight: CGFloat = 0
     @State private var previewHeight: CGFloat = 0
+    @State private var reasonHeight: CGFloat = 0
 
     var body: some View {
         let input = request.displayInput
+        let step = input?.step ?? request.title
+        let reason = input == nil && !request.hidden ? "Toolroll can’t show the full input. Only Don’t allow is available." : request.reason
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Allow this step?").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                if saving { ProgressView().controlSize(.small).accessibilityLabel("Sending answer") }
-                if count > 1 { Text("1 of \(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit() }
-            }
-            let limit = max(60, availableHeight * 0.4)
+            // At accessibility sizes the title and actions can be taller than the keyboard leaves free.
+            let scrollAll = type.isAccessibilitySize
+            if !scrollAll { title }
+            // Only the command scrolls. Why it asks stays beside the buttons that answer it.
+            let limit = scrollAll ? max(88, availableHeight * 0.62) : max(66, availableHeight * 0.4 - reasonHeight - 8)
             ScrollView {
-                explanation(input)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
+                VStack(alignment: .leading, spacing: 8) {
+                    if scrollAll { title }
+                    command(step: step, more: input?.more)
+                    if scrollAll { why(reason) }
+                    if scrollAll { actions(canAllow: input != nil) }
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { explanationHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(limit, explanationHeight ?? limit))
             .id(error)
-            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                if input != nil {
-                    Button { answer(.answer(request, .allow)) } label: { label("Allow once") }
-                        .buttonStyle(.borderedProminent)
-                }
-                Button { answer(.answer(request, .deny)) } label: { label("Don't allow") }
-                    .buttonStyle(.bordered)
+            if !scrollAll {
+                why(reason).onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { reasonHeight = $0 }
+                actions(canAllow: input != nil)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .frame(minHeight: 50)
-            .disabled(!enabled || saving)
         }
         .padding(12)
-        .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+        .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
         .onAppear {
-            var announcement = AttributedString("Allow this step? \(request.title). \(request.reason)")
+            var announcement = AttributedString("Allow this step? \(step). \(reason)")
             announcement.accessibilitySpeechAnnouncementPriority = .low
             AccessibilityNotification.Announcement(announcement).post()
         }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text).font(.body.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
-            .frame(maxWidth: .infinity, minHeight: 26)
+    private var title: some View {
+        HStack {
+            Text("Allow this step?").font(.headline).accessibilityAddTraits(.isHeader)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if count > 1 { Text("1 of \(count)").font(.footnote).foregroundStyle(.primary.opacity(0.8)).monospacedDigit() }
+            if saving { ProgressView().controlSize(.small).accessibilityLabel("Sending answer") }
+        }
     }
 
-    private func explanation(_ input: (step: String, more: String?)?) -> some View {
-        let step = input?.step ?? request.title
-        let reason = input == nil && !request.hidden ? "Toolroll can’t show the full input. Only Don’t allow is available." : request.reason
-        return VStack(alignment: .leading, spacing: 8) {
-            if let error { Text(verbatim: error).font(.footnote).foregroundStyle(ToolrollTheme.danger) }
+    private func actions(canAllow: Bool) -> some View {
+        let layout = type >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            if canAllow {
+                Button("Allow once") { answer(.answer(request, .allow)) }
+                    .buttonStyle(ThemeButtonStyle(.primary, compact: false))
+            }
+            Button("Don't allow") { answer(.answer(request, .deny)) }
+                .buttonStyle(ThemeButtonStyle(.secondary, compact: false, plain: canAllow))
+        }
+        .disabled(!enabled || saving)
+    }
+
+    private func why(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: reason).font(.callout).foregroundStyle(.primary.opacity(0.8))
+            if let error { Text(verbatim: error).font(.callout).foregroundStyle(ToolrollTheme.danger) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func command(step: String, more: String?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: step)
-                .lineLimit(expanded ? nil : 4)
+                .lineLimit(expanded || type.isAccessibilitySize ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { previewHeight = $0 }
@@ -231,16 +273,16 @@ struct TurboStepCard: View {
                     Text(verbatim: step).fixedSize(horizontal: false, vertical: true).hidden()
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
                 }
-                .font(DesignTokens.typeMono)
+                .font(.body.monospaced())
                 .textSelection(.enabled)
-            if expanded, let extra = input?.more {
-                Text(verbatim: extra).font(DesignTokens.typeMono).textSelection(.enabled)
+            if expanded, let more {
+                Text(verbatim: more).font(.body.monospaced()).textSelection(.enabled)
             }
-            if expanded || input?.more != nil || fullHeight > previewHeight {
-                Button(expanded ? "Show less" : "Show all") { expanded.toggle() }
-                    .font(.callout).frame(minHeight: 44)
+            if expanded || more != nil || fullHeight > previewHeight + 1 {
+                Button { expanded.toggle() } label: {
+                    Text(expanded ? "Show less" : "Show all").font(.callout).frame(minHeight: 44)
+                }
             }
-            Text(verbatim: reason).font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

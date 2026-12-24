@@ -35,7 +35,8 @@ struct DemoTurbo {
                              scopes: [.init(id: "read", label: "Read files"), .init(id: "edit", label: "Edit files"),
                                       .init(id: "checks", label: "Run tests and builds"), .init(id: "git", label: "Local git")],
                              line: paused ? "Turbo mode paused" : "Turbo mode on", canPause: !paused, canResume: paused,
-                             autoCount: history.filter { $0.outcome == "auto" }.count, pending: pending)
+                             autoCount: history.filter { $0.outcome == "auto" }.count, pending: pending,
+                             releases: .init(enabled: true, canChange: false, active: !paused))
     }
 
     var needs: [NeedRow] {

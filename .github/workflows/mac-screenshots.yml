@@ -64,19 +64,23 @@ jobs:
         working-directory: mac
         env:
           TOOLROLL_WINDOW_OUT: ${{ runner.temp }}/mac-screenshots
-          TOOLROLL_WINDOW_ONLY: main,home,lead,roadmap,fleet,chat,canvas,automations,settings-appearance
+          TOOLROLL_WINDOW_ONLY: main,home,lead,roadmap,fleet,chat,canvas,automations,settings-appearance,turbo-settings,turbo-popover,turbo-card,turbo-paused,turbo-long,turbo-hidden
         run: |
           set -euo pipefail
           mkdir -p "$TOOLROLL_WINDOW_OUT"
           swift test --force-resolved-versions --filter renderWindowsForReview
           python3 - "$TOOLROLL_WINDOW_OUT" <<'PY'
           from pathlib import Path
-          import sys
+          import os, sys
 
           out_dir = Path(sys.argv[1])
           pngs = sorted(out_dir.glob("*.png"))
           if len(pngs) < 18:
               sys.exit(f"error: expected at least 18 PNGs, found {len(pngs)}")
+          for view in os.environ["TOOLROLL_WINDOW_ONLY"].split(","):
+              for mode in ("light", "dark"):
+                  if not (out_dir / f"{view}-{mode}.png").is_file():
+                      sys.exit(f"error: missing {view}-{mode}.png")
           for p in pngs:
               data = p.read_bytes()
               if len(data) < 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):

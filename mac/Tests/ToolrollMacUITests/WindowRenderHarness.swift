@@ -166,17 +166,40 @@ func renderWindowsForReview() async throws {
     }
     let pending = try #require(DemoFixtures.turboChats.first)
     let push = try #require(pending.pendingStep)
+    let rules = try #require(pending.guardrails)
+    let turbo = try JSONDecoder().decode(TurboSettings.self, from: Data(#"""
+        {"enabled":true,"version":1,"canChange":true,
+         "scopes":[{"id":"read","label":"Read files","enabled":true},{"id":"edit","label":"Edit files","enabled":true},
+                   {"id":"checks","label":"Run tests and builds","enabled":true},{"id":"git","label":"Local git","enabled":false}],
+         "releases":{"enabled":false,"canChange":true,"active":false,"note":null}}
+        """#.utf8))
+    let snapshot = ToolrollClient.ProjectSettingsSnapshot(repoPath: "/shop", projectName: "Shop",
+        liveCommandsShown: false, liveViewNonce: nil, networkOpen: false, networkLocalAny: false,
+        networkHosts: "", concurrency: 1, suggestedSetupCommand: "", turbo: turbo)
+    shots.append(("turbo-settings", CGSize(width: 580, height: 570), { store in
+        AnyView(WorkspaceForm {
+            ProjectTurboSection(store: store, snapshot: snapshot, settings: turbo) { _, _ in }
+        })
+    }, { _ in }))
+    shots.append(("turbo-popover", CGSize(width: 300, height: 340), { store in
+        AnyView(TurboPopover(store: store, threadID: pending.id, rules: rules).background(ToolrollPalette.paper))
+    }, { _ in }))
+    shots.append(("turbo-card", CGSize(width: 760, height: 220), { store in
+        AnyView(TurboStepCard(store: store, threadID: pending.id, step: push, count: 3)
+            .frame(maxHeight: .infinity).background(ToolrollPalette.ground))
+    }, { _ in }))
     let command = "git push origin " + String(repeating: "checkout-rounding-", count: 20)
     let long = TurboRequest(id: 1, digest: "long", title: "git push", reason: push.reason,
                             detail: #"{"tool":"Bash","input":{"command":"\#(command)"}}"#, hidden: false, askedAt: push.askedAt)
     let hidden = TurboRequest(id: 2, digest: "hidden", title: "Requested a tool", reason: "The input may contain a secret.",
                               detail: "The input may contain a secret.", hidden: true, askedAt: push.askedAt)
-    for (name, requests) in [("long", [long, hidden, push]), ("hidden", [hidden])] {
+    for (name, requests) in [("long", [long, hidden, push]), ("hidden", [hidden]), ("minimum", [long, hidden, push])] {
         var sample = pending
         sample.guardrails = DirectChatGuardrails(state: "on", governed: true, line: "Turbo mode on", canPause: true,
                                                canResume: false, autoCount: 0, pending: requests)
         let chat = sample
-        shots.append(("turbo-" + name, CGSize(width: 390, height: 844), { store in
+        let size = name == "minimum" ? CGSize(width: 320, height: 580) : CGSize(width: 390, height: 844)
+        shots.append(("turbo-" + name, size, { store in
             AnyView(AgentChatView(store: store, thread: chat).dynamicTypeSize(.xLarge))
         }, { store in store.chatThreads = [chat]; store.selectChatThread(chat.id) }))
     }
@@ -264,6 +287,23 @@ func renderWindowsForReview() async throws {
             frame.wantsLayer = true
             frame.layoutSubtreeIfNeeded()
             frame.displayIfNeeded()
+            if name == "turbo-long" || name == "turbo-minimum" {
+                func descendants(_ view: NSView) -> [NSView] {
+                    view.subviews.flatMap { [$0] + descendants($0) }
+                }
+                let views = descendants(host)
+                let composer = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+                let field = composer.convert(composer.bounds, to: host)
+                #expect(host.bounds.contains(field))
+                // The transcript spans the whole pane. Only the command scrolls inside the card.
+                let command = try #require(views.compactMap { $0 as? NSScrollView }.first {
+                    $0.bounds.width < size.width && ($0.documentView?.bounds.height ?? 0) > $0.bounds.height
+                })
+                let block = command.convert(command.bounds, to: host)
+                #expect(host.bounds.contains(block))
+                #expect(block.height > 0 && block.height <= 120)
+                #expect(block.maxY < field.minY)
+            }
             let rep = try windowBitmap(frame, sessions: Array(store.terminalStore.sessions.values))
             if #available(macOS 26, *) {
                 try captureGlassContent(in: frame, bitmap: rep)
