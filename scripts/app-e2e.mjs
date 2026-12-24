@@ -2388,7 +2388,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
           await wake();
           await waitFor(on.locator(`[data-item="${fresh.at(-1)}"]`), `${label} new task conversation`);
         } finally {
-          const oldPage = held && on.waitForResponse(res => res.url().includes("before="));
+          const oldPage = held ? on.waitForResponse(res => res.url().includes("before=")) : Promise.resolve(null);
           release.resolve();
           await oldPage;
         }

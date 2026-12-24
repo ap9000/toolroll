@@ -675,7 +675,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
       <ReplyPageBatch items={threadItems} offline={offline} edit={edit}>
-      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
+      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: () => void loadEarlier() }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return item.pageRefs ? <><MessageRow item={item} /><ReplyPages refs={item.pageRefs} /></> : undefined;
         if (joinedIds.has(message.id) || waitingIds.has(message.id)) return null;
