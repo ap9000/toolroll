@@ -12,6 +12,10 @@ import type { ServerRuntime } from "./server/runtime.js";
 import { BUILT_IN, familyMemberSql, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 
+/** A private key anywhere in a saved file diff, in any armor, or the note its first line was already replaced with: the
+ * rest of the block then has nothing left that marks it, so no line of that file is shown. */
+const PRIVATE_KEY = /BEGIN [A-Z0-9 ]*PRIVATE KEY|PuTTY-User-Key-File|\[redacted: (?:putty-)?private-key detected/;
+
 type Runtime = Pick<ServerRuntime, "store"> & Partial<Pick<ServerRuntime, "runVisible" | "evidenceRoot">>;
 type Request = { evidence: string; digest: string };
 
@@ -94,8 +98,16 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
   // Never use the result viewer's live checkout fallback. File indices belong to this sealed patch.
   const patch = terminalDiffView(artifacts, evidenceRoot)?.patch;
   if (!patch || "problem" in patch) return null;
-  const source = patchFiles(patch.text)[file];
+  const files = patchFiles(patch.text);
+  let source = files[file];
+  // A diff saved up to its size limit ends anywhere, even inside a key: its last line is never whole enough to judge.
+  if (source && patch.truncated && file === files.length - 1) source = source.slice(0, Math.max(0, source.lastIndexOf("\n")));
   if (!source) return null;
+  if (PRIVATE_KEY.test(source)) {
+    const named = parseReviewDiff(source.slice(0, source.search(/^@@ /m) >>> 0)).files[0];
+    return { kind, title: shownName(named?.path ?? "File"), parts: 1, ...revision,
+      lines: part ? [] : [{ kind: "fold", text: "Hidden, because this file may hold a private key." }] };
+  }
   const parsed = parseReviewDiff(shownPatch(source)), one = parsed.files[0];
   if (!one) return null;
   const read = phoneDiffPart({ version: 1, task, run: id, file: { ...one, file, lineCount: null },

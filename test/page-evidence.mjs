@@ -7,7 +7,7 @@
  * @param {typeof import("../src/evidence.js").storeEvidence} storeEvidence
  * @param {typeof import("../src/verification-evidence.js").sealVerificationReceipt} sealVerificationReceipt
  */
-export function citationRun(store, repo, root, now, task, storeEvidence, sealVerificationReceipt, { extraPatch = "", exitCode = 0, command = "npm test" } = {}) {
+export function citationRun(store, repo, root, now, task, storeEvidence, sealVerificationReceipt, { extraPatch = /** @type {string | ((before: number) => string)} */ (""), exitCode = 0, command = "npm test" } = {}) {
   const head = "a".repeat(40);
   const taskRef = store.lookupRef(task).id;
   const start = new Date(now.getTime() - 720_000);
@@ -22,7 +22,7 @@ export function citationRun(store, repo, root, now, task, storeEvidence, sealVer
   const patch = "diff --git a/cart b/cart\n--- a/cart\n+++ b/cart\n@@ -1 +1 @@\n-old\n+discount\n" +
     "diff --git a/orders b/orders\n--- a/orders\n+++ b/orders\n@@ -0,0 +1,2501 @@\n" +
     "+Include each item and its discount on the receipt.\n".repeat(2500) + "+last receipt\n";
-  storeEvidence(store, root, run, "terminal-diff", "changes.patch", Buffer.from(patch + extraPatch), "git diff", now, { captureStatus: "ok" });
+  storeEvidence(store, root, run, "terminal-diff", "changes.patch", Buffer.from(patch + (typeof extraPatch === "function" ? extraPatch(patch.length) : extraPatch)), "git diff", now, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "log", Buffer.from(exitCode ? "Failed" : "Passed"), cmd.command, now, { captureStatus: "ok" });
   sealVerificationReceipt(store, root, run, head, cmd, { configured: true, ran: true, exitCode }, now);
   const githubRepo = "example/shop", remote = "origin", base = "main";

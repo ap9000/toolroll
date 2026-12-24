@@ -833,8 +833,8 @@ private struct PagePreview: View {
     }
 }
 
-/// Keep the sentence in one text container, spaced like the text around it. A tap within a link's
-/// 44-point target opens it, so links are easy to hit without stretching the paragraph.
+/// Keep the sentence in one text container, spaced like the text around it. A tap beside a link opens
+/// the nearest one, so links are easy to hit without stretching the paragraph.
 private struct CitedParagraph: UIViewRepresentable {
     let value: AttributedString
     @Environment(\.openURL) private var openURL
@@ -906,6 +906,8 @@ private struct CitedParagraph: UIViewRepresentable {
 
 private final class CitedTextView: UITextView {
     static let reach: CGFloat = 22
+    /// Half the gap to the next paragraph: what lies above or below keeps its own taps.
+    static let outside: CGFloat = 6
 
     private func links() -> [(url: URL, boxes: [CGRect])] {
         var found: [(URL, [CGRect])] = []
@@ -923,23 +925,23 @@ private final class CitedTextView: UITextView {
         links().contains { $0.boxes.contains { $0.contains(point) } }
     }
 
-    /// The nearest link whose words, padded to at least 44 points, hold this point.
+    /// Measured from the edge of the words, so a long link is as near as a short one.
     func link(near point: CGPoint) -> URL? {
         var best: (url: URL, distance: CGFloat)?
         for (url, boxes) in links() {
             for box in boxes {
                 let target = box.insetBy(dx: min(0, (box.width - Self.reach * 2) / 2), dy: min(0, (box.height - Self.reach * 2) / 2))
                 guard target.contains(point) else { continue }
-                let distance = hypot(point.x - box.midX, point.y - box.midY)
+                let distance = hypot(max(box.minX - point.x, 0, point.x - box.maxX), max(box.minY - point.y, 0, point.y - box.maxY))
                 if best == nil || distance < best!.distance { best = (url, distance) }
             }
         }
         return best?.url
     }
 
-    /// Text beside a one-line sentence still belongs to its link when it is within reach.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        super.point(inside: point, with: event) || link(near: point) != nil
+        super.point(inside: point, with: event) ||
+            (bounds.insetBy(dx: 0, dy: -Self.outside).contains(point) && link(near: point) != nil)
     }
 }
 

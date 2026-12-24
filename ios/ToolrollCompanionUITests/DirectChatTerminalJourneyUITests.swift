@@ -114,7 +114,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
                 else { left = link.frame.minX }
             }
             let y = link.frame.midY
-            if inline { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 18)).tap() }
+            if inline { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 14)).tap() }
             else { link.tap() }
             waitFor(title)
             switch label {
