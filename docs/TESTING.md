@@ -154,18 +154,21 @@ The summary reports observed concurrency and waits.
 
 ## CI
 
-The matrix is in `docs/plans/test-matrix.md`. A full pull request run of
-`.github/workflows/ci.yml` divides the Node 24 suite into twelve Ubuntu
-shards and the Mac tests into five shards. The Mac tests cover files that
-can behave differently on a Mac plus a smoke test set
-(`scripts/ci-shards.mjs` LANES). The shards report to the
-required `node 24 · ubuntu-latest` and `node 24 · macos-latest` checks (the
-nightly runs every file on macOS too). Shards are balanced by each file's
+On pull requests and unproven main pushes, `.github/workflows/ci.yml` runs
+every Node 24 test file in twelve Ubuntu shards. Three Mac shards run
+`macos-pr` for host branches, capabilities, native attacks and named smoke
+tests. They use three workers per runner. Every surviving test file selected
+in either the base or the candidate runs. The join recomputes that list
+independently. The required `node 24 · ubuntu-latest` and `node 24 · macos-latest`
+checks verify exact file inventories with the base revision's policy
+(`scripts/ci-shards.mjs`). Any file with a Linux skip must also run on Mac.
+Land policy additions before switching lanes. Nightly runs every file on
+Mac in five shards per Node version (24 and 22). Shards are balanced by each file's
 measured time (`test/timings.json`; refresh it with `node scripts/ci-timings.mjs
 refresh --run <ci run id> [--run <id>]...`, each file's median over the runs,
 see what each shard would take with `node
 scripts/ci-timings.mjs plan`), and a newer push to a pull request cancels the
-older run (never a `release-*` branch's). `journeys.yml` runs the scripted
+older run. `journeys.yml` runs the scripted
 journeys on every pull request as three required checks:
 `journeys · core (scripted)` (app-e2e's task, console, onboarding, easy-start
 and flows groups), `journeys · flows (scripted)` (flows-e2e) and

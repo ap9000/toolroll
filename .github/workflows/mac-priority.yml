@@ -1,0 +1,51 @@
+name: Mac runner priority
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+
+jobs:
+  wait:
+    name: Wait for Mac unit runners
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Scheduling hint only. No checkout, no release evidence, no Mac runner held.
+      - if: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Bound the whole poll, even if Node hangs or a request never settles.
+          timeout --signal=KILL 240s node --input-type=module <<'JS' || exit 0
+          import { setTimeout as poll } from "node:timers/promises";
+          const { GITHUB_API_URL, GITHUB_REPOSITORY, HEAD_SHA, GH_TOKEN } = process.env;
+          const read = async path => {
+            const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/${path}`, {
+              headers: { Authorization: `Bearer ${GH_TOKEN}` }, redirect: "error", signal: AbortSignal.timeout(10000),
+            });
+            if (!response.ok) throw Error("Actions unavailable");
+            return response.json();
+          };
+          try {
+            const deadline = Date.now() + 230000;
+            while (Date.now() < deadline) {
+              const runs = await read(`workflows/ci.yml/runs?event=pull_request&head_sha=${HEAD_SHA}`);
+              const run = runs.workflow_runs.filter(r => r.head_sha === HEAD_SHA)
+                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
+              if (run?.status === "completed") break;
+              if (run && Date.now() < deadline) {
+                const { jobs } = await read(`runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+                if (jobs.some(j => j.name === "engine · darwin-arm64" && j.conclusion === "skipped")) break;
+                if ([1, 2, 3].every(i => jobs.some(j => j.name === `node 24 · macos shard ${i}/3` &&
+                    ["in_progress", "completed"].includes(j.status)))) break;
+              }
+              if (Date.now() + 10000 >= deadline) break;
+              await poll(10000);
+            }
+          } catch {
+            console.log("Cannot read CI jobs. Continuing with Mac checks.");
+          }
+          JS

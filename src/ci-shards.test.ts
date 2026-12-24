@@ -4,13 +4,14 @@
  * executed tests, it skipped only what the trusted base allows, and together the shards ran every test file the include
  * policy finds exactly once. Each way a shard set can fall short is one row (Codex review round 1, finding 1).
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
-import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
+import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, macPrFiles, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
 import { FILE_OVERHEAD_SECONDS, medianTimes, planShards } from "../scripts/ci-timings.mjs";
+import { gitIn } from "../test/release-check-fixture.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "ci-shards-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -201,7 +202,8 @@ describe("ci-speed item 3: the macOS lane", () => {
     for (const suite of ["shared-deps-cow", "stop-proof", "isolated-env", "folder-look", "shutdown-proof", "pipes-after-exit",
       "ci-candidate", "deploy-stop", "agent-thread/session", "agent-thread/session.slow", "agent-thread/providers",
       "agent-thread/coding-compat.slow", "protected-storage-spawn", "subscription-chat", "shell-path", "test-home-guard",
-      "evidence", "grant", "evals.slow", "release-check-report.slow", "e2e-scripts.slow", "orphan-sweep", "run-closeout", "run-host", "server/console-folder-hang"]) {
+      "evidence", "grant", "evals.slow", "release-check-report.slow", "e2e-scripts.slow", "orphan-sweep", "run-closeout", "run-host", "server/console-folder-hang",
+      "checkout-idle.slow", "release-check.slow", "up-authority.slow"]) {
       expect(kept, suite).toContain(`src/${suite}.test.ts`);
     }
     for (const file of LANES["macos-pr"].smoke) expect(kept.has(file), file).toBe(true);
@@ -234,7 +236,6 @@ describe("ci-speed item 3: the macOS lane", () => {
     const tree = mkdtempSync(join(scratch, "union-")), trusted = join(tree, "base");
     const script = join(REPO, "scripts/ci-shards.mjs");
     write(trusted, "src/kept.test.ts", before);
-    write(trusted, "src/deleted.test.ts", before);
     write(tree, "src/kept.test.ts", after);
     write(tree, "src/added.test.ts", "needs(ctx, seatbelt())");
     write(tree, "src/plain.test.ts", "ordinary()");
@@ -252,8 +253,60 @@ describe("ci-speed item 3: the macOS lane", () => {
     expect(plan.status, plan.stderr).toBe(0);
     expect(JSON.parse(readFileSync(join(tree, ".macos-pr.json"), "utf8"))).toEqual(["src/added.test.ts", "src/kept.test.ts"]);
     write(tree, ".macos-pr.json", "[]");
-    expect(verify(rows).status).toBe(0);
+    const complete = verify(rows);
+    if (after === "needs(t, osFence())") expect(complete.status, complete.stderr).toBe(0);
+    else {
+      expect(complete.status).toBe(1);
+      expect(complete.stderr).toContain("src/kept.test.ts");
+      expect(complete.stderr).toMatch(/macos-pr.*smoke/);
+    }
     expect(verify(rows.slice(0, 1)).status).toBe(1);
+  });
+
+  test("macos-pr follows a Git rename, accepts a smoke entry and reports an unmatched deletion", () => {
+    const trusted = mkdtempSync(join(scratch, "trusted-")), tree = join(scratch, "renamed");
+    const old = "src/old.test.ts", moved = "src/new name.test.ts", deleted = "src/deleted.test.ts", other = "src/other.test.ts";
+    const body = "test('still checks the same native behavior', () => { expect(result).toBe(true); });\n";
+    write(trusted, old, "liveUse(store);\n" + body);
+    write(trusted, deleted, "needs(ctx, osFence())");
+    write(trusted, other, "needs(ctx, seatbelt())");
+    gitIn(trusted, "init", "-q", "-b", "main");
+    gitIn(trusted, "add", ".");
+    gitIn(trusted, "commit", "-qm", "base");
+    cpSync(trusted, tree, { recursive: true });
+    const script = join(REPO, "scripts/ci-shards.mjs"), summary = join(tree, "summary");
+    const verify = (...paths: string[]) => {
+      writeFileSync(summary, "");
+      const rows = [other, ...paths].map(path => ({ ...file(path), name: join(tree, path) }));
+      write(tree, "reports/shard-24-1/shard-report.json", JSON.stringify(report(rows)));
+      return spawnSync(process.execPath, [script, "verify", join(tree, "reports"), "--root", tree, "--base", trusted,
+        "--sha", gitIn(tree, "rev-parse", "HEAD"), "--node", "24", "--shards", "1", "--lane", "macos-pr", "--linux-reports", join(tree, "reports"), "--linux-shards", "1"],
+        { encoding: "utf8", env: { HOME: process.env["HOME"], PATH: process.env["PATH"], GITHUB_STEP_SUMMARY: summary } });
+    };
+    gitIn(tree, "rm", "-q", deleted);
+    gitIn(tree, "mv", old, moved);
+    write(tree, moved, "useComputer(store);\n" + body);
+    gitIn(tree, "commit", "-qam", "move");
+    expect(macPrFiles(tree, trusted)).toEqual([moved, other]);
+    const policy = (entry: string) => write(tree, "scripts/ci-shards.mjs",
+      readFileSync(script, "utf8").replace(/("macos-pr": \{\s*smoke: \[)/, `$1\n${entry}`));
+    policy(`/*\n      "${moved}",\n*/`);
+    const lost = verify(moved);
+    expect(lost.status).toBe(1);
+    expect(lost.stderr).toContain(moved);
+    expect(lost.stderr).toMatch(/macos-pr.*smoke/);
+    expect(readFileSync(summary, "utf8")).toContain(deleted);
+    policy(`      "${moved}",`);
+    const kept = verify(moved);
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain(deleted);
+    expect(readFileSync(summary, "utf8")).not.toContain(old);
+    const helper = "src/helper.ts";
+    gitIn(tree, "mv", moved, helper);
+    gitIn(tree, "commit", "-qm", "rename outside the test inventory");
+    const outside = verify();
+    expect(outside.status).toBe(1);
+    expect(outside.stderr).toContain(helper);
   });
 
   test("the join judges the lane: the shards must run exactly its files, once", () => {
