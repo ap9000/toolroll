@@ -1,8 +1,8 @@
 name: CI
 
-# Every pull request (docs/plans/test-matrix.md, docs/plans/ci-speed.md): the full unit suite on Ubuntu with Node 24 in
+# Pull requests run the full unit suite on Ubuntu with Node 24 in
 # twelve timing-balanced shards, and the macOS lane of it (every file that can behave differently on a Mac, plus a smoke
-# set in scripts/ci-shards.mjs LANES) in five shards. One required job per OS joins its shards.
+# set in scripts/ci-shards.mjs LANES) in three shards. One required job per OS joins its shards.
 # The area lanes cover Linux cgroup containment, the Linux fence,
 # Windows Job Object containment (each run by native-lanes.yml, and waited for here) and the git lanes.
 # Nightly runs everything on main, including Node 22. main-push.yml runs this whole workflow on a
@@ -26,18 +26,16 @@ on:
   # main-push.yml (a merge commit not proven tested) and nightly.yml run this workflow whole.
   workflow_call:
     inputs:
-      # Which files the macOS shards run: the macOS lane (`macos`, every pull request and main-push.yml) or the whole
+      # Which files the macOS shards run: the macOS lane (`macos-pr`, every pull request and main-push.yml) or the whole
       # suite (`all`, nightly.yml). Never part of a check's name.
       macos_lane:
         type: string
-        default: macos
+        default: macos-pr
 
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run on its older head (docs/plans/ci-speed.md, item 5). Never a release-*
-# branch's (each of its runs stands on its own head, and none waits behind another), never a call from main-push.yml or
-# nightly.yml: those get a group of their own run id, so nothing ever cancels them.
+# New pushes supersede older runs of the same pull request. Each call from main has its own group.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -297,8 +295,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The unit suite (`npm run test:all`) in shards: twelve on Node 24, run side by side (docs/plans/pipeline-speed.md: one
-  # job ran it in 14–21 minutes). `--shard=i/K` takes the files test/timings.json's plan gives shard i, slowest first
+  # The unit suite (`npm run test:all`) runs in twelve parallel Node 24 shards.
+  # `--shard=i/K` takes the files test/timings.json's plan gives shard i, slowest first
   # (test/shard-sequencer.ts), so the shards end together. Each shard records the files it ran on the tested commit.
   test-shard:
     name: node ${{ matrix.node }} · shard ${{ matrix.shard }}/12
@@ -407,7 +405,7 @@ jobs:
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
         run: chmod 0755 dist/bin.js dist/cli.js dist/engine/linux-x64/toolroll-engine
-      # docs/plans/trusted-release-reports.md, H1: every phase that loads the candidate's code (install, typecheck, the
+      # Every phase that loads the candidate's code (install, typecheck, the
       # build's Tailwind plugins, the tests) runs as a user of its own, with no sudo, in a copy of the checkout.
       - name: The candidate's user and its copy of the checkout
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -525,12 +523,9 @@ jobs:
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${{ matrix.node }} --shards 12 --native linux
 
-  # The unit suite on macOS (docs/plans/pipeline-speed.md, item 3a): it runs on the candidate itself, before anything
-  # merges, sharded like the Linux suite, beside it; the release tag no longer runs it again (test-matrix.md). On a pull
-  # request it runs the macOS lane (docs/plans/ci-speed.md, item 3: what can behave differently on a Mac, and a smoke
-  # set). The nightly runs every file here too. Each shard records the files it ran on the tested commit.
+  # Pull requests and main pushes run the platform lane. Nightly runs every file on five runners.
   macos-shard:
-    name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5
+    name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}
     needs: [scope, engine-macos, build-dist]
     if: ${{ always() && !(needs.scope.result == 'success' && (needs.scope.outputs.areas == 'docs-only' || needs.scope.outputs.areas == 'web-only') && needs.scope.outputs.reuse != 'true') && !(github.event_name == 'pull_request' && needs.scope.result == 'success' && (needs.scope.outputs.reuse == 'true' || needs.scope.outputs.release_files == 'true')) }}
     runs-on: macos-latest
@@ -541,8 +536,9 @@ jobs:
       fail-fast: false
       matrix:
         node: ["24"]
-        # GitHub runs at most 5 macOS jobs at once per account. Shards wait when other Mac jobs hold a place.
-        shard: [1, 2, 3, 4, 5]
+        shard: ${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}
+        total:
+          - ${{ inputs.macos_lane == 'all' && 5 || 3 }}
     steps:
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -590,12 +586,16 @@ jobs:
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
         run: chmod 0755 dist/bin.js dist/cli.js dist/engine/darwin-arm64/toolroll-engine && codesign --force --sign - dist/engine/darwin-arm64/toolroll-engine
-      # docs/plans/trusted-release-reports.md, H1: every phase that loads the candidate's code (install, typecheck, the
+      # Every phase that loads the candidate's code (install, typecheck, the
       # build's Tailwind plugins, the tests) runs as a user of its own, with no sudo, in a copy of the checkout.
       - name: The candidate's user and its copy of the checkout
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         shell: bash
         run: |
+          # The isolated copy omits .trusted-base. Send only the file list, which the join recomputes.
+          if [ "${{ inputs.macos_lane == 'all' }}" != "true" ]; then
+            node .trusted-base/scripts/ci-timings.mjs plan-macos-pr "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.trusted-base"
+          fi
           harness=.trusted-base/scripts
           if [ ! -f "$harness/ci-candidate.mjs" ]; then echo "::warning::the base revision has no candidate harness yet; using this change's own (a person approves it)"; harness=scripts; fi
           mkdir -p "$RUNNER_TEMP/harness"
@@ -614,9 +614,9 @@ jobs:
       # the join's verifier runs with the same --native policy.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: >-
-          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/5
+          "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/${{ matrix.total }}
         env:
-          LANE: ${{ inputs.macos_lane || 'macos' }}
+          LANE: ${{ inputs.macos_lane || 'macos-pr' }}
       - uses: actions/upload-artifact@v4
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
@@ -726,14 +726,15 @@ jobs:
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}
         shell: bash
         env:
-          LANE: ${{ inputs.macos_lane || 'macos' }}
+          LANE: ${{ inputs.macos_lane || 'macos-pr' }}
+          COUNT: ${{ inputs.macos_lane == 'all' && 5 || 3 }}
         run: |
           verifier=.trusted-base/scripts/ci-shards.mjs
           if [ ! -f "$verifier" ]; then echo "::warning::the base revision has no shard verifier yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
           if ! grep -q "export function linuxSkipsProblem" "$verifier"; then echo "::warning::the base revision's shard verifier has no macOS lane yet; using this change's own (a person approves it)"; verifier=scripts/ci-shards.mjs; fi
-          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards 5 --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
+          node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node 24 --shards "$COUNT" --native darwin --lane "$LANE" --linux-reports "$RUNNER_TEMP/linux-shards" --linux-shards 12
 
-  # The newest Node (docs/plans/test-matrix.md): what a person installs today, whose bundled SQLite can refuse what the
+  # The newest Node bundles a SQLite that can refuse what the
   # suite's Node 24 takes (0.9.105: SQLite 3.54.1, bundled from Node 22.23, 24.22 and 26.13 on, refused the Tasks list).
   # The SQLite checks: every Tasks list read and the store's own statements prepare and run; then the cleanliness
   # ratchet (npm run check:clean). Not a required check, but an ordinary one: a release waits for it and a failure
@@ -802,8 +803,8 @@ jobs:
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run check:clean'
 
-  # Whether the area lanes below apply (docs/plans/test-matrix.md) and whether this pull request qualifies to reuse
-  # main's proven CI checks (docs/plans/release-from-main.md, part B). Every decision runs from `.trusted-base/scripts/`,
+  # Whether the area lanes below apply and whether this pull request qualifies to reuse
+  # main's proven CI checks. Every decision runs from `.trusted-base/scripts/`,
   # never from the candidate. A base without the reuse prover always answers `reuse=false` (fail closed).
   scope:
     name: area lanes · scope
@@ -900,7 +901,7 @@ jobs:
             echo "release_files=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The root lanes (docs/plans/trusted-release-reports.md, H1): Linux cgroup containment, the Linux fence and Windows Job
+  # Linux cgroup containment, the Linux fence and Windows Job
   # Object containment need root, so a candidate's code has root there. They run in native-lanes.yml, a workflow run of
   # their own: one that shares no token and no artifact store with the jobs above. These three jobs keep the required
   # names in this file, because `toolroll release` (the deployed one, which judges each release), main's protection and
@@ -1142,7 +1143,7 @@ jobs:
       - name: Make engine binary executable
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: chmod 0755 dist/engine/linux-x64/toolroll-engine
-      # H1: the image's unprivileged user gets a copy of the checkout it owns (docs/plans/trusted-release-reports.md).
+      # H1: the image's unprivileged user gets a copy of the checkout it owns.
       # That copy is the one ownership exception; the workspace itself, and the base revision's scripts, stay root's.
       - name: The candidate's copy of the checkout
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
@@ -1225,7 +1226,7 @@ jobs:
       - name: Make engine binary executable
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: chmod 0755 dist/engine/linux-x64/toolroll-engine
-      # H1: the image's unprivileged user gets a copy of the checkout it owns (docs/plans/trusted-release-reports.md).
+      # H1: the image's unprivileged user gets a copy of the checkout it owns.
       # That copy is the one ownership exception; the workspace itself, and the base revision's scripts, stay root's.
       - name: The candidate's copy of the checkout
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}

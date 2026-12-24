@@ -6,10 +6,11 @@
  */
 import { relative, sep } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
-import { planShards, readTimings, weightOf } from "../scripts/ci-timings.mjs";
+import { planShards, planWorkers, readTimings, weightOf } from "../scripts/ci-timings.mjs";
 
 const timings = readTimings();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
+const workers = planWorkers(process.env["TOOLROLL_TEST_LANE"])[platform];
 
 export default class TimedSequencer extends BaseSequencer {
   private file(spec: TestSpecification): string {
@@ -18,7 +19,7 @@ export default class TimedSequencer extends BaseSequencer {
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { index, count } = this.ctx.config.shard!;
-    const { plan } = planShards(files.map(spec => this.file(spec)), timings, count, { platform }) as { plan: Map<string, number> };
+    const { plan } = planShards(files.map(spec => this.file(spec)), timings, count, { platform, workers }) as { plan: Map<string, number> };
     return files.filter(spec => plan.get(this.file(spec)) === index - 1);
   }
 
