@@ -833,16 +833,28 @@ private struct PagePreview: View {
     }
 }
 
-/// Keep the sentence in one text container. TextKit wraps the links with the prose and
-/// gives each line a full tap target, including when a link spans two lines.
+/// Keep the sentence in one text container, spaced like the text around it. A tap within a link's
+/// 44-point target opens it, so links are easy to hit without stretching the paragraph.
 private struct CitedParagraph: UIViewRepresentable {
     let value: AttributedString
     @Environment(\.openURL) private var openURL
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var open: OpenURLAction?
+
+        /// Only a tap beside a link: one on its words is the text view's own.
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let view = gesture.view as? CitedTextView else { return false }
+            let point = gesture.location(in: view)
+            return view.link(near: point) != nil && !view.isOnLink(point)
+        }
+
+        @objc func tapNear(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? CitedTextView, let url = view.link(near: gesture.location(in: view)) else { return }
+            open?(url)
+        }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case .link(let url) = textItem.content else { return nil }
@@ -851,7 +863,10 @@ private struct CitedParagraph: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = CitedTextView()
+        let near = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapNear))
+        near.delegate = context.coordinator
+        view.addGestureRecognizer(near)
         view.delegate = context.coordinator
         view.isEditable = false
         view.adjustsFontForContentSizeCategory = true
@@ -866,10 +881,9 @@ private struct CitedParagraph: UIViewRepresentable {
         context.coordinator.open = openURL
         let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = 44
+        style.lineSpacing = 4
         let text = NSMutableAttributedString(attributedString: NSAttributedString(value))
-        text.addAttributes([.foregroundColor: UIColor.label, .font: body, .paragraphStyle: style,
-                            .baselineOffset: max(0, (44 - body.lineHeight) / 2)],
+        text.addAttributes([.foregroundColor: UIColor.label, .font: body, .paragraphStyle: style],
                            range: NSRange(location: 0, length: text.length))
         for run in value.runs {
             guard let intent = run.inlinePresentationIntent else { continue }
@@ -887,6 +901,45 @@ private struct CitedParagraph: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+}
+
+private final class CitedTextView: UITextView {
+    static let reach: CGFloat = 22
+
+    private func links() -> [(url: URL, boxes: [CGRect])] {
+        var found: [(URL, [CGRect])] = []
+        textStorage.enumerateAttribute(.link, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let url = value as? URL,
+                  let start = position(from: beginningOfDocument, offset: range.location),
+                  let end = position(from: start, offset: range.length),
+                  let span = textRange(from: start, to: end) else { return }
+            found.append((url, selectionRects(for: span).map(\.rect).filter { $0.width > 0 }))
+        }
+        return found
+    }
+
+    func isOnLink(_ point: CGPoint) -> Bool {
+        links().contains { $0.boxes.contains { $0.contains(point) } }
+    }
+
+    /// The nearest link whose words, padded to at least 44 points, hold this point.
+    func link(near point: CGPoint) -> URL? {
+        var best: (url: URL, distance: CGFloat)?
+        for (url, boxes) in links() {
+            for box in boxes {
+                let target = box.insetBy(dx: min(0, (box.width - Self.reach * 2) / 2), dy: min(0, (box.height - Self.reach * 2) / 2))
+                guard target.contains(point) else { continue }
+                let distance = hypot(point.x - box.midX, point.y - box.midY)
+                if best == nil || distance < best!.distance { best = (url, distance) }
+            }
+        }
+        return best?.url
+    }
+
+    /// Text beside a one-line sentence still belongs to its link when it is within reach.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || link(near: point) != nil
     }
 }
 

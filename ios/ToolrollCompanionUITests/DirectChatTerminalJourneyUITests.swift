@@ -106,13 +106,16 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             let inline = label == "rounding checks"
             let link = inline ? app.links[label].firstMatch : app.buttons[label].firstMatch
             XCTAssertTrue(link.waitForExistence(timeout: 10))
-            XCTAssertGreaterThanOrEqual(link.frame.height, 43.9)
+            // An inline link keeps the text's spacing; its target reaches past its words (the tap below is outside them).
+            if inline { XCTAssertLessThan(link.frame.height, 30) }
+            else { XCTAssertGreaterThanOrEqual(link.frame.height, 43.9) }
             if !inline {
                 if let left { XCTAssertEqual(link.frame.minX, left, accuracy: 1) }
                 else { left = link.frame.minX }
             }
             let y = link.frame.midY
-            link.tap()
+            if inline { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 18)).tap() }
+            else { link.tap() }
             waitFor(title)
             switch label {
             case "Build":
