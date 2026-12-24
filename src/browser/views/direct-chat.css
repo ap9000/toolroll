@@ -119,6 +119,11 @@
 }
 .dc .dc-header-actions .k-seg {
   min-height: 30px;
+  background: light-dark(var(--tr-surface-raised), var(--tr-surface-field));
+}
+.dc .dc-header-actions .k-seg > [aria-pressed="true"] {
+  background: light-dark(var(--tr-surface-cell), var(--tr-surface-raised));
+  color: var(--tr-text-primary);
 }
 .dc .dc-header-actions .k-seg > button {
   min-height: 26px;
@@ -1097,4 +1102,192 @@
 .dc .dc-context-meter[data-high="1"] {
   color: var(--so-ink);
   font-weight: 600;
+}
+
+/* Turbo shares Usage's disclosure. Keep its trigger readable even beside a long model name. */
+.dc-header:has(.dc-turbo) {
+  position: relative;
+  flex-wrap: wrap;
+}
+.dc-header:has(.dc-turbo) .dc-header-left {
+  flex: 1 1 300px;
+  max-width: 100%;
+}
+.dc-header:has(.dc-turbo) .dc-header-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.dc-header-meta:has(.dc-turbo) {
+  display: flex;
+  overflow: visible;
+}
+.dc-header-meta:has(.dc-turbo) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dc .dc-turbo {
+  position: static;
+  flex: none;
+}
+.dc .dc-turbo > summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+  gap: 4px;
+  font-weight: 500;
+}
+.dc .dc-turbo > summary[data-paused] { color: var(--tr-text-primary); font-weight: 600; }
+.dc .dc-turbo[open] > summary svg { transform: rotate(180deg); }
+.dc .dc-turbo > summary:hover { text-decoration: underline; }
+.dc-turbo .dc-usage-pop {
+  border: 0;
+  left: 16px;
+  right: auto;
+  top: calc(100% + 4px);
+  width: min(340px, 100% - 32px);
+  min-width: 0;
+  max-height: min(68dvh, 540px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  font: var(--tr-type-body);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  backdrop-filter: var(--tr-backdrop);
+}
+.dc .dc-turbo h4, .dc .dc-ask-title {
+  margin: 0;
+  font: var(--tr-type-headline);
+  line-height: 1.4;
+}
+.dc .dc-turbo-note {
+  margin: 0;
+  font: var(--tr-type-callout);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  color: var(--tr-text-secondary);
+}
+.dc .dc-turbo h4 { margin-bottom: 4px; }
+.dc .dc-activity .dc-turbo-note, .dc .dc-ask-title .dc-turbo-note { font-size: 0.875em; }
+.dc-turbo-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.dc .dc-activity-toggle {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
+  min-height: 32px;
+  color: inherit;
+  font: inherit;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--so-line);
+  border-radius: 0;
+  background: none;
+}
+.dc-activity-toggle span { margin-left: auto; }
+.dc-activity-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
+.dc-activity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-height: 26dvh;
+  overflow-y: auto;
+}
+/* The end stays readable when the middle is cut. "pre" keeps a space that falls between the two parts. */
+.dc-activity-step {
+  display: flex;
+  white-space: pre;
+}
+.dc-activity-step > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.dc-activity-step > span:last-child { flex: none; max-width: 50%; overflow: hidden; }
+
+.dc .dc-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 8px;
+  color: var(--tr-text-primary);
+  background: var(--tr-surface-question);
+  border-radius: var(--tr-radius-card);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 52dvh;
+}
+.dc-ask-title, .dc-ask-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dc-ask-buttons { justify-content: flex-start; flex-wrap: wrap; margin-top: 4px; }
+.dc .dc-ask-buttons .k-btn-primary {
+  color: var(--tr-tint-on-action);
+  background: var(--tr-tint-action);
+}
+.dc .dc-ask-error {
+  margin: 0;
+  font: var(--tr-type-body);
+  color: var(--tr-text-primary);
+  overflow-wrap: anywhere;
+}
+.dc .dc-ask > .dc-turbo-note {
+  font: var(--tr-type-callout);
+  line-height: 1.45;
+  color: var(--tr-text-primary);
+}
+.dc .dc-ask pre {
+  margin: 0;
+  /* Named themes give workspace pre blocks their own paper. Keep the question surface here. */
+  background: transparent !important;
+  border: 0;
+  padding: 0;
+  font: var(--tr-type-mono);
+  line-height: 1.5;
+  color: inherit;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: hidden;
+}
+/* Keep the actions in view while the expanded command scrolls. */
+.dc .dc-ask pre[data-expanded=true] { max-height: 28dvh; overflow-y: auto; }
+.dc-ask-more { display: flex; justify-content: space-between; gap: 16px; }
+.dc .dc-ask-more .k-link { min-height: 28px; padding: 0; border: 0; background: none; }
+.dc-composer-area:has(.dc-ask) {
+  max-height: 100%;
+  overflow-y: auto;
+}
+/* With room to spare, the details open under the words that were clicked. */
+@media (min-width: 1000px) {
+  .dc:not(:has(> .cv-pane)) .dc-turbo { position: relative; }
+  .dc:not(:has(> .cv-pane)) .dc-turbo .dc-usage-pop { left: 0; width: 340px; }
+}
+@media (max-width: 760px) {
+  .dc .dc-header-meta:has(.dc-turbo) > span { display: none; }
+  .dc .dc-turbo > summary, .dc .dc-activity-toggle, .dc .dc-ask-more .k-link,
+  .dc .dc-header:has(.dc-turbo) :is(.k-btn-icon, .k-seg > button), .dc .dc-turbo .k-btn { min-height: 44px; }
+  .dc .dc-header:has(.dc-turbo) .k-btn-icon { min-width: 44px; }
+  .dc .dc-ask-buttons .k-btn {
+    flex: 1 1 auto;
+    min-height: 50px;
+    min-width: max-content;
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+  .dc .dc-ask { padding: 12px; }
+  .dc .dc-ask pre { font: var(--tr-type-body); font-family: var(--tr-font-mono); line-height: 1.5; }
+  .dc .dc-ask pre[data-expanded=true] { max-height: 20dvh; }
 }

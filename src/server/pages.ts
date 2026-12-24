@@ -227,14 +227,15 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   // Work (the one-workspace plan S2a): the Tasks list and what needs this person on one screen, for every account that may
   // read tasks, through Work's own collection admission (a project-limited account and a token read their own projects'
   // rows; there is no redirect, so /tasks → / never loops). The selected task (`?task=`) is never read here: the page
-  // reads it through the task's own page, whose resource admission decides. A first run with nothing filed yet keeps its
-  // checklist in the chat; the queue's order view is its own page.
+  // reads it through the task's own page, whose resource admission decides. A first run with nothing filed yet, and
+  // no chat step waiting for an answer, keeps its checklist in the chat; the queue's order view is its own page.
   async function homeRedirect(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
     if (url.searchParams.get("view") === "order") return work.showOrder(ctx);
     // Only Work itself: an address that names a view, a project or a task is that list, even before the first task.
     await visitList(ctx, built => {
-      if (who.via === "cookie" && url.search === "" && built.view.setup !== null && !store.hasAnyWork()) return redirect(response, "/chat");
+      const stepWaits = built.view.needs.some(group => group.rows.some(row => row.id.startsWith("turbo:")));
+      if (who.via === "cookie" && url.search === "" && built.view.setup !== null && !stepWaits && !store.hasAnyWork()) return redirect(response, "/chat");
       const chrome = chromeFor(ctx.project, "work", undefined, ctx.project === null && !unscopedMode ? "all" : undefined);
       sendScreen(response, 200, viewScreen("Work", built.view, { chrome }));
     });

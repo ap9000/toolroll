@@ -7,6 +7,8 @@ import { createCompanionChat } from "./chat.js";
 import { withActor } from "../actor.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../agent-thread/_test-kit.js";
 import { DirectChatHost, writeDirectChatLogFixture } from "../agent-thread/direct-host.js";
+import { makeTurnSpec } from "../../test/claude-chat.js";
+import { changeTurbo,recordStep } from "../turbo.js";
 import { dispatchDirectCard, settleInterruptedDirectCards } from "../direct-chat-card.js";
 import { prepareSharedAction } from "../chat-actions.js";
 import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
@@ -90,6 +92,24 @@ beforeEach(() => {
   direct = connect();
 });
 afterEach(async () => { host.close(); await host.drainPendingCleanups(); store.close(); cleanTempDirs(dirs); });
+
+test("a paired owner can deny a step, pause while locked and resume only with sending access", async () => {
+  const {threadId,turnId} = makeTurnSpec({store,repo,stateRoot:mkTempDir(dirs),binary:"/fake/claude",prompt:"Review totals"});
+  changeTurbo(store,repo,"alex",now,{action:"on",selected:["read"],proved:true,version:0});
+  const first = await call("read",{threadId});
+  const step = recordStep(store,{threadId,turnId,repo,person:"alex"},"x","Bash",{command:"git push"},{clone:repo,cwd:repo,isDirectory:() => true,resolvePath:p => p},now);
+  expect(await call("read",{threadId,version:first["version"]})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
+  const params = {threadId,step:step.id,digest:step.digest,decision:"deny"};
+  for (const kind of ["lead","token","model"]) await expect(direct.call({...phone,kind} as PairedDevicePrincipal,"chat.direct.step",params)).rejects.toThrow();
+  await expect(call("step",{...params,decision:"allow"})).rejects.toMatchObject({code:"passkey_step_up_required"});
+  expect(await call("read",{threadId})).toMatchObject({guardrails:{pending:[{id:step.id,digest:step.digest}]}});
+  expect(await call("step",params)).toMatchObject({ok:true});
+  expect(await call("steps",{threadId})).toMatchObject({steps:[{outcome:"denied"}]});
+  expect(await call("turbo",{threadId,action:"pause"})).toMatchObject({ok:true});
+  await expect(call("turbo",{threadId,action:"resume"})).rejects.toMatchObject({code:"passkey_step_up_required"});
+  await unlock();
+  expect(await call("turbo",{threadId,action:"resume"})).toMatchObject({ok:true});
+});
 
 test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {
   const prompt = "Review export totals.\n".repeat(130).trim();
@@ -308,6 +328,8 @@ test("cached changes, ownership, project visibility, secrets, normal send and si
   for (let n = 11; n <= 15; n++) await call("send", { threadId, message: "Next", idempotencyKey: key(n) });
   expect(launches).toBe(2);
   await expect(call("send", { threadId, message: "Next", idempotencyKey: key(16) })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("step", { threadId, step: 1, digest: "stale", decision: "deny" })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("turbo", { threadId, action: "pause" })).rejects.toMatchObject({ code: "rate_limited" });
   await call("stop", { threadId });
   expect(custody.signaled.length).toBeGreaterThan(0);
   for (const condition of ["hidden", "other owner"]) {

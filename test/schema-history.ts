@@ -31,6 +31,7 @@ import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "../src/lead-thread-summary-schema.js";
+import { V237_DDL } from "../src/turbo-schema.js";
 import { V236_EFFORT_COLUMN } from "../src/phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "../src/lead-work-schema.js";
 import { V233_ALL_ADDED_DDL, V233_SESSION_COLUMN } from "../src/web-login-passkey-schema.js";
@@ -65,10 +66,13 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+/** Before v237 added Turbo mode's settings and steps. */
+export const V236_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";
+export const v236Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
 /** Before per-phase effort and the expanded Models gate triggers. */
 export const V234_SHAPE_SHA256 = "1ae4f606689ea5bcd1936769b87dd0b07e2d0978a14e85bc3270e59052d3afe5";
 export function v234Schema(): string {
-  let sql = BASELINE_SCHEMA.replaceAll(`, ${V236_EFFORT_COLUMN}`, "");
+  let sql = v236Schema().replaceAll(`, ${V236_EFFORT_COLUMN}`, "");
   for (const ddl of V206_ENGINE_DIRTY_TRIGGERS) if (ddl.includes("engine_dirty_phase_tier_config_")) sql = withoutAdded(sql, ddl);
   return sql.replace("UPDATE OF provider, model, effort ON phase_config", "UPDATE OF provider, model ON phase_config");
 }

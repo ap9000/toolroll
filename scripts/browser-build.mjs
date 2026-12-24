@@ -144,7 +144,7 @@ async function joinAtOnce(built) {
   for (const [name, info] of meta) {
     const sources = Object.keys(info.inputs);
     if (!index.has(name) && !info.entryPoint && sources.length === 1 &&
-        ["src/browser/canvas/attached.tsx", "src/browser/direct-chat/markdown.tsx"].includes(sources[0])) inline.add(name);
+        ["src/browser/canvas/attached.tsx", "src/browser/direct-chat/markdown.tsx", "src/browser/direct-chat/turbo-words.ts"].includes(sources[0])) inline.add(name);
   }
   const exportsOf = piece => meta.get(piece)?.exports ?? [];
   const CORE = "chunk-core-JOINED00.js";

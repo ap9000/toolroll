@@ -1,3 +1,4 @@
+import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
@@ -1566,6 +1567,7 @@ export class DirectChatHost {
     }
     if (turn.stopRequestedAt === null) this.qRun("UPDATE direct_chat_turn SET stop_requested_at = ? WHERE id = ?", stamp, turn.id);
     const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp };
+    withdrawSteps(this.store, turn.id, this.now());
     this.signalStop(found.thread, updated);
     this.reconcileSingleTurn(found.thread, updated);
     const finished = !this.isTurnRunning(threadId);
@@ -1725,6 +1727,9 @@ export class DirectChatHost {
     return { ok: true, removedClone };
   }
   private finalizeSettledTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, settled: DirectChatTurnRow, captureArtifacts: boolean, notifyLead: boolean, diffOverride?: DirectChatDiffSummary | null): void {
+    this.turboUpdates.delete(turn.id);
+    if (thread.provider === "claude") this.qRun("DELETE FROM service_cursor WHERE key=?", "turbo-turn:" + turn.id);
+    withdrawSteps(this.store, turn.id, this.now());
     // Save client-readable relative paths into SQLite assistant_text on settle too (for readers like companion).
     if (!thread.isLegacy && thread.clonePath && settled.assistantText !== "") {
       const rewritten = rewriteClonePaths(settled.assistantText, thread.clonePath);
@@ -1891,8 +1896,21 @@ export class DirectChatHost {
     this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
     return settled;
   }
+  private readonly turboUpdates = new Map<string,string>();
   private reconcileSingleTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow): void {
     const advanced = this.drainTurnLog(thread, turn, false), custodyState = this.assessTurnCustody(turn.id);
+    // Control frames never reach the log. Wake the same readers when only a permission request changed.
+    if (thread.provider === "claude") {
+      if (custodyState.wrapper === "dead" || turn.stopRequestedAt !== null) withdrawSteps(this.store,turn.id,this.now());
+      const update = this.qGet(`SELECT (SELECT version FROM turbo_project WHERE repo=?) AS version,
+        (SELECT MAX(id) FROM turbo_step WHERE turn_id=?) AS last,
+        (SELECT COUNT(*) FROM turbo_step WHERE turn_id=? AND state='pending') AS waiting`,thread.repo,turn.id,turn.id);
+      const fingerprint = JSON.stringify(update);
+      if (this.turboUpdates.get(turn.id) !== fingerprint) {
+        if (!advanced && (update?.["version"] || this.turboUpdates.has(turn.id))) this.notifyThreadChanged(thread.id,turn.id,"turn");
+        this.turboUpdates.set(turn.id,fingerprint);
+      }
+    }
     if (thread.provider === "claude" && turn.status === "running" && turn.byteOffset > 0 && !this.backgroundByTurn.has(turn.id)) {
       this.seedRunningTurnState(turn, thread);
     }

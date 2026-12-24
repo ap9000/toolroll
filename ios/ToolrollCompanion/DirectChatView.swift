@@ -55,6 +55,12 @@ struct DirectChatView: View {
     @State private var readError: String?
     @State private var writeError: String?
     @State private var busy = false
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var showingTurbo = false
+    @State private var turboAction: TurboAction?
+    @State private var turboFailure: (action: TurboAction, message: String)?
+    @State private var availableHeight: CGFloat = 0
+
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
     @State private var composerFocused = false
@@ -85,6 +91,16 @@ struct DirectChatView: View {
             initialAuthority.showCached()
             _authority = State(initialValue: initialAuthority)
         }
+    }
+
+    private var rails: DirectChatGuardrails? {
+        guard let rails = snapshot?.guardrails, rails.state != "off" else { return nil }
+        return rails
+    }
+
+    private var answerFailure: String? {
+        guard let failure = turboFailure, case .answer = failure.action, failure.action.matches(rails) else { return nil }
+        return failure.message
     }
 
     private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
@@ -122,6 +138,16 @@ struct DirectChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { directToolbar }
         .composerBar { directComposerBar }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
+        .sheet(isPresented: $showingTurbo) {
+            if let rails, let snapshot {
+                TurboModeSheet(rails: rails, enabled: canAct(on: snapshot), saving: turboAction != nil,
+                               error: answerFailure == nil ? turboFailure?.message ?? readError : readError, change: performTurbo, load: loadSteps)
+            }
+        }
+        .onChange(of: rails == nil) { _, absent in
+            if absent { showingTurbo = false }
+        }
         .sheet(isPresented: $showStartTerminalSheet) { startTerminalSheet }
         .onChange(of: snapshot?.sessionView) { _, nextView in
             syncMountedTerminal(nextView)
@@ -249,10 +275,31 @@ struct DirectChatView: View {
     private var directToolbar: some ToolbarContent {
         if !showingTerminal, let info = snapshot?.chat {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(info.title).font(.headline)
-                    Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
-                }.lineLimit(1)
+                if let rails {
+                    Button { showingTurbo = true } label: {
+                        VStack(spacing: 0) {
+                            if !dynamicType.isAccessibilitySize {
+                                Text(info.title).font(.headline).foregroundStyle(.primary)
+                            }
+                            Text(rails.line).font(.caption.weight(rails.state == "paused" ? .semibold : .regular))
+                                .foregroundStyle(rails.state == "paused" ? ToolrollTheme.ink : ToolrollTheme.muted)
+                                .layoutPriority(1)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(rails.line)
+                    .accessibilityValue(info.title)
+                    .accessibilityHint("Show Turbo mode details")
+                } else {
+                    VStack(spacing: 0) {
+                        Text(info.title).font(.headline)
+                        Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
+                    }.lineLimit(1)
+                }
             }
         }
         if !showingTerminal, snapshot?.sessionView?.offersTerminal == true {
@@ -271,12 +318,16 @@ struct DirectChatView: View {
         if !showingTerminal {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if let rails, rails.governed, rails.canPause, let snapshot {
+                        Button("Pause Turbo mode", systemImage: "pause") { performTurbo(.pause) }
+                            .disabled(!canAct(on: snapshot) || turboAction != nil)
+                    }
                     if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
                         Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
                     }
                     Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
                 } label: {
-                    AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
+                    AgentFace(agent: snapshot?.chat.agent ?? "", status: rails?.pending.first != nil ? .asking : snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Chat options")
@@ -295,7 +346,12 @@ struct DirectChatView: View {
                 canAct: canAct(on: snapshot),
                 cachedSavedAt: cachedSavedAt,
                 readError: readError,
-                writeError: writeError ?? terminalError,
+                writeError: writeError ?? terminalError ?? (answerFailure == nil && !showingTurbo ? turboFailure?.message : nil),
+                pending: rails?.governed == true ? rails?.pending ?? [] : [],
+                availableHeight: availableHeight,
+                turboBusy: turboAction != nil,
+                turboError: answerFailure,
+                onAnswer: performTurbo,
                 waitingToOpenTerminal: waitingToOpenTerminal || snapshot.sessionView?.isWaitingToSwitch == true,
                 focusRequest: focusRequest,
                 focusChanged: { composerFocused = $0 },
@@ -577,6 +633,11 @@ struct DirectChatView: View {
                     if value.running && !value.chat.readOnly && !app.isOffline {
                         if value.stopping {
                             Text("Stopping…").font(.footnote)
+                        } else if value.guardrails?.pending.first != nil {
+                            HStack(spacing: 6) {
+                                StatusGlyph(.needs)
+                                Text("Needs you").font(.footnote)
+                            }
                         } else if value.chat.live != nil {
                             ThreadSteps(card: ThreadCard(value.chat))
                         } else {
@@ -680,6 +741,88 @@ struct DirectChatView: View {
                        cacheScope: "direct:\(id)", streaming: streaming)
     }
 
+    private func loadSteps(before: Int?) async throws -> DirectChatStepsResponse {
+        guard let ticket = chat.ticket(), scope == app.chatScope else { throw CompanionMacRoutingError.notActive }
+        do {
+            let page = try await app.chatFetch(scope: scope) { [id] in try await $0.directSteps(id, before: before) }
+            guard chat.admits(ticket), scope == app.chatScope else { throw CancellationError() }
+            return page
+        } catch {
+            guard chat.admits(ticket), scope == app.chatScope else { throw CancellationError() }
+            if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                _ = chat.purgeDirectAccess(refusal, ticket: ticket, scope: scope)
+            }
+            throw error
+        }
+    }
+
+    private func performTurbo(_ action: TurboAction) {
+        guard turboAction == nil, let snapshot, canAct(on: snapshot), action.matches(rails),
+              let grant = authority.grant, let ticket = chat.ticket(), scope == app.chatScope else { return }
+        let mac = app.sessionTicket()
+        let session = app.currentSession(mac)
+        let demo = app.isDemoMode
+        func ownsChat() -> Bool {
+            chat.admits(ticket) && app.chatScope == scope && app.isDemoMode == demo
+                && (demo || (session != nil && app.currentSession(mac) === session))
+        }
+        func validate() throws {
+            guard ownsChat(), !showingTerminal, action.matches(rails),
+                  authority.admitsDispatch(grant, current: currentAuthorityContext, connected: app.canRunActions,
+                                           active: conversationActive, readError: readError,
+                                           readOnly: self.snapshot?.chat.readOnly ?? true)
+            else { throw ApprovalLocalRefusal("The chat changed. Check the latest request.") }
+        }
+        turboAction = action
+        turboFailure = nil
+        Task {
+            defer { turboAction = nil }
+            do {
+                try await action.perform(unlocked: {
+                    if demo { return true }
+                    let owedLock = session?.lockOwed == true
+                    guard await app.windowSafe(session), !owedLock else { return false }
+                    return app.approvalsUnlockedUntil(now: Date()) != nil
+                }, unlock: {
+                    try validate()
+                    guard let session else { throw CompanionMacRoutingError.notActive }
+                    try await app.unlockApprovalsNow(ticket: mac, session: session)
+                }, send: { answer in
+                    try validate()
+                    if demo {
+                        try await app.chatFetch(scope: scope) { [id] in try await $0.directTurbo(id, action: answer) }
+                    } else if let session {
+                        // No transport replay of an ambiguous write. Only an explicit step-up retries.
+                        try await session.source.directTurbo(id, action: answer)
+                    } else {
+                        throw CompanionMacRoutingError.notActive
+                    }
+                })
+                guard ownsChat() else { return }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard ownsChat() else { return }
+                if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                    _ = chat.purgeDirectAccess(refusal, ticket: ticket, scope: scope)
+                    return
+                }
+                let message = (error as? CompanionRPCError)?.message
+                    ?? (error as? ApprovalLocalRefusal)?.message ?? loadFailureMessage(error)
+                turboFailure = (action, message)
+            }
+            authority.invalidate()
+            readLifecycle.requestRefresh()
+            if case .answer = action {
+                Task {
+                    guard ownsChat() else { return }
+                    await app.loadInbox(.all, quiet: true)
+                }
+            }
+        }
+    }
+
     private func write(_ message: String?, retry: Bool = false) {
         guard let current = snapshot,
               let pairingTicket = chat.ticket(),
@@ -767,6 +910,12 @@ private struct DirectComposerDock: View {
     let cachedSavedAt: Date?
     let readError: String?
     let writeError: String?
+    let pending: [TurboRequest]
+    let availableHeight: CGFloat
+    let turboBusy: Bool
+    let turboError: String?
+    let onAnswer: (TurboAction) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let waitingToOpenTerminal: Bool
     let focusRequest: Int
     let focusChanged: (Bool) -> Void
@@ -841,6 +990,12 @@ private struct DirectComposerDock: View {
                 }
             }
             if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
+            if let request = pending.first {
+                TurboStepCard(request: request, count: pending.count, availableHeight: availableHeight,
+                              enabled: canAct, saving: turboBusy, error: turboError, answer: onAnswer)
+                    .id(request.digest + "-" + String(request.id))
+                    .transition(.opacity)
+            }
             if !snapshot.chat.readOnly {
                 ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
                              canSend: canAct, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
@@ -850,6 +1005,7 @@ private struct DirectComposerDock: View {
             }
         }
         .font(.footnote)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: pending.first?.id)
         .composerDock()
     }
 

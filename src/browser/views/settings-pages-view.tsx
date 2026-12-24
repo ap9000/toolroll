@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { TurboSettings } from "./turbo-settings.js";
 import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";
 import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
 import type { CheckAccess } from "../../check-access.js";
@@ -1816,6 +1817,8 @@ export function ProjectSettingsPageView({
           )}
         </KSettingsSection>
       ) : null}
+
+      {view.turbo && <TurboSettings key={view.repo + ":" + view.turbo.version} repo={view.repo} turbo={view.turbo} />}
 
       {view.builds ? (
         <KSettingsSection id="builds-at-once" title="Builds at once" state={!view.builds.canChange ? ` · Up to ${view.builds.setting}` : undefined}>

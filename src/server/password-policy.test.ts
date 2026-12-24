@@ -62,7 +62,7 @@ const COOKIE_ONLY_POSTS = [
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).
   'settings.project-flexible',
   // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks a fresh credential).
-  'settings.project-lead-plans',
+  'settings.project-lead-plans', 'settings.project-turbo',
   // Quiet page visits (docs/plans/get-side-effects.md): asking this computer's agent CLIs again, listing GitHub
   // repositories, from the person's own page.
   'lead.check', 'projects.github-list',
@@ -89,7 +89,7 @@ const COOKIE_ONLY_POSTS = [
   // Start release & console release passkey / phone-push handoff (plan-v2 §Slice B #4, Codex finding 8): approver cookie session only, never a token.
   'release.start', 'task.release.passkey-challenge', 'task.release.push-phone',
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
-  'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
+  'direct-chat.step', 'direct-chat.turbo', 'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
   'api.direct-chats.handoff', 'engine.direct-chats.handoff', 'api.direct-chats.rewind', 'engine.direct-chats.rewind', 'api.direct-chats.fork', 'engine.direct-chats.fork',
   // The Direct Chat pages' Ship (everyday-8 #6): its review and its yes, from this computer's browser only.

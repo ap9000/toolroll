@@ -5,6 +5,14 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.216 — 2026-12-23
+
+Let Claude handle routine steps in Direct Chat.
+
+### New
+- **Turbo mode.** In Settings → Project, choose whether Claude can read or edit files, run tests and builds,
+  or use local Git without asking. Pause it in the chat at any time.
+
 ## 0.9.215 — 2026-12-23
 
 See what changed in each version, on every device.
@@ -51,6 +59,9 @@ Fixes for first tasks on slow computers, Linux checks that run side by side, and
 - After a restart, a run that finishes while Toolroll is taking it over is no longer missed.
 - The Task page now explains when a project has no branch checked out. Switch to a branch and the task starts
   automatically.
+
+### New
+- Settings → Project → Turbo mode can approve routine Claude Direct Chat steps automatically. Review other steps in the chat.
 
 ## 0.9.209 — 2026-12-22
 

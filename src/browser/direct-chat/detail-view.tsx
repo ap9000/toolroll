@@ -70,6 +70,8 @@ import {
   type DirectChatTurnItem,
   type UploadedDirectAttachment,
 } from "./helpers.js";
+import { changeChat } from "./turbo-api.js";
+import { HeaderPopover, TurboHeader, useTurboControl } from "./turbo-header.js";
 import { TurnWork } from "./turn-work.js";
 
 const STATUS_WORDS: Record<string, string> = {
@@ -92,6 +94,7 @@ type PendingUpload = {
 };
 
 type EngineDetailPayload = {
+  guardrails?: BrowserDirectChatDetailView["guardrails"];
   thread?: {
     title?: string;
     provider?: string;
@@ -238,6 +241,7 @@ function mergeEngineDetail(
 
   return {
     ...prev,
+    guardrails: data.guardrails ?? null,
     title: thread?.title || prev.title,
     provider: nextProvider,
     ...(nextPickerProvider !== undefined ? { pickerProvider: nextPickerProvider } : {}),
@@ -458,7 +462,6 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const diffRef = useRef<HTMLPreElement>(null);
-  const usageRef = useRef<HTMLDetailsElement>(null);
   const segWrapRef = useRef<HTMLDivElement>(null);
   const chatScrollTopRef = useRef<number | null>(null);
   const startAbortRef = useRef<AbortController | null>(null);
@@ -514,23 +517,6 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     if (!view.running) setStopping(false);
     if (view.reviewAgain) setChangesOpen(true);
   }, [view]);
-
-  // Close the usage disclosure when clicking outside or pressing Escape.
-  useEffect(() => {
-    const onPointer = (e: MouseEvent) => {
-      const el = usageRef.current;
-      if (el?.open && e.target instanceof Node && !el.contains(e.target)) el.open = false;
-    };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && usageRef.current?.open) usageRef.current.open = false;
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, []);
 
   // Restore draft from sessionStorage and clear once the submitted request appears in turns.
   useEffect(() => {
@@ -1234,6 +1220,17 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const queued = state.queuedFollowUp ?? null;
   const queuedHeld = queued !== null && queued.held !== null && queued.held !== undefined && queued.held !== "";
   const contextMeter = formatDirectChatContextMeter(state.usage);
+  const rails = state.guardrails?.state === "off" ? null : state.guardrails;
+  const waiting = !!rails?.pending.length;
+  const turbo = useTurboControl(state.id, rails, () => void refreshDetail());
+  const [Card, setCard] = useState<typeof import("./turbo-card.js").TurboCard | null>(null);
+  const [cardFailed, setCardFailed] = useState(false);
+  const preload = !!rails;
+  useEffect(() => {
+    if (!preload) return;
+    void import("./turbo-card.js").then(module => setCard(() => module.TurboCard)).catch(() => setCardFailed(true));
+  }, [preload]);
+  const Meta = rails ? "div" : "p";
 
   return (
     <div className={cn("lc dc", changesOpen && "dc--panel-open")} data-direct-chat-page="" data-direct-chat-id={state.id}>
@@ -1246,7 +1243,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             </a>
             <div className="dc-header-title">
               <h1 className="k-same">{state.title || "Direct Chat"}</h1>
-              <p className="dc-header-meta">
+              <Meta className="dc-header-meta">
                 <span>{state.project}</span>
                 <span aria-hidden="true">·</span>
                 <span>{state.providerLabel}</span>
@@ -1256,7 +1253,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                     <span className="dc-header-model">{activeModelLabel}</span>
                   </>
                 )}
-              </p>
+                {rails && <>
+                  <span aria-hidden="true">·</span>
+                  <TurboHeader key={state.id} thread={state.id} rails={rails} button={turbo.button} />
+                </>}
+              </Meta>
             </div>
           </div>
 
@@ -1288,30 +1289,25 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
               </span>
             )}
             {state.usage && (
-              <details ref={usageRef} className="dc-usage">
-                <summary className="k-btn k-btn-ghost k-btn-sm dc-usage-btn" aria-label="Token usage">
-                  <span className="tabular-nums">{formatTokenCount(totalTokens)} tokens</span>
-                </summary>
-                <div className="dc-usage-pop" role="region" aria-label="Token usage details">
-                  <p className="dc-usage-title">Token usage</p>
-                  <dl className="tabular-nums dc-usage-dl">
-                    {contextMeter ? (
-                      <div><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></div>
-                    ) : state.usage.contextTokens > 0 ? (
-                      <div><dt>Context</dt><dd>{state.usage.contextTokens.toLocaleString("en-US")}</dd></div>
-                    ) : null}
-                    <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
-                    <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
-                    {state.usage.cacheCreationTokens > 0 && (
-                      <div><dt>Cache writes</dt><dd>{state.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></div>
-                    )}
-                    <div><dt>Output</dt><dd>{state.usage.outputTokens.toLocaleString("en-US")}</dd></div>
-                    {state.usage.costUsd !== null && (
-                      <div><dt>Estimated cost</dt><dd>${state.usage.costUsd.toFixed(4)}</dd></div>
-                    )}
-                  </dl>
-                </div>
-              </details>
+              <HeaderPopover label="Token usage" summary={<span className="tabular-nums">{formatTokenCount(totalTokens)} tokens</span>}>
+                <p className="dc-usage-title">Token usage</p>
+                <dl className="tabular-nums dc-usage-dl">
+                  {contextMeter ? (
+                    <div><dt>Context</dt><dd>{contextMeter.percent}% ({contextMeter.contextTokens.toLocaleString("en-US")} / {contextMeter.contextWindow.toLocaleString("en-US")})</dd></div>
+                  ) : state.usage.contextTokens > 0 ? (
+                    <div><dt>Context</dt><dd>{state.usage.contextTokens.toLocaleString("en-US")}</dd></div>
+                  ) : null}
+                  <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
+                  <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
+                  {state.usage.cacheCreationTokens > 0 && (
+                    <div><dt>Cache writes</dt><dd>{state.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></div>
+                  )}
+                  <div><dt>Output</dt><dd>{state.usage.outputTokens.toLocaleString("en-US")}</dd></div>
+                  {state.usage.costUsd !== null && (
+                    <div><dt>Estimated cost</dt><dd>${state.usage.costUsd.toFixed(4)}</dd></div>
+                  )}
+                </dl>
+              </HeaderPopover>
             )}
             <KButton
               variant={changesOpen ? "tinted" : "ghost"}
@@ -1327,8 +1323,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <KButton variant="tinted" sm type="submit" label="Ship" />
               </PostForm>
             )}
+            {turbo.more}
           </div>
         </header>
+        {turbo.problem && <KNotice>{turbo.problem}</KNotice>}
 
         {passwordDialog !== null && (
           <DirectChatTerminalPasswordPopover
@@ -1412,6 +1410,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         <TurnWork
                           turn={turn}
                           running={isRunningTurn}
+                          waiting={waiting && isRunningTurn}
                           hydrated={hydrated}
                           paths={paths}
                           onOpenFile={jumpToDiffOffset}
@@ -1560,6 +1559,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 <a className="k-link" href={DIRECT_CHAT_TERMINAL_URL}>Open Terminal</a>
               </p>
             )}
+            {rails && Card && <Card key={state.id} thread={state.id} pending={rails.pending} change={changeChat} refresh={() => void refreshDetail()} />}
+            {waiting && !Card && (cardFailed
+              ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
+              : <p role="status">Loading request…</p>)}
             <div className="k-composer-field">
               <div
                 className={cn(

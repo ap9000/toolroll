@@ -16,6 +16,7 @@ import {
 import { FocusTaskCard } from "./ui/task-parts.js";
 import { GalleryUseView, KitView } from "./views/flows-extra-view.js";
 import { TaskResumeView } from "./views/pages-extra-view.js";
+import { TurboSettings } from "./views/turbo-settings.js";
 import { ControlPageView } from "./views/settings-pages-view.js";
 
 function renderField(
@@ -276,6 +277,30 @@ const SAMPLE_FOCUS: BrowserFocusTask = {
   previousResult: null,
   publication: null,
 };
+
+test("Turbo changes bind the project, version and whole scope selection, with proof for wider access", () => {
+  const project = (enabled: boolean) => renderWithContext(createElement(TurboSettings, {
+    repo: "/projects/shop",
+    turbo: { enabled, version: 7, canChange: true, pausedAt: null, pausedBy: null, changed: null, scopes: [
+      { id: "read", label: "Read files", enabled: true },
+      { id: "edit", label: "Edit files", enabled: false },
+      { id: "git", label: "Local git", enabled: true },
+    ] },
+  }), { passwordless: true });
+  const on = project(true);
+  expect([...on.matchAll(/name="action" value="([^"]+)"/g)].map(match => match[1])).toEqual(["off", "scopes", "scopes", "scopes"]);
+  for (const [form, proof, scopes] of [
+    [project(false), true, ["read", "git"]],
+    [on.split("</form>")[0]!, true, []],
+    [on.split("</form>")[1]!, false, ["git"]],
+    [on.split("</form>")[2]!, true, ["read", "edit", "git"]],
+  ] as const) {
+    expect(form).toContain('name="repo" value="/projects/shop"');
+    expect(form).toContain('name="version" value="7"');
+    expect(form.includes('type="password"')).toBe(proof);
+    expect([...form.matchAll(/name="scope" value="([^"]+)"/g)].map(match => match[1])).toEqual(scopes);
+  }
+});
 
 describe("M3 step-up & /control form regressions", () => {
   test("ControlPageView uses /control/setup-preview, /control/setup-approve, and project-instructions proof", () => {

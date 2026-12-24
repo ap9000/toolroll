@@ -77,7 +77,7 @@
 .cv-returns { display: grid; gap: 12px; margin-top: 32px; }
 @media (min-width: 761px) {
   .dc > .cv-pane { flex: 0 0 max(min(420px, 52.5%), 50%); }
-  .dc:has(> .cv-pane) :is(.dc-usage, .dc-context-meter, .dc-back-text) { display: none; }
+  .dc:has(> .cv-pane) :is(.dc-usage:not(.dc-turbo), .dc-context-meter, .dc-back-text) { display: none; }
   .so-workspace--kit [data-kit-page].so-task-page:has(> .cv-pane) {
     display: grid; grid-template-columns: minmax(0,1fr) max(min(420px,52.5%),50%); align-items: start;
   }

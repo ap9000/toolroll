@@ -97,11 +97,20 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let steps: [ThreadStep]
     public let retryAt: Date?
 
-    public init(_ chat: DirectChatSummary) {
+    public init(_ chat: DirectChatSummary, turboPending: Bool = false) {
         retryAt = nil
         id = .direct(chat.id)
-        title = chat.title
         agent = chat.agent
+        if turboPending {
+            title = "Allow this step?"
+            status = .asking
+            summary = "\(chat.agent) · Needs you"
+            activity = chat.title
+            steps = []
+            signal = nil
+            return
+        }
+        title = chat.title
         let live = chat.readOnly ? nil : chat.live
         let needsAnswer = !chat.readOnly && (chat.sessionView?.needsAnswer == true || live?.state == "asking")
         status = chat.readOnly ? .fine : (needsAnswer ? .asking : live?.status ?? .unknown)

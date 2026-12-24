@@ -1016,6 +1016,7 @@ export type BrowserDirectChatTimelineEntry =
 export type BrowserDirectChatDetailView = {
   usage?: import("../../agent-thread/providers.js").DirectChatUsage | null;
   kind: "direct-chat-detail";
+  guardrails?: import("../../contracts/engine-api.js").DirectChatDetail["guardrails"];
   id: string;
   title: string;
   project: string;

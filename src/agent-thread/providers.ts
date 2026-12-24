@@ -784,7 +784,7 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
  * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env).
  * `fenced`: the turn runs inside Toolroll's OS fence (chat-turn.ts), so Codex's own sandbox is off, as a Mac build's is
  * (macOS can't run one sandbox inside another); unfenced, Codex keeps its workspace-write sandbox. */
-export function buildProviderCommand(input: { store?: Store; provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean; stdinPrompt?: boolean }): string[] {
+export function buildProviderCommand(input: { store?: Store; provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean; turbo?: boolean; stdinPrompt?: boolean }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
   if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
@@ -792,7 +792,7 @@ export function buildProviderCommand(input: { store?: Store; provider: DirectCha
     return [
       "-p",
       ...(input.stdinPrompt === true ? ["--input-format", "stream-json"] : []),
-      "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto",
+      "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", ...(input.turbo ? ["default", "--permission-prompt-tool", "stdio"] : ["auto"]),
       ...(modelId ? ["--model", modelId] : []),
       ...(effort ? ["--effort", effort] : []),
       ...(sessionId ? ["--resume", sessionId] : []),

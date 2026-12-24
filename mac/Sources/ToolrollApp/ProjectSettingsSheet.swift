@@ -37,7 +37,6 @@ public struct ProjectSettingsSheet: View {
             ?? store.terminalsResponse?.projects.first(where: {
                 $0.name.caseInsensitiveCompare(selectedProjectName) == .orderedSame
             })?.path
-            ?? store.terminalsResponse?.projects.first?.path
     }
 
     public var body: some View {
@@ -122,7 +121,20 @@ public struct ProjectSettingsSheet: View {
                 if store.activeProfile.isDemo {
                     Text("Connect a workspace to change project settings.").foregroundStyle(.secondary)
                 } else {
-                    if let snap = store.projectSettingsSnapshot {
+                    if let snap = store.projectSettingsSnapshot, snap.repoPath == activeRepoPath, !isLoading {
+                        if let turbo = snap.turbo {
+                            ProjectTurboSection(store: store, snapshot: snap, settings: turbo) { issue, message in
+                                feedback = (issue, message)
+                                _ = await store.loadProjectSettings(repoPath: snap.repoPath)
+                            }
+                            .id(snap.repoPath + "#\(turbo.version)")
+                        } else {
+                            Button("Turbo mode in web settings…") {
+                                let query = ToolrollClient.formEncoded([("repo", snap.repoPath)])
+                                store.openInBrowser(path: "/settings/project?\(query)#turbo")
+                            }
+                            .buttonStyle(.link)
+                        }
                         liveViewSection(snap)
                         networkSection(snap)
                         worktreeSetupSection(snap)

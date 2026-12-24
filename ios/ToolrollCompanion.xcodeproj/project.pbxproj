@@ -34,6 +34,7 @@
 		AA0000340000000000000001 /* ChatMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000340000000000000001 /* ChatMessageRow.swift */; };
 		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
 		AADC00330000000000000001 /* DirectChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000001 /* DirectChatView.swift */; };
+		AADC00330000000000000002 /* TurboModeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000002 /* TurboModeView.swift */; };
 		AADC00340000000000000001 /* ThreadViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00340000000000000001 /* ThreadViews.swift */; };
 		AA00AF330000000000000001 /* ListActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF330000000000000001 /* ListActions.swift */; };
 		AA0000F50000000000000001 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F50000000000000001 /* VoiceInputController.swift */; };
@@ -88,6 +89,7 @@
 		AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */; };
 		AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */; };
 		AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */; };
+		AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -157,6 +159,7 @@
 		BB0000340000000000000001 /* ChatMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessageRow.swift; sourceTree = "<group>"; };
 		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		BBDC00330000000000000001 /* DirectChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatView.swift; sourceTree = "<group>"; };
+		BBDC00330000000000000002 /* TurboModeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeView.swift; sourceTree = "<group>"; };
 		BBDC00340000000000000001 /* ThreadViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadViews.swift; sourceTree = "<group>"; };
 		BB00AF330000000000000001 /* ListActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListActions.swift; sourceTree = "<group>"; };
 		BB0000F50000000000000001 /* VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputController.swift; sourceTree = "<group>"; };
@@ -210,6 +213,7 @@
 		BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeSurfacesUITests.swift; sourceTree = "<group>"; };
 		BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadTranscriptJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatTerminalJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboModeJourneyUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -297,6 +301,7 @@
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
 				BBDC00330000000000000001 /* DirectChatView.swift */,
+				BBDC00330000000000000002 /* TurboModeView.swift */,
 				BBDC00340000000000000001 /* ThreadViews.swift */,
 				BB00AF330000000000000001 /* ListActions.swift */,
 				BB0000F50000000000000001 /* VoiceInputController.swift */,
@@ -378,6 +383,7 @@
 				BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */,
 				BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */,
 				BBUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift */,
+				BBUI00110000000000000002 /* TurboModeJourneyUITests.swift */,
 				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
 				BBUI000040000000000000001 /* CompanionJourneyUITests.swift */,
 				BBUI000030000000000000001 /* JourneySupport.swift */,
@@ -586,6 +592,7 @@
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
 				AADC00330000000000000001 /* DirectChatView.swift in Sources */,
+				AADC00330000000000000002 /* TurboModeView.swift in Sources */,
 				AADC00340000000000000001 /* ThreadViews.swift in Sources */,
 				AA00AF330000000000000001 /* ListActions.swift in Sources */,
 				AA0000F50000000000000001 /* VoiceInputController.swift in Sources */,
@@ -642,6 +649,7 @@
 				AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */,
 				AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */,
 				AAUI00110000000000000001 /* DirectChatTerminalJourneyUITests.swift in Sources */,
+				AAUI00110000000000000002 /* TurboModeJourneyUITests.swift in Sources */,
 				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,
 				AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */,
 				AAUI000030000000000000001 /* JourneySupport.swift in Sources */,

@@ -51,6 +51,7 @@ const FIXTURE_MAP: Record<string, EngineResponseName> = {
   "automations-every-kind.json": "automations",
   "projects.json": "projects",
   "direct-chats-list.json": "directChatsList",
+  "direct-chat-steps.json": "directChatSteps",
   "direct-chat-detail.json": "directChatDetail",
   "direct-chat-started.json": "directChatStarted",
   "direct-chat-start-refused.json": "directChatStarted",

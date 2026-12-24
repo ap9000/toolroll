@@ -203,3 +203,27 @@ struct DirectChatSessionViewProof {
         }
     }
 }
+
+extension DirectChatSessionViewProof {
+    @Test func turboDecisionKeepsChatAndDraft() async throws {
+        let store = WorkbenchStore(demoMode: true)
+        let need = try #require(store.turboNeeds.first)
+        let id = try #require(need.turboThreadId)
+        store.openTurboChat(id)
+        let chat = try #require(store.selectedChatThread)
+        let step = try #require(chat.pendingStep)
+        #expect(store.turboTitle(need) == chat.title)
+        store.chatReplyDrafts[id] = ComposerDraft(text: "Check the refund totals too.")
+        await store.changeTurbo(id, action: .pause)
+        #expect(store.selectedChatThread?.guardrails?.canResume == true)
+        await store.changeTurbo(id, action: .resume)
+        #expect(store.selectedChatThread?.pendingStep == step)
+        let result = await store.answerTurbo(id, step: step, decision: .deny)
+        #expect(result == nil)
+        #expect(store.turboNeeds.isEmpty && store.selectedChatThread?.pendingStep == nil)
+        #expect(store.chatReplyDrafts[id]?.text == "Check the refund totals too.")
+        _ = await store.answerTurbo(id, step: step, decision: .allow)
+        let history = try await store.loadTurboSteps(id, before: nil)
+        #expect(history.steps.filter { $0.id == step.id }.map(\.outcome) == ["denied"])
+    }
+}

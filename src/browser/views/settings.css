@@ -103,3 +103,15 @@
   .whats-new { max-width: 712px; padding: 16px 16px 32px; }
   .whats-new section { padding: 20px; }
 }
+
+/* Keep the switches aligned, with the routine steps inset under their parent. */
+#turbo .k-frow { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+#turbo .k-switch { min-width: 5em; }
+#turbo .turbo-scopes { padding: 4px 0 4px 16px; }
+#turbo .turbo-scopes .k-frow { min-height: 32px; padding-block: 2px; border: 0; }
+#turbo .turbo-scopes .k-frow-t { font-weight: 400; }
+#turbo .k-note { margin-top: 8px; }
+@media (max-width: 760px) {
+  #turbo :is(.k-frow-t, .k-ssec-t) { font-size: 1rem; }
+  #turbo :is(.k-note, .k-frow-h) { font: var(--tr-type-footnote); line-height: 1.45; }
+}

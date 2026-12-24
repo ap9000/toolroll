@@ -4,6 +4,10 @@ import Testing
 import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.DirectChatGuardrails
+import struct ToolrollShared.TurboRequest
+import struct ToolrollShared.DirectChatStepsResponse
+import struct ToolrollShared.TurboStep
 import struct ToolrollShared.WhatsNew
 @testable import ToolrollApp
 import ToolrollRoadmapUI
@@ -155,6 +159,69 @@ func renderWindowsForReview() async throws {
             s.splitPane(axis: .vertical, content: .terminal(program: "shell", project: nil))
         }),
     ]
+    for chat in DemoFixtures.turboChats {
+        let rules = try #require(chat.guardrails)
+        let name = "turbo-" + (rules.governed ? rules.state : "codex")
+        shots.append((name, CGSize(width: 1280, height: 800), { store in
+            AnyView(HStack(spacing: 0) {
+                InboxSidebarView(store: store).frame(width: 260)
+                AgentChatView(store: store, thread: chat)
+            })
+        }, { $0.selectChatThread(chat.id) }))
+        shots.append((name + "-details", CGSize(width: 300, height: 420), { store in
+            AnyView(TurboPopover(store: store, threadID: chat.id, rules: rules).background(ToolrollPalette.paper))
+        }, { _ in }))
+    }
+    let pending = try #require(DemoFixtures.turboChats.first)
+    let push = try #require(pending.pendingStep)
+    let rules = try #require(pending.guardrails)
+    let turbo = try JSONDecoder().decode(TurboSettings.self, from: Data(#"""
+        {"enabled":true,"version":1,"canChange":true,
+         "scopes":[{"id":"read","label":"Read files","enabled":true},{"id":"edit","label":"Edit files","enabled":true},
+                   {"id":"checks","label":"Run tests and builds","enabled":true},{"id":"git","label":"Local git","enabled":false}]}
+        """#.utf8))
+    let snapshot = ToolrollClient.ProjectSettingsSnapshot(repoPath: "/shop", projectName: "Shop",
+        liveCommandsShown: false, liveViewNonce: nil, networkOpen: false, networkLocalAny: false,
+        networkHosts: "", concurrency: 1, suggestedSetupCommand: "", turbo: turbo)
+    shots.append(("turbo-settings", CGSize(width: 580, height: 570), { store in
+        AnyView(WorkspaceForm {
+            ProjectTurboSection(store: store, snapshot: snapshot, settings: turbo) { _, _ in }
+        })
+    }, { _ in }))
+    shots.append(("turbo-popover", CGSize(width: 300, height: 340), { store in
+        AnyView(TurboPopover(store: store, threadID: pending.id, rules: rules).background(ToolrollPalette.paper))
+    }, { _ in }))
+    shots.append(("turbo-card", CGSize(width: 760, height: 220), { store in
+        AnyView(TurboStepCard(store: store, threadID: pending.id, step: push, count: 3)
+            .frame(maxHeight: .infinity).background(ToolrollPalette.ground))
+    }, { _ in }))
+    let command = "git push origin " + String(repeating: "checkout-rounding-", count: 20)
+    let long = TurboRequest(id: 1, digest: "long", title: "git push", reason: push.reason,
+                            detail: #"{"tool":"Bash","input":{"command":"\#(command)"}}"#, hidden: false, askedAt: push.askedAt)
+    let hidden = TurboRequest(id: 2, digest: "hidden", title: "Requested a tool", reason: "The input may contain a secret.",
+                              detail: "The input may contain a secret.", hidden: true, askedAt: push.askedAt)
+    for (name, requests) in [("long", [long, hidden, push]), ("hidden", [hidden]), ("minimum", [long, hidden, push])] {
+        var sample = pending
+        sample.guardrails = DirectChatGuardrails(state: "on", governed: true, line: "Turbo mode on", canPause: true,
+                                               canResume: false, autoCount: 0, pending: requests)
+        let chat = sample
+        let size = name == "minimum" ? CGSize(width: 320, height: 580) : CGSize(width: 390, height: 844)
+        shots.append(("turbo-" + name, size, { store in
+            AnyView(AgentChatView(store: store, thread: chat).dynamicTypeSize(.xLarge))
+        }, { store in store.chatThreads = [chat]; store.selectChatThread(chat.id) }))
+    }
+    for state in ["history", "empty", "failure"] {
+        shots.append(("turbo-" + state, CGSize(width: 300, height: 380), { _ in
+            AnyView(VStack(alignment: .leading, spacing: 16) {
+                TurboActivity { _ in
+                    if state == "failure" { throw ToolrollClientError.refused("Couldn’t load the steps.") }
+                    if state == "empty" { return DirectChatStepsResponse() }
+                    let latest = TurboStep(id: 3, summary: "git push", outcome: "allowed", by: "Alex", at: "2026-12-21T22:02:00Z")
+                    return DirectChatStepsResponse(steps: [latest] + DemoFixtures.turboHistory, next: 1)
+                }
+            }.padding(16).frame(width: 300, alignment: .leading).background(ToolrollPalette.paper))
+        }, { _ in }))
+    }
     for state in DemoFixtures.WatchState.allCases {
         shots.append(("watch-task-" + state.rawValue, CGSize(width: state == .working ? 620 : 1440, height: 900),
                       { AnyView(TaskCockpitView(store: $0)) }, { $0.demoWatch = state }))
@@ -227,6 +294,22 @@ func renderWindowsForReview() async throws {
             frame.wantsLayer = true
             frame.layoutSubtreeIfNeeded()
             frame.displayIfNeeded()
+            if name == "turbo-long" || name == "turbo-minimum" {
+                func descendants(_ view: NSView) -> [NSView] {
+                    view.subviews.flatMap { [$0] + descendants($0) }
+                }
+                let views = descendants(host)
+                let composer = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+                let field = composer.convert(composer.bounds, to: host)
+                #expect(host.bounds.contains(field))
+                let command = try #require(views.compactMap { $0 as? NSScrollView }.first {
+                    $0.bounds.width < size.width && ($0.documentView?.bounds.height ?? 0) > $0.bounds.height
+                })
+                let block = command.convert(command.bounds, to: host)
+                #expect(host.bounds.contains(block))
+                #expect(block.height > 0 && block.height <= 120)
+                #expect(block.maxY < field.minY)
+            }
             let rep = try windowBitmap(frame, sessions: Array(store.terminalStore.sessions.values))
             if #available(macOS 26, *) {
                 try captureGlassContent(in: frame, bitmap: rep)

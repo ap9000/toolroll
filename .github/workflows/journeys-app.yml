@@ -214,9 +214,10 @@ jobs:
         run: |
           groups="watch,pages,stop,lead,maya,rosa,memory,mail,direct-chat,update"
           node scripts/e2e-parallel.mjs scripts/app-e2e.mjs --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" --run-groups "$groups" --every-group
-      - if: ${{ failure() }}
+      # Keep full failure reports. Successful app journeys publish only the Turbo review images.
+      - if: ${{ failure() || (success() && github.job == 'journeys') }}
         uses: actions/upload-artifact@v4
         with:
           name: journeys-app
-          path: ${{ runner.temp }}/journeys
+          path: ${{ runner.temp }}/journeys${{ job.status == 'success' && '/**/turbo-*.png' || '' }}
           retention-days: 7

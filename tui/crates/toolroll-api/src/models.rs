@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "11e0e2d044e7f657bf10db5060aa55f0145a058910dc72df24cc2f6a0b2a6896";
+    "be935dc9b48cd52c792ca374f5db4cd3fc2453605fc04567e44b353366e1bd92";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -19,6 +19,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "directChatShipPreview",
     "directChatShipped",
     "directChatStarted",
+    "directChatSteps",
     "directChatsList",
     "hello",
     "leadChat",
@@ -1727,6 +1728,24 @@ pub struct DirectChatsList {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TurboStep {
+    pub id: i64,
+    pub summary: String,
+    pub scope_label: Option<String>,
+    pub outcome: String,
+    pub by: Option<String>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectChatSteps {
+    pub steps: Vec<TurboStep>,
+    pub next: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTool {
     pub id: String,
     pub ordinal: i64,
@@ -1825,6 +1844,39 @@ pub struct DirectChatSlashCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurboScope {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TurboRequest {
+    pub id: i64,
+    pub digest: String,
+    pub title: String,
+    pub reason: String,
+    pub detail: String,
+    pub hidden: bool,
+    pub asked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatGuardrails {
+    pub state: String,
+    pub governed: bool,
+    pub scopes: Vec<TurboScope>,
+    pub line: String,
+    pub note: Option<String>,
+    pub can_pause: bool,
+    pub can_resume: bool,
+    pub auto_count: i64,
+    pub pending: Vec<TurboRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
@@ -1840,6 +1892,8 @@ pub struct DirectChatDetail {
     pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<DirectChatGuardrails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

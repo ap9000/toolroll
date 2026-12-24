@@ -147,6 +147,8 @@ public protocol CompanionDataSource: Sendable {
     func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult
     /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
     func directList() async throws -> [DirectChatSummary]
+    func directTurbo(_ id: String, action: TurboAction) async throws
+    func directSteps(_ id: String, before: Int?) async throws -> DirectChatStepsResponse
     func directRead(_ id: String, version: String?) async throws -> DirectRead
     func directDiff(_ id: String) async throws -> DirectDiff
     func directStart(card: Int, stamp: String, key: String) async throws -> String
@@ -1318,12 +1320,12 @@ public struct DemoCompanionSource: CompanionDataSource {
         case .archived: rows = all.rows
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
-        // The demo's one workflow decision waits beside its tasks, as a Mac sends it to an approver's iPhone.
+        let asks = [CompanionDemoFlow.need] + (await DemoDirectChatBook.shared.turbo.needs)
         let needs = all.needs.map { group in
-            group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + 1, rows: [CompanionDemoFlow.need] + group.rows) : group
+            group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + asks.count, rows: asks + group.rows) : group
         }
         return WorkRows(
-            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount + 1,
+            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount + asks.count,
             groups: nil, rows: rows, needs: needs, next: nil, room: all.room
         )
     }
@@ -1668,7 +1670,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await DemoDirectChatBook.shared.send(id, message: message)
     }
 
-    public func directStop(_ id: String) async throws {}
+    public func directStop(_ id: String) async throws { await DemoDirectChatBook.shared.stopTurbo(id) }
 
     public func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult {
         try await DemoDirectChatBook.shared.closeTerminal(id)

@@ -927,6 +927,20 @@ export const directChatSlashCommandSchema = z.object({
   opensInTerminal: z.boolean().optional(),
   argsHint: z.string().nullable().optional(),
 });
+export const directChatStepsSchema = z.object({
+  steps: z.array(z.object({
+    id: z.number().int(), summary: z.string(), scopeLabel: z.string().nullable(),
+    outcome: z.string(), by: z.string().nullable(), at: z.string(),
+  })),
+  next: z.number().int().nullable(),
+});
+
+export const directChatGuardrailsSchema = z.object({
+  state: z.enum(["off","on","paused"]), governed: z.boolean(), scopes: z.array(z.object({ id:z.string(),label:z.string() })),
+  line:z.string(),note:z.string().nullable(),canPause:z.boolean(),canResume:z.boolean(),autoCount:z.number().int(),
+  pending:z.array(z.object({ id:z.number().int(),digest:z.string(),title:z.string(),reason:z.string(),detail:z.string(),hidden:z.boolean(),askedAt:z.string() })),
+});
+
 export const directChatDetailSchema = z.object({
   version,
   room: z.string(),
@@ -946,6 +960,7 @@ export const directChatDetailSchema = z.object({
   sessionView: sessionViewSchema.optional(),
   queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
   slashCommands: z.array(directChatSlashCommandSchema).optional(),
+  guardrails: directChatGuardrailsSchema.nullish(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -1972,9 +1987,10 @@ export const ENGINE_RESPONSES = {
   termState: { route: "GET /term/state", schema: termStateSchema },
   termStarted: { route: "POST /term/start, /term/agent/sign-in, /term/agent/install", schema: termStartedSchema },
   directChatsList: { route: "GET /engine/direct-chats", schema: directChatsListSchema },
+  directChatSteps: { route: "GET /engine/direct-chats/<id>/steps", schema: directChatStepsSchema },
   directChatDetail: { route: "GET /engine/direct-chats/<id>", schema: directChatDetailSchema },
   directChatStarted: { route: "POST /engine/direct-chats, /engine/direct-chats/<id>/messages", schema: directChatStartedSchema },
-  directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel}", schema: directChatMutatedSchema },
+  directChatMutated: { route: "POST /engine/direct-chats/<id>/{stop,model,delete,apply-main-edits,ship-cancel,steps/<step>,turbo}", schema: directChatMutatedSchema },
   directChatShipPreview: { route: "POST /engine/direct-chats/<id>/ship-preview", schema: directChatShipPreviewSchema },
   directChatShipped: { route: "POST /engine/direct-chats/<id>/ship", schema: directChatShippedSchema },
   directChatAttached: { route: "POST /engine/direct-chats/<id>/attachments", schema: directChatAttachedSchema },

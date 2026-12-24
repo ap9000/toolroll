@@ -1,3 +1,4 @@
+import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
@@ -27,6 +28,7 @@ export const DIRECT_ROUTES = new Set([
   "chat.direct.diff",
   "chat.direct.start",
   "chat.direct.send",
+  "chat.direct.steps", "chat.direct.step", "chat.direct.turbo",
   "chat.direct.stop",
   "chat.direct.terminal.challenge",
   "chat.direct.terminal.commit",
@@ -149,7 +151,10 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
   return { key: JSON.stringify(["threads", p.deviceId]), valid, fingerprint: () => withActor(null, () => {
     if (!valid()) return null;
     const repos = visibleRepos(p);
-    const rows = runtime.store.handle.prepare(`SELECT th.repo, th.id, th.updated_at, t.status, t.byte_offset, t.stop_requested_at,
+    const rows = runtime.store.handle.prepare(`SELECT th.repo, th.id, th.updated_at, (SELECT version FROM turbo_project WHERE repo=th.repo) AS turbo,
+        (SELECT MAX(id) FROM turbo_step WHERE thread_id=th.id) AS last_step,
+        (SELECT COUNT(*) FROM turbo_step WHERE thread_id=th.id AND state='pending') AS pending_steps,
+        t.status, t.byte_offset, t.stop_requested_at,
         c.settled_at FROM direct_chat_thread th LEFT JOIN direct_chat_turn t ON t.id =
         (SELECT id FROM direct_chat_turn WHERE thread_id=th.id ORDER BY seq DESC LIMIT 1)
         LEFT JOIN direct_chat_custody c ON c.turn_id=t.id WHERE th.owner=? AND th.archived_at IS NULL ORDER BY th.id`).all(p.accountName);
@@ -391,7 +396,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       carried.set(turn, requests);
     }
     const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
-    const inputs = [head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
+    const rails = guardrails(store, t, directChatProviderLabel(t.provider));
+    const inputs = [rails, head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id), sv ?? null];
     const db = store.handle;
     const revision = countsWritesOf(db) ? dataVersionThisTurn(db, true) : null;
     const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
@@ -414,7 +420,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const tag = sha256(JSON.stringify([inputs, [...origins], [...prompts]]));
     if (key !== null) previous = { key, tag };
     if (tag === version) return { unchanged: true };
-    const result = { chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
+    const result = { guardrails: rails, chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
       activity: running ? head.live.activity ?? null : null,
       waitingOrigin: queued ? originFor(queued.requestIds ?? [queued.requestId]) : null,
       waiting: queued ? phoneChatText(queued.prompt, 16000) : null, held: !!queued?.held,
@@ -640,6 +646,35 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const start = method === "chat.direct.start", send = method === "chat.direct.send";
     const id = start ? "" : stringOf(params, "threadId", true)!;
     const target = start ? null : thread(p, id);
+    if (target && method === "chat.direct.steps") {
+      onlyKeys(params, ["threadId","before"]);
+      const before = Number(params["before"] ?? Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(before) || before <= 0) refuse("invalid_params","Invalid step cursor.");
+      return stepHistory(store,id,before);
+    }
+    if (target && (method === "chat.direct.step" || method === "chat.direct.turbo")) {
+      take(p);
+      const result = store.transact(() => {
+        const actor = admit(p), current = thread(p,id);
+        if (method === "chat.direct.step") {
+          onlyKeys(params,["threadId","step","digest","decision"]);
+          const step = Number(params["step"]);
+          if (!Number.isSafeInteger(step) || step < 1) refuse("invalid_params","Invalid step.");
+          const decision = stringOf(params,"decision",true)!;
+          if (decision === "allow") unlocked(p,current.repo);
+          return decideStep(store,id,actor.name,step,stringOf(params,"digest",true)!,decision,clock());
+        }
+        onlyKeys(params,["threadId","action"]);
+        const action = params["action"];
+        if (action !== "pause" && action !== "resume") return refuse("invalid_params","Choose pause or resume.");
+        if (action === "resume") unlocked(p,current.repo);
+        return changeTurbo(store,current.repo,actor.name,clock(),{ action });
+      });
+      if (!result.ok) return refuse("refused",result.error);
+      host.notifyThreadChanged(id);
+      onMutated();
+      return result;
+    }
     if (target && !send) {
       onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version"] : ["threadId"]);
       if (method === "chat.direct.read") return read(p, route, target, stringOf(params, "version", false));
