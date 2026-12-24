@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { PageRead, PageRecord } from "../../contracts/canvas-page.js";
 import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
+import { threadWhen } from "../views/when.js";
 import { keyed } from "../mutation-key.js";
 import { loadDocument } from "../navigate.js";
 import { draftKey, draftsEnded, pageRequest, readPageDraft, storePageDraft } from "./page-drafts.js";
@@ -36,6 +37,35 @@ export function recover(key:string, slug?:string): Draft | null {
   return null;
 }
 
+// Measure off the page so a long document never collapses under the scroll position.
+function paperHeight(field: HTMLTextAreaElement, text: string) {
+  const measure = field.cloneNode(false) as HTMLTextAreaElement;
+  measure.value = text;
+  measure.tabIndex = -1;
+  measure.style.cssText = `position:fixed;visibility:hidden;top:0;height:0;width:${field.clientWidth}px`;
+  field.after(measure);
+  const height = measure.scrollHeight;
+  measure.remove();
+  return height;
+}
+
+function fit(field: HTMLTextAreaElement) {
+  if (!CSS.supports("field-sizing: content")) {
+    field.style.height = paperHeight(field, field.value) + "px";
+    field.scrollTop = 0;
+  }
+}
+
+function revealCaret(field: HTMLTextAreaElement, pane: HTMLElement) {
+  if (!document.documentElement.hasAttribute("data-mobile-keyboard") || document.activeElement !== field) return;
+  const bounds = pane.getBoundingClientRect(), rect = field.getBoundingClientRect();
+  if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) return;
+  const bottom = rect.top + paperHeight(field, field.value.slice(0, field.selectionEnd));
+  const top = bottom - parseFloat(getComputedStyle(field).lineHeight);
+  if (bottom > bounds.bottom) pane.scrollTop += bottom - bounds.bottom + 8;
+  else if (top < bounds.top) pane.scrollTop += top - bounds.top - 8;
+}
+
 export function Writing({owner,project,original,cancel,saved}: {
   owner:string; project:string; original?:PageRead; cancel:() => void; saved?:(detail:PageRead, before:string) => void;
 }) {
@@ -58,6 +88,33 @@ export function Writing({owner,project,original,cancel,saved}: {
   const title = draft.title.trim();
   const valid = !busy && !conflict && title && (!current || title !== current.frontmatter.title || draft.body !== current.body);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const heading = useRef<HTMLTextAreaElement>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  const writing = !preview && !conflict;
+  useLayoutEffect(() => {
+    const body = ref.current, name = heading.current, scroll = pane.current;
+    if (!writing || !body || !name || !scroll) return;
+    const resize = () => {
+      fit(name);
+      fit(body);
+      revealCaret(document.activeElement === name ? name : body, scroll);
+    };
+    (current ? body : name).focus({preventScroll:true});
+    const observer = new ResizeObserver(resize);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [writing, current]);
+
+  useLayoutEffect(() => { if (heading.current) fit(heading.current); }, [draft.title, writing]);
+  useLayoutEffect(() => { if (ref.current) fit(ref.current); }, [draft.body, writing]);
+
+  function endOfPage(y: number) {
+    const body = ref.current;
+    if (!body || body.disabled || y < body.getBoundingClientRect().bottom) return;
+    body.focus({preventScroll:true});
+    body.setSelectionRange(body.value.length, body.value.length);
+    revealCaret(body, pane.current!);
+  }
 
   useLayoutEffect(() => {
     const end = () => { mounted.current = false; cancel(); };
@@ -91,7 +148,7 @@ export function Writing({owner,project,original,cancel,saved}: {
           next.body === (latest?.body ?? "")) storePageDraft(storage,null);
       else storePageDraft(storage,next);
       warn("");
-    } catch { warn("Can’t keep a draft on this device. Copy your text before leaving."); }
+    } catch { warn("Draft not saved here. Copy before leaving."); }
   }
   async function copy() {
     const text = documentText(conflict ? draft : draft.mine ?? draft);
@@ -145,7 +202,7 @@ export function Writing({owner,project,original,cancel,saved}: {
         }
         loadDocument(pageLink(project,draft.slug));
       }
-    } catch { say("Couldn’t confirm the save. Check your connection and try again."); }
+    } catch { say("Couldn’t confirm the save. Check your connection."); }
     finally { pending.current = false; setBusy(false); }
   }
   useLayoutEffect(() => {
@@ -162,11 +219,11 @@ export function Writing({owner,project,original,cancel,saved}: {
   });
 
   const meta = conflict?.frontmatter;
-  const time = meta?.updated_at && Date.parse(meta.updated_at);
+  const time = meta?.updated_at && threadWhen(meta.updated_at);
   return <div className="cv-writing" data-page-dirty={dirty || undefined}>
     <header className="cv-top">
       <KButton variant="ghost" label="Cancel" disabled={busy} onClick={discard} />
-      {(conflict || draft.mine || warning || message) && <KButton label={draft.mine && !conflict ? "Copy earlier draft" : "Copy mine"}
+      {(conflict || draft.mine || warning || message) && <KButton variant="ghost" label={draft.mine && !conflict ? "Copy earlier draft" : "Copy mine"}
         onClick={() => void copy()} />}
       {conflict ? <KButton variant="primary" label="Edit latest" onClick={() => {
         change({...fromPage(conflict), slug:draft.slug, digest:conflict.digest, mine:{title:draft.title, body:draft.body}},conflict);
@@ -175,21 +232,27 @@ export function Writing({owner,project,original,cancel,saved}: {
         <KButton variant="primary" label="Save" disabled={!valid} busy={busy && "Saving…"} onClick={() => void save()} />
       </>}
     </header>
-    <div role="status" className="cv-info">{[warning,message].filter(Boolean).join(" ")}</div>
-    {copyText && <textarea className="cv-copy-text" readOnly aria-label="Your draft" autoFocus onFocus={e => e.target.select()} value={copyText} />}
-    <div className="cv-body"><div className="cv-paper">
+    <div className="cv-feedback">
+      <div role="status" className="cv-note">{[warning,message].filter(Boolean).join(" ")}</div>
+      {copyText && <textarea className="cv-copy-text" readOnly aria-label="Your draft" autoFocus onFocus={e => e.target.select()} value={copyText} />}
+    </div>
+    <div key={conflict?.digest} ref={pane} className="cv-body" onClick={e => {
+      if (e.target === e.currentTarget || e.target === ref.current?.parentElement) endOfPage(e.clientY);
+    }}><div className="cv-paper">
       {conflict && meta ? <>
-        <p role="alert">{meta.updated_by || "Someone"} saved a new version{time && Number.isFinite(time) ? " on " + new Date(time).toLocaleString() : ""}.</p>
-        <p>Changes from their version to yours</p>
+        <p className="cv-note" role="alert">{meta.updated_by || "Someone"} saved a new version.{time && " · " + time}</p>
+        <p className="cv-comparison">Changes from their version to yours</p>
         <Changes base={{state:"edit",body:savedText(conflict)}} current={documentText(draft)} option="" />
       </> : preview ? <>
         <h1 className="cv-title">{draft.title}</h1>
         <Preview text={draft.body} project={project} />
       </> : <>
-        <input className="cv-title" aria-label="Title" placeholder="Title" autoFocus={!current} maxLength={200}
-          disabled={busy} value={draft.title} onChange={e => change({...draft,title:e.target.value})}
-          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) ref.current?.focus(); }} />
-        <textarea ref={ref} aria-label="Markdown" placeholder="Write in Markdown" autoFocus={!!current}
+        <textarea ref={heading} rows={1} className="cv-title" aria-label="Title" placeholder="Title" maxLength={200}
+          disabled={busy} value={draft.title} onChange={e => change({...draft,title:e.target.value.replace(/[\r\n]/g,"")})}
+          onSelect={e => revealCaret(e.currentTarget, pane.current!)}
+          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); ref.current?.focus(); } }} />
+        <textarea ref={ref} rows={1} className="cv-text" aria-label="Markdown" placeholder="Write in Markdown"
+          onSelect={e => revealCaret(e.currentTarget, pane.current!)}
           disabled={busy} value={draft.body} onChange={e => change({...draft,body:e.target.value})} />
       </>}
     </div></div>

@@ -413,7 +413,9 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
     <header className="cv-top" {...bar}>
       {open ? <KButton variant="ghost" label={phone ? "Done" : "Close"} iconOnly="x" onClick={close} />
         : <KLinkButton variant="ghost" lead="back" label="Back to Library" href={back} />}
-      <strong title={card.title}>{card.title}</strong>
+      {error ? <strong>{card.title}</strong> :
+        <KSeg label="View" current={changes ? "Changes" : "Preview"} items={["Preview","Changes"].map(key => ({key,label:key}))}
+          onChange={key => setChanges(key === "Changes")} />}
       {open && !phone && <KButton variant="ghost" label={focus ? "Exit focus" : "Focus"} onClick={() => setFocus(!focus)} />}
       {owner && !error && <KButton className="cv-edit" variant="ghost" label="Edit" disabled={busy || (changes && !detail?.base)}
         onClick={() => { setChanges(false); write("edit"); }} />}
@@ -421,14 +423,6 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
         onClick={e => setMenu({trigger:e.currentTarget,more:true})} />}
     </header>
     {error ? <div role="status" className="cv-body">{error} <KButton label="Try again" onClick={retry} /></div> : <>
-      <div className="cv-controls"><div className="cv-switch">{controls}
-        <KSeg label="View" current={changes ? "Changes" : "Preview"} items={["Preview","Changes"].map(key => ({key,label:key}))}
-          onChange={key => setChanges(key === "Changes")} /></div>
-        {canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
-          disabled={busy || !detail || (changes && !detail.base) || (!!option && option === card.chosenOption)}
-          onClick={e => !kind && returns.length > 1 ? setMenu({trigger:e.currentTarget,more:false}) : void apply(kind ? undefined : returns[0])} />}
-        {unlock && option && <KLinkButton className="cv-apply" {...unlock} />}
-      </div>
       <div className="cv-info">
         {card.status === "archived" && <span>Archived</span>}
         {check}
@@ -438,6 +432,7 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
       <div className="cv-body" tabIndex={0}>
         {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
           <div className="cv-paper">
+            <h1 className="cv-title">{card.title}</h1>
             <div ref={preview} hidden={changes}><Preview text={text} project={detail.project.id} /></div>
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
@@ -445,6 +440,12 @@ function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,set
             {!open && returns.length > 0 && <nav className="cv-returns">{returns.map(r =>
               <a className="k-link" key={r.kind+r.id} href={r.href}>Open {r.kind}{r.title && " · " + r.title}</a>)}</nav>}
           </div>}
+      </div>
+      <div className="cv-controls">{controls}
+        {canEdit && (target || returns.length || option) && <KButton className="cv-apply" variant="primary" label={label}
+          disabled={busy || !detail || (changes && !detail.base) || (!!option && option === card.chosenOption)}
+          onClick={e => !kind && returns.length > 1 ? setMenu({trigger:e.currentTarget,more:false}) : void apply(kind ? undefined : returns[0])} />}
+        {unlock && option && <KLinkButton className="cv-apply" {...unlock} />}
       </div>
     </>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>

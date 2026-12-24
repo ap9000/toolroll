@@ -66,7 +66,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
             shot("canvas-edit-\(mode)")
             app.buttons["Preview"].firstMatch.tap()
             shot("canvas-preview-\(mode)")
-            app.buttons["Done"].firstMatch.tap()
+            app.navigationBars.buttons["Save"].firstMatch.tap()
             XCTAssertTrue(edit.waitForExistence(timeout: 10))
             app.segmentedControls.buttons["Changes"].firstMatch.tap()
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Keep the tax line separate.'"))

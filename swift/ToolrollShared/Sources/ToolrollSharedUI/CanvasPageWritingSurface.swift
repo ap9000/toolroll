@@ -28,6 +28,8 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
     @State private var confirming = false
     @State private var storageFailed = false
     @State private var message: String?
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollButtonAccent) private var accent
     @FocusState private var focus: Field?
     private enum Field { case title, body }
 
@@ -103,81 +105,134 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         if dirty { confirming = true } else { cancel() }
     }
 
-    public var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Button(action: leave) { Text("Cancel").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                if conflict {
-                    Button { copy(mine) } label: { Text("Copy mine").frame(minHeight: 44).contentShape(Rectangle()) }
-                    Button(action: rebase) { Text("Edit latest").frame(minHeight: 44).contentShape(Rectangle()) }
-                } else {
-                    Button { showingPreview.toggle() } label: {
-                        Text(showingPreview ? "Write" : "Preview").frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    Button {
-                        guard canSave else { return }
-                        busy = true
-                        Task { await submit() }
-                    } label: {
-                        #if os(macOS)
-                        Text(busy ? "Saving…" : "Save").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        #else
-                        Text(busy ? "Saving…" : "Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        #endif
-                    }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
-                }
+    private var cancelButton: some View {
+        Button("Cancel", action: leave).keyboardShortcut(.cancelAction).disabled(busy)
+    }
+
+    @ViewBuilder private var secondaryButton: some View {
+        if conflict {
+            Button("Copy mine") { copy(mine) }
+        } else {
+            Button(showingPreview ? "Write" : "Preview") { showingPreview.toggle() }.disabled(busy)
+        }
+    }
+
+    @ViewBuilder private var primaryButton: some View {
+        if conflict {
+            Button("Edit latest", action: rebase).buttonStyle(.borderedProminent)
+        } else {
+            Button(busy ? "Saving…" : "Save") {
+                guard canSave else { return }
+                busy = true
+                Task { await submit() }
             }
-            .buttonStyle(.borderless).lineLimit(1).frame(minHeight: 44)
-            if storageFailed && dirty { Text("Can’t keep a draft on this device. Copy your text before leaving.").font(.callout) }
-            if let message { Text(message).font(.callout) }
-            if let earlier = draft.earlier, !conflict {
-                Button("Copy earlier draft") { copy(earlier) }.frame(minHeight: 44)
-            }
-            if let base, conflict {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(verbatim: attribution(base.page.frontmatter))
-                        Text("Changes from their version to yours").font(.headline)
-                        changes(comparison(base))
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else if showingPreview {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(verbatim: draft.edit.title).font(.title2.bold())
-                        preview(draft.edit.body)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                TextField("Title", text: field(\.title))
-                    .accessibilityLabel("Title").font(.title2.bold()).textFieldStyle(.plain)
-                    .padding(.horizontal, 8).frame(minHeight: 44).background(DesignTokens.surfaceField)
-                    .focused($focus, equals: .title).onSubmit { focus = .body }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(!canSave)
+        }
+    }
+
+    private var titleField: Binding<String> {
+        Binding(get: { draft.edit.title }, set: { value in
+            if value.hasSuffix("\n") { focus = .body }
+            field(\.title).wrappedValue = value.components(separatedBy: .newlines).joined()
+        })
+    }
+
+    private var editor: some View {
+        Text(verbatim: draft.edit.body + "\u{200B}")
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
                 TextEditor(text: field(\.body))
-                    #if os(macOS)
-                    .font(.system(size: 15))
-                    #else
-                    .font(.body).lineSpacing(4)
+                    .textEditorStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDisabled(true)
+                    .focusEffectDisabled()
+                    .accessibilityLabel("Markdown")
+                    .focused($focus, equals: .body)
+                    .padding(.horizontal, -5)
+                    #if os(iOS)
+                    .padding(.vertical, -8)
                     #endif
-                    .accessibilityLabel("Markdown").focused($focus, equals: .body)
-                    .scrollContentBackground(.hidden).padding(4).background(DesignTokens.surfaceField)
-                    .frame(maxHeight: .infinity)
             }
+            #if os(macOS)
+            .font(.system(size: 15))
+            #else
+            .font(.body)
+            #endif
+            .lineSpacing(4)
+    }
+
+    private var paper: some View {
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let earlier = draft.earlier, !conflict {
+                        Button("Copy earlier draft") { copy(earlier) }.buttonStyle(.borderless)
+                            #if os(iOS)
+                            .frame(minHeight: 44)
+                            #endif
+                    }
+                    if let base, conflict {
+                        Text(verbatim: attribution(base.page.frontmatter)).font(.footnote).foregroundStyle(.secondary)
+                        Text("Changes from their version to yours").font(.body)
+                        changes(comparison(base))
+                    } else if showingPreview {
+                        Text(verbatim: draft.edit.title).font(DesignTokens.typeTitle2)
+                        preview(draft.edit.body)
+                    } else {
+                        TextField("Title", text: titleField, axis: .vertical)
+                            .accessibilityLabel("Title").font(DesignTokens.typeTitle2)
+                            .textFieldStyle(.plain).focusEffectDisabled()
+                            .focused($focus, equals: .title).submitLabel(.next).onSubmit { focus = .body }
+                        editor
+                    }
+                }
+                .frame(maxWidth: 680, minHeight: bounds.size.height, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
+            }
+            .id(conflict)
+        }
+    }
+
+    public var body: some View {
+        #if os(macOS)
+        let inset: CGFloat = 20
+        #else
+        let inset: CGFloat = 16
+        #endif
+        return VStack(spacing: 0) {
+            #if os(macOS)
+            HStack(spacing: 12) {
+                cancelButton
+                Spacer()
+                secondaryButton
+                primaryButton
+            }
+            .buttonStyle(.borderless).frame(minHeight: 24).padding(12)
+            #endif
+            VStack(alignment: .leading, spacing: 8) {
+                if storageFailed && dirty { Text("Draft not saved here. Copy before leaving.") }
+                if let message { Text(verbatim: message) }
+            }
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: 680, alignment: .leading)
+            .padding(.horizontal, inset)
+            paper.padding(inset).tint(accent)
         }
         .disabled(busy)
-        .frame(maxWidth: 680, maxHeight: .infinity, alignment: .top)
-        #if os(macOS)
-        .padding(.horizontal, 20)
-        #else
-        .padding(.horizontal)
+        .background(colors.surfaceContent)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { cancelButton }
+            ToolbarItem(placement: .topBarTrailing) { secondaryButton }
+            ToolbarItem(placement: .confirmationAction) { primaryButton }
+        }
         #endif
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity).background(DesignTokens.surfaceContent)
         .interactiveDismissDisabled(busy || dirty)
         #if os(macOS)
         .onExitCommand(perform: leave)
@@ -207,9 +262,9 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
 
     private func attribution(_ meta: CanvasPageDetail.Frontmatter) -> String {
         let who = meta.updatedBy ?? "Someone"
-        guard let stamp = meta.updatedAt else { return "\(who) saved a new version." }
-        let date = try? Date(stamp, strategy: .iso8601.time(includingFractionalSeconds: true))
-        return "\(who) saved a new version on \(date?.formatted() ?? stamp)."
+        let sentence = "\(who) saved a new version."
+        guard let date = RelativeTime.date(meta.updatedAt) else { return sentence }
+        return sentence + " · " + RelativeTime.ago(date)
     }
 
     private func comparison(_ latest: CanvasPageDetail) -> CanvasPageDetail {
@@ -252,7 +307,7 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
             clear()
             saved(value)
         } catch {
-            message = "Couldn’t confirm the save. Check your connection and try again."
+            message = "Couldn’t confirm the save. Check your connection."
         }
     }
 }

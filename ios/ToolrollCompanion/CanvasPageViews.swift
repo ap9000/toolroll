@@ -353,6 +353,7 @@ private struct PageDocument<Footer: View>: View {
     let sendImage: ((PreparedAttachment) -> Void)?
     var editable = true
     var refresh: () -> Void = {}
+    @Environment(\.toolrollThemeColors) private var colors
     @State private var writing = false
     @ViewBuilder let footer: () -> Footer
     @State private var changes = false
@@ -391,14 +392,6 @@ private struct PageDocument<Footer: View>: View {
 
     private var reader: some View {
         VStack(spacing: 12) {
-            if let detail {
-                PageOptions(options: detail.options, key: $selection)
-            }
-            Picker("View", selection: $changes) {
-                Text("Preview").tag(false)
-                Text("Changes").tag(true)
-            }.pickerStyle(.segmented)
-
             if let message, !app.isOffline { Text(message).font(.callout).frame(maxWidth: .infinity, alignment: .leading) }
             if let failure {
                 ContentUnavailableView {
@@ -423,6 +416,7 @@ private struct PageDocument<Footer: View>: View {
                         if changes {
                             PageChanges(detail: detail, option: option)
                         } else {
+                            Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
                             PagePreview(markdown: shown(detail.page.body))
                                 .environment(\.openURL, OpenURLAction { url in
                                     if url.scheme == "canvas-page", let target = url.host {
@@ -435,7 +429,7 @@ private struct PageDocument<Footer: View>: View {
                     }
                     .frame(maxWidth: 680, alignment: .leading)
                     .frame(maxWidth: .infinity)
-                    .padding(.bottom, 16)
+                    .padding(.vertical, 16)
                 }
                 .id("\(selection)-\(changes)")
             }
@@ -443,9 +437,23 @@ private struct PageDocument<Footer: View>: View {
         .frame(maxWidth: 680)
         .padding(.horizontal)
         .safeAreaInset(edge: .bottom) {
-            if !loading && failure == nil { footer() }
+            if !loading && failure == nil {
+                VStack(spacing: 8) {
+                    if let detail {
+                        PageOptions(options: detail.options, key: $selection)
+                    }
+                    Picker("View", selection: $changes) {
+                        Text("Preview").tag(false)
+                        Text("Changes").tag(true)
+                    }.pickerStyle(.segmented)
+                    footer()
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
         }
-        .navigationTitle(pageTitle)
+        .background(colors.surfaceContent)
+        .navigationTitle(changes ? pageTitle : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -551,7 +559,6 @@ private struct PhonePageWriting: View {
         }, cancel: cancel, saved: saved, preview: { PagePreview(markdown: $0) },
            changes: { PageChanges(detail: $0, option: nil) })
         .id(session + owner + project + (original?.page.slug ?? ""))
-        .toolbar(.hidden, for: .navigationBar)
     }
 }
 

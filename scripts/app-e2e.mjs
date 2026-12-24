@@ -349,6 +349,11 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
   const button = name => pane.getByRole("button", { name, exact: true });
   const body = pane.getByLabel("Markdown", { exact: true });
   const title = pane.getByLabel("Title", { exact: true });
+  const positions = () => pane.evaluate(node => [".cv-title, .cv-top strong", "textarea[aria-label=Markdown], .cv-document p"].map(selector => {
+    const element = node.querySelector(selector);
+    const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+    return [rect.left + element.clientLeft + parseFloat(style.paddingLeft), rect.top + element.clientTop + parseFloat(style.paddingTop)];
+  }));
   let path;
   const created = [];
   try {
@@ -378,10 +383,24 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       path = "/canvas/" + slug + "?project=" + project.id;
       await page.goto(base + path);
       await untilHydrated(page);
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("reading");
+      const reading = await positions();
       await button("Edit").click();
+      await body.waitFor();
+      const writing = await positions();
+      await button("Preview").click();
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("preview");
+      const preview = await positions();
+      await button("Write").click();
       await title.fill("Receipts");
       const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(32);
       await body.fill(mine);
+      const innerScroll = await body.evaluate(node => node.scrollHeight - node.clientHeight);
+      if ([writing, preview].some(mode => mode.some(([x,y], i) => x !== reading[i][0] || Math.abs(y - reading[i][1]) > 2)))
+        throw Error("Canvas text moved " + JSON.stringify({ reading, writing, preview, innerScroll }));
+      if (innerScroll > 1) throw Error(`Markdown scrolls internally by ${innerScroll}px`);
       const prompts = [];
       const leave = dialog => { prompts.push(dialog.type()); return dialog.accept(); };
       page.on("dialog", leave);
