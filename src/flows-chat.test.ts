@@ -51,9 +51,25 @@ describe("steps into a drawing", () => {
     // The card says left-out instructions in words, and the operator's own as written.
     const terms = flowTerms(flow, null);
     expect(terms[3]).toBe("4. Build — Build\nThe agent builds what the card asks, using the notes from Look into it, plus any note it was sent back with.\nThen → Review.");
-    expect(terms[2]).toBe("3. Go ahead? — Person decides\nDecides: alex. Approve → Build. Send back → Look into it.");
+    expect(terms[2]).toBe("3. Go ahead? — Person decides\nDecides: alex.\nApprove → Build.\nSend back → Look into it.");
     expect(terms[5]).toBe("6. Tell the team — Message\nPosts: Finished: [card title]\nThen → Done.");
     expect(flowTerms(flowFromSteps([{ title: "Fix", kind: "task", instructions: "Fix {{card.title}} and add a test." }], null), null)[0]).toContain("The agent is asked: Fix [card title] and add a test.");
+  });
+
+  test("the review preserves multilingual instructions and email text, marking each continuation", () => {
+    const instructions = 'Ask [a person] — “Ready?” → "Send" · café';
+    const subject = '“Receipt” [copy] — "paid"';
+    const body = "مرحبًا 👋 👩‍💻 ✉️\n- Check [order] → [receipt]\n- Reply “thanks” · café";
+    const flow = flowFromSteps([
+      { title: "Prepare", kind: "report", instructions: instructions + "\n" + body },
+      { title: "Reply", kind: "email", to: "team@example.org", subject, body },
+    ]);
+    for (const exact of [false, true]) {
+      const [report, email] = flowTerms(flow, null, exact);
+      const continued = body.replaceAll("\n", "\n│ ");
+      expect(report).toContain(`The agent is asked: “${instructions}\n│ ${continued}”\nThen → Reply.`);
+      expect(email).toContain(`To: team@example.org\nSubject: “${subject}”\nBody: “${continued}”\nThen → Done.\nIf it can't be sent → waits there.`);
+    }
   });
 
   test("outbound content and request headers are visible through the last character", () => {
@@ -81,7 +97,7 @@ describe("steps into a drawing", () => {
     expect(flowTerms(after, before)).toEqual([
       "Steps: Requests → Look into it → Go ahead? → Build → Security check → Review → Tell the team → Done",
       "4. Build — Build (changed)\nThe agent builds what the card asks, using the notes from Look into it, plus any note it was sent back with.\nPlans first.\nThen → Security check.",
-      "5. Security check — Person decides (new)\nDecides: sam. Approve → Review. Send back → Build.",
+      "5. Security check — Person decides (new)\nDecides: sam.\nApprove → Review.\nSend back → Build.",
       "Build and research steps become ordinary tasks, so your usual approvals and checks apply.",
     ]);
     // Removing a step says where its cards go.
@@ -194,7 +210,7 @@ describe("the lead builds and runs a flow", () => {
     ] }));
     const drafted = sharedActionPayload(store.getLeadProposal(created)!.payload)!;
     expect(drafted.title).toBe("Create the Bug fixes workflow in shop");
-    expect(drafted.terms[2]).toBe("3. Go ahead? — Person decides\nDecides: operator. Approve → Build. Send back → Look into it.");
+    expect(drafted.terms[2]).toBe("3. Go ahead? — Person decides\nDecides: operator.\nApprove → Build.\nSend back → Look into it.");
     expect(sharedActionNeedsReview(drafted)).toBe(false);
     expect(store.listFlows([repo])).toEqual([]);
     const outcome = confirm(created);
@@ -247,7 +263,7 @@ describe("the lead builds and runs a flow", () => {
     const payload = sharedActionPayload(store.getLeadProposal(edit)!.payload)!;
     expect(payload.title).toBe("Change the Bug fixes flow");
     expect(payload.terms[0]).toBe("Steps: Inbox → Triage → Go ahead? → Build → Security check → Review → Tell the team → Done");
-    expect(payload.terms).toContain("5. Security check — Person decides (new)\nDecides: operator. Approve → Review. Send back → Build.");
+    expect(payload.terms).toContain("5. Security check — Person decides (new)\nDecides: operator.\nApprove → Review.\nSend back → Build.");
     // Someone saves the flow first: the drafted edit no longer applies.
     const rename = proposalOf(lead("propose_flow", { operation: "edit", flow, name: "Bugs" }));
     expect(confirm(rename)).toMatchObject({ ok: true, said: "Flow saved.", href: "/flows/1" });

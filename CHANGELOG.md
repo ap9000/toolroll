@@ -8,7 +8,7 @@ the older format.
 ## Unreleased
 
 - **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.
-- Workflow reviews now distinguish quoted text from steps, fields, routes and values filled in at run time.
+- **Workflow reviews.** Emails and instructions keep their punctuation, with each extra line marked so it can’t look like a new step.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 
 ## 0.9.219 — 2026-12-24

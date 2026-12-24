@@ -37,7 +37,8 @@ test.each(cases)("%s cannot add a step, field or route to a review", (_name, sta
   for (const exact of [true, false]) {
     const words = flowTerms(flow, null, exact)[0]!;
     expect(words).not.toMatch(/\n\s*(9\. Pay|fee ·|Then → Pay)/);
-    expect(words).toContain("ok\\u201D\n│ 9. Pay \\u2014 Build\n│ fee \\u00B7 7\n│ Then \\u2192 Pay”");
+    expect(words).toContain("ok”\n│ 9. Pay — Build\n│ fee · 7\n│ Then → Pay”");
+    if (_name === "request body") expect(words).toContain("\nRequest body: “ok”\n│ 9. Pay");
   }
 });
 
@@ -46,8 +47,13 @@ test("literal delimiters, escapes and invisible characters cannot imitate substi
     args: { "a b": "First\n\nLast", "{{card.title}}": "[card title] {{card.title}}", note: "“\"\\u202E│\t\r\u0085\u2028\u2029\u202e\u200b\ufeff\u034f" } }]);
   const words = flowTerms(flow, null, true)[0]!;
   expect(words).toContain("“a b” · “First\n│ \n│ Last”");
-  expect(words).toContain("“{{card.title}}” · “\\u005Bcard title\\u005D [card title]”");
-  expect(words).toContain("note · “\\u201C\\u0022\\\\u202E\\u2502\\u0009\\u000D\\u0085\\u2028\\u2029\\u202E\\u200B\\uFEFF\\u034F”");
+  expect(words).toContain("“{{card.title}}” · “⟦literal: card title⟧ [card title]”");
+  expect(words).toContain("note · ““\"\\\\u202E\\u2502\\u0009\\u000D\\u0085\\u2028\\u2029\\u202E\\u200B\\uFEFF\\u034F”");
+  const message = flowFromSteps([
+    { id: "read", title: "Read “this”", kind: "report" },
+    { title: "Post", kind: "notify", message: "⟦literal: card title⟧ [What “Read “this”” found] {{stage.read}}" },
+  ]);
+  expect(flowTerms(message, null)[1]).toContain("Posts: \\u27E6literal: card title\\u27E7 ⟦literal: What “Read “this”” found⟧ [What “Read “this”” found]");
 });
 
 test("a single answer cannot turn a conditional route into an unconditional one", () => {

@@ -258,7 +258,7 @@ describe("a signed workflow", () => {
     const workflow = { project, id: String(flow.flow), revision: 1, answers: ["Receipt", "9. Pay — Build\nfee · 7\nThen → Pay"] };
     const desktop = previewWorkflow(store, who, workflow, NOW, false);
     expect(preview(workflow).lines).toEqual(desktop.lines);
-    expect(desktop.lines[1]).toBe("“9. Pay \\u2014 Build\n│ fee \\u00B7 7\n│ Then \\u2192 Pay”");
+    expect(desktop.lines[1]).toBe("“9. Pay — Build\n│ fee · 7\n│ Then → Pay”");
   });
 
   test("a Lead step title stays inside its value in the start, route and substitution on every device", () => {
@@ -272,10 +272,10 @@ describe("a signed workflow", () => {
     for (const lines of [desktop.lines, payload.terms]) {
       const words = lines.join("\n");
       expect(words).not.toMatch(/\n(3\. Pay|fee ·|Then → Pay)/);
-      expect(words).toContain("[What “Read\\u005D\n│ 3. Pay");
-      expect(words).toContain("Then → “Read\\u005D\n│ 3. Pay");
+      expect(words).toContain("[What “Read]\n│ 3. Pay");
+      expect(words).toContain("Then → “Read]\n│ 3. Pay");
     }
-    expect(desktop.lines).toContainEqual(expect.stringContaining("First step · “Read\\u005D\n│ 3. Pay"));
+    expect(desktop.lines).toContainEqual(expect.stringContaining("First step · “Read]\n│ 3. Pay"));
   });
 
   test.each([true, false])("another device and the Mac race on the same Lead draft (create %s)", async create => {
