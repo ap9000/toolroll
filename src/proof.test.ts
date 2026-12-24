@@ -17,6 +17,7 @@ import {
   plainReasonWords,
   failedMetChecks,
   failedCheckWords,
+  proofAfterRecheck,
   proofSubmissionProblems,
   PROOF_LIMITS,
   type AdjudicateInput,
@@ -906,6 +907,20 @@ describe("direct assessment of captured evidence", () => {
     screenshots: [], approvedCriteria: [{ id: "c1", statement: "Saved flags survive reload", evidence: ["check", "changed-path"] }], ...extra,
   });
   const judge = (base: AdjudicateResult, judgement: CriterionJudgement["judgement"] = "upholds") => foldReview(base, [{ id: "c1", judgement, author: "reviewer", note: "src/save.ts and its reload test show the outcome" }]);
+
+  test("only a matching machine failure can be discharged without a new assessment", () => {
+    const verifyCommand = { configured: true, ran: true, exitCode: 1 } as const;
+    const failed = adjudicate(captured({ verifyCommand }));
+    const passed = { status: "passed", command: "npm test", recheckedExit: 1 };
+    expect(proofAfterRecheck(failed, passed)?.matrix).toMatchObject([{ assessment: { evidenceState: "pass" }, review: null }]);
+    expect(proofAfterRecheck(failed, { ...passed, recheckedExit: 2 })).toBe(failed);
+    for (const other of [
+      judge(failed, "contradicts"), judge(failed, "cannot-tell"),
+      adjudicate(captured({ verifyCommand, handoffPresent: false })),
+      ...(["screenshot", "manual-review"] as const).map(kind => adjudicate(captured({ verifyCommand,
+        approvedCriteria: [{ id: "c1", statement: "Inspect the result", evidence: ["check", kind] }] }))),
+    ]) expect(proofAfterRecheck(other, passed)).toBe(other);
+  });
 
   test("green checks await goal assessment even under default quality; only the independent assessment completes it", () => {
     const before = adjudicate(captured());

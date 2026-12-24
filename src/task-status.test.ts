@@ -86,13 +86,13 @@ describe("the brief's states", () => {
 });
 
 describe("severity", () => {
-  const stages: TaskStage[] = ["queued", "planning", "needs-you", "building", "checking", "finished", "complete", "failed", "stopped"];
+  const stages: TaskStage[] = ["queued", "planning", "needs-you", "building", "checking", "reviewing", "finished", "complete", "failed", "stopped"];
   const checks: (ChecksFact | null)[] = [null, passed, failed, { status: "running", exitCode: null, head: null }, { status: "not-run", exitCode: null, head: null }, { status: "unavailable", exitCode: null, head: null }];
   const prs: (PullRequestFact | null)[] = [null, pr("none"), pr("opening"), pr("open"), pr("open", "running"), pr("open", "passing"), pr("open", "failing"), pr("merged"), pr("closed"), pr("failed")];
   const requirements = [null, { met: 3, total: 3, yours: 0 }, { met: 1, total: 3, yours: 1 }, { met: 1, total: 3, yours: 0 }];
   const evidence = [null, { shortened: 0, missing: 0, damaged: 0 }, { shortened: 2, missing: 0, damaged: 0 }, { shortened: 0, missing: 1, damaged: 0 }, { shortened: 0, missing: 0, damaged: 1 }];
 
-  test("every combination: one of the eight headlines, and red only when the headline is Failed", () => {
+  test("every combination: a shared headline, and red only when the headline is Failed", () => {
     let count = 0;
     for (const stage of stages) for (const check of checks) for (const pull of prs) for (const req of requirements) for (const saved of evidence) {
       const facts: TaskStatusFacts = { stage, checks: check, pullRequest: pull, requirements: req, evidence: saved };
@@ -131,12 +131,16 @@ describe("reading the existing projections", () => {
     "needs-scope", "invalid-scope", "needs-agent-profile", "needs-approval", "missing-requirement", "no-worker-registered", "no-worker-online", "watch-stalled", "worker-at-capacity",
     "signed-out", "retry-scheduled", "updating", "planning-ready", "scouting-ready", "queued"];
 
-  test("every dispatch and Tasks-list code has one of the eight headlines", () => {
+  test("every dispatch and Tasks-list code has a shared headline", () => {
     for (const code of [...dispatchCodes, ...indexCodes]) {
       for (const needsPerson of [true, false]) {
         const { stage, need } = stageOfCode(code, { needsPerson });
         expect(HEADLINES, code).toContain(taskStatusOf({ stage, ...(need === undefined ? {} : { need }) }).headline);
       }
+    }
+    for (const code of ["checking", "checks-running", "reviewing", "review-pending"]) {
+      const status = taskStatusOf({ stage: stageOfDispatch({ code, condition: "running", action: null }).stage });
+      expect(status, code).toMatchObject({ headline: code.startsWith("check") ? "Checking" : "Reviewing", tone: "live", need: null });
     }
     expect(stageOfCode("queued").stage).toBe("queued");
     expect(stageOfCode("worker-at-capacity")).toEqual({ stage: "waiting", wait: "builders-busy" });

@@ -19,15 +19,15 @@ import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { noteAssignmentStatus } from "./assignment-status.js";
 import { historicalAssessmentReason } from "./assignment-presentation.js";
-import { manualReviewOnly, shownVerdictOf, type ProofVerdict } from "./proof.js";
+import { proofAfterRecheck, manualReviewOnly, shownVerdictOf, type ProofVerdict } from "./proof.js";
 import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
 import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
-import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
-import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
+import { NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
+import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementsOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
 import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
@@ -39,6 +39,8 @@ import { redactParentWaitHold } from "./follow-up-parent.js";
 export type AssignmentAccess = WorkSummaryAccess;
 export type AssignmentOwner = { kind: "coordinator" | "lead"; id: string; label: string };
 export type AssignmentChecks = {
+  /** The failed exit superseded by the same command on the exact same commit. Display only. */
+  recheckedExit?: number;
   status: "passed" | "failed" | "not-run" | "unavailable";
   exitCode: number | null; command: string | null; logArtifactId: number | null; detail: string;
   /** Which check this is (check-levels.ts): quick, full, or off; null before levels. */
@@ -66,6 +68,7 @@ export type AssignmentReceipt = {
   caveats: string[]; agentReport: string | null; evidence: "recorded";
 };
 export type AssignmentSnapshot = {
+  checking?: true;
   version: 1; rootId: string; activeTaskId: string; repo: string | null; title: string;
   state: "working" | "checking" | "needs-decision" | "stalled" | "ready-to-check" | "complete" | "cancelled";
   detail: string; primaryAction: WorkAction | null; attention: string[];
@@ -101,7 +104,7 @@ export type AssignmentSnapshot = {
   earlierRunning?: number;
   /** The result as it reads today (task-status.ts): the verdict it shows, whether its checks were deliberately Off, and
    * what refuses Complete. Derived at read time; never part of the sealed receipt. Null without a result. */
-  readiness?: { verdict: ProofVerdict | null; checksOff: boolean; blockers: CompletionBlocker[] } | null;
+  readiness?: { requirements?: ReturnType<typeof requirementsOf>; verdict: ProofVerdict | null; checksOff: boolean; blockers: CompletionBlocker[] } | null;
 };
 
 /** Status-first handoff for routine reads. Fetch get_assignment only when
@@ -114,8 +117,8 @@ export function assignmentBrief(assignment: AssignmentSnapshot | null) {
     attention: assignment.attention, attempts: assignment.attempts.length, handoff: assignment.handoff, completion: assignment.completion,
     result: receipt === null ? null : { digest: receipt.digest, taskId: receipt.taskId, runId: receipt.runId,
       base: receipt.base, head: receipt.head, completionKind: receipt.completionKind,
-      checks: receipt.checks, proofAcceptance: receipt.proofAcceptance, verdict: receipt.proof?.verdict ?? null,
-      criteria: { passed: receipt.proof?.matrix.filter(row => row.state === "pass").length ?? 0, total: receipt.proof?.matrix.length ?? 0 }, evidence: receipt.evidence },
+      checks: receipt.checks, proofAcceptance: receipt.proofAcceptance, verdict: assignment.readiness?.verdict ?? receipt.proof?.verdict ?? null,
+      criteria: { passed: assignment.readiness?.requirements?.met ?? receipt.proof?.matrix.filter(row => row.state === "pass").length ?? 0, total: receipt.proof?.matrix.length ?? 0 }, evidence: receipt.evidence },
     publication: assignment.publication, review: assignment.review, deployment: assignment.deployment, readiness: assignment.readiness ?? null };
 }
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -125,7 +128,7 @@ function olderStoreSafe<T>(read: () => T, absent: T): T {
   try { return read(); } catch (error) { if (error instanceof TypeError || /no such (table|column)/.test(String(error))) return absent; throw error; }
 }
 /** A check as the receipt digest seals it: presentation-only fields (check-levels.ts) left out. */
-const sealedChecks = ({ level: _level, running: _running, batch: _batch, release: _release, cause: _cause, ...proof }: AssignmentChecks): Omit<AssignmentChecks, "level" | "running" | "batch" | "release" | "cause"> => proof;
+const sealedChecks = ({ recheckedExit: _recheckedExit, level: _level, running: _running, batch: _batch, release: _release, cause: _cause, ...proof }: AssignmentChecks): Omit<AssignmentChecks, "recheckedExit" | "level" | "running" | "batch" | "release" | "cause"> => proof;
 const OWNER_ACTION = "assignment claimed";
 const CHECK_ACTION = COMPLETION_ACTION;
 const actorOf = (owner: AssignmentOwner) => `${owner.kind}:${owner.id}`;
@@ -164,7 +167,8 @@ export function assignmentChecksForRun(given: Store, root: string | undefined, r
 }
 
 function readAssignmentChecks(store: Store, root: string | undefined, runId: number, now: Date, asOf?: Date): AssignmentChecks {
-  const own = recordedFailureStands(store, runId, buildChecks(store, root, runId, asOf));
+  const { commandDigest, ...built } = buildChecks(store, root, runId, asOf);
+  const own = recordedFailureStands(store, runId, built);
   const run = store.getRun(runId);
   const followUps = followUpChecksOf(store, runId, now, root, asOf);
   if (followUps.length === 0) return own;
@@ -184,7 +188,10 @@ function readAssignmentChecks(store: Store, root: string | undefined, runId: num
     return { ...own, running: read.running, ...(batch === null ? {} : { batch }), status: "unavailable", cause: "command-changed", level: read.level, exitCode: null,
       logArtifactId: latest.logArtifactId ?? own.logArtifactId, detail: "The check command changed since this check." };
   }
+  const recheckedExit = built.status === "failed" && built.exitCode !== null && built.exitCode !== 0 && commandDigest !== undefined && latest?.state === "passed" &&
+    latest.head === run?.headRevision && latest.tested === latest.head && latest.digest === commandDigest && latest.exitCode === 0 ? built.exitCode : null;
   return { ...own, running: read.running, ...(batch === null ? {} : { batch }),
+    ...(recheckedExit === null ? {} : { recheckedExit }),
     ...(changed ? { status: read.status, level: read.level, exitCode: read.exitCode, logArtifactId: latest?.logArtifactId ?? own.logArtifactId,
       detail: read.status === "passed" ? `${words} passed.` : `${words} failed (exit ${read.exitCode}).` } : {}) };
 }
@@ -201,7 +208,7 @@ function recordedFailureStands(store: Store, runId: number, own: AssignmentCheck
 
 const COMMAND_MISSING_OR_CHANGED = "The original approved verification command is missing or changed.";
 
-function buildChecks(store: Store, root: string | undefined, runId: number, asOf?: Date): AssignmentChecks {
+function buildChecks(store: Store, root: string | undefined, runId: number, asOf?: Date): AssignmentChecks & { commandDigest?: string } {
   const level = runCheckLevel(store, runId);
   const unavailable = (detail: string): AssignmentChecks => ({ status: "unavailable", exitCode: null, command: null, logArtifactId: null, detail, level });
   if (root === undefined) return unavailable("Saved checks are unavailable.");
@@ -228,7 +235,7 @@ function buildChecks(store: Store, root: string | undefined, runId: number, asOf
     // A release from main's deploy check says so: it isn't the full check (release-from-main.md, part C).
     const deploy = receipt.coverage === "deploy";
     return { status: ran ? exitCode === 0 ? "passed" : "failed" : "not-run", exitCode,
-      command: receipt.command.command, logArtifactId: receipt.log.artifactId, level: level === null ? null : sealedLevel,
+      commandDigest: receipt.command.digest, command: receipt.command.command, logArtifactId: receipt.log.artifactId, level: level === null ? null : sealedLevel,
       ...(typeof receipt.coverage === "string" ? { coverage: receipt.coverage } : {}),
       detail: ran ? exitCode === 0 ? deploy ? "The deploy check passed." : `${words} passed.` : `${deploy ? "The deploy check" : words} failed (exit ${exitCode}).` : `${deploy ? "The deploy check" : words} did not finish.` };
   } catch { return unavailable("Saved checks could not be read."); }
@@ -387,7 +394,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   else if (reviewing && result !== null) {
     state = "checking";
-    detail = WAITS.review({ reviewer });
+    detail = reviewSentence(reviewer);
     primaryAction = { code: "inspect-run", label: "Open result", target: { taskId: current.id, runId: result.id, decisionId: null }, access: "read", retry: "read-again" };
   }
   else if (ready && receipt !== null) {
@@ -492,7 +499,8 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   if (receipt !== null) {
     if (finishedBuild && receipt.checks.status !== "passed") attention.push(receipt.checks.detail);
-    if (proof?.verdict !== "verified") attention.push(...(proof?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
+    const shown = proofAfterRecheck(proof, receipt.checks);
+    if (shown?.verdict !== "verified") attention.push(...(shown?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
     attention.push(...receipt.caveats.filter(reason => !proof?.reasons.includes(reason)));
   }
   if (review !== null && review.sentBackAs === null) {
@@ -527,6 +535,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
         problem: read?.ok ? artifact.captureStatus === "failed" ? "The original capture failed." : null : "Saved bytes are unavailable or changed." };
     }) };
   return { version: 1, rootId: family.root.id, activeTaskId: current.id, repo: current.repo, title: family.root.title,
+    ...(state === "working" && unfinished?.id === work.liveRunId && unfinished?.phase === "verifying-proof" ? { checking: true as const } : {}),
     state, detail, primaryAction, attention: [...new Set(attention)], attempts, owner, receipt, savedContext, completion, handoff,
     publication: publication === null ? null : { state: publication.state, prUrl: publication.prUrl, remoteState: publication.remoteState },
     review, deployment: { status: "not-recorded" }, readiness, ...(need === null ? {} : { need }), ...(lead === null ? {} : { lead }), ...(earlierActive.length === 0 ? {} : { earlierActive: earlierActive.length, earlierRunning }) };
@@ -541,15 +550,17 @@ function readinessOf(store: Store, receipt: AssignmentReceipt, repo: string | nu
     ? (review === null || review.sentBackAs !== null || review.state !== "reviewed" ? 0 : review.high.length)
     : standing.unresolvedBlockers.length;
   const checkRequired = olderStoreSafe(() => requiredCheckCommandFor(store, repo, receipt.taskId, receipt.checks.level), null) !== null;
-  const matrix = receipt.proof?.matrix ?? [];
+  const proof = proofAfterRecheck(receipt.proof, receipt.checks);
+  const matrix = proof?.matrix ?? [];
   // The approved check as every surface reads it: a recorded pass the saved receipt can't show doesn't count.
   const checks = receiptChecksOf(receipt);
   const backing = checkBackingOf(checks);
-  const verdict = shownVerdictOf(receipt.proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
-    reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: matrix.every(row => requirementWordOf(row, null, backing) === "Met") });
-  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: receipt.proof?.verdict ?? null,
+  const requirements = requirementsOf(matrix, backing);
+  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
+    reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: requirements === null || requirements.met === requirements.total });
+  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: proof?.verdict ?? null,
     accepted: receipt.proofAcceptance !== null, high, finalPassBlocker: standing?.finalPassBlocker ?? null, standing });
-  return { verdict, checksOff: !report && receipt.checks.level === "off", blockers };
+  return { ...(proof === receipt.proof ? {} : { requirements }), verdict, checksOff: !report && receipt.checks.level === "off", blockers };
 }
 
 type MutationResult = { ok: true; assignment: AssignmentSnapshot } | { ok: false; reason: string; message: string };
@@ -765,7 +776,8 @@ export function owedAcceptance(receipt: AssignmentReceipt | null, blockers: read
   if (personCheckPending(receipt)) return "person-check";
   // An unresolved requirement is resolved only by an acceptance that says why.
   if (blockers.some(one => one.key === "criteria")) return "exception";
-  return cantAcceptYetOf(receipt.proof?.verdict ?? null, receipt.proof?.reasons ?? [], false) === ACCEPT_NEEDS_REASON ? "exception" : null;
+  const current = proofAfterRecheck(receipt.proof, receipt.checks);
+  return cantAcceptYetOf(current?.verdict ?? null, current?.reasons ?? [], false) === ACCEPT_NEEDS_REASON ? "exception" : null;
 }
 
 /** Accept and finish: the person's acceptance of the exact result they read and its completion, in one

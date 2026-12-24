@@ -879,6 +879,13 @@ func taskThreadFacts() throws {
         ThreadCard(row, tile: LiveFleetTile(runId: 1, taskId: "t", provider: "codex", state: state,
                                            startedAt: start, why: why, stepStates: steps, signalAt: signal))
     }
+    for phase in ["Checking", "Reviewing"] {
+        let current = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: phase, tone: .live, token: "assignment-checking"),
+                              word: .init(word: phase, tone: .live), group: .rest, rank: 2)
+        let thread = ThreadCard(current, tile: LiveFleetTile(runId: 1, taskId: "t", provider: "codex", state: "done", startedAt: start))
+        #expect(current.kind.word(for: current) == phase)
+        #expect(thread.status == .working && thread.summary.contains(phase))
+    }
     let old = card("working")
     #expect(old.status == .working && old.signal == nil && old.age(at: now) == nil && !old.quiet(at: now))
     #expect(card("working", signal: start).quiet(at: now))

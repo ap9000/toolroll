@@ -142,8 +142,8 @@ function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
   // (build-review.ts settles a failed or stale pending row as not-reviewed on
   // its next pass). Once settled, the result reads as it would unreviewed.
   if (review === null || review.automaticPending !== true) return null;
-  const reviewer = review.reviewer?.trim() || "the automatic review";
-  return { token: "reviewing", label: "Waiting for review", detail: `${reviewer} reviews it next.`, tone: "neutral", action: { label: OPEN_RESULT, kind: "open-result" } };
+  const status = taskStatusOf({ stage: "reviewing", needContext: { reviewer: review.reviewer ?? null } });
+  return { token: "reviewing", label: status.headline, detail: status.sentence, tone: workToneOf(status.headline), action: { label: OPEN_RESULT, kind: "open-result" } };
 }
 
 export type PublicationFacts = {
@@ -417,6 +417,7 @@ export type WorkFacts = {
   id: string;
   /** The machine runs this task's check on a prepared candidate; no agent runs (machine-check.ts). */
   machine?: boolean;
+  checking?: boolean;
   title: string;
   repo: string | null;
   state: TaskState;
@@ -643,7 +644,7 @@ export function acceptWordsOf(facts: AcceptFacts): AcceptWords {
 export function resultHeadlineOf<T extends DisplayStatus>(status: T): T {
   const read = RESULT_NEEDS_YOU.has(status.token) ? { stage: "needs-you" as const, need: "other" as const }
     : status.token === "checks-failed" ? { stage: "failed" as const }
-    : status.token === "reviewing" ? { stage: "waiting" as const, wait: "review" as const } : { stage: "finished" as const };
+    : status.token === "reviewing" || status.token === "review-pending" || status.token === "checking" || status.token === "checks-running" ? { stage: stageOfCode(status.token).stage } : { stage: "finished" as const };
   const shared = taskStatusOf({ ...read, reason: status.detail, checks: read.stage === "failed" ? { status: "failed", exitCode: null, head: null }
     : VERIFIED_RESULT.has(status.token) ? { status: "passed", exitCode: null, head: null } : null });
   return { ...status, label: shared.headline, tone: workToneOf(shared.headline) };
@@ -670,9 +671,10 @@ export function workStatusOf(facts: WorkFacts, resultDisplay?: DisplayStatus): W
     // Read from the facts themselves, whatever status was picked (review round 2): an open question or held findings wait
     // on a person, completed or not.
     && (facts.openDecision ?? null) === null && (facts.heldFindings ?? 0) === 0;
-  const stage = complete ? "complete" as const : done && read.stage !== "needs-you" && read.stage !== "failed" && read.stage !== "waiting" ? "finished" as const : read.stage;
+  const stage = complete ? "complete" : read.stage === "building" && facts.checking ? "checking"
+    : done && !["needs-you", "failed", "waiting", "reviewing", "checking"].includes(read.stage) ? "finished" : read.stage;
   const level = facts.result?.checkLevel ?? null;
-  const reviewer = read.wait === "review" ? facts.result?.review?.reviewer ?? null : null;
+  const reviewer = stage === "reviewing" ? facts.result?.review?.reviewer ?? null : null;
   const shared = taskStatusOf({ stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), ...(reviewer === null ? {} : { needContext: { reviewer } }), reason: plainReasonOf(stage, status.token, status.detail),
     report: facts.result?.role === "scout", ...(facts.machine === true ? { machine: true } : {}), checks: stage !== "finished" && stage !== "complete" ? null : VERIFIED_RESULT.has(status.token) ? { status: "passed", exitCode: null, head: null, level }
       : level === "off" ? { status: "not-run", exitCode: null, head: null, level } : null });
@@ -856,7 +858,7 @@ export function stepRowsOf(view: StepRowFacts): StepRow[] | null {
   const road = view.journey ?? null;
   if (road === null || road.length === 0) return null;
   const headline = view.status?.status.headline ?? null;
-  const runs = headline === "Planning" || headline === "Building";
+  const runs = headline === "Planning" || headline === "Building" || headline === "Checking" || headline === "Reviewing";
   const approvalOpen = view.approve != null || road.some(step => step.key === "approve" && step.state === "current");
   const hasResult = view.result != null;
   // Earlier versions or stopped builds: the Build row holds them, and opens for them before the next build starts.
@@ -899,7 +901,8 @@ export function stepRowsOf(view: StepRowFacts): StepRow[] | null {
         if (step.state === "stuck") return { sentence: step.needsYou && said === null ? "" : said === "Checks unreadable" ? "The checks couldn't be read"
           : said === CHECKS_OUT_OF_DATE ? "The check command changed since they ran"
           : said === "Checks failed" ? headline === "Complete" ? "The checks failed when they ran again" : "The checks failed" : stoppedWord, at: null };
-        if (step.state === "current") return { sentence: said === "Checks running" ? "The checks are running" : step.needsYou ? "" : "Waiting for the checks", at: null };
+        if (step.state === "current") return { sentence: said === "Checks running" || headline === "Checking" ? "The checks are running"
+          : headline === "Reviewing" ? "Reviewing the change" : step.needsYou ? "" : "Waiting for the checks", at: null };
         return { sentence: "The project's checks run on the result", at: null };
       }
       case "ready":

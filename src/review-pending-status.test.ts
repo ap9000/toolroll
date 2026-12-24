@@ -1,10 +1,10 @@
 /**
  * Pending automatic review status contract:
  * While an automatic review is configured and pending (queued or running) for the latest build,
- * status and dispatch read "Waiting for review — <reviewer> reviews it next." (or "<reviewer> reviews it next."
- * under "Waiting for review" in dispatch), and the result stays out of the Needs you view, counts,
+ * status and dispatch name the reviewer and the result stays out of the Needs you view, counts,
  * handoff notifications, and the phone deck until the review finishes and a manual criterion remains.
  */
+import { workRowChip } from "./task-projection.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { stubReviewRemote } from "../test/review-remotes.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -23,10 +23,11 @@ import { needsPerson, resultStatusOf, reviewFactsOf } from "./workspace-projecti
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { assignmentOf, claimAssignment, syncAssignmentHandoffs } from "./assignment.js";
 import { assignmentPresentationOf } from "./assignment-presentation.js";
+import { telegramProgressCard } from "./telegram-progress.js";
 import { stageOfDispatch, taskStatusOf } from "./task-status.js";
 import { projectStates } from "./agent-state.js";
 import { workNeeds } from "./server/home.js";
-import { NEEDS, WAITS, questionWhileReviewingWords } from "./needs-you.js";
+import { NEEDS, reviewSentence, questionWhileReviewingWords } from "./needs-you.js";
 import { sendFinding } from "./findings.js";
 import { withWorkReads } from "./work-reads.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -128,7 +129,7 @@ const cleanReviewer = (): Runner => async (_file, args, options) => {
 };
 
 describe("pending automatic review stays out of Needs you", () => {
-  test("queued and running automatic review reads Waiting for review with reviewer name, stays out of Needs you, counts, handoffs and phone views, and enters Needs you with manual-check ask once reviewed", async () => {
+  test("queued and running automatic review reads Reviewing with reviewer name, stays out of Needs you, counts, handoffs and phone views, and enters Needs you with manual-check ask once reviewed", async () => {
     const { store, root, access, createFinishedBuild } = setupWorld("codex");
     const run = createFinishedBuild("admission-rule");
 
@@ -144,7 +145,7 @@ describe("pending automatic review stays out of Needs you", () => {
     const handoffsWhilePending = store.handle.prepare("SELECT * FROM notification WHERE kind = 'assignment-handoff'").all();
     expect(handoffsWhilePending).toHaveLength(0);
 
-    // 1. Work index: absent from needs-you and ready views & counts; present in all as Waiting.
+    // 1. Work index: absent from needs-you and ready views & counts; present in all as Reviewing.
     const needsPage = workIndexPage(store, T0, access, { view: "needs-you", root });
     expect(needsPage.items).toEqual([]);
     expect(needsPage.totals["needs-you"]).toBe(0);
@@ -160,8 +161,9 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(item.ask).toBeNull();
     expect(item.askGroup).toBeNull();
     expect(item.chip).toBeNull();
-    expect(item.status.label).toBe("Waiting");
-    expect(item.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(item.status.label).toBe("Reviewing");
+    expect(workRowChip(item)).toEqual({ word: "Reviewing", tone: "live" });
+    expect(item.status.detail).toBe("Assigned to Codex.");
     expect(item.status.views).not.toContain("needs-you");
     expect(item.status.views).not.toContain("ready");
     expect(item.primaryAction).toMatchObject({ code: "open-result", label: "Open result", access: "read", target: { taskId: "admission-rule", runId: run } });
@@ -188,27 +190,28 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(dispatch).toMatchObject({
       code: "reviewing",
       condition: "waiting",
-      summary: "Waiting for review",
-      detail: "Codex reviews it next.",
+      summary: "Reviewing",
+      detail: "Assigned to Codex.",
       action: null,
     });
     expect(needsPerson(dispatch)).toBe(false);
-    expect(stageOfDispatch(dispatch!)).toEqual({ stage: "waiting", wait: "review" });
+    expect(stageOfDispatch(dispatch!)).toEqual({ stage: "reviewing" });
 
     const summary = taskWorkSummaryOf(store, "admission-rule", T0, access)!;
-    expect(summary.status.label).toBe("Waiting");
-    expect(summary.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(summary.status.label).toBe("Reviewing");
+    expect(summary.status.detail).toBe("Assigned to Codex.");
     expect(summary.status.views).not.toContain("needs-you");
 
     const assignment = assignmentOf(store, "admission-rule", T0, access, root)!;
     expect(assignment.state).toBe("checking");
     expect(assignment.handoff).toBeNull();
     const presentation = assignmentPresentationOf(assignment);
-    expect(presentation.taskStatus.headline).toBe("Waiting");
-    expect(presentation.taskStatus.sentence).toBe("Waiting for review — Codex reviews it next.");
+    expect(presentation.taskStatus.headline).toBe("Reviewing");
+    expect(telegramProgressCard(store, store.getRun(run)!, "admission-rule", REPO, T0, root).status.headline).toBe("Reviewing");
+    expect(presentation.taskStatus.sentence).toBe("Assigned to Codex.");
     expect(presentation.status.views).not.toContain("needs-you");
 
-    // 3. Running automatic review (open reviewer run, build_review still pending): stays Waiting, never result-needs-attention.
+    // 3. Running automatic review (open reviewer run, build_review still pending): stays Reviewing, never result-needs-attention.
     const req = store.openReviewRequests()[0]!;
     const admitted = store.admitReview(req.id, { runner: "builder-1", token: "runner-token", provider: "codex", model: "gpt-5.4" }, T0);
     expect(admitted.ok).toBe(true);
@@ -219,11 +222,11 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(runningNeeds.items).toEqual([]);
     expect(runningNeeds.totals["needs-you"]).toBe(0);
     const runningItem = workIndexTask(store, "admission-rule", T0, access, root)!;
-    expect(runningItem.status.label).toBe("Waiting");
-    expect(runningItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(runningItem.status.label).toBe("Reviewing");
+    expect(runningItem.status.detail).toBe("Assigned to Codex.");
     expect(runningItem.ask).toBeNull();
     const runningDispatch = diagnoseTaskDispatch(store, "admission-rule", T0)!;
-    expect(runningDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Waiting for review", detail: "Codex reviews it next.", action: null });
+    expect(runningDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Reviewing", detail: "Assigned to Codex.", action: null });
     expect(needsPerson(runningDispatch)).toBe(false);
 
     // 4. Finish the automatic review cleanly -> item returns to Needs you with the manual-review ask.
@@ -269,7 +272,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(handoffsAfter[0]).toMatchObject({ subject: "Ready" });
   });
 
-  test("running buildReviewPass moves a pending task from Waiting for review into Needs you with manual-check ask", async () => {
+  test("running buildReviewPass moves a pending task from Reviewing into Needs you with manual-check ask", async () => {
     const { store, root, access, createFinishedBuild } = setupWorld("claude");
     const run = createFinishedBuild("check-notify");
     maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
@@ -277,8 +280,8 @@ describe("pending automatic review stays out of Needs you", () => {
     // Pending: absent from needs-you, names Claude.
     expect(workIndexPage(store, T0, access, { view: "needs-you", root }).items).toEqual([]);
     expect(workIndexTask(store, "check-notify", T0, access, root)?.status).toMatchObject({
-      label: "Waiting",
-      detail: "Waiting for review — Claude reviews it next.",
+      label: "Reviewing",
+      detail: "Assigned to Claude.",
     });
 
     // Run buildReviewPass end-to-end.
@@ -322,11 +325,11 @@ describe("pending automatic review stays out of Needs you", () => {
   });
 
   test("falls back to 'the automatic review' when no reviewer name resolves", () => {
-    expect(WAITS.review({})).toBe("Waiting for review — the automatic review reviews it next.");
-    expect(taskStatusOf({ stage: "waiting", wait: "review" })).toMatchObject({
-      headline: "Waiting",
-      tone: "neutral",
-      sentence: "Waiting for review — the automatic review reviews it next.",
+    expect(reviewSentence(null)).toBe("Automatic review is pending.");
+    expect(taskStatusOf({ stage: "reviewing" })).toMatchObject({
+      headline: "Reviewing",
+      tone: "live",
+      sentence: "Automatic review is pending.",
       need: null,
     });
     const status = resultStatusOf({
@@ -340,9 +343,9 @@ describe("pending automatic review stays out of Needs you", () => {
     });
     expect(status).toMatchObject({
       token: "reviewing",
-      label: "Waiting for review",
-      detail: "the automatic review reviews it next.",
-      tone: "neutral",
+      label: "Reviewing",
+      detail: "Automatic review is pending.",
+      tone: "live",
     });
   });
 
@@ -382,8 +385,8 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(pendingAll.rows).toHaveLength(1);
     expect(pendingAll.rows[0]).toMatchObject({
       id: "admission-rule",
-      word: { word: "Waiting" },
-      detail: "Waiting for review — Codex reviews it next.",
+      word: { word: "Reviewing", tone: "live" },
+      detail: "Assigned to Codex.",
       need: null,
     });
 
@@ -413,32 +416,32 @@ describe("pending automatic review stays out of Needs you", () => {
     maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
     expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
 
-    // While automatic review is pending: absent from Needs you and its count; status and dispatch say Waiting for review.
+    // While automatic review is pending: absent from Needs you and its count; status and dispatch say Reviewing.
     const pendingNeeds = workIndexPage(store, T0, access, { view: "needs-you", root });
     expect(pendingNeeds.items).toEqual([]);
     expect(pendingNeeds.totals["needs-you"]).toBe(0);
     expect(workStateRows(store, T0, access)).toMatchObject([{ rootId: "held-finding-pending", code: "reviewing", needs: false }]);
 
     const pendingItem = workIndexTask(store, "held-finding-pending", T0, access, root)!;
-    expect(pendingItem.status.label).toBe("Waiting");
-    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.status.label).toBe("Reviewing");
+    expect(pendingItem.status.detail).toBe("Assigned to Codex.");
     expect(pendingItem.status.views).not.toContain("needs-you");
     expect(pendingItem.ask).toBeNull();
 
     const pendingDispatch = diagnoseTaskDispatch(store, "held-finding-pending", T0)!;
-    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Waiting for review", detail: "Codex reviews it next.", action: null });
+    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Reviewing", detail: "Assigned to Codex.", action: null });
     expect(needsPerson(pendingDispatch)).toBe(false);
 
     const pendingSummary = taskWorkSummaryOf(store, "held-finding-pending", T0, access)!;
-    expect(pendingSummary.status).toMatchObject({ token: "reviewing", label: "Waiting", detail: "Waiting for review — Codex reviews it next.", rank: 2 });
+    expect(pendingSummary.status).toMatchObject({ token: "reviewing", label: "Reviewing", detail: "Assigned to Codex.", rank: 2 });
     expect(pendingSummary.status.views).not.toContain("needs-you");
 
     const pendingAssignment = assignmentOf(store, "held-finding-pending", T0, access, root)!;
     expect(pendingAssignment.state).toBe("checking");
     // Pages read the assignment together with its work status, as here.
     const pendingPresentation = assignmentPresentationOf(pendingAssignment, { workStatus: pendingSummary.status });
-    expect(pendingPresentation.taskStatus.headline).toBe("Waiting");
-    expect(pendingPresentation.taskStatus.sentence).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingPresentation.taskStatus.headline).toBe("Reviewing");
+    expect(pendingPresentation.taskStatus.sentence).toBe("Assigned to Codex.");
     expect(pendingPresentation.status.views).not.toContain("needs-you");
 
     // Once build_review settles as reviewed, finding-held returns to Needs you.
@@ -479,13 +482,13 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(pendingNeeds.totals["needs-you"]).toBe(0);
 
     const pendingItem = workIndexTask(store, "held-task-pending", T0, access, root)!;
-    expect(pendingItem.status.label).toBe("Waiting");
-    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.status.label).toBe("Reviewing");
+    expect(pendingItem.status.detail).toBe("Assigned to Codex.");
     expect(pendingItem.status.views).not.toContain("needs-you");
     expect(pendingItem.ask).toBeNull();
 
     const pendingDispatch = diagnoseTaskDispatch(store, "held-task-pending", T0)!;
-    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Waiting for review", detail: "Codex reviews it next.", action: null });
+    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Reviewing", detail: "Assigned to Codex.", action: null });
     expect(needsPerson(pendingDispatch)).toBe(false);
 
     // Once the automatic review settles, the operator hold surfaces as result-needs-attention in Needs you.
@@ -500,7 +503,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(afterNeeds.totals["needs-you"]).toBe(1);
   });
 
-  test("a failed reviewer attempt whose retry projection is retryable stays Waiting for review with no manual-check ask while build_review is still pending", () => {
+  test("a failed reviewer attempt whose retry projection is retryable stays Reviewing with no manual-check ask while build_review is still pending", () => {
     const { store, root, access, createFinishedBuild } = setupWorld("codex");
     const run = createFinishedBuild("failed-attempt-pending");
     maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
@@ -520,8 +523,8 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(pendingDispatch).toMatchObject({
       code: "reviewing",
       condition: "waiting",
-      summary: "Waiting for review",
-      detail: "Codex reviews it next.",
+      summary: "Reviewing",
+      detail: "Assigned to Codex.",
       action: null,
       review: { state: "retryable" },
     });
@@ -530,8 +533,8 @@ describe("pending automatic review stays out of Needs you", () => {
     const pendingSummary = taskWorkSummaryOf(store, "failed-attempt-pending", T0, access)!;
     expect(pendingSummary.status).toMatchObject({
       token: "reviewing",
-      label: "Waiting",
-      detail: "Waiting for review — Codex reviews it next.",
+      label: "Reviewing",
+      detail: "Assigned to Codex.",
       rank: 2,
     });
     expect(pendingSummary.status.views).not.toContain("needs-you");
@@ -540,8 +543,8 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(pendingNeeds.items).toEqual([]);
     expect(pendingNeeds.totals["needs-you"]).toBe(0);
     const pendingItem = workIndexTask(store, "failed-attempt-pending", T0, access, root)!;
-    expect(pendingItem.status.label).toBe("Waiting");
-    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.status.label).toBe("Reviewing");
+    expect(pendingItem.status.detail).toBe("Assigned to Codex.");
     expect(pendingItem.ask).toBeNull();
 
     // Once build_review settles as not-reviewed, the failed-review blocker surfaces in Needs you.
@@ -568,16 +571,16 @@ describe("pending automatic review stays out of Needs you", () => {
     maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
     expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
 
-    // Review pending, no decision: Waiting for review, out of Needs you and its count.
+    // Review pending, no decision: Reviewing, out of Needs you and its count.
     expect(workStateRows(store, T0, access)).toMatchObject([{ rootId: "decision-pending", code: "reviewing", needs: false }]);
     const quiet = workIndexPage(store, T0, access, { view: "needs-you", root });
     expect(quiet.items).toEqual([]);
     expect(quiet.totals["needs-you"]).toBe(0);
     const waiting = workIndexTask(store, "decision-pending", T0, access, root)!;
-    expect(waiting.status.label).toBe("Waiting");
-    expect(waiting.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(waiting.status.label).toBe("Reviewing");
+    expect(waiting.status.detail).toBe("Assigned to Codex.");
     expect(waiting.status.views).not.toContain("needs-you");
-    expect(diagnoseTaskDispatch(store, "decision-pending", T0)).toMatchObject({ code: "reviewing", summary: "Waiting for review", detail: "Codex reviews it next." });
+    expect(diagnoseTaskDispatch(store, "decision-pending", T0)).toMatchObject({ code: "reviewing", summary: "Reviewing", detail: "Assigned to Codex." });
 
     // Review still pending, an open question on the build: Needs you, with words that name the question.
     const T1 = new Date(T0.getTime() + 60_000);

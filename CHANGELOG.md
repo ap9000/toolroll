@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Clearer task status** — Work shows Checking and Reviewing, and a passing rerun clears requirements that failed only because of that check.
+
 ## 0.9.219 — 2026-12-24
 
 Pages you can reach, write and watch from anywhere, including the Lead chat.

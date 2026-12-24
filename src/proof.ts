@@ -1259,6 +1259,40 @@ export function coverageStateWords(coverage: CriterionCoverage): string {
   }
 }
 
+/** Project the exact approved rerun over the original matrix. Only the
+ * validator's own check diagnostics can be discharged. Keep the sealed
+ * verdict, human decisions and all other failures intact. */
+export function proofAfterRecheck<T extends { verdict: ProofVerdict | null; reasons: string[]; matrix: CriterionMatrixRow[] }>(
+  proof: T | null, checks?: { status: string; command: string | null; recheckedExit?: number } | null,
+): T | null {
+  const exit = checks?.recheckedExit;
+  if (proof?.verdict !== "refuted" || checks?.status !== "passed" || !checks.command || !exit || !proof.matrix.length) return proof;
+  const command = checks.command;
+  const failed = `the repository's approved verification command exited ${exit}`;
+  const isExit = (line: string) => line === failed || line === `${failed} after the approved setup command was replayed`;
+  if (!proof.reasons.some(isExit)) return proof;
+  const resolved = new Set<string>();
+  const matrix = proof.matrix.map(row => {
+    if (row.state !== "failed" || row.review !== null || !row.requiredEvidence.includes("check") ||
+      row.requiredEvidence.includes("manual-review") || row.requiredEvidence.some(kind => kind !== "check" && !row.answered.some(one => one.kind === kind))) return row;
+    const direct = `criterion "${row.id}" needs a passing approved project check`;
+    const legacy = failedCheckWords({ criterionId: row.id, ref: command, exitCode: exit });
+    const reason = row.assessment ? direct : legacy;
+    if (row.assessment ? row.assessment.evidenceState !== "failed" || row.assessment.detail.length !== 1 || row.assessment.detail[0] !== direct
+      : !row.answered.some(one => one.kind === "check" && one.ref === command)) return row;
+    if (!row.detail.includes(reason) || row.detail.some(line => line !== reason &&
+      !(row.assessment && line === `criterion "${row.id}" awaits independent goal assessment`))) return row;
+    resolved.add(reason);
+    if (!row.assessment) return { ...row, state: "pass" as const, detail: [] };
+    // Match a green capture without inventing an independent judgement.
+    resolved.add(`criterion "${row.id}" awaits independent goal assessment`);
+    return { ...row, state: "missing" as const, detail: [], assessment: { evidenceState: "pass" as const, detail: [] },
+      answered: [...row.answered, { kind: "check" as const, ref: command }] };
+  });
+  if (!resolved.size || proof.reasons.some(line => !isExit(line) && !resolved.has(line))) return proof;
+  return { ...proof, matrix, reasons: [], verdict: matrix.every(row => row.state === "pass") ? "verified" : "short" };
+}
+
 /** The verdict a result shows today, read from the stored one and the facts recorded since, never written back: a
  * failed check or an unresolved HIGH review finding refutes; a pending review, or any acceptance criterion that has
  * not passed, keeps it short. It only ever lowers the stored verdict. */

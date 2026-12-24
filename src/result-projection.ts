@@ -33,7 +33,7 @@ import { isInternalErrorReason, NEEDS, runReasonWords, type FailureExplanation }
 import type { RouteStamp } from "./phase-routing.js";
 import { oneLineOf } from "./plain-words.js";
 import { projectName } from "./project.js";
-import { coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ProofVerdict } from "./proof.js";
+import { proofAfterRecheck, coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ProofVerdict } from "./proof.js";
 import type { PullRequestView } from "./pull-request-flow.js";
 import { releaseCoverageOf } from "./release-coverage.js";
 import { acceptWithChecksOf, resultActsOf, SEND_BACK_PUBLISHED, SEND_BACK_UNPUBLISHED, type ResultActFacts } from "./result-acts.js";
@@ -992,9 +992,10 @@ export type ResultPanelOptions = {
 };
 
 export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): BrowserResultPanel {
-  const { run, receipt, proof, terminal, handoff } = detail;
+  const { run, receipt, terminal, handoff } = detail;
   const facts = receipt.facts;
   const current = detail.assignment?.receipt?.runId === run.id ? detail.assignment : null;
+  const proof = proofAfterRecheck(detail.proof, current?.receipt?.checks);
   const followUps = detail.followUps ?? null;
   const resultLinks = {
     result: o.hrefFor("summary"),
@@ -1251,7 +1252,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     previousAssessment: proof === null ? detail.reviewerFindings.map(reviewerFindingData) : [],
     noChangeNoDirect: run.outcome === "no-change" && !directAssessment,
     hasProof: proof !== null,
-    verdictLine: proof === null ? null
+    verdictLine: proof === null || proof !== detail.proof ? null
       : proof.verdict !== null && !directAssessment
         ? {
             token: dispatchStatusToken(proof.verdict),
@@ -1558,7 +1559,8 @@ export function reviewCockpitDetailData(
   host: ResultHost = { kind: "review" },
 ): NonNullable<BrowserResultView["selected"]> {
   const run = view.run;
-  const proof = view.detail?.proof ?? null;
+  const currentReceipt = view.detail?.assignment?.receipt;
+  const proof = proofAfterRecheck(view.detail?.proof ?? null, run !== null && currentReceipt?.runId === run.id ? currentReceipt.checks : null);
   const accepted = proof?.accepted !== null && proof?.accepted !== undefined;
   const status = cockpitStatusOf(view);
   const intent = view.intent;

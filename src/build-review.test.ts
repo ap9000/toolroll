@@ -30,11 +30,13 @@ import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { reviewBrief, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
-import { assignmentOf } from "./assignment.js";
+import { assignmentTaskStatusOf } from "./assignment-presentation.js";
+import { workIndexTask } from "./work-index.js";
+import { assignmentBrief, assignmentOf, owedAcceptance } from "./assignment.js";
 import { register } from "./runner.js";
 import { runOperate } from "./operate.js";
 import { presetTerms, modeTermsJson, modeDigestOf, modeWords } from "./modes.js";
@@ -290,6 +292,37 @@ describe("the review switch (c5)", () => {
 });
 
 describe("one review per finished build (c1)", () => {
+  test("only a verified rerun of the failed check clears its requirement, without rewriting the original verdict", () => {
+    fileTask("rerun");
+    const run = finishedBuild("rerun", 1);
+    const command = store.liveVerifyCommand(REPO)!;
+    const failure = 'criterion "c1" needs a passing approved project check';
+    store.saveProofVerdict(run, "refuted", ["the repository's approved verification command exited 1", failure], now(), [{
+      id: "c1", statement: "Oversized payouts are rejected", requiredEvidence: ["check"], state: "failed", review: null,
+      assessment: { evidenceState: "failed", detail: [failure] }, detail: [failure, 'criterion "c1" awaits independent goal assessment'], answered: [],
+    }], "refuted");
+    const before = store.proofVerdictFor(run);
+    const action = (action: string, outcome: string, detail: string) => store.recordAction({
+      at: now().toISOString(), actor: "operator:sam", repo: REPO, taskId: "rerun", runId: run, action, outcome, source: "work", detail });
+    const request = action("checks requested", "full", `${HEAD} · person · ${command.digest}`);
+    action("checks started", String(request), "limit 300000");
+    expect(assignment("rerun").readiness?.blockers).toMatchObject([{ key: "check-failed" }]);
+    const log = storeEvidence(store, root, run, "structured-output", "follow-up.log", Buffer.from("passed"), "follow-up check log v1", now(), { captureStatus: "ok" });
+    storeEvidence(store, root, run, "structured-output", "follow-up.json", Buffer.from(JSON.stringify({
+      request, head: HEAD, tested: HEAD, result: { ran: true, exitCode: 0 }, log: { artifactId: log },
+    })), "follow-up check receipt v1", now(), { captureStatus: "ok" });
+    action("checks finished", `${request}:passed`, "exit 0");
+    const current = assignment("rerun");
+    expect(current.readiness?.blockers).toEqual([]);
+    expect(owedAcceptance(current.receipt, current.readiness?.blockers)).toBeNull();
+    expect(assignmentBrief(current)?.result?.criteria).toEqual({ passed: 1, total: 1 });
+    expect(assignmentTaskStatusOf(current)).toMatchObject({ headline: "Ready", check: "passed" });
+    expect(workIndexTask(store, "rerun", now(), { principal: "operator", repos: [REPO] }, root)?.status.label).toBe("Ready");
+    expect(store.proofVerdictFor(run)).toEqual(before);
+    writeFileSync(join(root, store.getArtifact(log)!.key), "altered");
+    expect(assignment("rerun").readiness?.blockers).toMatchObject([{ key: "check-failed" }]);
+  });
+
   test("nothing is queued while the switch is explicitly off or when the check failed", () => {
     store.setReviewSwitch(REPO, false, "alex", now());
     fileTask("off");
@@ -536,16 +569,20 @@ describe("HIGH findings (c2)", () => {
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${high.scenario}`);
   });
 
-  test("a security HIGH on the last review goes to the person, and the LOW beside it is filed as the one follow-up task", async () => {
+  test.each([
+    ["HIGH", "Any signed-in user can raise the payout limit without approval."],
+    ["MEDIUM", "An existing restore path deletes all saved payouts."],
+    ["LOW", "An older publish path skips the required check."],
+  ] as const)("a protected risk reported as %s on the last review goes to the person, and only the LOW beside it is filed as a follow-up", async (severity, scenario) => {
     const { second: round2 } = await revisionOfSendBack();
     // Round 2 still has a HIGH: the second (last) automatic send-back.
     await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
     const revision = buildReviewOf(store, round2)!.sentBackAs!;
     const second = finishedBuild(revision);
     maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
-    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "Any signed-in user can raise the payout limit without approval." };
+    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
-    const reports = await pass(reviewer([security, low]));
+    const reports = await pass(reviewer([severity === "HIGH" ? security : { ...security, severity, invariantClass: "trust-boundary" }, low]));
     const [followUp] = followUpTasks();
     expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: `2 findings, 1 high; follow-up ${followUp}` }]);
     expect(followUpTasks()).toHaveLength(1);
@@ -667,6 +704,13 @@ describe("MEDIUM and LOW never block (c3)", () => {
       note: "Verified payout limit fix",
     }, now())).toEqual({ ok: true });
     expect(assignment("work").readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
+    const brief = reviewBrief("Cap payouts", null, PATCH, [], "", null, {
+      priorClosedFindings: findingsOfTask(store, revision).filter(one => one.state === "closed"),
+    });
+    expect(brief).toContain("Verified payout limit fix");
+    expect(brief).toContain("101 is accepted");
+    expect(brief).toContain("introduced or worsened");
+    expect(brief).toContain("even if pre-existing");
   });
 
   test("filing is idempotent per reviewed run", async () => {

@@ -73,6 +73,7 @@ const CASES: Case[] = [
   { id: "verified-no-receipt", repo: REPO, verdict: "verified", receipt: "none", expect: "unreadable" },
   { id: "verified-command-changed", repo: REPO_LATER, verdict: "verified", receipt: "pass", expect: "stale" },
   { id: "failed-check", repo: REPO, verdict: "refuted", receipt: "fail", expect: "failed" },
+  { id: "failed-check-repaired", repo: REPO, verdict: "refuted", receipt: "fail", rerun: "passed", expect: "passed" },
   { id: "failed-check-damaged", repo: REPO, verdict: "refuted", receipt: "fail", damage: true, expect: "failed" },
   // A failure the builder recorded stands on every surface when the receipt can't be read, whatever else refuted it.
   { id: "recorded-failure-damaged", repo: REPO, verdict: "refuted", reasons: ["claimed changed path not in the sealed diff: src/other.ts"], receipt: "fail", damage: true, recorded: "failed", expect: "failed" },
@@ -138,7 +139,12 @@ function built(one: Case, at: Date): number {
   const exitCode = one.receipt === "fail" || one.verdict === "refuted" ? 1 : 0;
   if (one.verdict !== null) {
     const reasons = one.reasons ?? (one.verdict === "refuted" ? [`the repository's approved verification command exited ${exitCode}`] : []);
-    store.saveProofVerdict(run, one.verdict, reasons, at,
+    const failure = 'criterion "c1" needs a passing approved project check';
+    if (one.id === "failed-check-repaired") store.saveProofVerdict(run, "refuted", [...reasons, failure], at, [
+      { id: "c1", statement: `Fix ${one.id}`, requiredEvidence: ["check"], state: "failed", detail: [failure],
+        assessment: { evidenceState: "failed", detail: [failure] }, answered: [], review: null },
+    ], "refuted");
+    else store.saveProofVerdict(run, one.verdict, reasons, at,
       [{ id: "c1", statement: `Fix ${one.id}`, requiredEvidence: ["check"], state: one.verdict === "refuted" ? "fail" : "pass", detail: [], answered: [], review: null }] as never, one.verdict);
   }
   storeEvidence(store, root, run, "terminal-diff", "diff.patch", Buffer.from(`diff --git a/src/${one.id}.ts b/src/${one.id}.ts\n--- a/src/${one.id}.ts\n+++ b/src/${one.id}.ts\n@@ -1 +1 @@\n-a\n+b\n`), "git diff (exit 0)", at, { captureStatus: "ok" });
@@ -221,6 +227,11 @@ describe("one answer to 'did the approved check pass', on every surface", () => 
     }
     if (one.expect === "failed") expect(status.headline, one.id).toBe("Failed");
     if (one.expect === "passed") expect(["Ready", "Needs you"], one.id).toContain(status.headline);
+    if (one.id === "failed-check-repaired") {
+      expect(status.headline).toBe("Ready");
+      expect(status.details.find(detail => detail.key === "requirements")?.text).toContain("1 of 1 met");
+      expect(store.proofVerdictFor(run)?.verdict).toBe("refuted");
+    }
     const road = task.journey!.map(step => `${step.key}:${step.state}:${step.say ?? step.label}`);
     expect(road[3], `${one.id}: the road's Checks step`).toBe(`checks:${ROAD[one.expect]}`);
     // Fail closed: a failed or unreadable check never lets the road reach Ready.
