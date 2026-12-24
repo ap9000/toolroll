@@ -39,7 +39,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-workspace:has(.so-supporting-panel--detail) { grid-template-columns: 208px minmax(330px, 1fr) minmax(400px, 1.12fr); }
 .so-workspace.so-workspace--single { grid-template-columns: 208px minmax(0, 1fr); }
 .so-workspace :where(h1, h2, h3, p) { text-wrap: pretty; }
-.so-workspace a:where(:not(.so-nav)) { color: inherit; text-underline-offset: 3px; }
+.so-workspace a:where(:not(.so-nav, .button-link)) { color: inherit; text-underline-offset: 3px; }
 .so-workspace :where(input, textarea, select) { font: inherit; caret-color: var(--tr-tint-action); }
 .so-workspace ::selection { background: var(--tr-selection); color: var(--tr-text-primary); }
 .so-workspace :focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; box-shadow: 0 0 0 3px var(--tr-focus); }

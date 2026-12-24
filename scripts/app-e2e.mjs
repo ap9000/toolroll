@@ -2297,6 +2297,12 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
           if (receipt.status() !== 200 || !receipt.url().endsWith(path + "/read")) throw new Error(`${label} ${kind} receipt: ${receipt.status()} ${receipt.url()}`);
           const mark = fixture.handle.prepare("SELECT last_read_key FROM thread_read WHERE thread_key = ? AND account = 'alex'").get(`lead:${thread}`);
           if (mark?.last_read_key !== `lm:${latest}`) throw new Error(`${label} ${kind} receipt missed the current conversation`);
+          // On a phone a task's address opens its sheet over the chat, so go back to the chat as a person would.
+          if (label === "phone" && kind === "task") {
+            const [ink, page] = await on.locator("a.button-link[data-primary-action]:visible").evaluate(node => [getComputedStyle(node).color, getComputedStyle(node.parentElement).color]);
+            if (ink === page) throw new Error(`Define the task has the page's text color on its button: ${ink}`);
+            await on.getByRole("button", { name: "Back to chat" }).click();
+          }
           await waitFor(on.locator(".tv-pin", { hasText: `Checking ${kind} totals` }), `${label} ${kind} pin`);
           await on.locator("[data-show-earlier]").click();
           await waitFor(on.locator("article", { hasText: `Checked ${kind} receipt #1.` }), `${label} ${kind} first message`);
