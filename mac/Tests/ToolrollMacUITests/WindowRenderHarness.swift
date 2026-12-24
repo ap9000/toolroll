@@ -295,7 +295,6 @@ func renderWindowsForReview() async throws {
                 let composer = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable })
                 let field = composer.convert(composer.bounds, to: host)
                 #expect(host.bounds.contains(field))
-                // The transcript spans the whole pane. Only the command scrolls inside the card.
                 let command = try #require(views.compactMap { $0 as? NSScrollView }.first {
                     $0.bounds.width < size.width && ($0.documentView?.bounds.height ?? 0) > $0.bounds.height
                 })

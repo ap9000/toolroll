@@ -56,7 +56,6 @@ struct TurboStepCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 24)
-        // The split view probes at zero width. Measure wrapped text at the smallest chat width.
         .frame(minWidth: 320, maxWidth: 868)
         .frame(maxWidth: .infinity)
         .onAppear {
