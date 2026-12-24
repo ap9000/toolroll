@@ -66,7 +66,7 @@ describe("steps into a drawing", () => {
       { ...base, kind: "tool", tool: { server: "notes", name: "publish", args: body } },
     ];
     const terms = flowTerms(definition, null);
-    expect(terms[0]).toContain("{{secret.TEST}}");
+    expect(terms[0]).toContain("X-Test: [saved secret TEST]");
     for (const term of terms.slice(0, 3)) expect(term).toContain(body);
   });
 
@@ -133,7 +133,7 @@ describe("the lead builds and runs a flow", () => {
       { id: "tests", title: "Run tests", kind: "check", script: "tests" },
     ] }));
     const drafted = sharedActionPayload(store.getLeadProposal(created)!.payload)!;
-    expect(drafted.title).toBe("Create the Bug fixes flow in shop");
+    expect(drafted.title).toBe("Create the Bug fixes workflow in shop");
     expect(drafted.terms.join("\n")).toContain("Builds in project: shop");
     expect(drafted.terms.join("\n")).not.toContain(repo);
     expect(drafted.terms.join("\n")).not.toMatch(/[\\/]/);
@@ -193,7 +193,7 @@ describe("the lead builds and runs a flow", () => {
       { title: "Requests", kind: "inbox" }, { title: "Look into it", kind: "report" }, { title: "Go ahead?", kind: "approval", decider: "me" }, { title: "Build", kind: "task" },
     ] }));
     const drafted = sharedActionPayload(store.getLeadProposal(created)!.payload)!;
-    expect(drafted.title).toBe("Create the Bug fixes flow in shop");
+    expect(drafted.title).toBe("Create the Bug fixes workflow in shop");
     expect(drafted.terms[2]).toBe("3. Go ahead? — Person decides\nDecides: operator. Approve → Build. Send back → Look into it.");
     expect(sharedActionNeedsReview(drafted)).toBe(false);
     expect(store.listFlows([repo])).toEqual([]);

@@ -731,7 +731,8 @@ export function teamProposalCardData(
 ): BrowserActionCard {
   const gate = proposalActGate(store, actor, proposal.thread, now, provider);
   const reason = !gate.ok ? gate.said : null;
-  const card = leadProposalCardData(proposal, reason !== null, decision);
+  // A shared draft needs the team review route, whose access check uses the conversation.
+  const { workflow: _personal, ...card } = leadProposalCardData(proposal, reason !== null, decision);
   if (reason !== null && reason !== PROPOSAL_WAIT_REASON && proposal.state === "pending") {
     return { ...card, note: reason };
   }

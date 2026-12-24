@@ -123,7 +123,17 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
         await review.getByText(terms, { exact: false }).first().waitFor();
         if (await review.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw Error("The review overflows");
         await shot("workflow-" + args.operation + "-" + size.width);
-        await review.getByRole("button", { name: button, exact: true }).click();
+        const confirm = review.getByRole("button", { name: button, exact: true });
+        // Send a stale confirmation through the real server. A fresh review must precede the next attempt.
+        await page.route("**/engine/workflows", route => {
+          const body = new URLSearchParams(route.request().postData());
+          body.set("digest", "stale");
+          return route.continue({ postData: body.toString() });
+        }, { times: 1 });
+        await confirm.click();
+        await review.getByRole("button", { name: "Review again" }).click();
+        await review.getByText(terms, { exact: false }).first().waitFor();
+        await confirm.click();
         await reply.locator('[data-card-state="confirmed"]').waitFor();
       };
       await propose("Draft " + name, { operation: "create", repo: "r1", name, steps: [

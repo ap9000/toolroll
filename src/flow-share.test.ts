@@ -48,10 +48,10 @@ beforeEach(() => {
   if (!alex.ok) throw new Error("alex");
   alexToken = alex.token;
   addApprover(store, "priya", NOW, { name: "alex", token: alexToken });
-  store.upsertProject(repo, "shop", NOW);
+  store.upsertProject(repo, "shop", NOW, { remoteUrl: "git@github.com:acme/shop.git" });
   other = openStore(join(there, "orders.db"));
   if (!addApprover(other, "sam", NOW).ok) throw new Error("sam");
-  other.upsertProject(theirs, "their-shop", NOW);
+  other.upsertProject(theirs, "their-shop", NOW, { remoteUrl: "git@github.com:acme/shop.git" });
 });
 afterEach(() => { store.close(); other.close(); rmSync(dir, { recursive: true, force: true }); });
 

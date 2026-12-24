@@ -187,7 +187,7 @@ describe("triggers", () => {
     execFileSync("git", ["init", "-q", "-b", "main", repo]);
     execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme/shop.git"]);
     store = openStore(join(dir, "orders.db"));
-    store.upsertProject(repo, "shop", new Date("2026-10-01T09:00:00.000Z"));
+    store.upsertProject(repo, "shop", new Date("2026-10-01T09:00:00.000Z"), { remoteUrl: "git@github.com:acme/shop.git" });
     if (!addApprover(store, "alex", new Date("2026-10-01T09:00:00.000Z")).ok) throw new Error("alex");
   });
   afterAll(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });

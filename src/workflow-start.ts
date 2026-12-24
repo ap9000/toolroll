@@ -6,20 +6,23 @@ import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js"
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
 import type { PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import { changed, checkWorkflowText, onMac, workflowDraftTerms, workflowDrawing } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
 import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js";
-import { addFlowTriggerTo, pressFlowButton, triggerConfigOf, triggerHeadline } from "./flow-triggers.js";
-import { FLOW_TEMPLATES, flowTerms, type FlowDefinition } from "./flows.js";
+import { EVIDENCE_WORDS } from "./approval-summary.js";
+import { describeSchedule, parseSchedule } from "./flow-schedule.js";
+import { addFlowTriggerTo, prepareFlowButton, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
+import { FLOW_TEMPLATES } from "./flows.js";
 import { historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
-import type { FlowRow, Store } from "./store.js";
+import type { Store } from "./store.js";
 import { withWorkflowTap, type WorkflowBinding, type WorkflowTap } from "./workflow-tap.js";
 
+export { onMac };
+
 const hash = (data: unknown) => sha256(canonicalJson(data)).toString("hex");
-const changed = "This workflow changed. Review it again.";
-export const onMac = "This workflow needs a full review on your Mac.";
 const unsafe = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 || /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*["']?\s*[:=]/i.test(words);
 const selection = z.union([
   z.strictObject({ proposal: z.int().positive() }),
@@ -39,6 +42,7 @@ function projectsFor(store: Store, who: VerifiedApprover) {
 
 const featureQuestion = "What feature should we build?";
 const pageSize = 20;
+const scheduleWords = (value: string) => describeSchedule(parseSchedule(value)!);
 
 /** Page by selectable row, including each button. No histories or definitions in the response. */
 export function workflowList(store: Store, who: VerifiedApprover, project?: string, offset = 0): WorkflowList {
@@ -62,7 +66,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
       const doc = item.document, inputs = doc.version === 2 ? doc.inputs : [];
       const questions = item.id === "small-feature" ? [featureQuestion] : inputs.map(q => q.label);
       rows.push({ id: "w-" + item.id, revision: item.revision, name: doc.name, template: !item.repo, state: item.repo ? "Ready" : "Template",
-        summary: questions.length ? "Asks · " + questions[0] : doc.schedule ? "Starts paused · " + doc.schedule : "When you start it",
+        summary: questions.length ? "Asks · " + questions[0] : doc.schedule ? "Starts paused · " + scheduleWords(doc.schedule) : "When you start it",
         detail: doc.description, questions, defaults: inputs.map(q => q.defaultValue ?? "") });
       continue;
     }
@@ -83,7 +87,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
   if (saved.length <= pageSize) {
     for (const item of FLOW_TEMPLATES.filter(t => t.id !== "blank")) {
       const name = item.label.replace(/\bflow$/i, "workflow");
-      rows.push({ id: "t-" + item.id, revision: 1, name, template: true, detail: item.about,
+      rows.push({ id: "t-" + item.id, revision: 1, name, template: true, detail: item.about.replace(/\bflow\b/g, "workflow"),
         summary: item.trigger ? "Starts with labelled issues" : "When you start it", state: "Template", questions: ["Workflow name"], defaults: [name] });
     }
   }
@@ -92,23 +96,6 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
 
 type Draft = { repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
   proposal?: number; stamp?: string; run?: () => WorkflowResult };
-
-function drawing(store: Store, who: VerifiedApprover, repo: string, definition: FlowDefinition, phone: boolean, flow?: FlowRow) {
-  const scripts = definition.stages.flatMap(stage => stage.script ? [store.flowScript(repo, stage.script)] : []);
-  const grants = flow && (store.handle.prepare("SELECT 1 FROM flow_browser_grant WHERE flow=? AND revoked_at IS NULL").get(flow.id)
-    || store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL").get(flow.id));
-  if (phone && (grants || definition.stages.some(stage => stage.browser || stage.secrets?.length || stage.request && Object.keys(stage.request.headers).length > 0)
-    || scripts.some(s => !s || s.held || s.file))) throw Error(onMac);
-  for (const step of definition.stages) {
-    if (step.repo && (!who.repos.includes(step.repo) || !store.accountCanAccess(who.name, step.repo))) throw Error("A step needs another project.");
-  }
-  const lines = flowTerms(definition, null, true);
-  for (const script of scripts) if (script) lines.push("Script · " + script.name + " v" + script.version + (script.held ? " · Awaiting approval" : ""));
-  const start = definition.stages.find(s => s.id === definition.start);
-  if (!start) throw Error(changed);
-  lines.unshift("First step · " + start.title);
-  return { lines, exact: { definition, scripts: scripts.map(s => s && [s.digest, s.version, s.held]) } };
-}
 
 function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, now: Date, phone: boolean): Draft {
   const repos = projectsFor(store, who);
@@ -122,18 +109,9 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
       || thread.scope.kind === "task" && store.lookupRef(thread.scope.key)?.repo !== action.repo
       || !historyIncludesProject(thread.ceilingDigest, account, action.repo)
       || !repos.includes(action.repo)) throw Error("This draft is unavailable.");
-    const create = action.operation === "flow_create";
-    const flow = create ? undefined : store.getFlow(Number(action.request["flow"]))!;
-    const definition = flow ? flowDefinitionOf(flow) : action.request["definition"] as FlowDefinition;
-    if (!definition) throw Error(changed);
-    const steps = drawing(store, who, action.repo, definition, phone, flow);
-    const trigger = action.request["trigger"];
-    if (phone && trigger && /"(order|script|secret|webhook|browser)"\s*[:,}]/i.test(JSON.stringify(trigger))) throw Error(onMac);
-    const button = create ? "Create workflow" : "Start";
+    const { title, button, lines, exact } = workflowDraftTerms(store, who, action, phone);
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
-      title: create ? String(action.request["name"]) : flow!.name, button, proposal: target.proposal,
-      lines: [...(create ? steps.lines : [...action.terms, ...steps.lines.slice(1)]), ...(trigger ? ["Starts · " + JSON.stringify(trigger)] : [])],
-      exact: { action, steps: steps.exact } };
+      title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
   }
   const repo = repos.find(r => hash(r) === target.project);
   if (!repo) throw Error("Choose an available project.");
@@ -149,9 +127,10 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     const doc = resolveRecipe(feature ? { ...source.document, goal: answers[0]! } : source.document, new Map(inputs.map((q, i) => [q.key, answers[i]!])));
     if (phone && (doc.schedule || doc.costCeilingUsd !== null)) throw Error(onMac);
     return { repo, revision, operation: "launch", title: doc.name, button: doc.schedule ? "Create paused" : "Start", exact: { source, doc },
-      lines: [doc.schedule ? "Creates a paused schedule · " + doc.schedule : "Runs once under the usual project approvals.",
+      lines: [doc.schedule ? "Creates a paused schedule · " + scheduleWords(doc.schedule) : "Runs once under the usual project approvals.",
         doc.goal, ...(doc.outOfScope ? ["Outside this work · " + doc.outOfScope] : []), ...doc.touches.map(t => "May change · " + t),
-        ...doc.acceptance.map(a => ["Check · " + a.statement, a.how, a.evidence.join(", ")].filter(Boolean).join("\n")), "Planning · " + doc.planning, "Result · " + doc.deliverable,
+        ...doc.acceptance.map(a => ["Check · " + a.statement, a.how, a.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")].filter(Boolean).join("\n")), doc.planning === "required" ? "Plans first." : doc.planning === "skip" ? "Starts without a plan." : "Plans if needed.",
+        doc.deliverable === "report" ? "Writes a report." : "Makes changes on a new branch.",
         ...(doc.costCeilingUsd ? ["Cost limit · $" + doc.costCeilingUsd] : [])],
       run: () => {
         const preview = createWorkflowPreview(store, who.name, repo, doc, source.id, now);
@@ -165,13 +144,20 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     if (!item || revision !== 1) throw Error(changed);
     const title = answers[0];
     if (!title || title.length > 80 || answers.length !== 1) throw Error("Give the workflow a name up to 80 characters.");
-    const steps = drawing(store, who, repo, item.definition, phone);
-    return { repo, revision, title, operation: "template", button: "Create workflow", exact: { item, title },
-      lines: [...steps.lines, item.trigger ? "Starts · " + JSON.stringify(item.trigger) : "Starts when you add a run."],
+    let trigger: TriggerConfig | undefined;
+    if (item.trigger) {
+      try { trigger = validateTriggerConfig(item.trigger, { store, flow: { id: 0, repo }, definition: item.definition, actor: who.name }); }
+      catch (error) {
+        if (item.trigger.kind !== "github") throw error;
+        throw Error("Choose a project with a saved GitHub repository.");
+      }
+    }
+    const steps = workflowDrawing(store, who, repo, item.definition, phone, { trigger });
+    return { repo, revision, title, operation: "template", button: "Create workflow", exact: steps.exact, lines: steps.lines,
       run: () => {
         const flow = store.createFlow({ repo, name: title, definitionJson: JSON.stringify(item.definition), by: who.name }, now);
-        if (item.trigger) {
-          const added = addFlowTriggerTo(store, store.getFlow(flow)!, item.trigger, who.name, now, null);
+        if (trigger) {
+          const added = addFlowTriggerTo(store, store.getFlow(flow)!, trigger, who.name, now, null);
           if (!added.ok) throw Error(added.message);
         }
         return { said: "Workflow created.", href: "/flows/" + flow };
@@ -186,20 +172,20 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
   const button = buttonId ? store.getFlowTrigger(buttonId) : null;
   if (buttonId ? !button || button.flow !== flow.id || button.state !== "active"
     : store.handle.prepare("SELECT 1 FROM flow_trigger WHERE flow=? AND kind='button' AND state='active' LIMIT 1").get(flow.id)) throw Error(changed);
-  const config = button && triggerConfigOf(button);
-  if (button && config?.kind !== "button") throw Error(changed);
-  const questions = config?.kind === "button" ? config.questions : ["What needs doing?", "Details"];
-  if (answers.length !== questions.length || !answers[0]) throw Error("Answer the first question.");
-  const description = button ? questions.slice(1).flatMap((q, i) => answers[i + 1] ? [q + "\n" + answers[i + 1]] : []).join("\n\n") : answers[1]!;
-  const text = flowCardText(answers[0], description);
+  const prepared = button && prepareFlowButton(store, button, answers, who.name, now);
+  if (prepared && !prepared.ok) throw Error(prepared.message);
+  const config = prepared?.config;
+  if (answers.length !== (config?.questions.length ?? 2) || !answers[0]) throw Error("Answer the first question.");
+  const description = prepared?.description ?? answers[1]!;
+  const text = flowCardText(prepared?.title ?? answers[0], description);
   if ("problem" in text || text.title !== answers[0] || (text.description ?? "") !== description) throw Error("Use a short title and plain text without secrets.");
   const zone = config?.zone ?? definition.start;
-  const steps = drawing(store, who, repo, definition, phone, flow);
+  const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: config, first: zone, pressed: button?.id });
   return { repo, revision, title: flow.name, button: "Start", operation: button ? "button" : "manual",
-    lines: [button ? questions[0] + "\n" + text.title : text.title, ...(description ? [description] : []), "Starts in " + definition.stages.find(s => s.id === zone)?.title, ...steps.lines.slice(1)],
+    lines: [config ? config.questions[0] + "\n" + text.title : text.title, ...(description ? [description] : []), ...steps.lines],
     exact: { flow: flow.id, steps: steps.exact, button: button && [button.id, button.updatedAt, config], text },
     run: () => {
-      const added = button ? pressFlowButton(store, button, answers, who.name, now)
+      const added = prepared ? prepared.press()
         : addCardToFlow(store, flow, { ...text, stage: zone }, who.name, now);
       if (!added.ok) throw Error(added.message);
       return { said: "Workflow started.", href: "/flows/" + flow.id + "?card=" + added.card };
@@ -213,7 +199,8 @@ function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, ph
   const { repo, title, lines, button, operation, revision, proposal = 0, stamp = "", exact } = draft;
   const display = { title, project: projectName(repo), lines, button };
   const words = JSON.stringify({ display, exact });
-  if ([title, display.project, ...lines].some(hasDisguisedText) || (phone && (unsafe(words) || lines.length > 40 || Buffer.byteLength(JSON.stringify(display)) > 22 * 1024))) throw Error(onMac);
+  if (!proposal) checkWorkflowText([title, display.project, ...lines], phone);
+  if (phone && (unsafe(words) || lines.length > 40 || Buffer.byteLength(JSON.stringify(display)) > 22 * 1024)) throw Error(onMac);
   const digest = hash({ target, operation, revision, repo, exact, display, actor: who.name, generation: who.generation, ceiling: who.ceilingDigest });
   const binding: WorkflowBinding = { verb: "flow", action: "workflow", stamp, operation, revision, proposal, project: hash(repo), sawDigest: digest, title: button + " · " + title };
   return { draft, binding, display: { ...display, digest } };

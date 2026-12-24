@@ -1150,23 +1150,29 @@ struct MacWorkflowSheet: View {
                               confirm: { input, _ in .example(input) }, close: close)
             } else if signedIn == nil {
                 ProgressView().padding().task { signedIn = await store.client?.canConfirmWorkflow ?? false }
-            } else if let client = store.client, signedIn == true {
+            } else if let client = store.client, store.isLocalSession {
                 WorkflowSheet(project: store.resolvedProjectPath(for: project), proposal: card?.id,
                               load: { try await client.workflowList(project: $0, offset: $1) },
-                              preview: { try await client.workflowReview($0) },
+                              preview: { input in
+                                  do { return try await client.workflowReview(input) }
+                                  catch ToolrollClientError.refused(let message) where message.contains("hidden characters") {
+                                      throw WorkflowProblem.hiddenText
+                                  }
+                              },
                               confirm: { try await client.workflowConfirm($0, review: $1) },
+                              signIn: signedIn == false ? { finished in
+                                  let session = store.pageSessionID
+                                  return AnyView(SignInPasswordSheet(store: store, finished: { success in
+                                      guard store.pageSessionID == session else { return }
+                                      finished(success)
+                                  }))
+                              } : nil,
                               dismissDraft: card.map { draft in { _ = Task { await store.dismissLeadProposal(draft) } } }, close: close)
             } else {
-                if store.isLocalSession {
-                    SignInPasswordSheet(store: store, finished: { success in
-                        if success { signedIn = nil } else { finish() }
-                    })
-                } else {
-                    VStack {
-                        Text("Sign in on the Mac running Toolroll to use workflows.")
-                        Button("Done") { finish() }
-                    }.padding()
-                }
+                VStack {
+                    Text("Sign in on the Mac running Toolroll to use workflows.")
+                    Button("Done") { finish() }
+                }.padding()
             }
         }.onChange(of: store.pageSessionID) { _, _ in finish() }
     }

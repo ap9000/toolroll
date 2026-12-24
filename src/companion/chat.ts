@@ -35,7 +35,7 @@ import { isDirectChatProvider } from "../converse.js";
 import { taskResultOf } from "../engine-reads.js";
 import { effectiveCheckLevel } from "../check-levels.js";
 import { publicChatText } from "../chat-display.js";
-import { sharedActionPayload } from "../chat-actions.js";
+import { sharedActionPayload, workflowOperation } from "../chat-actions.js";
 import { projectReplyPages } from "../lead-pages.js";
 import { REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
@@ -613,7 +613,14 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
-          if (card.workflow && !readOnly && !pending) return { id: card.id, kind: card.kind, workflow: true, label: card.label, state: card.state, lines: [], task: null, said: null, note: null };
+          if (proposal?.kind === "action" && card.state === "pending" && !card.data) {
+            const operation = sharedActionPayload(proposal.payload)?.operation;
+            if (workflowOperation(operation)) return {
+              id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
+              label: operation === "flow_create" ? "Create workflow" : "Start workflow",
+              ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
+            };
+          }
           const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,

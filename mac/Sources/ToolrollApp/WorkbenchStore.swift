@@ -800,7 +800,7 @@ public final class WorkbenchStore {
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
     private let pageDraftDirectory: URL
-    private var pageDraftIdentity: (account: String, install: String)?
+    private var pageDraftIdentity: (account: String, install: String, origin: String)?
     private(set) var pageDrafts: CanvasPageDraftStore?
     private(set) var pageSessionID = UUID()
     @ObservationIgnored var pageReturnPosition: (key: String, offset: CGFloat)?
@@ -4425,9 +4425,9 @@ public final class WorkbenchStore {
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
         let install = ToolrollClient.installPath(creds.databasePath)
-        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install {
+        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install || pageDraftIdentity?.origin != creds.origin {
             resetPageDrafts(session: value)
-            pageDraftIdentity = (creds.account, install)
+            pageDraftIdentity = (creds.account, install, creds.origin)
         }
         localSessionCookie = (name, value, creds.origin)
     }

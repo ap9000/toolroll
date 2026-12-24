@@ -75,7 +75,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   function sendGalleryUse(response: ServerResponse, who: Who, template: NonNullable<ReturnType<typeof galleryTemplateOf>>, projects: readonly string[], repo: string, given: GalleryAnswers | null, name: string, notice: string | null, said: string | null = null): void {
     const answers = given ?? galleryDefaults(store, template, repo);
     let preview: GalleryPreview | null = null, problem = notice;
-    try { preview = previewGallery(store, template, repo, answers, who.name, clock()); }
+    try { preview = previewGallery(store, template, repo, answers, who.name, clock(), name); }
     catch (error) { problem = error instanceof Error ? error.message : "That can't be made here."; }
     const diagram = preview?.built.definition ?? galleryDiagram(template);
     const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo));
@@ -378,7 +378,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       const revision = who.via === "cookie" ? who.session.projectRevision : 0;
       const sendRecipe = (view: BrowserRecipeRunView | BrowserRecipeEditorView | BrowserRecipePreviewView) =>
         sendScreen(response, 200, { title: "Workflows", body: html``, chrome: chromeFor(project, "flows"), workspace: { view } });
-      if (project === null) return refuse(response, who, 400, "Open a project to customize a recipe.", "/projects");
+      if (project === null) return refuse(response, who, 400, "Open a project to customize a workflow.", "/projects");
       const token = url.searchParams.get("preview");
       const preview = token === null ? null : workflowPreview(store, who.name, project, token);
       if (token !== null && preview === null) return refuse(response, who, 404, "No preview in this project.", "/recipes");
@@ -590,14 +590,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const answers: GalleryAnswers = { ...Object.fromEntries(template.asks.map(ask => [ask.key, body.get(ask.key) ?? ""])), ...(body.get("send-result") === "yes" ? { "send-result": "yes" } : {}) };
     const name = (body.get("name") ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || template.name;
     if (body.get("intent") !== "create") return sendGalleryUse(response, who, template, projects, repo, answers, name, null);
-    // What's made is what was previewed: changed answers are previewed again first.
-    let digest: string | null = null;
-    try { digest = previewGallery(store, template, repo, answers, who.name, clock()).digest; } catch { digest = null; }
-    if (digest === null || digest !== body.get("previewed")) return sendGalleryUse(response, who, template, projects, repo, answers, name, digest === null ? null : "Your answers changed. Check the preview, then create the flow.");
     // A template whose trigger brings in items from anyone takes the password (chat-management.md §0a.3).
     const anyone = galleryAdmitsAnyone(template);
-    if (anyone && !authenticateApprover(who, body.get("password") ?? "", repo).ok) return sendGalleryUse(response, who, template, projects, repo, answers, name, "Enter your Toolroll password: this flow brings in items from anyone.");
-    const used = useGalleryTemplate(store, template, repo, answers, { name, by: who.name, now: clock(), dir: options.configDir ?? null, ...(anyone ? { widening: "proved" as const } : {}) });
+    if (anyone && !authenticateApprover(who, body.get("password") ?? "", repo).ok) return sendGalleryUse(response, who, template, projects, repo, answers, name, "Enter your Toolroll password. This workflow accepts items from anyone.");
+    const used = useGalleryTemplate(store, template, repo, answers, { previewed: body.get("previewed") ?? "", name, by: who.name, now: clock(), dir: options.configDir ?? null, ...(anyone ? { widening: "proved" as const } : {}) });
     if (!used.ok) return sendGalleryUse(response, who, template, projects, repo, answers, name, used.said);
     return redirect(response, `/flows/${used.flow}`);
   }
@@ -611,10 +607,9 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (!projects.includes(repo)) return redirect(response, `/flows?problem=${encodeURIComponent("Choose one of your projects.")}`);
     const template = FLOW_TEMPLATES.find(one => one.id === body.get("template")) ?? FLOW_TEMPLATES[0]!;
     const name = (body.get("name") ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || template.label;
+    // Older forms have no review for an automatic start. Open the template's review before creating it.
+    if (template.trigger) return redirect(response, `/flows/new/${template.id}?repo=${encodeURIComponent(repo)}`);
     const made = store.createFlow({ repo, name, definitionJson: JSON.stringify(template.definition), by: who.name }, now);
-    // A template that starts from something (Issues to PRs: labelled issues) comes with its trigger.
-    const trigger = template.trigger === undefined ? null : addFlowTriggerTo(store, store.getFlow(made)!, template.trigger, who.name, now, options.configDir ?? null);
-    if (trigger !== null && !trigger.ok) return redirect(response, `/flows?problem=${encodeURIComponent(`${name} was made, but its trigger wasn't: ${trigger.message} Add one on its Triggers panel.`)}`);
     return redirect(response, `/flows/${made}`);
   }
 
@@ -937,7 +932,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     try {
       if (project === null || project === undefined || !visible(project)) throw new RecipeError("Open a project first.", 403);
       for (const field of ["repo", "projectRevision", "preview", "source", "sourceRevision", "document", "recipe", "recipeRevision", "purpose", "next"] as const) if (body.getAll(field).length > 1) throw new RecipeError(`Duplicated ${field} field.`);
-      if (body.get("repo") !== project || (who.via === "cookie" && body.get("projectRevision") !== String(who.session.projectRevision))) throw new RecipeError("The open project changed. Reopen this recipe in the intended project.", 409);
+      if (body.get("repo") !== project || (who.via === "cookie" && body.get("projectRevision") !== String(who.session.projectRevision))) throw new RecipeError("The open project changed. Reopen this workflow in the intended project.", 409);
       const rootMode = !unscopedMode && ceiling.roots.length > 0;
       const decidedOn = identities.generation();
       if (rootMode) {
@@ -956,7 +951,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const id = body.get("recipe") ?? "", version = body.get("recipeRevision") ?? "";
         if (!/^[1-9][0-9]{0,8}$/.test(version)) throw new RecipeError("Choose a valid workflow version.");
         const recipe = findRecipe(store, who.name, project, id, Number(version));
-        if (recipe === null || recipe.repo === null) throw new RecipeError("This recipe is not available in this project.", 404);
+        if (recipe === null || recipe.repo === null) throw new RecipeError("This workflow is not available in this project.", 404);
         try {
           const preview = prepareRecipeRun(store, who.name, project, id, Number(version), recipeAnswersFromForm(body.sent), now);
           return redirect(response, `/recipes/preview?preview=${preview.token}`);
@@ -971,12 +966,12 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       }
       if (step === "preview") {
         const purpose = body.get("purpose") ?? "workflow";
-        if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose preview workflow or preview workflow.");
+        if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose whether to save or start this workflow.");
         const source = body.get("source") ?? "custom";
         const sourceVersion = body.get("sourceRevision") ?? "1";
         if (!/^[1-9][0-9]{0,8}$/.test(sourceVersion)) throw new RecipeError("Choose a valid workflow version.");
         const original = ["custom", "imported", "task-copy"].includes(source) ? null : findRecipe(store, who.name, project, source, Number(sourceVersion));
-        if (original === null && !["custom", "imported", "task-copy"].includes(source)) throw new RecipeError("That recipe version is not available in this project.", 404);
+        if (original === null && !["custom", "imported", "task-copy"].includes(source)) throw new RecipeError("That workflow version is not available in this project.", 404);
         let document;
         try { document = recipeFromForm(body.sent); }
         catch (error) {

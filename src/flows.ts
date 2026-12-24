@@ -822,8 +822,30 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
   // "Then → Go ahead?" ends a sentence already.
   const to = (id: string | null) => { const title = titleOf(id); return /[.?!]$/.test(title) ? title : `${title}.`; };
   // Fill-ins read as what they will hold.
-  const plain = (text: string) => exact ? text : text.replace(/\{\{\s*(card\.title|card\.description|card\.email|note|stage\.([a-z0-9-]+))\s*\}\}/g, (_match, key: string, stage: string | undefined) =>
-    key === "card.title" ? "[card title]" : key === "card.description" ? "[card details]" : key === "card.email" ? "[the card's email address]" : key === "note" ? "[send-back note]" : `[${titleOf(stage ?? null)} report]`);
+  const plain = (text: string) => text.replace(FILLED, (_match, key: string) =>
+    key === "card.title" ? "[card title]" : key === "card.description" ? "[card details]" : key === "card.email" ? "[the card's email address]"
+      : key === "note" ? "[send-back note]" : `[${flowValueLabel(key, titleOf)}]`)
+    .replace(/\{\{\s*secret\.([A-Z][A-Z0-9_]*)\s*\}\}/g, "[saved secret $1]");
+  // Preserve every field, including nested settings and the distinction between text, numbers and flags.
+  const fields = (text: string) => {
+    if (!/^\s*[[{]/.test(text)) return plain(text);
+    let value: unknown;
+    try { value = JSON.parse(text); } catch { return plain(text); }
+    const show = (one: unknown, indent: string): string => {
+      if (typeof one === "string") return "“" + plain(one) + "”";
+      if (one === null) return "no value";
+      if (exact && typeof one === "number" && (!Number.isFinite(one) || Number.isInteger(one) && !Number.isSafeInteger(one)))
+        throw Error("Write long numbers as text so the workflow can send every digit.");
+      if (typeof one !== "object") return String(one);
+      const list = Array.isArray(one);
+      if (!Object.keys(one).length) return list ? "empty list" : "no fields";
+      return Object.entries(one).map(([key, child]) => {
+        const name = list ? "Item " + (Number(key) + 1) : key;
+        return indent + name + (child && typeof child === "object" ? "\n" : " · ") + show(child, indent + "  ");
+      }).join("\n");
+    };
+    return show(value, "");
+  };
   const same = (a: FlowStage, b: FlowStage) => JSON.stringify({ ...a, zone: null }) === JSON.stringify({ ...b, zone: null });
   const describe = (stage: FlowStage, index: number, mark: string): string => {
     const lines = [`${index + 1}. ${stage.title} — ${FLOW_KIND_WORDS[stage.kind].label}${mark}`];
@@ -840,13 +862,13 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     if (stage.kind === "task" && stage.repo !== undefined) lines.push(`Builds in project: ${projectName(stage.repo)}`);
     if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, `Then → ${to(stage.next)}`);
     else if (stage.kind === "request" && stage.request !== undefined) {
-      const headers = Object.entries(stage.request.headers).map(([key, value]) => `${key}: ${value}`);
-      lines.push(`Calls ${stage.request.method} ${plain(stage.request.url)}${headers.length === 0 ? "" : ` with headers:\n${headers.join("\n")}`}${stage.request.body === null ? "" : `, sending: ${stage.request.body}`}`,
+      const headers = Object.entries(stage.request.headers).map(([key, value]) => `${key}: ${plain(value)}`);
+      lines.push(`Calls ${stage.request.method} ${plain(stage.request.url)}${headers.length === 0 ? "" : ` with headers:\n${headers.join("\n")}`}${stage.request.body === null ? "" : `, sending:\n${fields(stage.request.body)}`}`,
         `Then → ${to(stage.next)}${stage.onFail === null ? " If it fails → waits there." : ` If it fails → ${to(stage.onFail)}`}`);
     }
-    else if (stage.kind === "email" && stage.email !== undefined) lines.push(`Emails ${plain(stage.email.to)}: “${plain(stage.email.subject)}”`, stage.email.body,
+    else if (stage.kind === "email" && stage.email !== undefined) lines.push(`Emails ${plain(stage.email.to)}: “${plain(stage.email.subject)}”`, plain(stage.email.body),
       `Then → ${to(stage.next)}${stage.onFail === null ? " If it can't be sent → waits there." : ` If it can't be sent → ${to(stage.onFail)}`}`);
-    else if (stage.kind === "tool" && stage.tool !== undefined) lines.push(`Uses ${stage.tool.server} → ${stage.tool.name} with ${stage.tool.args}`,
+    else if (stage.kind === "tool" && stage.tool !== undefined) lines.push(`Uses ${stage.tool.server} → ${stage.tool.name} with\n${fields(stage.tool.args)}`,
       `Then → ${to(stage.next)}${stage.onFail === null ? " If it fails → waits there." : ` If it fails → ${to(stage.onFail)}`}`);
     else if (stage.kind === "approval") lines.push(`Decides: ${stage.subagent !== undefined ? `the subagent ${stage.subagent}, within its rules, handing hard ones to ${stage.toOwner === true ? "the workflow's owner" : stage.approver ?? "anyone who approves"}` : stage.toOwner === true ? "the workflow's owner, in their chat app" : stage.approver ?? "anyone who approves on this project"}. Approve → ${to(stage.next)} Send back → ${stage.onFail === null ? "not possible." : to(stage.onFail)}`);
     else if (stage.kind === "subagent") lines.push(`The subagent ${stage.subagent ?? "(none)"} handles it${stage.instructions === null ? "" : `: ${plain(stage.instructions)}`}`,
@@ -870,7 +892,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
         `Checks pass → ${stage.merge === undefined ? to(stage.next) : `merges it (${stage.merge}) and deletes its branch, only when a person approved it${approval === undefined ? "" : ` at ${approval.title}`} since it was built. Then → ${to(stage.next)}`}`,
         `Checks fail → ${stage.onFail === null ? "waits there, naming the failing check." : `${to(stage.onFail)} The failing check is named on the card.`}`);
     }
-    else if (stage.kind === "check") lines.push(`Runs the project's script “${stage.script}” with no AI.`, ...(stage.browser === true ? ["Starts a browser (Playwright's Chromium): it runs only once a person approves browser use for this flow."] : []), `Passes → ${to(stage.next)}${stage.onFail === null ? " Fails → waits there." : ` Fails → ${to(stage.onFail)}`}`);
+    else if (stage.kind === "check") lines.push(`Runs the project's script “${stage.script}” with no AI.`, ...(stage.browser === true ? ["Starts a browser (Playwright's Chromium): it runs only once a person approves browser use for this workflow."] : []), `Passes → ${to(stage.next)}${stage.onFail === null ? " Fails → waits there." : ` Fails → ${to(stage.onFail)}`}`);
     else if (stage.kind === "wait" && stage.wait !== undefined) lines.push(stage.wait.for === "hours" ? `Waits until it's between ${stage.wait.from} and ${stage.wait.to}${stage.wait.timeZone === undefined ? "" : ` (${stage.wait.timeZone})`}; cards that arrive then go straight on. Then → ${to(stage.next)}`
       : stage.wait.for === "time" ? `Waits ${durationWords(stage.wait.minutes)}. Then → ${to(stage.next)}`
       : `Waits up to ${durationWords(stage.wait.minutes)} for a reply to the card's email, from someone it was sent to. Reply → ${to(stage.next)} No reply → ${stage.onFail === null ? "stays there for a person." : to(stage.onFail)}`);
@@ -880,8 +902,8 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
       for (const route of stage.routes ?? []) lines.push(route.answer + " → " + to(route.to));
     }
-    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push(stage.instructions);
-    if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push(stage.message);
+    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push(plain(stage.instructions));
+    if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push(plain(stage.message));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
     return lines.join("\n");
   };

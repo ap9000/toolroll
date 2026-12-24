@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- Choose a workflow or review a Lead draft on the web, Mac, and iPhone.
+- Review what starts a workflow and what it runs on web, Mac and iPhone.
 
 - **Pages in Lead chat.** Open Pages from replies and see each task’s current status on web, Mac and iPhone.
 - **Canvas Pages.** Code examples stay plain, and Pages open even when live lists are unavailable.

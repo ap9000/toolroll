@@ -5,7 +5,10 @@
  * unmoved and the proof unspent.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { decisionsFlow, FLOW_NOW as NOW, FLOW_REPO as REPO } from "../flow-decisions.js";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decisionsFlow, FLOW_NOW as NOW, FLOW_REPO } from "../flow-decisions.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey, type SimulatedPasskey } from "../webauthn-test-support.js";
 import { flowSendForStore } from "../../src/contracts/flow-send.js";
 import { addApprover } from "../../src/scope.js";
@@ -18,6 +21,7 @@ import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
 
 const DEVICE = "dev_a1b2c3d4e5f60718";
 
+let REPO = FLOW_REPO;
 let store: Store;
 let flow: ReturnType<typeof decisionsFlow>;
 let actions: CompanionActionHandlers;
@@ -165,7 +169,7 @@ import { addFlowTriggerTo } from "../../src/flow-triggers.js";
 import { flowFromSteps } from "../../src/flows.js";
 import { confirmWorkflow, previewWorkflow, type WorkflowReview, type WorkflowList } from "../../src/workflow-start.js";
 
-function draftWorkflow(create: boolean, steps: unknown[] = [{ title: "Hold", kind: "inbox" }]) {
+function draftWorkflow(create: boolean, steps: unknown[] = [{ title: "Hold", kind: "inbox" }], trigger?: unknown) {
   const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [REPO], "personal");
   if (!actor.ok) throw Error(actor.reason);
   const who = actor.who;
@@ -176,7 +180,7 @@ function draftWorkflow(create: boolean, steps: unknown[] = [{ title: "Hold", kin
   if (!turn.ok) throw Error(turn.reason);
   const started = store.startLeadTurn(turn.id, NOW);
   if (!started.ok) throw Error("start");
-  const payload = create ? prepareSharedAction(store, who, "flow_create", { repo: REPO, name: "Draft replies", definition: flowFromSteps(steps, null) }, undefined, NOW)
+  const payload = create ? prepareSharedAction(store, who, "flow_create", { repo: REPO, name: "Draft replies", definition: flowFromSteps(steps, null), ...(trigger ? { trigger } : {}) }, undefined, NOW)
     : prepareSharedAction(store, who, "flow_card_add", { flow: flow.flow, title: "Check the receipt" }, undefined, NOW);
   const proposal = store.draftLeadProposal({ thread, turn: turn.id, kind: "action", payload: { ...payload }, ceilingDigest: who.ceilingDigest }, NOW)!;
   store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Here it is.", activity: "" } }, NOW);
@@ -193,6 +197,59 @@ function sign(workflow: unknown, device = phone) {
     return { workflow, digest, nonce, ...proof(challenge) };
   });
 }
+
+describe("the repository shown in a workflow review", () => {
+  const remoteUrl = "https://github.com/shop/returns.git";
+  const changeOrigin = (name: string) => writeFileSync(join(REPO, ".git/config"), `[remote "origin"]\n url = https://github.com/${name}.git\n`);
+  beforeEach(() => {
+    REPO = realpathSync(mkdtempSync(join(tmpdir(), "workflow-")));
+    mkdirSync(join(REPO, ".git"));
+    changeOrigin("other/before");
+    store.upsertProject(REPO, "Returns", NOW, { remoteUrl });
+  });
+  afterEach(() => {
+    const repo = REPO;
+    REPO = FLOW_REPO;
+    if (repo !== FLOW_REPO) rmSync(repo, { force: true, recursive: true });
+  });
+
+  test.each(["template", "draft", "saved"])("changing the checkout cannot redirect a %s after review", async path => {
+    const { who, proposal } = draftWorkflow(true, undefined, { kind: "github", label: "toolroll" });
+    const project = (actions.workflowList(phone, {}) as WorkflowList).project;
+    const flowId = store.createFlow({ repo: REPO, name: "Returns", by: who.name, definitionJson: JSON.stringify(flowFromSteps([{ kind: "inbox", title: "Hold" }])) }, NOW);
+    const added = addFlowTriggerTo(store, store.getFlow(flowId)!, { kind: "github", repo: "shop/returns", label: "toolroll" }, who.name, NOW, null);
+    if (!added.ok) throw Error(added.message);
+    const workflow = path === "draft" ? { proposal } : path === "template"
+      ? { project, id: "t-issues-to-prs", revision: 1, answers: ["Issues"] }
+      : { project, id: String(flowId), revision: 1, answers: ["Order", ""] };
+    const mac = previewWorkflow(store, who, workflow, NOW, false);
+    expect(preview(workflow).lines).toEqual(mac.lines);
+    const signed = await sign(workflow);
+    changeOrigin("other/after");
+    const result = path === "draft" ? confirmWorkflow(store, who, { workflow, ...mac }, NOW, REPO)
+      : await actions.workflowConfirm(phone, signed) as { href: string };
+    const id = Number(result.href!.split("/")[2]!.split("?")[0]);
+    expect(JSON.parse(store.flowTriggers(id)[0]!.configJson)).toMatchObject({ repo: "shop/returns", label: "toolroll", from: "team", delivery: "poll" });
+    const words = mac.lines.join("\n");
+    expect(words).toMatch(/shop\/returns.*toolroll.*write access.*2 minutes/);
+    expect(words).not.toMatch(/"kind":|\{\{card\./);
+  });
+
+  test("a checkout cannot supply a missing project remote or replace the one reviewed", async () => {
+    const project = (actions.workflowList(phone, {}) as WorkflowList).project;
+    const workflow = { project, id: "t-issues-to-prs", revision: 1, answers: ["Issues"] };
+    const signed = await sign(workflow);
+    const { proposal, who } = draftWorkflow(true, undefined, { kind: "github", label: "toolroll" });
+    const review = previewWorkflow(store, who, { proposal }, NOW, false);
+    store.upsertProject(REPO, "Returns", NOW, { remoteUrl: "https://github.com/shop/other.git" });
+    expect(await codeOf(() => actions.workflowConfirm(phone, signed))).not.toBe("ok");
+    expect(unspent(signed.challenge)).toBe(true);
+    expect(() => confirmWorkflow(store, who, { workflow: { proposal }, ...review }, NOW, REPO)).toThrow();
+    store.upsertProject(REPO, "Returns", NOW, { remoteUrl: null });
+    expect(() => preview(workflow)).toThrow();
+    expect(store.listFlows([REPO])).toEqual([]);
+  });
+});
 
 describe("a signed workflow", () => {
   test.each([true, false])("another device and the Mac race on the same Lead draft (create %s)", async create => {
@@ -229,20 +286,23 @@ describe("a signed workflow", () => {
     expect(store.getLeadProposal(proposal)?.state).toBe("pending");
   });
 
-  test("a button signs the questions, start and review nonce, even when its timestamp stays the same", async () => {
-    const added = addFlowTriggerTo(store, store.getFlow(flow.flow)!, { kind: "button", label: "Request help", questions: ["Which order?", "When?"] }, "sam", NOW, null);
+  test.each([undefined, "inbox"])("a button signs the questions, start (%s) and review nonce, even when its timestamp stays the same", async zone => {
+    const added = addFlowTriggerTo(store, store.getFlow(flow.flow)!, { kind: "button", label: "Request help", ...(zone && { zone }), questions: ["Which order?", "When?"] }, "sam", NOW, null);
     if (!added.ok) throw Error(added.message);
     const list = actions.workflowList(phone, {}) as WorkflowList;
     const row = list.rows[0]!;
     expect(row.questions).toEqual(["Which order?", "When?"]);
     const workflow = { project: list.project, id: row.id, revision: row.revision, answers: ["Order 46", "Monday"] };
+    if (zone) expect(preview(workflow).lines).toContain("This run starts in Inbox");
     const signed = await sign(workflow);
     expect(await codeOf(() => actions.workflowConfirm(phone, { ...signed, nonce: preview(workflow).nonce }))).not.toBe("ok");
     store.handle.prepare("UPDATE flow_trigger SET config_json=replace(config_json,'When?','Where?') WHERE id=?").run(added.id);
     expect(await codeOf(() => actions.workflowConfirm(phone, { ...signed, idempotencyKey: fresh() }))).not.toBe("ok");
     expect(unspent(signed.challenge)).toBe(true);
     expect(await actions.workflowConfirm(phone, await sign(workflow))).toMatchObject({ said: "Workflow started." });
-    expect(store.flowCards(flow.flow, false).find(card => card.title === "Order 46")?.description).toContain("Where?");
+    const created = store.flowCards(flow.flow, false).find(card => card.title === "Order 46");
+    expect(created?.description).toContain("Where?");
+    if (zone) expect(created?.stage).toBe(zone);
   });
 
   test("a picker proof covers exactly one project, revision and set of answers", async () => {
@@ -280,8 +340,28 @@ describe("a signed workflow", () => {
     const { proposal, who } = draftWorkflow(true, steps);
     expect(() => preview({ proposal })).toThrow(/full review/);
     const mac = previewWorkflow(store, who, { proposal }, NOW, false);
+    if ("browser" in steps[0]!) expect(mac.lines.join(" ")).toContain("browser use for this workflow");
     if (steps.length > 1) expect(mac.lines.join(" ").split("Never hide the last line.")).toHaveLength(8);
     expect(store.getLeadProposal(proposal)?.state).toBe("pending");
+  });
+
+  test("a changed listener invalidates an otherwise unchanged saved run", async () => {
+    const added = addFlowTriggerTo(store, store.getFlow(flow.flow)!, { kind: "github", repo: "shop/returns" }, "sam", NOW, null);
+    if (!added.ok) throw Error(added.message);
+    const { proposal, who } = draftWorkflow(false);
+    const workflow = { proposal };
+    const signed = await sign(workflow);
+    const mac = previewWorkflow(store, who, workflow, NOW, false);
+    store.handle.prepare("UPDATE flow_trigger SET config_json=replace(config_json,'shop/returns','shop/other') WHERE id=?").run(added.id);
+    expect(await codeOf(() => actions.workflowConfirm(phone, signed))).not.toBe("ok");
+    expect(() => confirmWorkflow(store, who, { workflow, ...mac }, NOW, "/tmp/none")).toThrow();
+    expect(unspent(signed.challenge)).toBe(true);
+  });
+
+  test("hidden text on the Mac explains what to remove", () => {
+    const { who } = draftWorkflow(true);
+    const project = (actions.workflowList(phone, {}) as WorkflowList).project;
+    expect(() => previewWorkflow(store, who, { project, id: "t-coding", revision: 1, answers: ["Fix\u202ereceipts"] }, NOW, false)).toThrow(/hidden characters/i);
   });
 
   test("a revision after signing stales the phone and signed-in Mac together", async () => {

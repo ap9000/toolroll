@@ -452,6 +452,7 @@ export function createChatHandlers(
         });
       }
       const review=mintSharedActionReview(store,principal,id,evidenceRoot,clock()),action=review.payload;
+      const { workflow } = review;
       // Cockpit B2: approving standard work may stand on a password remembered on this session, exactly as on the task
       // page (the same rule approve() applies when the form comes back); the field then may be left empty.
       // The one password rule every approve form reads (approval-password.ts).
@@ -483,11 +484,11 @@ export function createChatHandlers(
             kind: 'action-review',
             mode: 'confirm',
             proposalId: id,
-            title: action.title,
+            title: workflow ? workflow.title + " · " + projectName(action.repo) : action.title,
             evidenceRunId: action.operation === 'result_accept' ? Number(action.request['run']) : null,
-            terms: [...action.terms],
+            terms: workflow?.lines ?? [...action.terms],
             nonce: review.nonce,
-            label: CHAT_ACTIONS[action.operation].label,
+            label: workflow?.button ?? CHAT_ACTIONS[action.operation].label,
             passwordMode,
             ...(localWords !== null ? { localRefusal: localWords } : {}),
             ...(freshSince !== null ? { freshSince: freshSince.toISOString() } : {}),

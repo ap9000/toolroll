@@ -2,7 +2,7 @@ import SwiftUI
 import ToolrollShared
 
 public enum WorkflowProblem: Error {
-    case mac, unavailable
+    case mac, unavailable, hiddenText
 }
 
 public struct WorkflowSheet: View {
@@ -15,6 +15,11 @@ public struct WorkflowSheet: View {
     private let proposal: Int?
     private let initialProject: String?
     private let offline: Bool
+    public typealias SignIn = @MainActor (@escaping (Bool) -> Void) -> AnyView
+    private let signIn: SignIn?
+    @State private var signingIn = false
+    @State private var signedInHere = false
+    private var canChoose: Bool { list?.canAct != false || signIn != nil || signedInHere }
     private let onMac: (() -> Void)?
     private let close: (() -> Void)?
     private let dismissDraft: (() -> Void)?
@@ -33,7 +38,8 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
-                dismissDraft: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+                signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+        self.signIn = signIn
         self.close = close
         initialProject = project
         self.proposal = proposal
@@ -68,7 +74,14 @@ public struct WorkflowSheet: View {
                                 Text(verbatim: review.lines[i]).fixedSize(horizontal: false, vertical: true)
                             }
                             feedback
-                            Button(review.button) { Task { await perform { result = try await confirm(target, review) } } }
+                            Button(review.button) {
+                                Task {
+                                    await perform {
+                                        do { result = try await confirm(target, review) }
+                                        catch { self.review = nil; throw error }
+                                    }
+                                }
+                            }
                                 .buttonStyle(.borderedProminent).controlSize(.large)
                                 .disabled(busy || offline || review.nonce.isEmpty)
                                 .accessibilityIdentifier("workflow.confirm")
@@ -83,7 +96,7 @@ public struct WorkflowSheet: View {
                         if details {
                             Text(verbatim: row.detail ?? row.summary)
                             ForEach(row.questions.indices, id: \.self) { i in Text(verbatim: row.questions[i]) }
-                            Button("Use workflow") { choose(row) }.disabled(list?.canAct == false)
+                            Button("Use workflow") { choose(row) }.disabled(!canChoose)
                         } else {
                             ForEach(row.questions.indices, id: \.self) { i in
                                 Section { TextField("Answer", text: $answers[i], axis: .vertical)
@@ -99,7 +112,10 @@ public struct WorkflowSheet: View {
                 } else {
                     VStack {
                         feedback
-                        if problem != nil { Button("Try again") { Task { await open() } } }
+                        if problem != nil {
+                            Button(proposal == nil ? "Try again" : "Review again") { Task { await open() } }
+                                .disabled(busy || offline)
+                        }
                     }
                 }
             }
@@ -123,7 +139,19 @@ public struct WorkflowSheet: View {
         .task(id: offline) {
             if !offline && review == nil && list == nil && result == nil { await open() }
         }
-        .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $signingIn) {
+            if let signIn {
+                signIn { success in
+                    guard signingIn else { return }
+                    signingIn = false
+                    if success, let target {
+                        signedInHere = true
+                        Task { await fetchReview(target) }
+                    } else if proposal != nil { finish() }
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy || signingIn)
         #if os(macOS)
         .frame(width: close == nil ? 520 : nil, height: close == nil ? 560 : nil)
         #else
@@ -160,7 +188,7 @@ public struct WorkflowSheet: View {
                                         Text(verbatim: item.summary).foregroundStyle(.secondary).font(.footnote).lineLimit(1)
                                         Text(verbatim: item.state).font(.footnote)
                                     }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).disabled(offline || list.canAct == false)
+                                }.buttonStyle(.plain).disabled(offline || !canChoose)
                                 Button { row = item; details = true } label: {
                                     Text("Details").frame(minWidth: 56, minHeight: 44).contentShape(Rectangle())
                                 }.buttonStyle(.borderless).accessibilityLabel("Details for " + item.name)
@@ -187,17 +215,22 @@ public struct WorkflowSheet: View {
     private func reviewRow(_ item: WorkflowList.Row) {
         guard let list else { return }
         let input = WorkflowInput(project: list.project, row: item, answers: answers)
-        Task { await perform { target = input; review = try await preview(input) } }
+        Task { await requestReview(input) }
+    }
+
+    private func requestReview(_ input: WorkflowInput) async {
+        target = input
+        if signIn != nil && !signedInHere { signingIn = true }
+        else { await fetchReview(input) }
+    }
+
+    private func fetchReview(_ input: WorkflowInput) async {
+        await perform { review = try await preview(input) }
     }
 
     private func open() async {
-        await perform {
-            if let proposal {
-                let input = WorkflowInput(proposal: proposal)
-                target = input
-                review = try await preview(input)
-            } else { list = try await load(initialProject, 0) }
-        }
+        if let proposal { await requestReview(WorkflowInput(proposal: proposal)) }
+        else { await perform { list = try await load(initialProject, 0) } }
     }
 
     private func perform(_ work: @MainActor () async throws -> Void) async {
@@ -207,6 +240,7 @@ public struct WorkflowSheet: View {
         defer { busy = false }
         do { try await work() }
         catch WorkflowProblem.mac { needsMac = true }
-        catch { problem = "Couldn’t verify this workflow. Check the connection and review it again." }
+        catch WorkflowProblem.hiddenText { problem = "Remove hidden characters before reviewing this workflow." }
+        catch { problem = proposal == nil ? "Couldn’t verify this workflow. Check your answers and connection." : "Couldn’t verify this draft." }
     }
 }

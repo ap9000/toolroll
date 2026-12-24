@@ -37,7 +37,12 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
     } catch {
       if (id === request.current) fail(fields?.step === "confirm" ? "The reply was lost. Check Workflows before trying again." : "Couldn’t reach Toolroll. Check your connection and try again.");
     }
-    finally { if (id === request.current) wait(false); }
+    finally {
+      if (id === request.current) {
+        if (fields?.step === "confirm") present(undefined);
+        wait(false);
+      }
+    }
   };
   const load = (id = project, offset = 0) => read<WorkflowList & { canAct: boolean }>("?project=" + encodeURIComponent(id ?? "") + "&offset=" + offset, page =>
     show(offset && list?.project === page.project ? { ...page, rows: [...list.rows, ...page.rows.filter(r => !list.rows.some(old => old.id === r.id))] } : page));
@@ -77,7 +82,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
         {proposal && <KButton variant="ghost" label="Dismiss draft" disabled={busy} onClick={() => void dismiss()} />}
         <KButton variant="primary" label={review.button} disabled={busy || !review.nonce} onClick={() => void start()} /></div>
       {!review.nonce && <KNote>Demo only</KNote>}
-    </> : proposal ? !busy && <KButton label="Try again" onClick={() => void preview()} />
+    </> : proposal ? !busy && <KButton variant="primary" label="Review again" onClick={() => void preview()} />
     : row ? <form className="grid gap-4" onSubmit={e => { e.preventDefault(); void preview(); }}>
       <h3>{row.name}</h3>
       {row.questions.map((q, i) => <KField key={i} label={q}>{({ id }) => <KTextarea id={id} required={!i} rows={2} disabled={busy} value={answers[i]}

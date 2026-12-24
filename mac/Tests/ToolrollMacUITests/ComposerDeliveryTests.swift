@@ -38,6 +38,32 @@ struct ComposerDeliveryTests {
         }
     }
 
+    @Test("A workflow survives local sign-in only on the same server, account and installation")
+    func workflowSignIn() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profile")),
+                                   pageDraftDirectory: root.appendingPathComponent("drafts"))
+        func login(_ method: LocalSessionAuthMethod, _ server: String = "https://one.invalid",
+                   _ account: String = "operator", _ database: String = "first.db") {
+            store.adoptRenewedSession(.init(origin: server, account: account, cookieHeader: "session=" + UUID().uuidString,
+                                          csrf: "", key: "", epoch: "", databasePath: database, authMethod: method))
+        }
+        login(.localOwnerProver)
+        let original = store.pageSessionID
+        login(.passwordSignIn)
+        login(.keychainSignIn)
+        #expect(store.pageSessionID == original)
+        login(.passwordSignIn, "https://two.invalid")
+        let otherServer = store.pageSessionID
+        #expect(otherServer != original)
+        login(.passwordSignIn, "https://two.invalid", "reviewer")
+        let otherPerson = store.pageSessionID
+        #expect(otherPerson != otherServer)
+        login(.passwordSignIn, "https://two.invalid", "reviewer", "second.db")
+        #expect(store.pageSessionID != otherPerson)
+    }
+
     private func workbench(demo: Bool = false) -> WorkbenchStore {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         return WorkbenchStore(profileStore: ProfileStore(fileURL: file), demoMode: demo)

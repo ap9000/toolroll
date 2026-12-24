@@ -99,7 +99,8 @@ import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow } from "./store.js";
 import { assignFlowCard, commentOnFlowCard, flowPeople, mentionsIn, watchFlowCard } from "./flow-people.js";
 import { browserViewOf, liveBrowserGrant, revokeFlowBrowser, signFlowBrowser } from "./flow-browser.js";
-import { addFlowTriggerTo, describeTrigger, readLinearKey, removeFlowTrigger, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
+import { workflowDraftTerms } from "./workflow-terms.js";
+import { addFlowTriggerTo, describeTrigger, githubRepoOf, readLinearKey, removeFlowTrigger, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { basename, dirname } from "node:path";
 import { handleOf, parseSoul, SOUL_CHARS, SUBAGENT_TEMPLATES, subagentLabel } from "./subagents.js";
@@ -370,7 +371,7 @@ function configDirOf(store: Store): string | null {
 /** A zone named by id or by its title. */
 function flowZoneOf(definition: FlowDefinition, input: Record<string, unknown>, fallback: string | null): FlowStage {
   const named = input["zone"] === undefined ? fallback : text(input, "zone", 60).trim();
-  const stage = named === null ? undefined : definition.stages.find(one => one.id === named || one.title.toLowerCase() === named.toLowerCase());
+  const stage = named === null ? undefined : definition.stages.find(one => one.id === named) ?? definition.stages.find(one => one.title.toLowerCase() === named.toLowerCase());
   if (stage === undefined) throw Error(`This flow has no zone called ${named}.`);
   return stage;
 }
@@ -880,20 +881,22 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
 
   // ---- Flows ----
   flow_create: {
-    prepare: ({ store, who, repo, project, input, request, now }) => {
+    prepare: ({ store, who, repo, project, input, request }) => {
       const name = text(input, "name", 80).trim(), definition = flowDrawingOf(store, input, repo);
       const elsewhere = crossProjectProblem(store, definition, { repo, owner: who.name });
       if (elsewhere !== null) throw Error(elsewhere);
       request["name"] = name; request["definition"] = definition;
       const terms = [...flowTerms(definition, null)];
+      const state: Record<string, unknown> = { revision: 1, scripts: scriptVersions(store, repo, definition) };
       if (input["trigger"] !== undefined) {
-        const draft: FlowRow = { id: 0, repo, name, definitionJson: JSON.stringify(definition), revision: 1, state: "active", createdBy: who.name, createdAt: now.toISOString(), updatedBy: who.name, updatedAt: now.toISOString(), owner: who.name };
+        const draft = { id: 0, repo };
         const config = validateTriggerConfig(input["trigger"], { store, flow: draft, definition, actor: who.name });
         if (takesDeliveries(config)) throw Error("Webhook addresses are secrets, so they are set up on the flow's Triggers panel.");
+        if (config.kind === "github") state["projectRemote"] = githubRepoOf(store, repo);
         request["trigger"] = config;
         terms.push(`Starts cards from: ${describeTrigger(config, store)}. Only what happens from now on counts.`);
       }
-      return { state: { revision: 1, scripts: scriptVersions(store, repo, definition) }, title: `Create the ${name} flow in ${project}`, terms };
+      return { state, title: `Create the ${name} workflow in ${project}`, terms };
     },
     run: ({ store, payload, req, actor, now }) => {
       const id = store.transact(() => {
@@ -957,7 +960,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       Object.assign(request, { title: words.title, zone: stage.id });
       if (words.description === null) delete request["description"]; else request["description"] = words.description;
       return {
-        state: { flow: flow.id, revision: flow.revision, drawing: flowDigest(definition), scripts: scriptVersions(store, flow.repo, definition) },
+        state: { flow: flow.id, revision: flow.revision, drawing: flowDigest(definition), scripts: scriptVersions(store, flow.repo, definition),
+          starts: hash(store.flowTriggers(flow.id).map(row => [row.id, row.state, row.configJson])) },
         title: `Add ${quoted(words.title)} to ${flow.name}`,
         terms: [words.description === null ? words.title : `${words.title}\n${words.description}`, `Starts in ${stage.title}: ${FLOW_KIND_WORDS[stage.kind].about}`],
       };
@@ -2171,6 +2175,7 @@ export function mintSharedActionReview(
   );
   if (!sameSharedAction(store, who, id, live, payload))
     throw Error("This action changed. Ask for a fresh proposal.");
+  const workflow = workflowOperation(live.operation) ? workflowDraftTerms(store, who, live, false) : null;
   const nonce = randomBytes(24).toString("hex");
   if (
     !store.mintCeremonyNonce(
@@ -2179,7 +2184,7 @@ export function mintSharedActionReview(
         approver: who.name,
         subject: "chat-action",
         subjectId: id,
-        digest: payload.stamp,
+        digest: workflow ? hash([payload.stamp, workflow]) : payload.stamp,
         ttlMs: 10 * 60_000,
       },
       now,
@@ -2188,7 +2193,7 @@ export function mintSharedActionReview(
     throw Error(
       "Too many reviews are open. Close older reviews and try again.",
     );
-  return { payload: live, nonce };
+  return { payload: live, nonce, workflow };
 }
 export type SharedActionOptions = {
   deferSignal?: (signal: () => void) => void;
@@ -2318,7 +2323,7 @@ export function executeSharedAction(
         who.name,
         "chat-action",
         id,
-        savedStamp,
+        workflowOperation(live.operation) ? hash([savedStamp, workflowDraftTerms(store, who, live, false)]) : savedStamp,
         now,
       )
     )

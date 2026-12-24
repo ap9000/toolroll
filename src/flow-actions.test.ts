@@ -56,10 +56,16 @@ describe("the drawing", () => {
       ["tool", { server: "slack", name: "post_message", args: '{"channel":"#leads","text":"{{card.title}}"}' }],
       ["done", null],
     ]);
+    const numbers = validateFlowDefinition(withRequest({ body: '{"id":9007199254740993,"nested":{"id":42}}' }));
+    expect(() => flowTerms(numbers, null, true)).toThrow(/long numbers/);
+    const identifiers = validateFlowDefinition(withRequest({ body: '{"id":"9007199254740993","nested":{"id":42}}' }));
+    expect(flowTerms(identifiers, null, true)[0]).toContain("id · “9007199254740993”");
     const terms = flowTerms(flow, null);
-    expect(terms[0]).toContain("Calls POST https://crm.example.com/leads?from=[the card's email address] with the Authorization header, sending: {\"name\": \"[card title]\"}");
-    expect(terms[1]).toContain("Emails [the card's email address]: “Re: [card title]”");
-    expect(terms[2]).toContain("Uses slack → post_message with {\"channel\":\"#leads\",\"text\":\"[card title]\"}");
+    for (const shown of [terms, flowTerms(flow, null, true)]) {
+      expect(shown[0]).toContain("Calls POST https://crm.example.com/leads?from=[the card's email address] with headers:\nAuthorization: Bearer [saved secret CRM_TOKEN], sending:\nname · “[card title]”");
+      expect(shown[1]).toContain("Emails [the card's email address]: “Re: [card title]”");
+      expect(shown[2]).toContain("Uses slack → post_message with\nchannel · “#leads”\ntext · “[card title]”");
+    }
     expect(terms).toContain("Web request, email and tool steps send what they're given outside this computer, with no one checking unless a decision comes before them.");
     expect(() => flowFromSteps([{ title: "Tool", kind: "tool", server: "x", tool: "y", args: "[1,2]" }], null)).toThrow("steps[0].args: must be a JSON object");
     for (const one of FLOW_TEMPLATES) expect(() => validateFlowDefinition(one.definition)).not.toThrow();
