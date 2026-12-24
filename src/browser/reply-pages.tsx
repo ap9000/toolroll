@@ -7,8 +7,9 @@ import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import type { ThreadItem } from "./thread-view.js";
 
 type Card = ReturnType<typeof replyPages>[number];
-type Batch = { requested: Set<number>; cards: Card[]; canEdit: boolean; Cards: Awaited<ReturnType<typeof loadCanvas>>["Cards"] };
-type Selection = { id: number; trigger: HTMLElement };
+type Batch = Pick<Awaited<ReturnType<typeof loadCanvas>>, "Cards" | "canLeavePage"> &
+  { requested: Set<number>; cards: Card[]; canEdit: boolean };
+type Selection = { id: number; trigger: HTMLElement; resume?: boolean };
 const Pages = createContext<{ batch?: Batch | undefined; failed: boolean; refresh: () => void; open: (selection: Selection) => void } | null>(null);
 
 /** Only opaque slots are part of the thread. Hydrate a window together, after paint. */
@@ -28,12 +29,13 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
     const clear = () => { alive = false; set(undefined); select(undefined); };
     window.addEventListener(draftsEnded, clear);
     if (offline) return () => window.removeEventListener(draftsEnded, clear);
+    const returning = Number(history.state?.canvasReturn?.reply);
     const seen = new Set<number>();
     const visible = new Set<number>();
     let observer: IntersectionObserver | undefined;
     let request: AbortController | undefined;
     const read = async () => {
-      const wanted = refs.filter(ref => !seen.has(ref.id) && (!observer || visible.has(ref.id) || ref.id === selected?.id));
+      const wanted = refs.filter(ref => !seen.has(ref.id) && (!observer || visible.has(ref.id) || ref.id === selected?.id || ref.id === returning));
       if (!wanted.length || request) return;
       const ids = wanted.slice(-48).map(ref => ref.id);
       request = new AbortController();
@@ -45,11 +47,11 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
         }
         const result: { cards: Card[]; canEdit: boolean } = await response.json();
         if (!alive) return;
-        const { Cards } = await loadCanvas();
+        const { Cards, canLeavePage } = await loadCanvas();
         if (!alive) return;
         const previous = seen.size > 0;
         for (const id of ids) seen.add(id);
-        set(old => ({ requested: new Set(seen), cards: [...(previous ? old?.cards ?? [] : []), ...result.cards], canEdit: result.canEdit, Cards }));
+        set(old => ({ requested: new Set(seen), cards: [...(previous ? old?.cards ?? [] : []), ...result.cards], canEdit: result.canEdit, Cards, canLeavePage }));
         fail(false);
       } catch { if (alive) fail(true); return; }
       finally { request = undefined; }
@@ -84,12 +86,34 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
       window.removeEventListener(draftsEnded, clear);
     };
   }, [key, offline, tick]);
+  // A live task link saved the exact reply, including which occurrence of the Page to return to.
+  useEffect(() => {
+    if (selected || !batch) return;
+    const saved = history.state?.canvasReturn;
+    if (!saved?.attached || !saved.reply) return;
+    const card = batch.cards.find(c => String(c.id) === saved.reply);
+    if (!card?.title || card.project !== saved.project || card.slug !== saved.slug || card.digest !== saved.digest) return;
+    const trigger = document.querySelector<HTMLElement>(`[data-page-ref="${card.id}"]`);
+    if (trigger) select({ id: card.id, trigger, resume: true });
+  }, [batch, selected]);
+
   const writable = !!batch?.canEdit && !offline && !failed;
   const page = selected && refs.some(ref => ref.id === selected.id) && batch?.cards.find(card => card.id === selected.id);
   const open = (selection: Selection) => {
     const pane = selection.trigger.closest("[data-workspace-chat]")?.querySelector<HTMLElement>("[data-canvas-pane]");
-    if (pane) { pane.querySelector("button")?.focus(); return; }
-    select(selection);
+    if (!pane) { select(selection); return; }
+    if (selected?.id === selection.id) { pane.querySelector("button")?.focus(); return; }
+    if (!batch?.canLeavePage(pane)) return;
+    // Reuse the pane's Back entry. A nested History or Evidence view owns one more entry.
+    const replace = () => {
+      if (!selection.trigger.isConnected) return;
+      history.replaceState({ ...history.state, canvasReturn: undefined }, "");
+      select({ ...selection, resume: true });
+    };
+    if (pane.querySelector(".cv-back")) {
+      window.addEventListener("popstate", replace, { once: true });
+      history.back();
+    } else replace();
   };
   // Keep the reader mounted when the saved answer replaces the live trigger.
   const reader = () => {
@@ -100,7 +124,7 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
       pages: [{ slug, title, digest, updatedAt: at, genre, status, chosenOption, path: "", preview: "", threadIds: [], taskIds: [],
         options: options.map(o => ({ ...o, preview: "" })) }] };
     return <Cards key={page.id} list={list} place={{ kind: "chat", id: String(page.id), competing: false, edit,
-      onOpen() {}, refresh: () => { select(undefined); refresh(); }, reply: selected.trigger }} />;
+      onOpen() {}, refresh: () => { select(undefined); refresh(); }, reply: selected.trigger, resume: !!selected.resume }} />;
   };
   return <Pages.Provider value={{ batch, failed, refresh, open }}>{children}{reader()}</Pages.Provider>;
 }
@@ -108,18 +132,22 @@ export function ReplyPageBatch({ items, offline, edit, children }: {
 export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
   const data = useContext(Pages);
   const [all, show] = useState(false);
+  useEffect(() => {
+    const returning = Number(history.state?.canvasReturn?.reply);
+    if (refs.slice(3).some(ref => ref.id === returning)) show(true);
+  }, [refs]);
   const batch = data?.batch;
   if (!data) return null;
   return <>
     {refs.slice(0, all ? refs.length : 3).map(ref => {
       const page = batch?.cards.find(card => card.id === ref.id);
-      const height = !ref.latest ? 44 : ref.options ? 96 : 72;
+      const minHeight = !(page?.latest ?? ref.latest) ? 44 : ref.options ? 96 : 72;
       return <div key={ref.id} data-page-slot={ref.id} style={{ marginBlock: 8 }}>
-        {!batch || !page || !page.title ? <div style={{ height }} className="lc-page-slot">
+        {!batch || !page || !page.title ? <div style={{ minHeight }} className="lc-page-slot">
         {page?.deleted ? "This page was deleted." : data.failed || page ? <button onClick={data.refresh}>Retry page</button>
           : batch?.requested.has(ref.id) ? "Page unavailable" : null}
       </div> : <button type="button" className="lc-page" data-canvas-card={page.slug} data-page-ref={ref.id}
-        data-latest={page.latest} style={{ height: !page.latest ? 44 : page.options.length ? 96 : 72 }}
+        data-latest={page.latest} style={{ minHeight }}
         onClick={event => data.open({ id: ref.id, trigger: event.currentTarget })}>
         <strong>{page.title}</strong>
         {page.latest && <>

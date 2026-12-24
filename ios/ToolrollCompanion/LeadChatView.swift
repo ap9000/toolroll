@@ -480,7 +480,10 @@ struct LeadChatView: View {
         .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }
         .task(id: pageTicket) {
             guard pagePhase == .active, !appState.isOffline else { return }
-            await LeadPageWindow.load(replyPages.requested(pageRefs), into: $replyPages) { ids in
+            await LeadPageWindow.load(replyPages.requested(pageRefs), into: $replyPages, disconnected: { error in
+                if error is OfflineError { return true }
+                return error is CompanionConnectionError && !CompanionConnectionPolicy.verdict(for: error).dropsSnapshot
+            }) { ids in
                 try await appState.canvasFetch { try await $0.replyPages(ids) }
             }
         }

@@ -235,7 +235,7 @@ export function Writing({owner,project,original,cancel,saved}: {
 
   const meta = conflict?.frontmatter;
   const time = meta?.updated_at && threadWhen(meta.updated_at);
-  return <div className="cv-writing" data-page-dirty={dirty || undefined}>
+  return <div className="cv-writing" data-page-dirty={dirty || undefined} data-draft-unsaved={!!warning || undefined}>
     <header className="cv-top">
       <KButton variant="ghost" label="Cancel" disabled={busy} onClick={discard} />
       {(conflict || draft.mine || warning || message) && <KButton variant="ghost" label={draft.mine && !conflict ? "Copy earlier draft" : "Copy mine"}

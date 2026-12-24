@@ -24,6 +24,7 @@ export type Place = {
   id:string;
   kind:"thread" | "task" | "chat";
   reply?: HTMLElement;
+  resume?: boolean;
   refresh?: () => void;
   competing:boolean;
   readOnly?:boolean;
@@ -101,6 +102,14 @@ function summaryOf({page,options}: Detail): Summary {
 type Open = {slug:string; host:HTMLElement; trigger:HTMLElement};
 type Context = {place:Place; open:Open | null; show:(slug:string, trigger:HTMLElement) => void; close:(after?:() => void) => void};
 
+export function canLeavePage(host: Element) {
+  if (host.querySelector("[data-draft-unsaved]")) {
+    host.querySelector<HTMLElement>("[data-draft-unsaved] .cv-note")?.scrollIntoView({ block: "nearest" });
+    return false;
+  }
+  return !host.querySelector("[data-page-dirty]") || confirm("Leave this page and keep your draft?");
+}
+
 export function Cards({list, place}: {list:Listing; place:Place}) {
   const [open,setOpen] = useState<Open | null>(null);
   const entry = useRef<ReturnType<typeof pushPane>>(null);
@@ -146,13 +155,14 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page],[data-workspace-chat]");
     const card = trigger.closest<HTMLElement>("[data-canvas-card]");
     if (!host || !card) return;
-    if (entry.current && host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) return;
+    if (entry.current && !canLeavePage(host)) return;
     active.current = trigger;
     if (entry.current) { setOpen({slug,host,trigger}); return; }
     const scroll = host.querySelector("[data-direct-chat-scroll-body],.lc-scroll-body") ?? host.closest(".so-page-content") ?? host;
-    const top = scroll.scrollTop;
+    const saved = resume && place.reply ? history.state?.canvasReturn : null;
+    const top = saved?.reply === place.id && Number.isFinite(saved.chatTop) ? saved.chatTop : scroll.scrollTop;
     const back = () => {
-      if (host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) {
+      if (!canLeavePage(host)) {
         then.current = undefined;
         entry.current = pushPane(back);
         return;
@@ -187,7 +197,7 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     const trigger = place.reply, page = list.pages[0];
     if (!trigger || !page) return;
     let alive = true;
-    queueMicrotask(() => { if (alive && !entry.current) show(page.slug, trigger); });
+    queueMicrotask(() => { if (alive && !entry.current) show(page.slug, trigger, place.resume); });
     return () => { alive = false; };
   }, [place.reply]);
 
@@ -195,7 +205,7 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
   useLayoutEffect(() => {
     function resume() {
       const place = history.state?.canvasReturn;
-      if (entry.current || !place?.attached || place.project !== list.project.id) return;
+      if (entry.current || place?.reply || !place?.attached || place.project !== list.project.id) return;
       const page = list.pages.slice(0,3).find(p => p.slug === place.slug && p.digest === place.digest);
       const trigger = page && document.querySelector<HTMLElement>(`[data-canvas-card="${CSS.escape(page.slug)}"] .cv-open`);
       if (page && trigger) show(page.slug, trigger, true);
@@ -466,7 +476,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     } catch { say("Couldn’t make the image. Try again."); }
     finally { paint(false); }
   }
-  return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-focus={focus || undefined}
+  return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-reply-origin={open?.trigger.dataset.pageRef} data-focus={focus || undefined}
     data-library={!open || undefined} aria-label="Canvas" role={phone && open ? "dialog" : "region"}>
     {writing && owner && detail ? <Writing key={owner + detail.project.id + card.slug} owner={owner} project={detail.project.id}
       {...(writing === "edit" ? {original:detail} : {})} cancel={done} saved={(data,before) => { onSave(data,before); done(); }} /> : <>

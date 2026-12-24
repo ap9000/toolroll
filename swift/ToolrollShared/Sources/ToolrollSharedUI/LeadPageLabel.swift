@@ -53,6 +53,7 @@ public struct LeadPageWindow: Sendable {
     public init() {}
 
     @MainActor public static func load(_ refs: [LeadPageRef], into window: Binding<Self>,
+        disconnected: (Error) -> Bool = { _ in false },
         fetch: ([Int]) async throws -> LeadPageBatch) async {
         let ids = refs.map(\.id)
         guard !ids.isEmpty else { return }
@@ -69,7 +70,7 @@ public struct LeadPageWindow: Sendable {
             guard !Task.isCancelled else { return }
             window.wrappedValue.failed = true
             window.wrappedValue.canEdit = false
-            if !(error is URLError) { window.wrappedValue.cards = [] }
+            if !(error is URLError) && !disconnected(error) { window.wrappedValue.cards = [] }
         }
     }
 }

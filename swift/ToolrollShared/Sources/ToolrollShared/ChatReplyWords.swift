@@ -36,11 +36,11 @@ public enum ChatReplyWords {
         return "Worked"
     }
 
-    // A card's state as every chat says it: a proposal waiting on the person needs them; a confirmed one is done.
+    // Only the server's task headline can establish completion.
     public static func cardState(_ state: String) -> String {
         switch state {
         case "pending", "confirming": return "Needs you"
-        case "confirmed": return "Done"
+        case "confirmed": return "Confirmed"
         case "refused": return "Not done"
         case "dismissed": return "Dismissed"
         case "expired": return "Expired"

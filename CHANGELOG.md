@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Pages in Lead chat.** Open Pages from replies and see each task’s current status on web, Mac and iPhone.
+- **Pages in Lead chat.** Switch Pages without losing drafts and see each task’s current status on web, Mac and iPhone.
 - **Canvas Pages.** Code examples stay plain, and Pages open even when live lists are unavailable.
 - **Live lists on Pages.** Read and refresh recent tasks and Roadmap items in Canvas on web, Mac and iPhone.
 - **Page refreshes.** Closing a Page cancels pending task refreshes. Demo Pages now show Ready tasks.

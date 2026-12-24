@@ -37,7 +37,7 @@ import { effectiveCheckLevel } from "../check-levels.js";
 import { publicChatText } from "../chat-display.js";
 import { sharedActionPayload } from "../chat-actions.js";
 import { projectReplyPages } from "../lead-pages.js";
-import { REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
+import { prepareReplyWindow, REPLY_CARDS, REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -942,20 +942,26 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return { ok: true, unsubscribe: stop };
   }
 
-  /** What a phone watching a thread would see change: its messages, its queue rows and a reply running in it. */
+  const replyWindow = prepareReplyWindow(store, thread => store.listLeadMessages(thread, MESSAGES_READ));
+  const windowQuery = store.handle.prepare(`WITH ${REPLY_CARDS}
+    SELECT (SELECT json_array(max(id), count(*), total(chars)) FROM visible) AS messages,
+      (SELECT json_array(max(id), sum(revision)) FROM pages) AS pages,
+      ${REPLY_TASK_FINGERPRINT} AS tasks,
+      (SELECT json_group_array(json_array(id,state,
+        CASE WHEN state='confirmed' AND kind='action' AND json_extract(payload_json, '$.operation')='direct_chat_reply'
+          THEN json_extract(payload_json, '$.request.chat') END,
+        CASE WHEN state='confirmed' AND kind='action' THEN json_extract(outcome_json, '$.request') END) ORDER BY id)
+        FROM cards) AS proposals`);
+  const queueQuery = store.handle.prepare("SELECT message, status, revision FROM lead_queue WHERE thread = ? ORDER BY message");
+
+  /** A reply card stays confirmed when its message leaves the queue or is held. */
   function threadFingerprint(thread: number, approver: string): string {
-    const last = store.handle.prepare("SELECT max(id) AS id, count(*) AS n, total(length(text)) AS chars FROM lead_message WHERE thread = ?").get(thread);
-    const queue = store.handle.prepare("SELECT message, status, revision FROM lead_queue WHERE thread = ? ORDER BY message").all(thread);
-    // A reply card stays confirmed when its message leaves the queue or is held.
-    const proposals = store.handle.prepare(`SELECT id, state,
-      CASE WHEN state='confirmed' AND kind='action' AND json_extract(payload_json, '$.operation')='direct_chat_reply'
-        THEN json_extract(payload_json, '$.request.chat') END AS chat,
-      CASE WHEN state='confirmed' AND kind='action' THEN json_extract(outcome_json, '$.request') END AS request
-      FROM lead_proposal WHERE thread = ? ORDER BY id`).all(thread).map(({ id, state, chat, request }) =>
-        typeof chat === "string" && typeof request === "string" ? { id, state, ...deps.directChat?.replyStatus(chat, request) } : { id, state });
+    const { messages, cards } = replyWindow(thread);
+    const { proposals, ...window } = windowQuery.get(thread, messages, cards)!;
+    const statuses = (JSON.parse(String(proposals)) as unknown[][]).flatMap(([, , chat, request]) =>
+      typeof chat === "string" && typeof request === "string" ? [deps.directChat?.replyStatus(chat, request)] : []);
     const live = store.liveLeadTurnFor(approver);
-    const pages = store.handle.prepare(`SELECT max(id), sum(revision), ${REPLY_TASK_FINGERPRINT} AS tasks FROM lead_turn_page_ref WHERE thread=?1`).get(thread);
-    return JSON.stringify([last, queue, proposals, pages, live !== null && live.thread === thread ? [live.id, live.state] : null]);
+    return JSON.stringify([window, queueQuery.all(thread), proposals, statuses, live !== null && live.thread === thread ? [live.id, live.state] : null]);
   }
 
   // ---- attachments ---------------------------------------------------------------------------------------------------

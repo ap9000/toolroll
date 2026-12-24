@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import enum ToolrollShared.ChatReplyWords
 @testable import ToolrollCore
 
 @Suite("The work behind a Lead answer")
@@ -12,6 +13,10 @@ struct LeadWorkTests {
         #expect(saved.work == nil)
         #expect(saved.pageRefs?.first?.latest == false)
         #expect(saved.cards.first?.taskHeadline == "Ready")
+        let legacy = #"{"id":5,"kind":"task","state":"confirmed","links":[{"label":"Open task","href":"/t/returns","task":"returns"}]}"#
+        let card = try JSONDecoder().decode(LeadChatCard.self, from: Data(legacy.utf8))
+        #expect(card.taskHeadline == nil)
+        #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
     }
 
     private func message(work: String?) throws -> LeadMessage {

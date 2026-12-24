@@ -1764,10 +1764,12 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
     ] } },
     { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
-      { text: "", calls: [{ name: "find_tools", arguments: { query: "edit a page" } }] },
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create and edit a page" } }] },
       { text: "", calls: [{ name: "page_write", arguments: { ...fields,
         title: "Checkout pricing for returning customers and international orders during the winter sale",
-        body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } }] },
+        body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } },
+        { name: "page_create", arguments: { ...fields, slug: "refund-checks", title: "Refund checks",
+          body: "Check the refund window.\n\n[[live:tasks limit=8]]" } }] },
       { text: "Both changes are in.", calls: [] },
     ] } },
   );
@@ -1825,6 +1827,54 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
         await card.evaluate((el, before) => el === document.activeElement &&
           Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
     }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const second = page.locator('.lc-page[data-canvas-card="refund-checks"]');
+    const checks = page.locator('[data-canvas-pane="refund-checks"]');
+    const draft = pane.getByLabel("Markdown", { exact: true });
+    const words = "Keep the original receipt for refunds over $100.";
+    await second.evaluate(el => el.querySelector("small").style.lineHeight = "80px");
+    if (await second.evaluate(el => el.clientHeight < 100 || el.scrollHeight > el.clientHeight)) throw Error("Enlarged Page text was clipped");
+    await second.evaluate(el => el.querySelector("small").style.removeProperty("line-height"));
+    const { openStore } = await import("../dist/store.js");
+    const fixture = openStore(w.db);
+    const task = "refund-window";
+    try {
+      const now = new Date();
+      fixture.createTask({ id: task, title: "Check the refund window" }, now);
+      fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+    } finally { fixture.close(); }
+    await cards.last().click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).click();
+    await draft.fill(words);
+    for (const leave of [false, true]) {
+      const dialog = page.waitForEvent("dialog");
+      const switching = second.click();
+      const prompt = await dialog;
+      if (leave) await prompt.accept();
+      else await prompt.dismiss();
+      await switching;
+      if (prompt.type() !== "confirm" || !prompt.message().includes("keep your draft")) throw Error("Missing Canvas draft prompt");
+      if (!leave && await draft.inputValue() !== words) throw Error("Cancel lost the first Page draft");
+    }
+    const row = checks.locator('a[href="/t/' + task + '"]');
+    await waitFor(row, "the second Page's live task");
+    if (await pane.count()) throw Error("Both Pages stayed open");
+    await row.click();
+    await page.waitForURL(address => address.pathname === "/t/" + task);
+    await page.locator("[data-task-page]").waitFor();
+    await page.goBack();
+    await waitFor(row, "Back from a task resumes the second Page");
+    await page.goBack();
+    await until("Back returns to the second card", async () => !await checks.count() && await second.evaluate(el => el === document.activeElement));
+    await cards.last().click();
+    await waitFor(draft, "recovered Page draft");
+    if (await draft.inputValue() !== words) throw Error("Switching Pages lost unsaved words");
+    page.once("dialog", dialog => dialog.accept());
+    await pane.getByRole("button", { name: "Cancel", exact: true }).click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).waitFor();
+    await page.goBack();
+    await until("Back closes the first Page", async () => !await pane.count());
+    rmSync(join(repo, "docs", "pages", "refund-checks.md"));
     rmSync(join(repo, "docs", "pages", slug + ".md"));
     await page.reload();
     await untilHydrated(page);
