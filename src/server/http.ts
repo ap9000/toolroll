@@ -505,19 +505,20 @@ export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<st
 }
 
 export class BodyTooLarge extends Error {}
+const OVERSIZE_DRAIN = 4 * 1024 * 1024;
 
 export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
-  // Leave the socket open for a 413 even when the request is still streaming.
+  // A browser still sending when the refusal arrives shows a broken connection, not the 413. Read past the cap and drop
+  // it, up to a bound, so the answer is read; destroyOnReturn keeps the socket open for it.
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += (chunk as Buffer).length;
-    if (size > cap) {
-      request.resume();
-      throw new BodyTooLarge("body too large");
-    }
-    chunks.push(chunk as Buffer);
+    if (size <= cap) chunks.push(chunk as Buffer);
+    else if (size > cap + OVERSIZE_DRAIN) { request.resume(); break; }
+    else chunks.length = 0;
   }
+  if (size > cap) throw new BodyTooLarge("body too large");
   const raw = Buffer.concat(chunks).toString("utf8");
   const contentType = String(request.headers["content-type"] ?? "");
   if (allowJson && request.method === "DELETE" && raw.trim() === "" && contentType === "") {
