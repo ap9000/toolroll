@@ -817,7 +817,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     journal = readJournal(file);
     // A start over the journal recorded but didn't finish (a crash between its steps) is finished first, whatever this
     // command asked: the person asked for it when it was recorded.
-    if (journal !== null && (options.fresh === true || journal.superseding != null) && journal.step !== "done") {
+    const startOver = options.fresh === true;
+    if (journal !== null && (startOver || journal.superseding != null) && journal.step !== "done") {
       // This journal must be this command's own release before anything is recovered or set aside (Codex final review,
       // finding 2): journals are named by branch or version alone, so another checkout's release of the same name is
       // never touched. The checkout, the mode, the release's own name and the recorded repository, read first.
@@ -860,7 +861,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       // (a passing run on it, run 3333, can't erase it). A new task reruns the check and asks a person, never the plane.
       // Only an id that has never existed, numbered after the superseded one: never a task whose approval still stands.
       // An id someone else's task holds is never this release's either.
-      if (freshApproval || journal.candidate.sha === freshTaskFor || (options.fresh === true && (await adapters.toolroll.gate(journal.task.id)).exists)) {
+      if (freshApproval || journal.candidate.sha === freshTaskFor || (startOver && (await adapters.toolroll.gate(journal.task.id)).exists)) {
         const base = journal.task.id;
         const suffix = supersededTask === null ? null : supersededTask === base ? 1 : supersededTask.startsWith(`${base}-`) ? Number(supersededTask.slice(base.length + 1)) : null;
         let picked: string | null = null;
