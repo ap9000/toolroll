@@ -78,7 +78,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
     : review ? <>
       <h3>{review.title} · {review.project}</h3>
       {review.lines.map((line, i) => <p key={i} className="whitespace-pre-wrap">{line}</p>)}
-      <div className="k-acts">{!proposal && <KButton variant="ghost" disabled={busy} label="Back" onClick={() => { row?.questions.length ? present(undefined) : back(); fail(""); }} />}
+      <div className="k-acts">{!proposal && <KButton variant="ghost" disabled={busy} label="Back" onClick={() => { if (row?.questions.length) present(undefined); else back(); fail(""); }} />}
         {proposal && <KButton variant="ghost" label="Dismiss draft" disabled={busy} onClick={() => void dismiss()} />}
         <KButton variant="primary" label={review.button} disabled={busy || !review.nonce} onClick={() => void start()} /></div>
       {!review.nonce && <KNote>Demo only</KNote>}

@@ -819,7 +819,7 @@ function sortFromStep(step: FlowStepFields, old: FlowSort | null, find: (ref: st
 // Only the formatter can emit a quote, continuation bar, separator or [fill-in].
 // Escape backslashes too, so typed escapes and actual hidden characters stay distinct.
 function reviewLiteral(text: string): string {
-  return text.replace(/[\\“”"│·→—\[\]\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/gu, char => {
+  return text.replace(/[\\“”"│·→—[\]\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/gu, char => {
     if (char === " ") return char;
     if (char === "\n") return "\n│ ";
     if (char === "\\") return "\\\\";

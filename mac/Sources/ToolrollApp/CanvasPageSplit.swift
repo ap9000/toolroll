@@ -14,7 +14,7 @@ struct CanvasPageSplit: ViewModifier {
     var hasComposer = true
     var minWidth: CGFloat = 380
     var reply = false
-    var workflow: LeadChatCard? = nil
+    var workflow: ToolrollCore.LeadChatCard? = nil
     var closeWorkflow: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var active
