@@ -389,7 +389,9 @@ export type ReleaseAdapters = {
     installed(): Promise<Installed>;
     /** The exact commit recorded in the deployment's runtime/package.json. */
     runtimeCommit(runtime: string): Promise<string | null>;
-    gate(taskId: string): Promise<GateState>;
+    /** `bin`: the build that reads it. After the deploy that is the deployed one: this build may no longer open the
+     * database its first start upgraded. */
+    gate(taskId: string, bin?: string): Promise<GateState>;
     fileGate(input: { taskId: string; title: string; checkout: string; candidate: string; goal: string; acceptance: string;
       /** Release terms to file with the scope (task scope --release): the version, pull request and branch. */
       release?: { version: string; pr: number; branch: string; noCarry: boolean;
@@ -769,34 +771,27 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     catch (error) { if (error instanceof Stop && error.reason === "timeout") return null; throw error; }
   };
   /**
-   * `--new` sets the earlier release aside (release-supersede.ts) before starting over, when the new release won't use
-   * its task again: this journal filed it, its check failed, CI failed after its deploy (each gets a task of its own for
-   * the same commit), or its branch moved (a new commit). The intent is written to the earlier journal first; each step is then the plane's,
-   * re-read and safe to repeat, until the task is stopped, cancelled, put away and holds no approval or release.
+   * `--new` sets the earlier release aside (release-supersede.ts) before starting over: the new release never uses the
+   * task this journal filed. A task it didn't file is someone else's, and is left alone. The intent is written to the
+   * earlier journal first; each step is then the plane's, re-read and safe to repeat, until the task is stopped,
+   * cancelled, put away and holds no approval or release.
    */
-  const needsOwnTask = (old: ReleaseJournal) => old.needsApproval === true || old.intents.gate !== undefined || old.stopped?.reason === "check-failed";
+  const filedByUs = (old: ReleaseJournal) => old.needsApproval === true || old.intents.gate !== undefined || old.stopped?.reason === "check-failed";
   const supersede = async (old: ReleaseJournal): Promise<void> => {
     const plane = adapters.release;
-    if (plane?.supersede === undefined) return;
+    if (plane?.supersede === undefined || !filedByUs(old)) return;
     const keep = () => { old.updatedAt = adapters.now().toISOString(); writeJournal(file, old); };
     // The intent first, with what is already known (a failed check, a CI failure after the deploy): a stop or crash from
     // here on finishes it on the next run, --new or not.
     if (old.superseding == null) {
       old.superseding = { at: adapters.now().toISOString(), task: old.task.id, scopeDigest: old.task.scopeDigest, authority: old.authority ?? null,
-        apart: needsOwnTask(old) ? true : null, steps: [], done: null };
+        apart: true, steps: [], done: null };
       keep();
     }
     const record = old.superseding;
     // Recorded by an older coordinator, which kept the task for the same commit: this one won't, so it is put away.
-    if (record.apart !== true && needsOwnTask(old)) { record.apart = true; record.done = null; keep(); }
+    if (record.apart !== true) { record.apart = true; record.done = null; keep(); }
     if (record.done !== null) return;
-    if (record.apart === null) {
-      // A moved branch is a new commit, so a new task: the earlier one is set aside. A commit whose task was never filed keeps its id.
-      const head = old.mode === "main" ? old.candidate.sha : (await waitFor("quiet", `${old.branch}'s head on GitHub`, async () => ({ head: await adapters.repo.remoteHead(old.branch) }))).head;
-      record.apart = head !== old.candidate.sha;
-      keep();
-    }
-    if (!record.apart) { record.done = adapters.now().toISOString(); keep(); return; }
     let why = "";
     const answer = await waitFor("quiet", `the earlier release task ${record.task} to stop`, async () => {
       const step = await plane.supersede!({ taskId: record.task, scopeDigest: record.scopeDigest, authority: record.authority, by: "toolroll release --new" });
@@ -837,15 +832,13 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       if (journal.mode === "main" && (journal.intents.tag !== undefined || journal.tagged !== null)) throw new Stop("tagging", `The release of ${journal.candidate.sha.slice(0, 7)} already began tagging ${journal.tag}; finish it with \`${resume}\` instead of starting over.`);
       if (journal.intents.merge !== undefined) throw new Stop("merging", `The release of ${journal.candidate.sha.slice(0, 7)} already began merging; finish it with \`${resume}\` instead of starting over.`);
       await recoverDeploy();
-      // A collision is someone else's task. Never stop it, even if the branch moved.
-      const occupied = journal.step === "gate" && journal.stopped?.reason === "conflict";
-      if (!occupied) await supersede(journal);
+      await supersede(journal);
       const aside = file.replace(/\.json$/, `.superseded-${adapters.now().toISOString().replace(/[:.]/g, "-")}.json`);
       renameSync(file, aside);
       say(`Kept the earlier release journal at ${aside}.`);
       freshApproval = journal.needsApproval === true;
       supersededTask = journal.task.id;
-      if (occupied || needsOwnTask(journal) || journal.superseding?.apart === true) freshTaskFor = journal.candidate.sha;
+      if (filedByUs(journal)) freshTaskFor = journal.candidate.sha;
       journal = null;
     }
     if (journal?.step === "done") {
@@ -866,7 +859,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
       // A check that stopped this same commit is the same: its task keeps that failure, so reusing it would only stop again
       // (a passing run on it, run 3333, can't erase it). A new task reruns the check and asks a person, never the plane.
       // Only an id that has never existed, numbered after the superseded one: never a task whose approval still stands.
-      if (freshApproval || journal.candidate.sha === freshTaskFor) {
+      // An id someone else's task holds is never this release's either.
+      if (freshApproval || journal.candidate.sha === freshTaskFor || (options.fresh === true && (await adapters.toolroll.gate(journal.task.id)).exists)) {
         const base = journal.task.id;
         const suffix = supersededTask === null ? null : supersededTask === base ? 1 : supersededTask.startsWith(`${base}-`) ? Number(supersededTask.slice(base.length + 1)) : null;
         let picked: string | null = null;
@@ -1351,7 +1345,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     };
     const mainApproval = async () => {
       const stopped = "The new version may already be running on this Mac. Toolroll stopped before tagging or publishing.";
-      const gate = await adapters.toolroll.gate(j.task.id).catch(() => null);
+      const gate = await adapters.toolroll.gate(j.task.id, join(j.deploy!.runtime, "bin.js")).catch(() => null);
       if (!gate?.exists) throw new Stop("approval", `Can't verify approval for ${j.task.id}. ${stopped}`);
       if (gate.candidate !== j.candidate.sha || gate.scopeDigest !== j.task.scopeDigest)
         throw new Stop("scope-changed", `The release commit or scope changed after approval. ${stopped}`);

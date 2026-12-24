@@ -27,7 +27,7 @@ export function releaseCiOf(store: Store, taskId: string, candidate: string): Re
   try { parsed = JSON.parse(String(row["detail"])); } catch { return null; }
   const one = parsed as { v?: unknown; candidate?: unknown; history?: unknown; state?: unknown; failed?: unknown; runs?: unknown };
   if (one.v !== 1 || one.candidate !== candidate || !["passed", "running", "failed"].includes(String(one.state)) || !Array.isArray(one.failed) || !Array.isArray(one.runs)) return null;
-  return { candidate, ...(typeof one.history === "string" ? { history: cleanTerminalLine(one.history) } : {}), at: String(row["at"]), state: one.state as ReleaseCiSnapshot["state"], failed: one.failed.map(ciName),
+  return { candidate, ...(typeof one.history === "string" && cleanTerminalLine(one.history).trim() !== "" ? { history: cleanTerminalLine(one.history) } : {}), at: String(row["at"]), state: one.state as ReleaseCiSnapshot["state"], failed: one.failed.map(ciName),
     runs: one.runs.map(run => { const r = run as Record<string, unknown>; return { id: typeof r["id"] === "number" ? r["id"] : null, name: ciName(r["name"]), status: ciName(r["status"]), conclusion: r["conclusion"] == null ? null : ciName(r["conclusion"]) }; }) };
 }
 

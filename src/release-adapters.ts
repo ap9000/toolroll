@@ -272,10 +272,11 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   // The build running this release, never a PATH lookup: until the link step, `toolroll` on PATH is still the previous
   // build, which refuses a database the deployment migrated, so a release resumed after its deploy couldn't read its task.
   const cli = options.cli ?? ownCli();
-  const toolroll = async (...args: string[]): Promise<Json> => {
-    const result = await run(cli[0]!, [...cli.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
+  const asked = async (by: readonly string[], ...args: string[]): Promise<Json> => {
+    const result = await run(by[0]!, [...by.slice(1), ...args, "--json"], { env: cleanEnv(), timeoutMs: 120_000 });
     try { return object(JSON.parse(result.stdout)); } catch { throw new Error(`toolroll ${args[0]} ${args[1] ?? ""} answered no JSON (exit ${result.code}): ${(result.stderr || result.stdout).trim().slice(0, 300)}`); }
   };
+  const toolroll = (...args: string[]) => asked(cli, ...args);
   const refused = (answer: Json) => `${String(answer["message"] ?? answer["reason"] ?? "refused")}`;
   /** gh for every CI and merge-base read (auto-approve-green.md): found only in the system's own folders, never the
    * caller's PATH (a test hands its own). */
@@ -478,10 +479,11 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
           return typeof candidate === "string" && /^[0-9a-f]{40}$/.test(candidate) ? candidate : null;
         } catch { return null; }
       },
-      async gate(taskId) {
-        const answer = await toolroll("task", "show", taskId);
+      async gate(taskId, bin) {
+        const by = bin === undefined ? cli : [process.execPath, bin];
+        const answer = await asked(by, "task", "show", taskId);
         if (textOr(object(answer["scope"])["approvedBy"]) === null) return gateStateOf(answer);
-        const people = await toolroll("people", "list");
+        const people = await asked(by, "people", "list");
         if (people["ok"] !== true || !Array.isArray(people["accounts"])) throw new Error(`Cannot verify the release approver: ${refused(people)}`);
         return gateStateOf(answer, people["accounts"]);
       },

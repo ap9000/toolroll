@@ -161,6 +161,45 @@ describe("toolroll release <version>: a release from main", () => {
     expect(s.gateId).toBe(id + "-2");
   });
 
+  test("a deploy that upgrades the database is still followed by the approval check, read by the deployed build", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const gate = adapters.toolroll.gate, deploy = adapters.toolroll.deploy;
+    let upgraded = false;
+    adapters.toolroll.deploy = async (...args) => { const result = await deploy(...args); upgraded = true; return result; };
+    const readers: (string | undefined)[] = [];
+    adapters.toolroll.gate = async (id, bin) => {
+      if (upgraded) { readers.push(bin); if (bin === undefined) throw new Error("this build can't open the upgraded database"); }
+      return gate(id);
+    };
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
+    expect(s.calls).toContain("switchLinks");
+    const bin = join(readJournal(mainJournalFile(dir, "0.9.119"))!.deploy!.runtime, "bin.js");
+    expect(readers).toEqual([bin, bin]);
+  });
+
+  test("the deployed build named for a read is the one that runs", async () => {
+    const ran: string[][] = [];
+    const run: Exec = async (file, args) => { ran.push([file, ...args]); return { code: 0, stdout: JSON.stringify({ ok: true, scope: {} }), stderr: "" }; };
+    await releaseAdapters({ checkout: "/rv", run }).toolroll.gate("release-1", "/runtime/dist/bin.js");
+    expect(ran).toEqual([[process.execPath, "/runtime/dist/bin.js", "task", "show", "release-1", "--json"]]);
+  });
+
+  test("a stop after a collision never makes a restart touch the task or choose its id", async () => {
+    const dir = stateDir(), { s, adapters } = world();
+    const id = gateTaskId("0.9.119", M);
+    s.gateId = id;
+    s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
+    adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
+    const gate = adapters.toolroll.gate;
+    adapters.toolroll.gate = async task => task === id ? { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" } : gate(task);
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "conflict" });
+    s.firstParent = [{ ok: false, why: "GitHub is down" }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "drift" });
+    s.firstParent = [{ ok: true, after: [] }];
+    expect(await runRelease(options(dir, { fresh: true }), adapters)).toMatchObject({ ok: true });
+    expect(s.gateId).toBe(id + "-2");
+  });
+
   test("a collision at task add cannot become a lost answer on resume", async () => {
     const dir = stateDir(), { s, adapters } = world();
     const run: Exec = async () => {
