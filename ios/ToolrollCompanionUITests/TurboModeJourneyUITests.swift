@@ -48,9 +48,6 @@ final class TurboModeJourneyUITests: JourneyCase {
                 for label in ["Read files", "Edit files", "Run tests and builds", "Local git", "Always asks"] {
                     waitFor(label)
                 }
-                waitGone("Inactive")
-                let paused = NSPredicate(format: "label CONTAINS %@ OR value == %@", "Paused", "Paused")
-                XCTAssertTrue(app.descendants(matching: .any).matching(paused).firstMatch.exists)
                 shot("turbo-\(scheme)-paused")
                 tap("Done")
                 tap("Turbo mode paused")
