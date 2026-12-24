@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "be935dc9b48cd52c792ca374f5db4cd3fc2453605fc04567e44b353366e1bd92";
+    "b07d71b1d0f3bc1f46727143f5d2abc9699633b5b916150d6e1c43625e035744";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1279,6 +1279,15 @@ pub struct LeadQueued {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LeadPageRef {
+    pub id: i64,
+    pub latest: bool,
+    pub options: bool,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeadWorkCall {
     pub id: String,
     pub label: String,
@@ -1425,8 +1434,10 @@ pub struct LeadLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_headline: Option<String>,
     pub id: i64,
     pub kind: String,
     pub label: String,
@@ -1454,6 +1465,8 @@ pub struct LeadAsk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_refs: Option<Vec<LeadPageRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2879,6 +2892,7 @@ pub struct ThreadAttachment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ThreadItem {
+    #[serde(rename_all = "camelCase")]
     Message {
         key: String,
         sender: ThreadSender,
@@ -2887,6 +2901,8 @@ pub enum ThreadItem {
         origin: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_refs: Option<Vec<LeadPageRef>>,
         blocks: Vec<ThreadBlock>,
         cards: Vec<LeadCard>,
         attachments: Vec<ThreadAttachment>,

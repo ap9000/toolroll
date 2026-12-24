@@ -1,15 +1,13 @@
 import Foundation
 
-public struct LeadPageRef: Codable, Identifiable, Hashable, Sendable {
-    public let id: Int
-    public let latest: Bool
-    public let options: Bool
-    public let revision: Int
-    public init(id: Int, latest: Bool, options: Bool, revision: Int = 1) {
-        self.id = id
-        self.latest = latest
-        self.options = options
-        self.revision = revision
+extension LeadPageRef: Identifiable, Hashable {
+    public init(id: Int, latest: Bool, options: Bool) {
+        self.init(id: id, latest: latest, options: options, revision: 1)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(revision)
     }
 }
 
