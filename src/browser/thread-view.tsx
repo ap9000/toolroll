@@ -39,7 +39,7 @@ const compare = (a: ThreadItem, b: ThreadItem): number => a.at !== b.at ? (a.at 
 /** `base` and `extras` as one ordered list, each key once (the page's own copy of a message wins). */
 export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[], history: readonly ThreadItem[] = []): ThreadItem[] {
   const seen = new Map<string, ThreadItem>();
-  // Once paged, keep everything pushed past the moving window, but never resurrect a removed item inside it.
+  // Only retain the prefix before the live window. Rows removed within it stay removed.
   if (history.length && base.length) {
     const first = base.reduce((a, b) => compare(a, b) < 0 ? a : b);
     for (const one of history) if (compare(one, first) < 0) seen.set(one.key, one);
@@ -47,6 +47,35 @@ export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly T
   for (const one of extras) seen.set(one.key, one);
   for (const one of base) seen.set(one.key, one);
   return [...seen.values()].sort(compare);
+}
+
+// Four earlier pages. Drop back to the live cursor at the end, or keep a contiguous
+// older slice with its server cursor while reading back. Never splice across an eviction.
+const HISTORY_LIMIT = 160;
+type HistoryPage = { items: ThreadItem[]; older: string | null };
+type PageRequest = { first: boolean };
+export type ThreadHistory = HistoryPage & {
+  threadKey: string;
+  source: BrowserMessage[];
+  pending: PageRequest | null;
+  detached: boolean;
+};
+
+export function advanceHistory(history: ThreadHistory, threadKey: string | null, source: BrowserMessage[], items: ThreadItem[], reading: boolean): ThreadHistory | null {
+  if (history.threadKey !== threadKey) return null;
+  if (history.source === source) return history;
+  if (!source.some(message => history.source.some(old => old.id === message.id))) return null;
+  if (history.detached) return { ...history, source };
+  if (items.length > HISTORY_LIMIT) return reading ? { ...history, source, detached: true } : null;
+  return { ...history, source, items };
+}
+
+export function finishHistory(history: ThreadHistory | null, pending: PageRequest, page: HistoryPage | null): ThreadHistory | null {
+  // Request identity also rules out a response from a previous visit to the same conversation.
+  if (history?.pending !== pending) return history;
+  if (!page) return pending.first ? null : { ...history, pending: null };
+  const items = [...page.items, ...history.items];
+  return { ...history, older: page.older, items: items.slice(0, HISTORY_LIMIT), detached: history.detached || items.length > HISTORY_LIMIT, pending: null };
 }
 
 /** The page's own messages as items (`lm:<id>`), so one list orders them with the rest. The page's order wins: the server

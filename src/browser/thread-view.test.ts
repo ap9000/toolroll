@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { BrowserMessage } from "../browser-workspace.js";
-import { mergeThreadItems, threadItemsOf, ThreadView, unreadStartsAt, type ThreadItem } from "./thread-view.js";
+import { advanceHistory, finishHistory, type ThreadHistory, mergeThreadItems, threadItemsOf, ThreadView, unreadStartsAt, type ThreadItem } from "./thread-view.js";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 13, 9, 0, s)).toISOString();
 const message = (id: number, who: "alex" | "lead", s: number, text = `m${id}`): ThreadItem => ({ kind: "message", key: `lm:${id}`, at: at(s), text, origin: "toolroll",
@@ -34,6 +34,33 @@ test("items merge into one order (time, then what was said, asides, the pin, dec
   // The page's order wins over the clock: a queued message moved earlier stays where the server placed it.
   const moved: BrowserMessage[] = [{ id: 9, role: "operator", text: "second, moved first", createdAt: at(20), activity: null, cards: [], blocks: [] }, { id: 8, role: "operator", text: "first", createdAt: at(10), activity: null, cards: [], blocks: [] }];
   expect(mergeThreadItems(threadItemsOf(moved, "alex", "Toolroll"), [aside(1, 15)]).map(one => one.key)).toEqual(["lm:9", "aside:1", "lm:8"]);
+
+  // A pending page belongs to a single visit and a continuous range of messages.
+  const pending = { first: true };
+  const loading: ThreadHistory = { threadKey: "lead:1", source: page, items: [message(7, "alex", 1)], older: "before7", pending, detached: false };
+  const earlier = { items: [message(6, "lead", 0)], older: null };
+  const loaded = finishHistory(loading, pending, earlier)!;
+  const next = [...page, { ...page[0]!, id: 8 }];
+  const joined = [...loaded.items, message(8, "lead", 2)];
+  expect(advanceHistory(loaded, "lead:1", next, joined, false)?.items).toEqual(joined);
+  expect(advanceHistory(loaded, "lead:1", [{ ...page[0]!, id: 50 }], joined, false)).toBeNull();
+  expect(advanceHistory(loading, "lead:2", page, [], false)).toBeNull();
+  expect(finishHistory(loading, pending, null)).toBeNull();
+  const retry = { ...loading, pending: { first: true } };
+  expect(finishHistory(retry, pending, earlier)).toBe(retry);
+  const many = Array.from({ length: 180 }, (_, i) => message(i + 6, "lead", i));
+  expect(advanceHistory(loaded, "lead:1", next, many, false)).toBeNull();
+  const reading = advanceHistory(loaded, "lead:1", next, many, true)!;
+  expect(reading.detached).toBe(true);
+  expect(reading.items.length).toBeLessThan(many.length);
+  expect(reading.items).toEqual(loaded.items);
+  // Paging past the bound retains the contiguous older end and its exact server cursor.
+  const more = { first: false };
+  const full = { ...loaded, items: many.slice(20), older: "before26", pending: more };
+  expect(finishHistory(full, more, null)).toEqual({ ...full, pending: null });
+  const back = finishHistory(full, more, { items: many.slice(0, 20), older: "before6" })!;
+  expect(back).toMatchObject({ detached: true, older: "before6", pending: null });
+  expect(back.items).toEqual(many.slice(0, 160));
 });
 
 test("the unread hairline sits after the read mark, by key or by time, and never when everything was read", () => {

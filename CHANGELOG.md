@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 - The main button on a task, such as Define the task, is readable again in chat and Work.
 

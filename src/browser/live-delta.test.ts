@@ -213,6 +213,7 @@ function makeChatWorkspace(pendingTurnId: number | null = 11, wsOverrides: Parti
     crewTruncated: false,
     conversation: {
       sessionId: 7,
+      threadKey: "lead:1",
       user: "alex",
       version: "v1",
       messages: [makeMessage(1, "How is the build?", "operator")],
@@ -430,10 +431,17 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
     const validAside = { kind: "aside", key: "aside:1", sender: { kind: "person", name: "alex" }, text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null };
     const validPin = { kind: "pin", key: "pin:1", pinKind: "digest", sender: { kind: "lead", leadId: "tl-1", name: "Ada" }, text: "Daily digest", at: "2026-10-07T12:00:00.000Z", editedAt: "2026-10-07T12:05:00.000Z", revision: 2 };
     const validDecision = { kind: "decision", key: "anchor:1", anchorId: 1, decisionKind: "lead_ask", refId: "9", underMessageKey: "lm:2", question: "Ship now?", options: ["Ship", "Wait"], state: "open", answeredBy: null, at: "2026-10-07T12:00:00.000Z", href: null };
-    const baseChatDelta = {
+    const baseChatDelta: Extract<LiveDelta, { kind: "chat-message" }> = {
       kind: "chat-message", sessionId: 7, threadId: 1, messages: [reply], messageIds: [1, 2],
       pendingTurnId: null, version: "v2", failure: null,
     };
+    // A landing chat names the conversation only in its key. An alias needs its current id.
+    const { threadKey, ...unidentified } = ws.conversation!;
+    expect(applyLiveDelta({ ...ws, conversation: unidentified }, baseChatDelta)).toEqual({ patched: false });
+    for (const thread of [{ threadKey: "lead:2" }, { threadKey: "task:totals", threadId: 2 }, { threadKey: null }]) {
+      const conversation = { ...ws.conversation!, ...thread };
+      expect(applyLiveDelta({ ...ws, conversation }, baseChatDelta)).toEqual({ patched: false });
+    }
     expect(isLiveDelta({ ...baseChatDelta, extras: [validAside, validPin, validDecision] })).toBe(true);
     const malformedExtras: unknown[] = [
       { kind: "decision", key: "anchor:1", at: "2026-10-07T12:00:00.000Z" },
