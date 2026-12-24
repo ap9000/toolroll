@@ -676,14 +676,9 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
-<<<<<<< HEAD
       <WorkflowReviews key={readOnly ? "readonly" : threadKey}>
       <ReplyPageBatch items={threadItems} offline={offline} edit={edit}>
-      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
-=======
-      <ReplyPageBatch items={threadItems} offline={offline} edit={edit}>
       <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: () => void loadEarlier() }} renderMessage={item => {
->>>>>>> release-0.9.220
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return item.pageRefs ? <><MessageRow item={item} /><ReplyPages refs={item.pageRefs} /></> : undefined;
         if (joinedIds.has(message.id) || waitingIds.has(message.id)) return null;
