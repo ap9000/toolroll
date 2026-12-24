@@ -1,6 +1,6 @@
-import { renameSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { build } from "../../src/builder.js";
 import { checkoutGit, refusal, teardownGit, viewedGitSync } from "../../src/teardown-git.js";
 import { doneFrom, makeFixture, OK, promptOf, T0 } from "../build-checkout.js";
@@ -97,6 +97,24 @@ test("a checkout cannot override the operator's global ignore file", async () =>
     writeFileSync(global, `[core]\nexcludesFile = ${join(repo, "operator-ignore")}\n`);
     expect.soft((await git("git", status, { cwd: wt, env: { GIT_CONFIG_GLOBAL: global } })).stdout).toBe("?? new.test.ts\n");
   } finally {
+    store.close();
+  }
+});
+
+test("the operator's ignore file at git's default place still applies", async () => {
+  const { store, repo, wt } = makeFixture("default-ignore");
+  try {
+    const home = join(repo, "operator-home");
+    mkdirSync(join(home, "git"), { recursive: true });
+    writeFileSync(join(home, "git", "ignore"), "personal.txt\n");
+    for (const name of ["new.test.ts", "personal.txt"]) writeFileSync(join(wt, name), "new\n");
+    vi.stubEnv("XDG_CONFIG_HOME", home);
+    vi.resetModules();
+    const { checkoutGit: fresh } = await import("../../src/teardown-git.js");
+    const status = await fresh()("git", ["status", "--porcelain", "--", "new.test.ts", "personal.txt"], { cwd: wt });
+    expect(status.stdout).toBe("?? new.test.ts\n");
+  } finally {
+    vi.unstubAllEnvs();
     store.close();
   }
 });

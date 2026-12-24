@@ -60,8 +60,9 @@ export const TEARDOWN_FLAGS: readonly string[] = [
   "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
   "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=normal",
   "-c", "core.trustctime=true", "-c", "core.checkStat=default",
-  // Only the operator's system/global value (carriedSettings, later in argv) can override this.
-  "-c", "core.excludesFile=/dev/null",
+  // The operator's ignore file at git's default place, never the checkout's value. Their own global or system
+  // value (carriedSettings, later in argv) still wins.
+  "-c", "core.excludesFile=" + join(process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config"), "git", "ignore"),
   "-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
 ];
 
