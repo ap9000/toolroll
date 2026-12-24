@@ -505,7 +505,8 @@ export class DirectChatHost {
     const binding = this.bindingOf(thread); if (binding === null) return false;
     if (this.hasCustomReadDiff) return this.readDiffFn({ binding, baseSha: thread.baseSha }).dirty;
     if (!existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return false;
-    try { return runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "" || runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== ""; } catch { return false; }
+    // A refused index inspection must never authorize discarding this copy.
+    try { return runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "" || runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== ""; } catch { return true; }
   }
   bindingOf = (t: Pick<DirectChatThreadRow, "clonePath" | "gitDir" | "configSha256">): TrustedCloneBinding | null =>
     !t.gitDir || !t.configSha256 ? null : { stateRoot: this.stateRoot, clonePath: t.clonePath, gitDir: t.gitDir, configSha256: t.configSha256 };

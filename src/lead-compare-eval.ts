@@ -14,7 +14,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { checkoutGitSync } from "./teardown-git.js";
 import { fileURLToPath } from "node:url";
 import type { LeadCompareViewData } from "./browser/views/settings-types.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -277,13 +277,6 @@ function compareManifestDigest(tasks: readonly CompareTask[]): string {
     .digest("hex");
 }
 
-const HARDENED_EVAL_GIT_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
-const HARDENED_EVAL_GIT_ENV = {
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_TERMINAL_PROMPT: "0",
-};
-
 function resolveCompareBuildIdentity(override?: Partial<CompareBuildIdentity>): CompareBuildIdentity {
   const version = override?.version ?? PACKAGE_VERSION;
   let gitSha: string | null = override?.gitSha ?? null;
@@ -291,20 +284,11 @@ function resolveCompareBuildIdentity(override?: Partial<CompareBuildIdentity>): 
   if (override?.gitSha === undefined) {
     try {
       const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-      const gitEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...HARDENED_EVAL_GIT_ENV };
-      const head = execFileSync("git", ["-C", repoRoot, ...HARDENED_EVAL_GIT_ARGS, "rev-parse", "--verify", "HEAD"], {
-        encoding: "utf8",
-        env: gitEnv,
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
+      const head = checkoutGitSync(repoRoot, ["rev-parse", "--verify", "HEAD"]).trim();
       if (/^[0-9a-f]{40,64}$/.test(head)) {
         gitSha = head;
         if (override?.dirty === undefined) {
-          const status = execFileSync("git", ["-C", repoRoot, ...HARDENED_EVAL_GIT_ARGS, "status", "--porcelain"], {
-            encoding: "utf8",
-            env: gitEnv,
-            stdio: ["ignore", "pipe", "pipe"],
-          });
+          const status = checkoutGitSync(repoRoot, ["status", "--porcelain"]);
           dirty = status.trim().length > 0;
         }
       }

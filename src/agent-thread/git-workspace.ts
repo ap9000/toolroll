@@ -19,7 +19,7 @@ import { PROOF_LIMITS } from "../proof.js";
 import { ENV, ENV_ALLOWLIST } from "../remote-main.js";
 import { readProjectRegistryNow } from "../repos.js";
 import { projectRowKnown, type Store } from "../store.js";
-import { checkoutGit, hardenedGit, lazyFetchSetting, recordedCommonDir, refusal, resolveGitExecutable, TEARDOWN_FLAGS, viewedGitSync } from "../teardown-git.js";
+import { checkCheckoutIndexSync, checkoutGit, hardenedGit, lazyFetchSetting, recordedCommonDir, refusal, resolveGitExecutable, TEARDOWN_FLAGS, viewedGitSync } from "../teardown-git.js";
 import { quarantined } from "../checkout-hold.js";
 import { taskBranchHeld, type Runner } from "../worktree.js";
 import { settleLaunch, unsettledLaunch, type CustodyIO } from "./custody.js";
@@ -868,7 +868,9 @@ export async function runHardenedMainGitAsync(args: readonly string[], repoCwd: 
 }
 export function runTrustedCloneGit(binding: TrustedCloneBinding, args: readonly string[], input?: string, extraEnv?: Record<string, string>): string {
   const v = assertTrustedCloneGit(binding); if (!v.ok) throw new Error(v.error);
-  return execFileSync("git", [...EXTRA_DIRECT_CHAT_GIT_FLAGS, `--git-dir=${v.realGitDir}`, `--work-tree=${v.realClone}`, ...args], { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir, ...extraEnv }), input, maxBuffer: MAIN_GIT_BUFFER, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+  const git = (argv: readonly string[], stdin?: string) => execFileSync("git", cloneRepoArgs(v.realGitDir, v.realClone, argv), { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir, ...extraEnv }), input: stdin, maxBuffer: MAIN_GIT_BUFFER, stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+  checkCheckoutIndexSync(args, git);
+  return git(args, input);
 }
 export function cloneCommitIdentity(binding: TrustedCloneBinding | null): GitIdentity {
   if (binding === null) return DIRECT_CHAT_IDENTITY;

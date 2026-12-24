@@ -1936,7 +1936,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       const exact = await git(GIT, ["--no-optional-locks", "diff", "--quiet", prepared, "--"], { cwd: worktree });
       if (exact.code !== 0) return { ok: false, reason: "setup", message: exact.code === 1
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
-        : "The prepared candidate could not be verified after setup. The checkout is preserved." };
+        : `The prepared candidate could not be verified after setup (${gitFailureWords(exact)}). The checkout is preserved.` };
       try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
       catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? error.message : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
@@ -2196,6 +2196,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     liveLog?.close();
   }
   } catch (error) {
+    if (error instanceof CheckoutRefused) return { ok: false, reason: "git", message: error.message };
     if (error instanceof RunHostHandedOff) handedOff = true;
     throw error;
   } finally {
@@ -3466,6 +3467,7 @@ async function settleProof(
     if (head.notFound || head.timedOut || head.code !== 0) return "unavailable";
     if (head.stdout.trim() !== sealedHead) return "head-moved";
     const diff = await gitRunner(GIT, ["--no-optional-locks", "diff", "--quiet", sealedHead, "--"], { cwd: worktree });
+    if (gitRefusal(diff) !== null) recordCheckNote(gitFailureWords(diff));
     if (diff.notFound || diff.timedOut || (diff.code !== 0 && diff.code !== 1)) return "unavailable";
     return diff.code === 0 ? "clean" : "changed";
   };
@@ -4006,9 +4008,13 @@ function handoffResumePrompt(done: string, problem: string): string {
   ].join("\n");
 }
 
-/** The agent's work in the tree: protocol files and the lease note aside. Null when git cannot say. */
+class CheckoutRefused extends Error {}
+
+/** The agent's work in the tree: protocol files and the lease note aside. A refusal must stop
+ * settlement even where an unavailable list of edits would only skip saving a patch. */
 async function unhandedChanges(git: Runner, worktree: string): Promise<string[] | null> {
   const status = await git(GIT, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: worktree });
+  if (gitRefusal(status) !== null) throw new CheckoutRefused(gitFailureWords(status));
   if (status.code !== 0) return null;
   return status.stdout
     .split("\n")
@@ -4448,7 +4454,10 @@ async function stoppedWords(captured: Pick<CapturedBuild, "store" | "request" | 
   if (store.applicableStopFor(request.runId) !== null) {
     return stopWords(store, request.runId, worktree, `stopped while the agent ran — the work is preserved uncommitted in ${worktree}`);
   }
-  const changes = await unhandedChanges(git, worktree);
+  const changes = await unhandedChanges(git, worktree).catch(error => {
+    if (error instanceof CheckoutRefused) return null;
+    throw error;
+  });
   const saved = changes === null || changes.length === 0 ? null
     : await saveWorkPatch(git, worktree, join(root, String(request.runId), "service-stop-work.patch"),
       `# work in ${worktree} when Toolroll stopped\n# kept ${captured.clock().toISOString()}\n`);

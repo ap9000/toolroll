@@ -147,6 +147,10 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       host.stopThread("alex", s.thread.id); writeFileSync(join(s.thread.clonePath, "new-feature.ts"), "export const x = 1;\n");
       const delBlocked = host.deleteThread({ owner: "alex", threadId: s.thread.id });
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
+      unlinkSync(join(s.thread.clonePath, "new-feature.ts"));
+      gitOut(s.thread.clonePath, "update-index", "--assume-unchanged", "README.md");
+      writeFileSync(join(s.thread.clonePath, "README.md"), "Draft instructions\n");
+      expect(host.deleteThread({ owner: s.thread.owner, threadId: s.thread.id })).toMatchObject({ status: 409, code: "unmerged_changes" });
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, keepClone: true }).ok).toBe(true);
       expect(existsSync(s.thread.clonePath)).toBe(true); expect(host.getThread("alex", s.thread.id)).toBeNull();
     } finally { host.close(); store.close(); }
