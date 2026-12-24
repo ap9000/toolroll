@@ -107,6 +107,9 @@ describe("the route table", () => {
   test('project-limited access matches the independent per-route decisions exactly', () => {
     expect(Object.fromEntries(ROUTES.filter(row => row.limited !== 'deny').map(row => [row.id, row.limited])))
       .toEqual(LIMITED_ACCESS);
+    for (const id of ["settings.whats-new", "engine.whats-new"]) {
+      expect(ROUTES.find(row => row.id === id), id).toMatchObject({ project: "none", needsProject: false });
+    }
   });
 
   test("is well formed: unique ids and rows, each row wins its own sample", () => {

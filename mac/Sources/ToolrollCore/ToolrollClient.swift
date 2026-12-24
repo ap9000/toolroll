@@ -204,7 +204,9 @@ public actor ToolrollClient {
         } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
     }
 
-    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true, preserveConflict: Bool = false, fields: [(String, String)] = []) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true,
+                            preserveConflict: Bool = false, preserveForbidden: Bool = false,
+                            fields: [(String, String)] = []) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate: any URLSessionTaskDelegate = allowRedirects
             ? SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
@@ -224,7 +226,7 @@ public actor ToolrollClient {
                 ?? (obj?["error"] as? String)
                 ?? (obj?["said"] as? String)
                 ?? ""
-            if http.statusCode == 403 || (http.statusCode == 409 && !preserveConflict) {
+            if (http.statusCode == 403 && !preserveForbidden) || (http.statusCode == 409 && !preserveConflict) {
                 throw ToolrollClientError.refused(msg.isEmpty ? "Action refused (\(http.statusCode))." : msg)
             }
             throw ToolrollClientError.httpStatus(http.statusCode, msg)
@@ -431,10 +433,13 @@ public actor ToolrollClient {
         sessionRenewed = handler
     }
 
-    private func renewingStaleSession<T>(_ op: () async throws -> T) async throws -> T {
+    private func renewingStaleSession<T>(renewOnRedirect: Bool = false, _ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
-        } catch where Self.isStaleSession(error) {
+        } catch {
+            if !Self.isStaleSession(error) {
+                guard renewOnRedirect, case ToolrollClientError.httpStatus(303, _) = error else { throw error }
+            }
             guard await reconnectLocalSession() else { throw error }
             return try await op()
         }
@@ -1020,13 +1025,26 @@ public actor ToolrollClient {
     }
 
     public func fetchWhatsNew(before: String?) async throws -> WhatsNew? {
-        var url = URLComponents()
-        url.path = "/engine/whats-new"
-        if let before { url.queryItems = [URLQueryItem(name: "before", value: before)] }
+        struct Hello: Decodable { let responses: [String]? }
         do {
-            return try await send(try makeRequest(path: url.string ?? url.path), as: WhatsNew.self)
-        } catch ToolrollClientError.httpStatus(404, _) {
+            return try await renewingStaleSession(renewOnRedirect: true) {
+                if before == nil {
+                    let hello = try await send(makeRequest(path: "/engine/hello"), as: Hello.self,
+                                               allowRedirects: false, preserveForbidden: true)
+                    guard hello.responses?.contains("whatsNew") == true else { return nil }
+                }
+                var url = URLComponents()
+                url.path = "/engine/whats-new"
+                if let before { url.queryItems = [URLQueryItem(name: "before", value: before)] }
+                return try await send(makeRequest(path: url.string ?? url.path), as: WhatsNew.self,
+                                      allowRedirects: false, preserveForbidden: true)
+            }
+        } catch ToolrollClientError.httpStatus(403, _), ToolrollClientError.httpStatus(404, _) {
             return nil
+        } catch ToolrollClientError.httpStatus(303, _) {
+            // A scoped remote connection cannot read hello. Never follow it to the login page.
+            if !transport.isLocalSession { return nil }
+            throw ToolrollClientError.unauthenticated
         }
     }
 

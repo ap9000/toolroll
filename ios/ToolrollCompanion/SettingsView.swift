@@ -72,7 +72,7 @@ struct SettingsView: View {
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     private var groups: [[SettingsPage]] {
         [[.general, .agents, .lead, .projects], [.macs, .approvals, .notifications], [.appearance],
-         appState.isDemoMode ? [.demo, .security] : [.security], appState.supportsWhatsNew ? [.whatsNew, .about] : [.about]]
+         appState.isDemoMode ? [.demo, .security] : [.security], appState.whatsNewAvailability != .unsupported ? [.whatsNew, .about] : [.about]]
     }
 
     private func value(_ page: SettingsPage) -> String? {

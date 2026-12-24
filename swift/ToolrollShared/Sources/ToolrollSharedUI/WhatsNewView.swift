@@ -23,16 +23,14 @@ extension Array where Element == NotePart {
 }
 
 public struct WhatsNewView: View {
-    private enum Phase { case loading, ready, failed, unsupported }
-    @State private var phase = Phase.loading
-    @State private var feed = WhatsNewFeed()
+    public static let releases = URL(string: "https://github.com/ap9000/toolroll/releases")!
+    @Environment(\.toolrollSecondary) private var secondary
+    @State private var feed: WhatsNewFeed
     @State private var request = 0
-    private let secondary: Color
     private let load: @MainActor (String?) async throws -> WhatsNew?
 
-    /// A nil page means this server predates the reader. Keep the releases link available.
-    public init(secondary: Color, load: @escaping @MainActor (String?) async throws -> WhatsNew?) {
-        self.secondary = secondary
+    public init(feed: WhatsNewFeed = .init(), load: @escaping @MainActor (String?) async throws -> WhatsNew?) {
+        _feed = State(initialValue: feed)
         self.load = load
     }
 
@@ -40,10 +38,10 @@ public struct WhatsNewView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
                 ForEach(feed.days, id: \.date) { day in
-                    UpdateSection(day: day, currentYear: feed.currentYear, secondary: secondary)
+                    UpdateSection(day: day, currentYear: feed.currentYear)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    switch phase {
+                    switch feed.phase {
                     case .loading:
                         ProgressView("Loading updates…").foregroundStyle(secondary)
                     case .failed:
@@ -56,13 +54,18 @@ public struct WhatsNewView: View {
                             Button { loadPage() } label: { Text("Show earlier").frame(minHeight: 44) }
                         }
                     case .unsupported:
-                        EmptyView()
+                        Text("Updates are available on GitHub.").foregroundStyle(secondary)
                     }
-                    Link(destination: URL(string: "https://github.com/ap9000/toolroll/releases")!) {
+                    Link(destination: Self.releases) {
                         Text("All release notes").frame(minHeight: 44)
                     }
                 }
+                #if os(macOS)
+                .buttonStyle(.link)
+                #else
                 .buttonStyle(.borderless)
+                .foregroundStyle(.tint)
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             #if os(macOS)
@@ -73,21 +76,18 @@ public struct WhatsNewView: View {
             #endif
         }
         .task(id: request) {
-            guard phase == .loading else { return }
-            do {
-                let page = try await load(feed.earlier)
-                try Task.checkCancellation()
-                guard let page else { phase = .unsupported; return }
-                try feed.append(page)
-                phase = .ready
-            } catch {
-                if !Task.isCancelled { phase = .failed }
-            }
+            guard feed.phase == .loading else { return }
+            let next = await feed.loaded(using: load)
+            guard !Task.isCancelled else { return }
+            feed = next
+        }
+        .onDisappear {
+            feed = WhatsNewFeed()
         }
     }
 
     private func loadPage() {
-        phase = .loading
+        feed.beginLoading()
         request += 1
     }
 }
@@ -95,13 +95,15 @@ public struct WhatsNewView: View {
 private struct UpdateSection: View {
     let day: UpdateDay
     let currentYear: Int?
-    let secondary: Color
+    @Environment(\.toolrollSecondary) private var secondary
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .headline) private var gutter: CGFloat = 140
+    #endif
     @State private var expanded: Bool
 
-    init(day: UpdateDay, currentYear: Int?, secondary: Color) {
+    init(day: UpdateDay, currentYear: Int?) {
         self.day = day
         self.currentYear = currentYear
-        self.secondary = secondary
         _expanded = State(initialValue: day.actions.isEmpty && day.additions.isEmpty)
     }
 
@@ -117,12 +119,12 @@ private struct UpdateSection: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: dateLabel)
                 .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+                .accessibilityHeading(.h2)
                 .accessibilityIdentifier("whatsNew.date")
             let versions = [day.firstVersion, day.lastVersion].compactMap { $0 }
             if let first = versions.first, let last = versions.last {
                 Text(verbatim: first == last ? first : "\(first) to \(last)")
-                    .font(.footnote).foregroundStyle(secondary)
+                    .font(.footnote).monospacedDigit().foregroundStyle(secondary)
             }
         }
     }
@@ -130,7 +132,7 @@ private struct UpdateSection: View {
     var body: some View {
         #if os(macOS)
         HStack(alignment: .firstTextBaseline, spacing: 24) {
-            heading.frame(width: 140, alignment: .leading)
+            heading.frame(width: gutter, alignment: .leading)
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
         #else
@@ -144,30 +146,31 @@ private struct UpdateSection: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             if !day.actions.isEmpty {
-                Text("Action needed").font(.headline).accessibilityAddTraits(.isHeader)
-                items(day.actions)
+                Text("Action needed").font(.headline).accessibilityHeading(.h3)
+                items(day.actions, heading: .h4)
             }
             items(day.additions)
             if !day.improvements.isEmpty {
                 DisclosureGroup(isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 16) { items(day.improvements) }
+                        .padding(.top, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
                     Text("Improvements · \(day.improvements.count)")
                         .frame(minHeight: 44)
-                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityLabel("Improvements, \(day.improvements.count)")
                 }
             }
         }
     }
 
-    private func items(_ notes: [NoteItem]) -> some View {
+    private func items(_ notes: [NoteItem], heading: AccessibilityHeadingLevel = .h3) -> some View {
         ForEach(notes.indices, id: \.self) { index in
             let title = notes[index].title?.attributed(emphasized: true)
             let sentence = notes[index].sentence.attributed()
             VStack(alignment: .leading, spacing: 4) {
                 if let title, !title.characters.isEmpty {
-                    Text(title).font(.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text(title).accessibilityHeading(heading)
                 }
                 if !sentence.characters.isEmpty {
                     Text(sentence).font(.body).foregroundStyle(secondary)

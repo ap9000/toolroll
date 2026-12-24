@@ -1764,7 +1764,6 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
-    if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
@@ -1789,6 +1788,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
     if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
+    if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

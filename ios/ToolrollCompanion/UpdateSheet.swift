@@ -6,8 +6,18 @@ struct PhoneWhatsNew: View {
     let appState: CompanionAppState
 
     var body: some View {
-        WhatsNewView(secondary: ToolrollTheme.muted) { before in
-            try await appState.whatsNew(before: before)
+        Group {
+            if appState.whatsNewAvailability != .connecting {
+                WhatsNewView { before in try await appState.whatsNew(before: before) }
+            } else if appState.isOffline {
+                ContentUnavailableView {
+                    Label("Mac unreachable", systemImage: "wifi.slash")
+                } actions: {
+                    Button("Try again") { Task { await appState.retry() } }
+                }
+            } else {
+                ProgressView("Loading updates…")
+            }
         }
         .id(appState.chatScope)
         .foregroundStyle(ToolrollTheme.ink)
@@ -161,7 +171,7 @@ struct UpdateSheet: View {
                 }
             }
 
-            if model.notesAreInstalled && appState.supportsWhatsNew {
+            if model.notesAreInstalled && appState.whatsNewAvailability != .unsupported {
                 Divider().overlay(ToolrollTheme.hairline)
                 NavigationLink { PhoneWhatsNew(appState: appState) } label: { notesLabel("chevron.forward") }
             } else if let notesURL = model.notesURL {

@@ -42,6 +42,13 @@ struct CompanionUpdateTests {
         #expect(status.rollbackAttemptId == "11111111-1111-4111-8111-111111111111")
     }
 
+    @Test("Release notes wait for device.hello before choosing the Mac or GitHub")
+    func whatsNewAvailability() {
+        #expect(WhatsNewAvailability(features: nil) == .connecting)
+        #expect(WhatsNewAvailability(features: ["whats-new.v1"]) == .available)
+        #expect(WhatsNewAvailability(features: []) == .unsupported)
+    }
+
     @Test("UpdateSheetModel derives actions and emphasis cleanly and picks exact attemptId per action")
     func sheetModelActionsAndAttemptIds() {
         let waiting = UpdateStatus(

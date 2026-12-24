@@ -63,14 +63,3 @@ Adoption is recorded once per worker process in `worker-adoption.json`: each man
 Run-host records stay until the update commits. A run that finishes behind the activation gate keeps its record and `exit.json`; if the new runtime then fails its health check, the restore puts back the snapshot and the previous runtime, health-checks that runtime (heartbeat and adoption after the restore's own stop), and the restored worker adopts the same live hosts and closes out the finished run from its exit record. On commit, records of closed runs are removed. A restored runtime that fails its health check leaves the update at Needs attention with the backup kept.
 
 `--when-idle` has its own `waiting-for-idle` phase: it settles processless claims first, then waits, without pausing admission, until no run, chat turn, coding session or terminal is live, recording the task ids it waits on (`waitingOn`). `toolroll update --now` (or `POST /engine/update` with `escalate`) ends the wait and takes the same switch; `--cancel` ends it with nothing changed. One status builder (`src/update-status.ts`) serves `toolroll update --status [--json]`, `toolroll status` and `GET /engine/update`, so each says the same state in the same words. The console serves that status and the update acts to instance operators at `/engine/update` (GET, POST, `/cancel`, `/rollback`, `/check`), and an operator's live stream hears `update.changed` whenever what a person sees changes.
-
-## Reading installed release notes
-
-Every signed-in reader can request `GET /engine/whats-new` without selecting a project. The engine advertises
-`whatsNew` in `/engine/hello`. A paired phone uses the `whats-new` read when `device.hello` lists `whats-new.v1`.
-Both return the same [WhatsNew](../src/whats-new.ts) JSON as the web reader, with up to 14 days of actions,
-new features and improvements, newest first. Text parts are literal strings, code or nested strong text.
-
-Pass the returned `earlier` date as `?before=YYYY-MM-DD` (or the phone's `before` parameter) for the next page.
-That date is exclusive. Stop when `earlier` is null. Invalid dates, duplicate parameters and extra query keys
-return HTTP 400. On older servers, clients can offer the [release notes](https://github.com/ap9000/toolroll/releases) link.

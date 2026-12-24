@@ -481,12 +481,16 @@ final class CompanionAppState {
         return result
     }
 
-    var supportsWhatsNew: Bool {
-        !usesDemoData && macFeatures?.contains("whats-new.v1") == true
+    var whatsNewAvailability: WhatsNewAvailability {
+        usesDemoData || !isPaired || isTerminal ? .unsupported : WhatsNewAvailability(features: macFeatures)
     }
 
     func whatsNew(before: String?) async throws -> WhatsNew? {
-        guard supportsWhatsNew else { return nil }
+        switch whatsNewAvailability {
+        case .connecting: throw OfflineError()
+        case .unsupported: return nil
+        case .available: break
+        }
         do {
             return try await fetch { try await $0.whatsNew(before: before) }
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.routeNotAllowed || error.code == CompanionRPCError.unsupported {

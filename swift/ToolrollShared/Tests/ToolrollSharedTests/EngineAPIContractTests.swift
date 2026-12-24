@@ -236,25 +236,46 @@ func homeFigureIdentity() {
 }
 
 @Test func whatsNewDecodesPartialNotes() throws {
-    let json = #"{"days":[{"date":"2026-12-21","extra":true,"actions":[{"sentence":["Read ",{"future":"ignored"},{"strong":[{"code":"**literal**"}]}]},{"title":["Only title"]}]}]}"#
+    let json = #"{"days":[{"date":"2026-12-21","extra":true,"actions":[{"sentence":["Read ",{"future":"ignored"},{"code":{"text":"x"}},{"strong":"x"},{"strong":[{"code":"**literal**"}]}]},{"title":["Only title"]}]}]}"#
     let page = try JSONDecoder().decode(WhatsNew.self, from: Data(json.utf8))
     let day = try #require(page.days.first)
     #expect(day.improvements.isEmpty && day.additions.isEmpty)
-    #expect(day.actions.first?.sentence == [.plain("Read "), .unknown, .strong([.code("**literal**")])])
+    #expect(day.actions.first?.sentence == [.plain("Read "), .unknown, .unknown, .unknown, .strong([.code("**literal**")])])
     #expect(day.actions.last?.sentence.isEmpty == true)
     #expect(page.earlier == nil)
 }
 
-@Test func whatsNewPaging() throws {
+@Test @MainActor func whatsNewPaging() async throws {
     let decoder = JSONDecoder()
     let first = try decoder.decode(WhatsNew.self, from: engineFixture("whats-new"))
-    var feed = WhatsNewFeed()
-    try feed.append(first)
+    var feed = await WhatsNewFeed().loaded { _ in throw URLError(.notConnectedToInternet) }
+    #expect(feed.phase == .failed)
+    feed = await feed.loaded { before in
+        #expect(before == nil)
+        return first
+    }
+    #expect(feed.phase == .ready)
     #expect(feed.earlier == "2026-12-23")
     #expect(throws: WhatsNewFeed.PagingError.self) { try feed.append(first) }
     #expect(feed.earlier == "2026-12-23")
     let next = #"{"before":"2026-12-23","days":[{"date":"2026-12-22"}],"earlier":null}"#
-    try feed.append(decoder.decode(WhatsNew.self, from: Data(next.utf8)))
+    feed = await feed.loaded { _ in throw URLError(.networkConnectionLost) }
+    #expect(feed.phase == .failed && feed.days == first.days)
+    feed = await feed.loaded { before in
+        #expect(before == first.earlier)
+        return try decoder.decode(WhatsNew.self, from: Data(next.utf8))
+    }
+    #expect(feed.phase == .ready)
     #expect(feed.days.map(\.date) == ["2026-12-23", "2026-12-22"])
     #expect(feed.earlier == nil)
+    let reopened = await WhatsNewFeed().loaded { before in
+        #expect(before == nil)
+        return first
+    }
+    #expect(reopened.days == first.days)
+    let hidden = NoteItem(title: [.strong([.unknown])], sentence: [.unknown])
+    var partial = WhatsNewFeed()
+    try partial.append(WhatsNew(days: [UpdateDay(date: "2026-12-21", actions: [hidden], additions: [hidden], improvements: [hidden])]))
+    let day = try #require(partial.days.first)
+    #expect(day.actions.isEmpty && day.additions.isEmpty && day.improvements.isEmpty)
 }

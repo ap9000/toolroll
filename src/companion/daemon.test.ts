@@ -184,10 +184,13 @@ describe("streams and links (L3–L6)", () => {
 });
 
 test("a paired phone can read What's new when advertised", async () => {
-  const { engine, pair } = engineOf({ whatsNew: (p, params) => ({ kind: p.kind, before: params["before"] }) });
+  const { engine, pair } = engineOf({
+    whatsNew: (p, params) => ({ kind: p.kind, before: params["before"] }),
+    runWatchSubscribe: () => ({ ok: true, unsubscribe: () => {} }),
+  });
   const phone = await pair();
   const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-  expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["whats-new.v1"] } });
+  expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["watches.v2", "whats-new.v1"] } });
   expect(await s.call("whats-new", { before: "2026-01-01" })).toMatchObject({ ok: true, result: { kind: "paired-device", before: "2026-01-01" } });
 });
 
