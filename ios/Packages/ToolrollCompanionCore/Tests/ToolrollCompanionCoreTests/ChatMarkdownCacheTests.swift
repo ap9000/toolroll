@@ -226,7 +226,10 @@ func scrollFollowStatePreservesBottomIntentOnGrowthAndDisengagesOnScrollUp() {
     #expect(follow.followingBottom == true)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)
 
-    // 5. Keyboard viewport shrink (600 -> 300) keeps followingBottom true without fighting KeepsEndInView.
+    // 5. A fractional keyboard resize rounds to a one-point step as the offset settles.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 480), userScrolling: false) == .none)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1736, contentHeight: 2340, viewportHeight: 479), userScrolling: false) == .none)
+    #expect(!follow.showsJumpButton)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 300), userScrolling: false) == .none)
     #expect(follow.followingBottom == true)
     #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)

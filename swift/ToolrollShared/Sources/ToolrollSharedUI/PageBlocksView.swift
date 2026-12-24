@@ -24,6 +24,7 @@ public struct PageBlocksView<Markdown: View>: View {
     public init(detail: CanvasPageDetail, option: String?, active: Bool,
                 read: @escaping @MainActor (String) async throws -> PageBlocksReply,
                 openTask: @escaping @MainActor (String) -> Void,
+                decorate: (String) -> String = { $0 },
                 @ViewBuilder markdown: @escaping (String, PageCitations) -> Markdown) {
         self.detail = detail
         self.read = read
@@ -36,7 +37,7 @@ public struct PageBlocksView<Markdown: View>: View {
         let blocks = PageBlock.parse(body)
         parsed = blocks
         let prefix = UUID().uuidString
-        var lines = links.markdown.components(separatedBy: "\n")
+        var lines = decorate(links.markdown).components(separatedBy: "\n")
         var source = [String]()
         for (i, block) in blocks.enumerated() {
             source.append(lines[block.line])

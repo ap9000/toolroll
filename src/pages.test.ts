@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, pageView, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, pageView, parseWikiLinks, readPage, recentPages, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
 } from "./pages.js";
 import { historyReader, pageProjectId } from "./page-history.js";
@@ -109,6 +109,9 @@ test("Page enumeration stops after 500 directory entries, including unrelated fi
     try {
       expect(listPages(repo)).toMatchObject({ pages: [], invalid: [], truncated: true });
       expect(reads).toHaveBeenCalledTimes(501);
+      reads.mockClear();
+      expect(recentPages([{ path: repo, id: "one" }, { path: repo, id: "two" }])).toEqual({ pages: [], truncated: true });
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(502);
     } finally { reads.mockRestore(); }
   } finally { store.close(); }
 });
