@@ -2781,12 +2781,13 @@ export function UpdatesPageView({
 
       {view.whatsNew ? (
         <KSettingsSection id="updates-notes" title={`What’s new in ${view.whatsNew.version}`}>
-          <ul>
+          {view.whatsNew.notes.length > 0 && <ul>
             {view.whatsNew.notes.map((n, idx) => (
               <li key={idx}>{n}</li>
             ))}
-          </ul>
+          </ul>}
           <KActs>
+            <KLinkButton variant="ghost" href="/whats-new" label="See everything new" />
             <PostButton action="/settings/updates/seen" label="Dismiss" />
           </KActs>
         </KSettingsSection>

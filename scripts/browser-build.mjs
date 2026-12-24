@@ -103,6 +103,7 @@ for (const built of [result, terminalBuild]) {
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
 const LAZY_VIEWS = {
+  "src/browser/views/whats-new-view.tsx": "whats-new",
   "src/browser/views/general-view.tsx": "general",
   "src/browser/views/search-view.tsx": "search",
   "src/browser/views/appearance-view.tsx": "appearance",

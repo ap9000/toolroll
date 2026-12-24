@@ -891,6 +891,7 @@ get("people", "settings.passkeys", "/settings/passkeys", { ...free, limited: "se
 get("settings", "settings.phone", "/settings/phone", { limited: "self", ...free, ...approver("An approver can pair their own phone.", "/settings") });
 // The pairing in progress, as JSON for the page's own poller: the same person, session and policy as the page.
 get("settings", "settings.phone-pairing", "^\\/settings\\/phone\\/pairings\\/[A-Za-z0-9_-]{1,128}$", { limited: "self", ...free, sample: "/settings/phone/pairings/pair_0123456789abcdef", ...approver("An approver can pair their own phone.", "/settings") });
+get("settings", "settings.whats-new", "/whats-new", { callers: ["cookie"], project: "none", limited: "unscoped", ...free });
 get("settings", "settings.page", "/settings", { limited: "unscoped", ...free });
 // The Settings groups (docs/plans/settings-revamp.md §3): one read-only page each, drawn by the overview's handler.
 // Anyone signed in may open one; the page shows only the sections this person can use, and every form's own route

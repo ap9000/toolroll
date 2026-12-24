@@ -67,7 +67,7 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
     });
 
     test.each([
-      ["/projects"], ["/flows"], ["/agents"], ["/search"], ["/people"], ["/settings"], ["/welcome"], ["/ledger"], ["/chat"],
+      ["/projects"], ["/flows"], ["/agents"], ["/search"], ["/whats-new"], ["/people"], ["/settings"], ["/welcome"], ["/ledger"], ["/chat"],
     ])("2. GET %s renders 200 SSR/React shell without <!--$!-->", async (path) => {
       const res = await admin.get(path);
       expect(res.status).toBe(200);
