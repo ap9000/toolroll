@@ -75,6 +75,8 @@ public struct CanvasPageHistoryView<Changes: View>: View {
 
     private func picker(first: Bool) -> some View {
         let label = first ? "From version" : "Compare with"
+        let chosen = first ? from : to
+        let value = entries.first { $0.ref == chosen }?.label ?? "Current file"
         let selection = Binding(get: { first ? from : to }, set: { ref in
             if first {
                 from = ref
@@ -83,13 +85,21 @@ public struct CanvasPageHistoryView<Changes: View>: View {
             start(nil)
         })
         return VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.callout).foregroundStyle(.secondary)
-            Picker(label, selection: selection) {
-                if !first { Text("Current file").tag("") }
-                ForEach(entries) { item in
-                    Text(verbatim: item.label).tag(item.ref).disabled(item.deleted || (!first && item.ref == from))
-                }
-            }.labelsHidden().pickerStyle(.menu).accessibilityLabel(Text(label)).frame(minHeight: 44)
+            Text(label).font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+            Menu {
+                Picker(label, selection: selection) {
+                    if !first { Text("Current file").tag("") }
+                    ForEach(entries) { item in
+                        Text(verbatim: item.label).tag(item.ref).disabled(item.deleted || (!first && item.ref == from))
+                    }
+                }.labelsHidden().pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: value)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(label)).accessibilityValue(Text(verbatim: value))
         }
     }
 

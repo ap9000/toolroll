@@ -152,8 +152,10 @@
 .cv-pane:not([hidden]):has(.cv-back) { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); }
 .cv-history { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
 .cv-history > button { justify-self: start; }
-.cv-history summary, .cv-history button { min-height: 44px; cursor: pointer; }
-.cv-history summary { color: var(--tr-tint-action); padding-block: 10px; }
+.cv-paper.cv-history button { min-height: 44px; }
+/* The page behind Canvas resets plain fields and folds ([data-view] in tailwind.css), so these name the paper too. */
+.cv-paper.cv-history details { margin: 0; padding: 0; border: 0; background: none; }
+.cv-paper.cv-history summary { min-height: 44px; padding-block: 10px; color: var(--tr-tint-action); }
 .cv-pickers { display: flex; gap: 12px; flex-wrap: wrap; }
 .cv-pickers label { flex: 1 1 210px; min-width: 0; font: var(--tr-type-callout); color: var(--tr-text-secondary); }
-.cv-pickers select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px; border-radius: var(--tr-radius-md); background: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); }
+.cv-paper.cv-history select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 2.1rem 8px 12px; border: 0; border-radius: var(--tr-radius-md); background-color: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); }
