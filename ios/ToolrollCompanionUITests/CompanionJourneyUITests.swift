@@ -543,6 +543,24 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Approvals and safety")
     }
 
+    func test12cWhatsNewFromSettings() throws {
+        launchLocked()
+        openSettings()
+        let search = app.textFields["Search Settings"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("new")
+        tap("What's new")
+        XCTAssertTrue(app.navigationBars["What's new"].waitForExistence(timeout: 10))
+        let date = app.staticTexts["whatsNew.date"].firstMatch
+        XCTAssertTrue(date.waitForExistence(timeout: 10))
+        XCTAssertFalse(date.label.isEmpty)
+        XCTAssertFalse(button("Try again").exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        tap("settings.close")
+    }
+
     /// A change made from the Lead tab is the same project override seen in Settings, including after relaunch.
     func test12bProjectLeadAndReset() throws {
         let device = XCUIDevice.shared

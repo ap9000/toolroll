@@ -14,7 +14,7 @@ private func engineFixture(_ name: String, file: String = #filePath) throws -> D
     throw CocoaError(.fileNoSuchFile)
 }
 
-@Test("All 58 test/fixtures/engine-api/*.json response fixtures decode cleanly")
+@Test("The test/fixtures/engine-api/*.json response fixtures decode cleanly")
 func allEngineAPIFixturesDecode() throws {
     let decoder = JSONDecoder()
 
@@ -35,6 +35,7 @@ func allEngineAPIFixturesDecode() throws {
     _ = try decoder.decode(DirectChatStartedResponse.self, from: engineFixture("direct-chat-start-refused"))
     _ = try decoder.decode(DirectChatStartedResponse.self, from: engineFixture("direct-chat-started"))
     _ = try decoder.decode(DirectChatsListResponse.self, from: engineFixture("direct-chats-list"))
+    _ = try decoder.decode(WhatsNew.self, from: engineFixture("whats-new"))
     let hello = try decoder.decode(EngineHello.self, from: engineFixture("hello"))
     #expect(hello.contract.count == 64)
     #expect(EngineContractDigest.engineContractDigest.count == 64)
@@ -232,4 +233,28 @@ func homeFigureIdentity() {
     #expect(figure(path, run: 16) == nil)
     #expect(figure("/r/16/evidence/42") == nil)
     #expect(figure("/r/17/evidence/42/other") == nil)
+}
+
+@Test func whatsNewDecodesPartialNotes() throws {
+    let json = #"{"days":[{"date":"2026-12-21","extra":true,"actions":[{"sentence":["Read ",{"future":"ignored"},{"strong":[{"code":"**literal**"}]}]},{"title":["Only title"]}]}]}"#
+    let page = try JSONDecoder().decode(WhatsNew.self, from: Data(json.utf8))
+    let day = try #require(page.days.first)
+    #expect(day.improvements.isEmpty && day.additions.isEmpty)
+    #expect(day.actions.first?.sentence == [.plain("Read "), .unknown, .strong([.code("**literal**")])])
+    #expect(day.actions.last?.sentence.isEmpty == true)
+    #expect(page.earlier == nil)
+}
+
+@Test func whatsNewPaging() throws {
+    let decoder = JSONDecoder()
+    let first = try decoder.decode(WhatsNew.self, from: engineFixture("whats-new"))
+    var feed = WhatsNewFeed()
+    try feed.append(first)
+    #expect(feed.earlier == "2026-12-23")
+    #expect(throws: WhatsNewFeed.PagingError.self) { try feed.append(first) }
+    #expect(feed.earlier == "2026-12-23")
+    let next = #"{"before":"2026-12-23","days":[{"date":"2026-12-22"}],"earlier":null}"#
+    try feed.append(decoder.decode(WhatsNew.self, from: Data(next.utf8)))
+    #expect(feed.days.map(\.date) == ["2026-12-23", "2026-12-22"])
+    #expect(feed.earlier == nil)
 }

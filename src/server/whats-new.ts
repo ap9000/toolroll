@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { parseChangelog } from "../whats-new.js";
+import { parseChangelog, whatsNewPage } from "../whats-new.js";
 
 let packaged: ReturnType<typeof parseChangelog> | undefined;
 
@@ -12,4 +12,10 @@ export function packagedChangelog() {
     packaged = parseChangelog(text);
   }
   return packaged;
+}
+
+/** Engine reads refuse an invalid cursor instead of appending the first page again. */
+export function readWhatsNew(before: string | null, now: Date) {
+  const page = whatsNewPage(packagedChangelog().days, before, now.getUTCFullYear());
+  return page.before === before ? page : null;
 }

@@ -342,6 +342,10 @@ public struct UpdateSheetModel: Equatable, Sendable {
     public let showsSteps: Bool
     public let actions: [Action]
 
+    public var notesAreInstalled: Bool {
+        status.state == .done || status.state == .idle || status.to == status.from
+    }
+
     public var usesNeedsYouTone: Bool { emphasis == .needsYou }
 
     /// The exact attempt id this action binds in `approval.challenge` and `update.{start,cancel,rollback}.v1`.

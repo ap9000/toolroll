@@ -1,5 +1,6 @@
 import Foundation
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WhatsNew
 
 /// Where the app's Work, task, diff and live data come from. Demo and live share the Engine API shapes,
 /// so every screen has one decode path and one rendering path.
@@ -247,6 +248,8 @@ public protocol CompanionDataSource: Sendable {
     func roadmapDep(_ request: CompanionRoadmapDepRequest) async throws -> RoadmapMutatedResponse
     func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
 
+    func whatsNew(before: String?) async throws -> WhatsNew
+
     // MARK: Toolroll updates (`update.v1`, CompanionUpdate.swift, operators only, exact attempt binding)
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings
     func modelChallenge(_ change: ModelChange) async throws -> ApprovalChallengeResponse
@@ -261,6 +264,10 @@ public protocol CompanionDataSource: Sendable {
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
+    func whatsNew(before: String?) async throws -> WhatsNew {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Release notes are available on GitHub.")
+    }
+
     func approveTask(
         task: String,
         digest: String,
@@ -1153,6 +1160,10 @@ public struct LiveCompanionSource: CompanionDataSource {
             try c.encode(challenge, forKey: .challenge)
             try c.encode(assertion, forKey: .assertion)
         }
+    }
+
+    public func whatsNew(before: String?) async throws -> WhatsNew {
+        try await client.call("whats-new", params: before.map { ["before": $0] } ?? [:])
     }
 
     public func updateStatus() async throws -> UpdateStatus {

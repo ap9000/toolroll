@@ -16,6 +16,7 @@ const isWriteMethod = (method: RouteDeclaration["method"]): boolean => method ==
 // Hand-kept access decisions, independent of ROUTES. Equality catches additions and policy changes as well as removals;
 // a deny row must not disappear from the HTTP refusal matrix by silently becoming unscoped/collection/resource.
 const LIMITED_ACCESS = {
+  'engine.whats-new': 'unscoped',
   'library.page': 'unscoped',
   'canvas.alias': 'unscoped',
   'canvas.item': 'unscoped',

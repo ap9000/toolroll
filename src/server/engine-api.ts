@@ -36,6 +36,7 @@ import { updateChangeKey, updateStatus } from "../update-status.js";
 import { currentRuntime, launchRuntimeUpdate } from "../toolroll-update.js";
 import { installMethod } from "../install-method.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { readWhatsNew } from "./whats-new.js";
 import { checkEngineResponse, DIFF_CONTEXT_MAX, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, linkRedemptionRequestSchema, type EngineResponseName, type LinkRedemption, type LiveSessionWindow, type LiveThreads } from "../contracts/engine-api.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { realpathSync } from "node:fs";
@@ -143,6 +144,14 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     contract ??= engineContractDigest();
     const mode = installModeNow(store).mode;
     return sendChecked(response, 200, "hello", { version: ENGINE_API_VERSION, toolroll: packageVersion(), contract, responses: Object.keys(ENGINE_RESPONSES), mode, defaultChain: defaultChainFor(store, helloProject(ctx), clock()) });
+  }
+
+  async function whatsNew({ url, response, now }: HandlerContext): Promise<void> {
+    const query = url.searchParams;
+    if (query.size > 1 || (query.size && !query.has("before"))) return refusal(response, 400, "request");
+    const page = readWhatsNew(query.get("before"), now);
+    if (!page) return refusal(response, 400, "request");
+    return sendChecked(response, 200, "whatsNew", page);
   }
 
   /** GET /engine/agents: the coding agents on this computer, as the console's last detection saw them (its background
@@ -1020,7 +1029,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       try { if (host !== null) await closeFlexibleSessions(store, host); } finally { await made?.close(); }
     },
     registrations: [
-      ...handlersOf("pages", { "engine.hello": hello, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.agents-attest": agentsAttest, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
+      ...handlersOf("pages", { "engine.hello": hello, "engine.whats-new": whatsNew, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.agents-attest": agentsAttest, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
         "agents.live.thread.answer": threadAnswer, "agents.live.thread.start": threadStart, "agents.live.thread.turn": threadTurn, "agents.live.thread.stop": threadClose("stop"), "agents.live.thread.end": threadClose("end"), "agents.live.thread.ship": threadShip, "agents.live.thread.ship-cancel": threadShipCancel, "agents.live.thread.ship-send-back": threadShipSendBack, "agents.live.thread.save": threadSave }),
       ...handlersOf("tasks", { "task.steps": taskSteps, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
       ...handlersOf("people", {}, { "edge.login-link-json": redeemLink }),

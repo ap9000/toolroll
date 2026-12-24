@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 @MainActor
 final class ToolrollWindowCoordinator {
@@ -120,6 +121,7 @@ struct ToolrollMacApp: App {
     #endif
 
     static let mainWindowId = "main"
+    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @State private var store = WorkbenchStore()
 
@@ -159,6 +161,9 @@ struct ToolrollMacApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1380, height: 860)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("What's new") { openWindow(id: "whats-new") }
+            }
             CommandGroup(after: .newItem) {
                 Button("New Conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
@@ -495,6 +500,20 @@ struct ToolrollMacApp: App {
                 Button("Setup & Agents…") { store.showSettings(.agents) }
             }
         }
+
+        Window("What's new", id: "whats-new") {
+            WhatsNewView(secondary: ToolrollPalette.muted) { before in
+                try await store.client?.fetchWhatsNew(before: before)
+            }
+            .id(store.client.map(ObjectIdentifier.init))
+            .frame(minWidth: 520, minHeight: 360)
+            .foregroundStyle(ToolrollPalette.ink)
+            .tint(ToolrollPalette.signal)
+            .workspaceBackground()
+            .workspaceTheme()
+            .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+        }
+        .defaultSize(width: 768, height: 680)
 
         Settings {
             WorkbenchSettings(store: store)

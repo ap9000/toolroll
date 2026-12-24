@@ -57,6 +57,7 @@ struct CompanionUpdateTests {
             secondary: "Waiting on 1 running agent."
         )
         let waitingModel = UpdateSheetModel(status: waiting, macName: "Studio Mac")
+        #expect(!waitingModel.notesAreInstalled)
         #expect(waitingModel.emphasis == .live)
         #expect(waitingModel.actions == [.updateNow(escalate: true), .cancel])
         #expect(waitingModel.boundAttemptId(for: .updateNow(escalate: true)) == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
@@ -74,6 +75,9 @@ struct CompanionUpdateTests {
             secondary: ""
         )
         let doneModel = UpdateSheetModel(status: done, macName: "Studio Mac")
+        #expect(doneModel.notesAreInstalled)
+        let restored = UpdateStatus(state: .rolledBack, from: "1.0", to: "1.1", primary: "Restored 1.0")
+        #expect(!UpdateSheetModel(status: restored, macName: "Mac").notesAreInstalled)
         #expect(doneModel.emphasis == .done)
         #expect(doneModel.actions == [.rollback(version: "0.9.162")])
         #expect(doneModel.boundAttemptId(for: .rollback(version: "0.9.162")) == "cccccccc-cccc-4ccc-8ccc-cccccccccccc")

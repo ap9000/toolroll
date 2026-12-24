@@ -1,0 +1,13 @@
+{
+  "days": [{
+    "date": "2026-12-23",
+    "firstVersion": "0.9.213",
+    "lastVersion": "0.9.214",
+    "actions": [{ "title": null, "sentence": ["Review ", { "strong": ["your ", { "code": "config" }] }, "."] }],
+    "additions": [{ "title": ["Follow Toolroll updates"], "sentence": ["Open What's new in Settings."] }],
+    "improvements": [{ "title": ["Faster search"], "sentence": [] }]
+  }],
+  "before": null,
+  "earlier": "2026-12-23",
+  "currentYear": 2026
+}

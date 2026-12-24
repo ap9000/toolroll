@@ -1019,6 +1019,17 @@ public actor ToolrollClient {
         }
     }
 
+    public func fetchWhatsNew(before: String?) async throws -> WhatsNew? {
+        var url = URLComponents()
+        url.path = "/engine/whats-new"
+        if let before { url.queryItems = [URLQueryItem(name: "before", value: before)] }
+        do {
+            return try await send(try makeRequest(path: url.string ?? url.path), as: WhatsNew.self)
+        } catch ToolrollClientError.httpStatus(404, _) {
+            return nil
+        }
+    }
+
     public func fetchAgents(project: String? = nil) async throws -> AgentsReadResponse {
         var url = URLComponents()
         url.path = "/engine/agents"

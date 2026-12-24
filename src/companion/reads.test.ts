@@ -160,6 +160,7 @@ describe("the phone's reads, as its account", () => {
     vi.spyOn(store, "getRun").mockImplementationOnce(id => { revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed"); return getRun(id); });
     expect(await refusal(() => reads.runWindowRead(principal, { run: String(visibleRun) }))).toEqual({ code: "standing_revoked", message: "This iPhone is no longer paired." });
     // And before: nothing is read at all.
+    expect(await refusal(() => reads.whatsNew!(principal, {}))).toMatchObject({ code: "standing_revoked" });
     expect(await refusal(() => reads.workRows(principal, {}))).toMatchObject({ code: "standing_revoked" });
     expect(await refusal(() => reads.deviceHello(principal))).toMatchObject({ code: "standing_revoked" });
   });
@@ -312,6 +313,8 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.workRows(principal, { order: "sideways" }))).toMatchObject({ code: "invalid_params" });
     // Oldest first reads like any other view (the Mac sorts and pages it).
     expect(JSON.stringify(await reads.workRows(principal, { view: "needs-you", order: "oldest" }))).toContain('"room":"workspace"');
+    expect(await reads.whatsNew!(principal, { before: "2000-01-01" })).toMatchObject({ days: [], before: "2000-01-01", earlier: null });
+    expect(await refusal(() => reads.whatsNew!(principal, { before: "invalid" }))).toMatchObject({ code: "invalid_params" });
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });

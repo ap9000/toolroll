@@ -138,6 +138,7 @@ export interface PairedDevicePrincipal {
 /** Explicit static Gate 1 Read-Only RPC allowlist (modeled on REMOTE_TUI_READ_ROUTES). */
 const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
+  "whats-new",
   "work.rows",
   "decide.deck",
   "task.steps",
@@ -316,6 +317,7 @@ export interface CompanionReadHandlers {
   canvas?: CompanionCanvasHandlers;
   appearance?: (principal: PairedDevicePrincipal, params: Record<string, unknown>, save: boolean) => unknown;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
+  whatsNew?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
   decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1692,6 +1694,7 @@ export class CompanionDaemonEngine {
             "appearance.read": () => r.appearance!(p, params, false),
             "appearance.save": () => r.appearance!(p, params, true),
             "work.rows": () => r.workRows(p, params),
+            ...(r.whatsNew && { "whats-new": () => r.whatsNew!(p, params) }),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
             "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
@@ -1761,6 +1764,7 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
+    if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);

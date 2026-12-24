@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c";
+    "749500b23336f3bbfe344cc584879366c020a7d457086e2568941733d109f4a4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -50,6 +50,7 @@ pub const CONTRACT_RESPONSES: &[&str] = &[
     "taskResult",
     "termStarted",
     "termState",
+    "whatsNew",
     "workRows",
 ];
 pub const WORK_ROW_GROUPS: &[&str] = &["decide", "review", "unblock", "building", "rest"];
@@ -65,6 +66,14 @@ pub const WORK_STATUS_TONES: &[&str] = &[
 
 pub fn contract_digest() -> String {
     CONTRACT_DIGEST.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NotePart {
+    Plain(String),
+    Code { code: String },
+    Strong { strong: Vec<NotePart> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1115,6 +1124,33 @@ pub struct Hello {
     pub responses: Vec<String>,
     pub mode: InstallMode,
     pub default_chain: DefaultChain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteItem {
+    pub title: Option<Vec<NotePart>>,
+    pub sentence: Vec<NotePart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdateDay {
+    pub date: String,
+    pub first_version: String,
+    pub last_version: String,
+    pub actions: Vec<NoteItem>,
+    pub additions: Vec<NoteItem>,
+    pub improvements: Vec<NoteItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WhatsNew {
+    pub days: Vec<UpdateDay>,
+    pub before: Option<String>,
+    pub earlier: Option<String>,
+    pub current_year: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
