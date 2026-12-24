@@ -37,7 +37,7 @@ function Rows({ source, state, pending, refresh }: {
   return <>
     {!rows.length && <div>{tasks ? "No recent tasks in this project." : "Nothing on the Roadmap yet."}</div>}
     {rows.map(({ id, title, status }, i) => {
-      const label = <><bdi>{title}</bdi><bdi>{status}</bdi></>;
+      const label = <><bdi>{title}</bdi> <bdi>{status}</bdi></>;
       return tasks ? <a className="cv-row" key={id + i} href={"/t/" + encodeURIComponent(id)}>{label}</a>
         : <div className="cv-row" key={id + i}>{label}</div>;
     })}

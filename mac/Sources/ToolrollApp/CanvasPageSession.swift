@@ -287,14 +287,15 @@ final class CanvasPageSession {
         }
     }
 
-    func navigate(_ place: CanvasPageScope, store: WorkbenchStore) async {
-        guard let client = source?.client, store.client === client else { return }
+    @discardableResult
+    func navigate(_ place: CanvasPageScope, store: WorkbenchStore) async -> Bool {
+        guard let client = source?.client, store.client === client else { return false }
         switch place {
         case .thread(let id):
             if !store.chatThreads.contains(where: { $0.id == id }) { await store.refreshDirectChatDetail(threadId: id) }
             guard store.client === client, store.chatThreads.contains(where: { $0.id == id }) else {
                 note("Couldn’t open this thread.")
-                return
+                return false
             }
             store.selectChatThread(id)
             store.setChatThreadViewMode(.chat, for: id)
@@ -305,15 +306,17 @@ final class CanvasPageSession {
             if !available() { await store.refreshWorkList() }
             guard store.client === client, available() else {
                 note("Couldn’t open this task.")
-                return
+                return false
             }
             await store.selectTask(id)
+            guard store.client === client, store.selectedTaskId == id else { return false }
             store.taskViewMode = .activity
-        default: return
+        default: return false
         }
         store.composerFocusTick += 1
         leftLibrary = true
         close()
+        return true
     }
 }
 

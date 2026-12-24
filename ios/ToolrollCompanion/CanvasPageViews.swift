@@ -59,7 +59,7 @@ struct CanvasPageCards: View {
                 let current = try await app.canvasFetch { [place] in try await $0.pages(at: place) }
                 guard session == app.canvasSession, !Task.isCancelled else { return }
                 list = current
-            } catch let failure as CompanionRPCError where ["standing_revoked", "not_found", "route_not_allowed"].contains(failure.code) {
+            } catch let failure as CompanionRPCError where failure.invalidatesCanvasPage {
                 if session == app.canvasSession && !Task.isCancelled { list = nil }
             } catch {}
         }
@@ -580,7 +580,7 @@ private struct PageDocument<Footer: View>: View {
             let result = try await app.canvasFetch(read)
             guard valid() else { throw CancellationError() }
             return result
-        } catch let error as CompanionRPCError where ["standing_revoked", "not_found"].contains(error.code) {
+        } catch let error as CompanionRPCError where error.invalidatesCanvasPage {
             if valid() {
                 history = false
                 citation = nil
@@ -612,7 +612,7 @@ private struct PageDocument<Footer: View>: View {
         } catch {
             guard !Task.isCancelled, session == app.canvasSession else { return }
             let code = (error as? CompanionRPCError)?.code
-            if code == "not_found" || code == "standing_revoked" { detail = nil }
+            if (error as? CompanionRPCError)?.invalidatesCanvasPage == true { detail = nil }
             failure = code == "not_found" ? "This page was moved or deleted." : (app.isOffline ? "Offline" : "Couldn’t read this page.")
         }
         loading = false

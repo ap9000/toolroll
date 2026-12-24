@@ -171,6 +171,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(scrollToExist(row))
         XCTAssertTrue(scrollToExist(element(containing: "Receipt discounts")))
         waitFor("Next up")
+        XCTAssertTrue(element(containing: "Receipt discounts").label.contains("Next up"))
         let refresh = app.buttons["Refresh"].firstMatch
         XCTAssertTrue(refresh.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(refresh.frame.height, 43.9)

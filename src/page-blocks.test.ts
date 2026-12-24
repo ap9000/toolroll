@@ -19,11 +19,13 @@ import { addApprover, approve, propose } from "./scope.js";
 import { openStore, verifiedAuthor } from "./store.js";
 import { ensureGlobalBoard } from "./roadmap.js";
 import { parsePageBlocks, readPageBlocks } from "./page-blocks.js";
+import { pageCitations } from "./contracts/page-citations.js";
 import { checkedBlocks } from "./contracts/page-blocks.js";
 import { MAX_PAGE_BYTES } from "./contracts/canvas-page.js";
 
-const fixtures: { body: string; blocks: unknown[] }[] = JSON.parse(readFileSync("test/fixtures/page-blocks.json", "utf8"));
-test.each(fixtures)("only documented blocks in Markdown prose resolve ($#)", ({ body, blocks }) => {
+const fixtures: { body: string; blocks: unknown[]; labels?: string[] }[] = JSON.parse(readFileSync("test/fixtures/page-blocks.json", "utf8"));
+test.each(fixtures)("only documented blocks in Markdown prose resolve ($#)", ({ body, blocks, labels = [] }) => {
+  expect(pageCitations(body).map(c => c.label)).toEqual(labels);
   expect(parsePageBlocks(body)).toEqual({ blocks, truncated: false });
 });
 

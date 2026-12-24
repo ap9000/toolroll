@@ -85,6 +85,36 @@ struct CanvasPageTests {
         #expect(!older.supported)
     }
 
+    @Test func pagesRemainReadableWithoutBlockAccess() async throws {
+        let digest = String(repeating: "a", count: 64)
+        let server = StubServer { request, _ in
+            if request.query == "project=shop" {
+                return .json(200, """
+                    {"project":{"id":"shop","name":"Shop"},"page":{"slug":"notes","path":"docs/pages/notes.md",
+                     "frontmatter":{"title":"Notes","genre":"note","status":"active"},"digest":"\(digest)",
+                     "body":"[[live:tasks limit=2]]"},"options":[],"returns":[]}
+                    """)
+            }
+            return .json(404, "{}")
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let profile = ConnectionProfile(name: "remote", origin: "http://127.0.0.1:\(port)", account: "reader", token: "test")
+        let remote = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        let detail = try await remote.canvasPage("notes", in: .project("shop"))
+        #expect(PageBlock.parse(detail.page.body).count == 1)
+        let local = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        for client in [remote, local] {
+            for ref in ["capabilities", "0"] {
+                do {
+                    let reply = try await client.canvasPageBlocks(detail, reference: ref)
+                    #expect(!reply.supported)
+                } catch { Issue.record("Block read \(ref) failed the Page with \(error)") }
+            }
+            #expect(server.requests.count == (client === remote ? 1 : 3))
+        }
+    }
+
     @Test func historyUsesTheOpenPage() async throws {
         let server = StubServer { _, index in
             if index == 0 { return .json(200, #"{"state":"supported"}"#) }

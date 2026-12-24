@@ -1,19 +1,19 @@
-import { MAX_PAGE_BYTES, type PageBlocks, type PageBlocksRequest } from "./canvas-page.js";
+import { MAX_PAGE_BYTES, pageFence, type PageBlocks, type PageBlocksRequest } from "./canvas-page.js";
 
 /** Scan prose once, keeping escaped text, code and existing links inert.
  * Keep the original line so a reader need never rewrite the Markdown. */
 export function* pageReferences(text: string) {
   let fence = "", ticks = 0, brackets = 0, destination = 0;
   for (const [line, raw] of text.split(/\r\n?|\n/).entries()) {
-    const marker = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(raw);
+    const marker = pageFence(raw, fence);
     if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = "";
+      if (marker) fence = "";
       continue;
     }
-    // Backtick fences cannot have backticks in the info string (an inline span can).
-    if (marker && !(marker[1]!.startsWith("`") && marker[2]!.includes("`"))) { fence = marker[1]!; continue; }
     const trimmed = raw.trim();
-    if (!trimmed) { ticks = brackets = destination = 0; continue; }
+    if (marker || !trimmed) {
+      fence = marker; ticks = brackets = destination = 0; continue;
+    }
     if (/^(?: {4}| {0,3}\t)/.test(raw)) continue;
     for (const match of raw.matchAll(/\\.|\x60+|\[\[([^[\]\r\n]{1,200})\]\]|\]\(|[[\]()]/g)) {
       const token = match[0];

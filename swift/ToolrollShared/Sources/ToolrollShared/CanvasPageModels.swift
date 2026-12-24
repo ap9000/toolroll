@@ -265,7 +265,6 @@ public struct CanvasPageParts: Sendable, Hashable {
         pattern: #"^##[ \t]+(?:Option[ \t]+([A-Z])(?![A-Za-z0-9_])|([A-Z])[ \t]*[:.)—-])"#
     )
     // \z, not $: here $ also matches before a next line or vertical tab, which JavaScript reads as text.
-    private static let marker = try! NSRegularExpression(pattern: "^[ \\t]*(`{3,}|~{3,})([ \\t]*\\z)?")
     private static let top = try! NSRegularExpression(pattern: #"^#{1,2}(?:[ \t]|\z)"#)
 
     /// Splits exactly as `pageParts` in src/contracts/canvas-page.ts does, so the option shown is the option chosen
@@ -276,20 +275,21 @@ public struct CanvasPageParts: Sendable, Hashable {
         func first(_ pattern: NSRegularExpression, _ line: String) -> NSTextCheckingResult? {
             pattern.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count))
         }
-        var context = body, sections: [String: String] = [:], tail = "", fence = ""
+        var context = body, sections: [String: String] = [:], tail = ""
+        var fence: PageCitations.Fence?
         var active: String?
         var start = 0, at = 0
         while at <= units.count {
             let end = units[at...].firstIndex { [0x0A, 0x0D, 0x2028, 0x2029].contains($0) } ?? units.count
             let line = text(at, end), here = at
             at = end + 1
-            if let found = first(marker, line) {
-                let run = (line as NSString).substring(with: found.range(at: 1))
-                if fence.isEmpty { fence = run }
-                else if run.hasPrefix(fence) && found.range(at: 2).location != NSNotFound { fence = "" }
+            let marker = PageCitations.Fence(line)
+            if let open = fence {
+                if marker?.closes(open) == true { fence = nil }
                 continue
             }
-            guard fence.isEmpty, first(top, line) != nil else { continue }
+            if let marker { fence = marker; continue }
+            guard first(top, line) != nil else { continue }
             if let key = active {
                 sections[key] = text(start, here)
                 start = here

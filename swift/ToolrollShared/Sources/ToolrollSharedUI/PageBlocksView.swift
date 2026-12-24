@@ -116,7 +116,7 @@ public struct PageBlocksView<Markdown: View>: View {
                     .contentShape(Rectangle())
                     if tasks {
                         Button { openTask(item.id) } label: { label }.buttonStyle(.plain)
-                    } else { label }
+                    } else { label.accessibilityElement(children: .combine) }
                 }
                 if saved.block.truncated {
                     Text("Showing the \(rows.count) most recent").font(.callout).foregroundStyle(.secondary)

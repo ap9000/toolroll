@@ -8,7 +8,7 @@ import {
 } from "./pages.js";
 import { historyReader, pageProjectId } from "./page-history.js";
 import { gitIn } from "../test/warm-pool.js";
-import { applyLine, pageParts } from "./contracts/canvas-page.js";
+import { applyLine, pageParts, plainPreview } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
@@ -437,6 +437,7 @@ test("Page summaries and decisions track the actual file even when size and modi
   utimesSync(path, T0, T0);
   const edited = listPages(repo).pages[0]!;
   expect(edited.options[1]?.preview).toBe("Edited");
+  expect(plainPreview("## Tasks\n[[live:tasks limit=8]]\n[[roadmap:board=global]]\nSee [[notes|the notes]]", 280)).toBe("Tasks See the notes");
   const read = readPage(repo, "notes");
   expect(read.ok && read.page.digest, "Apply from a card names the version it shows").toBe(edited.digest);
   expect(edited.digest).not.toBe(first.digest);

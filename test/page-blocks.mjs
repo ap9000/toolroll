@@ -12,7 +12,8 @@ export function livePage(world, project) {
   const slug = "receipt-delivery";
   const tasks = "[[live:tasks limit=8]]";
   const roadmap = "[[roadmap:board=global view=list]]";
-  const made = createPage(repo, slug, { actor: "reader", rationale: "Follow delivery", now,
+  const taskId = i => "page-receipt-" + i;
+  const made = createPage(repo, slug, { actor: "reader", rationale: "Follow delivery", now, taskIds: [taskId(1)],
     title: "Receipt delivery", body: "## Roadmap\n" + roadmap + "\n\n## Recent tasks\n" + tasks });
   if (!made.ok) throw Error(made.message);
   const file = join(repo, "docs/pages", slug + ".md");
@@ -22,7 +23,7 @@ export function livePage(world, project) {
   const titles = ["Collect examples", "Add tax lines", "Add shipping details", "Show order numbers",
     "Check totals", "Check the date on receipts sent to customers in a different time zone",
     "Round the discount", "Print a sample receipt", "Send a receipt"];
-  const ids = titles.map((_, i) => "page-receipt-" + i);
+  const ids = titles.map((_, i) => taskId(i));
   titles.forEach((title, i) => {
     fixture.createTask({ id: ids[i], title }, now);
     fixture.placeTask(fixture.lookupRef(ids[i]).id, repo, {}, now);
@@ -42,6 +43,9 @@ export function livePage(world, project) {
     const view = panel(tab);
     await view.locator('a[href="/t/' + ids.at(-1) + '"]').getByText(updated ? "Email a PDF receipt" : titles.at(-1)).waitFor();
     await view.locator(".cv-row", { hasText: "Email receipts" }).getByText(updated ? "Done" : "Inbox", { exact: true }).waitFor();
+    if (await view.locator(".cv-row", { hasText: "Email receipts" }).textContent() !== "Email receipts " + (updated ? "Done" : "Inbox")) {
+      throw Error("Roadmap title and status run together");
+    }
     if (!offline) await view.getByText(/^Updated /).first().waitFor();
     await view.getByText("Showing the 8 most recent", { exact: true }).waitFor();
     if (await view.locator("a.cv-row").count() !== 8) throw Error("Expected eight recent tasks");
@@ -75,7 +79,7 @@ export function livePage(world, project) {
       await capture("live-offline");
       await refresh.click();
       await view.getByText(/Couldn't refresh. Showing/).first().waitFor({ state: "hidden" });
-      const task = view.getByRole("link", { name: /Add tax lines/ });
+      const task = view.locator("a.cv-row", { hasText: /Add tax lines/ });
       await task.scrollIntoViewIfNeeded();
       await task.focus();
       const offset = () => view.locator(".cv-body").evaluate(node => node.scrollTop);
@@ -114,6 +118,21 @@ export function livePage(world, project) {
       await view.getByText(tasks, { exact: true }).waitFor();
       await view.getByText(roadmap, { exact: true }).waitFor();
       await capture("live-older");
+      for (const request of [probe, selection]) {
+        await tab.route(request, route => route.fulfill({ status: 404, json: {} }), { times: 1 });
+        await tab.reload();
+        await view.getByText(tasks, { exact: true }).waitFor();
+        await view.getByText(roadmap, { exact: true }).waitFor();
+      }
+      await tab.goto(world.base + "/t/" + ids[1]);
+      await tab.locator('[data-canvas-card="' + slug + '"] .cv-open').click();
+      await task.click();
+      await view.waitFor({ state: "hidden" });
+      await tab.goBack();
+      await task.waitFor();
+      await capture("live-attached-back");
+      await tab.goBack();
+      await view.waitFor({ state: "hidden" });
       if (readFileSync(file, "utf8") !== original) throw Error("Refresh changed the saved Page");
     },
     async viewer(tab) {
