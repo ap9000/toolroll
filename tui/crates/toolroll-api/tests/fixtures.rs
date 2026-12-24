@@ -46,6 +46,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("link-redemption.json", "linkRedemption"),
     ("refusal.json", "refusal"),
     ("hello.json", "hello"),
+    ("whats-new.json", "whatsNew"),
     ("agents.json", "agents"),
     ("agents-none-signed-in.json", "agents"),
     ("models.json", "models"),
@@ -111,7 +112,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 44);
+    assert_eq!(responses.len(), 45);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -137,6 +138,7 @@ fn every_fixture_round_trips_exactly() {
             "linkRedemption" => drop(round_trip::<LinkRedemption>(name)),
             "refusal" => drop(round_trip::<Refusal>(name)),
             "hello" => drop(round_trip::<Hello>(name)),
+            "whatsNew" => drop(round_trip::<WhatsNew>(name)),
             "agents" => drop(round_trip::<AgentsRead>(name)),
             "models" => drop(round_trip::<ModelsRead>(name)),
             "leadChat" => drop(round_trip::<LeadChat>(name)),

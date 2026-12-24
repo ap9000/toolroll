@@ -1,5 +1,14 @@
 import Foundation
 
+public enum WhatsNewAvailability: Sendable {
+    case connecting, available, unsupported
+
+    public init(features: [String]?) {
+        guard let features else { self = .connecting; return }
+        self = features.contains("whats-new.v1") ? .available : .unsupported
+    }
+}
+
 // MARK: - Toolroll's own updates on iPhone (`update.v1`: `update.{status,start,cancel,rollback}.v1`)
 
 /// Feature flag, live room name, and RPC method names matching `src/companion/daemon.ts` and `src/companion/update.ts`.
@@ -341,6 +350,10 @@ public struct UpdateSheetModel: Equatable, Sendable {
     public let notesURL: URL?
     public let showsSteps: Bool
     public let actions: [Action]
+
+    public var notesAreInstalled: Bool {
+        status.state == .done || status.state == .idle || status.to == status.from
+    }
 
     public var usesNeedsYouTone: Bool { emphasis == .needsYou }
 

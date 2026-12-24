@@ -23,6 +23,7 @@ import { ACTIVITY_WORDS } from "../activity-line.js";
 import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
+import { readWhatsNew } from "../server/whats-new.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { releaseCheckScope } from "../scope.js";
 import { createHash } from "node:crypto";
@@ -289,6 +290,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       deviceId: principal.deviceId,
       toolroll: deps.toolrollVersion,
     })),
+
+    whatsNew: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["before"]);
+      const page = readWhatsNew(stringParam(params, "before"), runtime.clock());
+      if (!page) refuse("invalid_params", "Use a version like 0.9.202.");
+      return checkEngineResponse("whatsNew", page);
+    }),
 
     workRows: (principal, params) => asDevice(principal, async () => {
       if (WORK_ROUTE === undefined) refuse("unavailable", "Work isn't available.");

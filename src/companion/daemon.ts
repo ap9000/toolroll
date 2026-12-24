@@ -138,6 +138,7 @@ export interface PairedDevicePrincipal {
 /** Explicit static Gate 1 Read-Only RPC allowlist (modeled on REMOTE_TUI_READ_ROUTES). */
 const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
+  "whats-new",
   "work.rows",
   "decide.deck",
   "task.steps",
@@ -316,6 +317,7 @@ export interface CompanionReadHandlers {
   canvas?: CompanionCanvasHandlers;
   appearance?: (principal: PairedDevicePrincipal, params: Record<string, unknown>, save: boolean) => unknown;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
+  whatsNew?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
   decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1692,6 +1694,7 @@ export class CompanionDaemonEngine {
             "appearance.read": () => r.appearance!(p, params, false),
             "appearance.save": () => r.appearance!(p, params, true),
             "work.rows": () => r.workRows(p, params),
+            ...(r.whatsNew && { "whats-new": () => r.whatsNew!(p, params) }),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
             "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
@@ -1785,6 +1788,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
     if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
+    if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

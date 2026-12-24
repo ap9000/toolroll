@@ -1,5 +1,33 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
+
+struct PhoneWhatsNew: View {
+    let appState: CompanionAppState
+    @Environment(\.toolrollThemeColors) private var colors
+
+    var body: some View {
+        Group {
+            if appState.whatsNewAvailability != .connecting {
+                WhatsNewView { before in try await appState.whatsNew(before: before) }
+            } else if appState.isOffline {
+                ContentUnavailableView {
+                    Label("Mac unreachable", systemImage: "wifi.slash")
+                } actions: {
+                    Button("Try again") { Task { await appState.retry() } }
+                }
+            } else {
+                ProgressView("Loading updates…")
+            }
+        }
+        .id(appState.chatScope)
+        .foregroundStyle(ToolrollTheme.ink)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(colors.surfaceWindow)
+        .navigationTitle("What's new")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 /// Toolroll update sheet (triage A51):
 /// reached from Settings → Paired Mac or a `toolroll://updates` deep link.
@@ -145,21 +173,12 @@ struct UpdateSheet: View {
                 }
             }
 
-            if let notesURL = model.notesURL {
+            if model.notesAreInstalled && appState.whatsNewAvailability != .unsupported {
                 Divider().overlay(ToolrollTheme.hairline)
-                Link(destination: notesURL) {
-                    HStack {
-                        Text("What's new")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(ToolrollTheme.ink)
-                        Spacer()
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
+                NavigationLink { PhoneWhatsNew(appState: appState) } label: { notesLabel("chevron.forward") }
+            } else if let notesURL = model.notesURL {
+                Divider().overlay(ToolrollTheme.hairline)
+                Link(destination: notesURL) { notesLabel("arrow.up.right") }
             }
         }
         .padding(16)
@@ -172,6 +191,19 @@ struct UpdateSheet: View {
                     lineWidth: model.usesNeedsYouTone ? 1.5 : 1
                 )
         )
+    }
+
+    private func notesLabel(_ symbol: String) -> some View {
+        HStack {
+            Text("What's new").font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
+            Spacer()
+            Image(systemName: symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.muted)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder

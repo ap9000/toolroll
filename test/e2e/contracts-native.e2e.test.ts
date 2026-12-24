@@ -39,6 +39,7 @@ const FIXTURE_MAP: Record<string, EngineResponseName> = {
   "link-redemption.json": "linkRedemption",
   "refusal.json": "refusal",
   "hello.json": "hello",
+  "whats-new.json": "whatsNew",
   "agents.json": "agents",
   "agents-none-signed-in.json": "agents",
   "models.json": "models",

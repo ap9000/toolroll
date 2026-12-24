@@ -23,6 +23,7 @@
  *                                    or lines of that file around its hunks with ?run=&file=&from=&count= (resultDiffContext)
  *   POST /login/once                 a local-owner one-time link redeemed for a terminal client (linkRedemption)
  *   GET  /engine/hello               the handshake: this build and the contract's digest (hello)
+ *   GET  /engine/whats-new[?before=0.9.202]  user-facing updates by version, newest first (whatsNew)
  *   GET  /engine/agents              the coding agents on this computer and who the first task goes to (agents)
  *   GET  /engine/models              the installation's planner, builder and reviewer and what each may be (models)
  *   GET  /engine/automations         the flows the caller can see, as the web /flows list groups them (automations)
@@ -38,6 +39,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { versionPattern, type NoteText, type WhatsNew } from "../whats-new.js";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
@@ -1934,6 +1936,20 @@ export const engineRefusalSchema = z.object({ error: z.string() });
 export const helloSchema = z.object({ version, toolroll: z.string(), contract: z.string().regex(/^[0-9a-f]{64}$/), responses: z.array(z.string()),
   mode: z.enum(["solo", "team"]), defaultChain: z.enum(["just-code", "plan-first"]) });
 
+/** The same typed text as /whats-new, including emphasis containing code. */
+const noteText: z.ZodType<NoteText> = z.array(z.union([
+  z.string(), z.strictObject({ code: z.string() }), z.strictObject({ strong: z.lazy(() => noteText) }),
+]));
+const notes = z.array(z.strictObject({ title: noteText.nullable(), sentence: noteText }));
+const updateVersion = z.string().regex(versionPattern);
+export const whatsNewSchema = z.strictObject({
+  versions: z.array(z.strictObject({
+    version: updateVersion, date: z.iso.date(),
+    actions: notes, additions: notes, improvements: notes,
+  })),
+  before: updateVersion.nullable(), earlier: updateVersion.nullable(), currentYear: z.number().int(),
+}) satisfies z.ZodType<WhatsNew>;
+
 export const ENGINE_RESPONSES = {
   liveSessionWindow: { route: "GET /agents/live/<kind>/<id>", schema: liveSessionWindowSchema },
   liveThreads: { route: "GET /agents/live/threads", schema: liveThreadsSchema },
@@ -1947,6 +1963,7 @@ export const ENGINE_RESPONSES = {
   linkRedemption: { route: "POST /login/once", schema: linkRedemptionSchema },
   refusal: { route: "every engine route's refusal", schema: engineRefusalSchema },
   hello: { route: "GET /engine/hello", schema: helloSchema },
+  whatsNew: { route: "GET /engine/whats-new", schema: whatsNewSchema },
   agents: { route: "GET /engine/agents", schema: agentsReadSchema },
   models: { route: "GET /engine/models", schema: modelsReadSchema },
   leadChat: { route: "GET /engine/chat", schema: leadChatSchema },

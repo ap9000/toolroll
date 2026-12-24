@@ -80,27 +80,26 @@
   .phone-terminals .k-seg > button { padding-inline: 5px; }
 }
 
-.whats-new { width: 100%; max-width: 768px; margin-inline: auto; padding: 0 24px 32px; font: var(--tr-type-body); line-height: 1.5; overflow-wrap: anywhere; }
-.whats-new section { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 12px 24px; padding-block: 24px; }
-.whats-new section + section { border-top: 1px solid var(--tr-separator); }
+.so-main-column:has(.whats-new) { background: var(--tr-surface-window); }
+.whats-new, .whats-new section, .whats-new-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.whats-new { width: 100%; max-width: 728px; margin-inline: auto; padding: 24px 24px 32px; font: var(--tr-type-body); line-height: 1.5; overflow-wrap: anywhere; }
+.whats-new section { padding: 24px; background: var(--tr-surface-cell); border-radius: var(--tr-radius-card); }
+.whats-new header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding-bottom: 16px; border-bottom: 1px solid var(--tr-separator); }
 .whats-new :is(h2, h3, h4, p) { margin: 0; font: inherit; }
-.whats-new h2 { font-weight: 500; }
+.whats-new h2 { font: var(--tr-type-title2); font-variant-numeric: tabular-nums; }
 .whats-new :is(h3, h4) { font-weight: 600; }
-.whats-new :is(p, small) { color: var(--tr-text-secondary); }
-.whats-new small, .whats-new .whats-new-seen { font: var(--tr-type-footnote); }
-.whats-new small { display: block; margin-top: 4px; }
-.whats-new-seen { grid-column: 1 / -1; }
+.whats-new time, .whats-new .whats-new-seen { font: var(--tr-type-footnote); color: var(--so-muted); }
+.whats-new-seen { text-align: center; }
 .whats-new code { font: var(--tr-type-mono); white-space: normal; }
-.whats-new-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.whats-new-actions { display: grid; gap: 4px; }
+.whats-new-group { display: grid; gap: 4px; }
 .whats-new :is(h3, h4) + p { margin-top: 4px; }
+.whats-new .k-disclose { border-top: 1px solid var(--tr-separator); padding-top: 8px; }
 .whats-new .k-disclose > summary { font: inherit; min-height: 32px; }
 .whats-new .k-disclose > div { margin-top: 16px; }
-.whats-new > p { padding-top: 24px; }
 .whats-new-more { display: flex; flex-wrap: wrap; gap: 0 24px; }
 .whats-new-more a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (max-width: 760px) {
   .whats-new .k-disclose > summary { min-height: 44px; }
-  .whats-new { padding-inline: 16px; }
-  .whats-new section { grid-template-columns: minmax(0, 1fr); }
+  .whats-new { max-width: 712px; padding: 16px 16px 32px; }
+  .whats-new section { padding: 20px; }
 }

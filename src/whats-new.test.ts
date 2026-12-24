@@ -38,29 +38,32 @@ test("update headlines put required actions before new titles and fall back to o
   expect(releaseNotes(sample, "1.2.0")).toEqual([]);
 });
 
-test("the reading contract groups versions by day, joins wraps and keeps hostile markup as text", () => {
-  const { days } = parseChangelog(sample.replaceAll("\n", "\r\n"));
-  expect(days).toEqual([{
-    date: "2026-12-11", firstVersion: "1.2.2", lastVersion: "1.2.3",
+test("the reading contract separates same-day versions, joins wraps and keeps hostile markup as text", () => {
+  const { versions } = parseChangelog(sample.replaceAll("\n", "\r\n"));
+  expect(versions).toEqual([{
+    date: "2026-12-11", version: "1.2.3",
     actions: [{ title: null, sentence: ["Restart."] }],
     additions: [
       { title: ["Read code"], sentence: ["Show ", { code: "<img>" }, " and <script> in chat."] },
       { title: null, sentence: ["Open files."] },
     ],
-    improvements: [{ title: null, sentence: ["Easier navigation."] }, { title: null, sentence: ["Faster search."] }],
+    improvements: [{ title: null, sentence: ["Faster search."] }],
+  }, {
+    date: "2026-12-11", version: "1.2.2", actions: [], additions: [],
+    improvements: [{ title: null, sentence: ["Easier navigation."] }],
   }]);
-  const view = whatsNewPage(days, null, 2027);
+  const view = whatsNewPage(versions, null, 2027);
   const rendered = drawView({ kind: "whats-new", view }, "", { zone: "UTC", width: 390, locale: "en-US" });
   expect(htmlString(rendered!)).toContain("&lt;img&gt;");
   expect(htmlString(rendered!)).toContain("&lt;script&gt;");
-  expect(parseChangelog("## Unreleased\n### New\n- Future\n## 1.2.5 — 2026-02-31\n### New\n- Oops").days).toEqual([]);
+  expect(parseChangelog("## Unreleased\n### New\n- Future\n## 1.2.5 — 2026-02-31\n### New\n- Oops").versions).toEqual([]);
 });
 
 test.each(["", " — 2026-10-22 (tagged, not published)", " on npm — 2026-09-30"])(
   "headlines match a whole version even without a standard date (%s)", suffix => {
     const notes = `## 1.2.30\n- Wrong.\n## 1.2.3${suffix}\n- **One change.** Details.\n## 1.2.2\n- Another.`;
     expect(releaseNotes(notes, "1.2.3")).toEqual(["One change"]);
-    expect(parseChangelog(notes).days).toEqual([]);
+    expect(parseChangelog(notes).versions).toEqual([]);
   },
 );
 
@@ -71,35 +74,48 @@ test("only a complete bold lead becomes a title and inline emphasis stays typed"
 - **Read files**, including **<script>** and \`code\`.
 - **Search** finds **more.**
 - **Read files.** Open **\`code\`** first.`;
-  const { days } = parseChangelog(notes);
-  expect(days[0]?.additions).toEqual([
+  const { versions } = parseChangelog(notes);
+  expect(versions[0]?.additions).toEqual([
     { title: ["Read files"], sentence: [] },
     { title: null, sentence: [{ strong: ["Read files"] }, ", including ", { strong: ["<script>"] }, " and ", { code: "code" }, "."] },
     { title: null, sentence: [{ strong: ["Search"] }, " finds ", { strong: ["more."] }] },
     { title: ["Read files"], sentence: ["Open ", { strong: [{ code: "code" }] }, " first."] },
   ]);
   expect(releaseNotes(notes, "1.2.3")).toEqual(["Read files", "Read files, including <script> and code.", "Search finds more.", "Read files"]);
-  const view = whatsNewPage(days, null, 2027);
+  const view = whatsNewPage(versions, null, 2027);
   const rendered = drawView({ kind: "whats-new", view }, "", { zone: "UTC", width: 390, locale: "en-US" });
   expect(htmlString(rendered!)).toContain("&lt;script&gt;");
 });
 
-test("only versions with visible items contribute to either end of the day’s range", () => {
+test("only versions with visible items appear in the reader", () => {
   const fixes = (version: string) => `## ${version} — 2026-12-11\n### Fixed\n- Fixed.\n`;
-  const { days } = parseChangelog(fixes("1.2.5") + fixes("1.2.0") + sample);
-  expect(days).toMatchObject([{ firstVersion: "1.2.2", lastVersion: "1.2.3" }]);
+  const { versions } = parseChangelog(fixes("1.2.5") + fixes("1.2.0") + sample);
+  expect(versions).toMatchObject([{ version: "1.2.3" }, { version: "1.2.2" }]);
+});
+
+test("pages split the same date after ten versions and compare each component numerically", () => {
+  const notes = Array.from({ length: 12 }, (_, i) => `## 1.9.${i} — 2026-12-11\n### New\n- Item.\n`);
+  const { versions } = parseChangelog(notes.join("") + "## 1.10.0 — 2026-12-11\n### Changed\n- First.");
+  const first = whatsNewPage(versions, null, 2026);
+  expect(first.versions).toHaveLength(10);
+  expect(first.versions.slice(0, 4).map(v => v.version)).toEqual(["1.10.0", "1.9.11", "1.9.10", "1.9.9"]);
+  expect(first.earlier).toBe("1.9.3");
+  const rest = whatsNewPage(versions, first.earlier, 2026);
+  expect(rest.versions.map(v => v.version)).toEqual(["1.9.2", "1.9.1", "1.9.0"]);
+  expect(rest.earlier).toBeNull();
+  expect(whatsNewPage(versions, "1.9.10", 2026).versions[0]?.version).toBe("1.9.9");
 });
 
 test("every packaged page keeps bold markers and split title fragments out of the reading contract", () => {
-  const { releases, days } = parseChangelog(file);
+  const { releases, versions } = parseChangelog(file);
   expect(releases[0]?.version).toBe(PACKAGE_VERSION);
-  expect(days.length).toBeGreaterThan(0);
+  expect(versions.length).toBeGreaterThan(0);
   let cursor: string | null = null;
   do {
-    const page = whatsNewPage(days, cursor, 2026);
-    for (const day of page.days) for (const item of [...day.actions, ...day.additions, ...day.improvements]) {
-      expect(JSON.stringify(item), day.date).not.toContain("**");
-      if (item.title && typeof item.sentence[0] === "string") expect(item.sentence[0], day.date).not.toMatch(/^(?:,|[a-z]+\b)/);
+    const page = whatsNewPage(versions, cursor, 2026);
+    for (const entry of page.versions) for (const item of [...entry.actions, ...entry.additions, ...entry.improvements]) {
+      expect(JSON.stringify(item), entry.version).not.toContain("**");
+      if (item.title && typeof item.sentence[0] === "string") expect(item.sentence[0], entry.version).not.toMatch(/^(?:,|[a-z]+\b)/);
     }
     cursor = page.earlier;
   } while (cursor);

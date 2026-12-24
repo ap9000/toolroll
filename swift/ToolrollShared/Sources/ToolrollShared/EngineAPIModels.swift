@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "28e8e14ded21b96c51261b6323d21d6d4436b7c8353c4b3e85c4c431ec4f3d2c"
+    public static let engineContractDigest = "11e0e2d044e7f657bf10db5060aa55f0145a058910dc72df24cc2f6a0b2a6896"
     public static let engineAPIVersion = 1
 }
 
@@ -2003,6 +2003,69 @@ public struct EngineHello: Codable, Equatable, Sendable {
         self.responses = responses
         self.mode = mode
         self.defaultChain = defaultChain
+    }
+}
+
+public struct NoteItem: Codable, Equatable, Sendable {
+    public let title: [NotePart]?
+    public let sentence: [NotePart]
+
+    public init(title: [NotePart]? = nil, sentence: [NotePart] = []) {
+        self.title = title
+        self.sentence = sentence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent([NotePart].self, forKey: .title)
+        sentence = try c.decodeIfPresent([NotePart].self, forKey: .sentence) ?? []
+    }
+}
+
+public struct UpdateVersion: Codable, Equatable, Sendable {
+    public let version: String
+    public let date: String
+    public let actions: [NoteItem]
+    public let additions: [NoteItem]
+    public let improvements: [NoteItem]
+
+    public init(version: String, date: String, actions: [NoteItem] = [], additions: [NoteItem] = [], improvements: [NoteItem] = []) {
+        self.version = version
+        self.date = date
+        self.actions = actions
+        self.additions = additions
+        self.improvements = improvements
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        date = try c.decode(String.self, forKey: .date)
+        actions = try c.decodeIfPresent([NoteItem].self, forKey: .actions) ?? []
+        additions = try c.decodeIfPresent([NoteItem].self, forKey: .additions) ?? []
+        improvements = try c.decodeIfPresent([NoteItem].self, forKey: .improvements) ?? []
+    }
+}
+
+public struct WhatsNew: Codable, Equatable, Sendable {
+    public let versions: [UpdateVersion]
+    public let before: String?
+    public let earlier: String?
+    public let currentYear: Int?
+
+    public init(versions: [UpdateVersion] = [], before: String? = nil, earlier: String? = nil, currentYear: Int? = nil) {
+        self.versions = versions
+        self.before = before
+        self.earlier = earlier
+        self.currentYear = currentYear
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        versions = try c.decodeIfPresent([UpdateVersion].self, forKey: .versions) ?? []
+        before = try c.decodeIfPresent(String.self, forKey: .before)
+        earlier = try c.decodeIfPresent(String.self, forKey: .earlier)
+        currentYear = try c.decodeIfPresent(Int.self, forKey: .currentYear)
     }
 }
 

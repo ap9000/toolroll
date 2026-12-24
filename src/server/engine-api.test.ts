@@ -538,6 +538,7 @@ describe("the local owner reads them with the session a terminal client redeems"
     const cookie = `${body.cookie.name}=${body.cookie.value}`;
     const get = async (path: string) => { const answer = await world.send(path, "GET", { cookie, accept: "application/json" }); return { status: answer.status, body: JSON.parse(answer.body) as unknown }; };
     expect((await get("/engine/hello")).status).toBe(200);
+    expect((await get("/engine/whats-new")).status).toBe(200);
     const rows = await get("/work/rows");
     expect(rows.status).toBe(200);
     expect(workRowsSchema.parse(rows.body).rows.map(row => row.id)).toEqual(["one"]);
