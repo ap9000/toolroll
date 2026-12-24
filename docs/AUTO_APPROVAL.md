@@ -43,7 +43,7 @@ Schema v55 adds the pending plan-authorization record. Migration preserves exist
 
 ## Turbo mode for Claude Direct Chats
 
-Open **Settings → Project → Turbo mode** and choose **Approve routine steps automatically**. Turbo starts off. Turning it on or off takes effect from the next message. An approver signs in through the console and confirms with their Toolroll credential to turn it on, turn it off or add a scope. Removing a scope takes one click.
+Open **Settings → Project → Turbo mode** and choose **Approve routine steps automatically**. Turbo is off by default. Turn it on for the next message. If you turn it off during a Turbo chat, Claude asks before each remaining step and returns to its usual permissions with the next message. An approver signs in through the console and confirms with their Toolroll credential to turn it on, turn it off or add a scope. Removing a scope takes one click.
 
 All four scopes start selected. Choose which steps Claude can take on its own.
 

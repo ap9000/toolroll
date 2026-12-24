@@ -1,6 +1,6 @@
 import { basename, dirname, join, relative } from "node:path";
 import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
-import { insideClone, secretName, type Context } from "../turbo-guardrails.js";
+import { insideClone, secretName, readSettings, type Context } from "../turbo-guardrails.js";
 
 // Never treat a dangling symlink or an unreadable ancestor as a new file.
 function resolveTurboPath(absolute: string): string | null {
@@ -28,15 +28,23 @@ function* entries(root: string) {
   } finally { directory.closeSync(); }
 }
 
-function hasSecretFile(clone: string, root: string) {
+function hasSecretFile(clone: string, root: string, recursiveGrep = false) {
+  const restricted = (name: string) => readSettings.test(name) || name.toLowerCase() === "node_modules";
   try {
-    const dirs = [realpathSync.native(root)];
+    const real = realpathSync.native(root);
+    if (recursiveGrep) {
+      if ([root,real].some(path => relative(clone,path).split("/").some(restricted))) return true;
+      if (statSync(real).isFile()) return !insideClone(clone,real);
+    }
+    const dirs = [real];
     let left = 20_000;
     while (dirs.length) {
       const dir = dirs.pop()!;
       if (!insideClone(clone,dir)) return true;
       for (const entry of entries(dir)) {
         if (--left <= 0 || secretName(entry.name,entry.isDirectory())) return true;
+        // grep -r can read hidden settings and dependencies the normal walk skips.
+        if (recursiveGrep && (restricted(entry.name) || entry.isSymbolicLink())) return true;
         if (entry.isDirectory() && (entry.name === ".git" || entry.name === "node_modules")) continue;
         const path = join(dir,entry.name);
         if (entry.isSymbolicLink()) {
@@ -54,7 +62,7 @@ export function turboPaths(clone: string, cwd: string | null): Omit<Context,"pau
     clone, cwd, resolvePath:resolveTurboPath, isNewFile:isNewTurboFile,
     isDirectory: path => statSync(path,{throwIfNoEntry:false})?.isDirectory() === true,
     isFile: path => statSync(path,{throwIfNoEntry:false})?.isFile() === true,
-    hasSecretFile: root => hasSecretFile(clone,root),
+    hasSecretFile: (root,recursiveGrep) => hasSecretFile(clone,root,recursiveGrep),
     globMatches(dir,suffix) {
       const matches: string[] = [];
       let left = 20_000;

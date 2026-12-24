@@ -5823,6 +5823,8 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     if (await activity.locator(".tabular-nums").innerText() !== "2 automatic" ||
         (await activity.textContent()).trim() !== "Activity 2 automatic") throw Error("Expected two automatic approvals in Activity");
     if (!await on.locator(".dc-turbo").getByText(alwaysAsks, { exact: true }).count()) throw Error("Missing Turbo limits in chat");
+    const projectCode = on.locator(".dc-turbo").getByText("Tests and builds run project code.", { exact: true });
+    if (!await projectCode.isVisible()) throw Error("Missing project code warning in chat");
     await pictures("details", on.locator(".dc-turbo .dc-usage-pop"));
     await activity.click();
     const list = on.locator(".dc-activity");
@@ -5874,6 +5876,9 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
         before = after;
       }
       if (before.top + before.height < before.end) throw Error("More below disappeared before the last line");
+      await commandBox.evaluate(el => { el.scrollTop -= 1; });
+      await settle(on);
+      if (await moreBelow.isVisible()) throw Error("More below reappeared within one pixel of the end");
     }
     await waitFor(moreBelow, "the end of the command", { state: "hidden" });
     await on.setViewportSize(back);
@@ -5892,6 +5897,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await waitFor(header.filter({ hasText: "Turbo mode on" }), "Turbo without routine steps");
     await header.click();
     await waitFor(popover.getByText("No routine steps selected."), "empty selection");
+    if (await projectCode.isVisible()) throw Error("Unexpected project code warning without checks");
     await pictures("synthetic-no-scopes", popover);
     for (const agent of ["Codex", "Gemini"]) {
       const line = agent + " runs without asking";

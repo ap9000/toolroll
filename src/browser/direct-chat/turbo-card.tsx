@@ -57,7 +57,7 @@ function Step({ thread, change, step, count, refresh, leaving, report }: Omit<Pr
     if (!expanded) el.scrollTop = 0;
     const measure = () => {
       if (!expanded) setClipped(el.scrollHeight > el.clientHeight);
-      const hasMore = expanded && el.scrollTop + el.clientHeight < el.scrollHeight;
+      const hasMore = expanded && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
       if (!hasMore && document.activeElement === more.current) el.focus({ preventScroll: true });
       setBelow(hasMore);
     };

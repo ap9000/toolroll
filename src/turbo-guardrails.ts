@@ -3,6 +3,7 @@
  * Only the sandbox contains that code. A command classification is never a grant.
  */
 import { relative, resolve, isAbsolute, dirname, basename } from "node:path";
+import { PROTECTED_DIRS, PROTECTED_FILES } from "./agent-fence.js";
 import { commandScope, tokenize } from "./turbo-shell.js";
 import { scanForSecrets } from "./evidence.js";
 
@@ -14,7 +15,7 @@ export type Context = {
   cwd: string | null;
   isDirectory: (absolute: string) => boolean;
   isFile?: (absolute: string) => boolean;
-  hasSecretFile?: (absolute: string) => boolean;
+  hasSecretFile?: (absolute: string, recursiveGrep?: boolean) => boolean;
   globMatches?: (directory: string, suffix: string) => string[];
   localBin?: (name: string) => boolean;
   resolvePath: (absolute: string) => string | null;
@@ -25,12 +26,13 @@ type Verdict = { verdict: "auto"; scope: Scope | null; summary: string } | { ver
 const unknown = "Toolroll couldn't verify this step.";
 const push = "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.";
 const secretFolder = /^\.(?:ssh|aws|gnupg|kube|docker)$/i;
-const secretFile = /^(?:\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
+const secretFile = /^(?:\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.yarnrc.*|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
 export function secretName(name: string, directory = false) {
   return secretFolder.test(name) || (!directory && secretFile.test(name) && !/^\.env\.(example|sample|template)$/i.test(name));
 }
-const settings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.gemini|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
-const editSettings = /^(?:\.vscode|(?:agents|claude|gemini)(?:\.[\w-]+)*\.md|\.mcp\.json|\.gitattributes|\.gitmodules|\.gitconfig|\.gitignore)$/i;
+export const readSettings = /^(?:\.git|\.claude(?:\.json)?|\.codex|\.gemini|\.husky|\.agents|\.cursor|\.toolroll|\.envrc)$/i;
+const protectedPaths = [...PROTECTED_FILES,...PROTECTED_DIRS,".github/workflows"].map(name => "/" + name.toLowerCase() + "/");
+const editSettings = /^(?:\.pi|\.bash_login|\.bash_logout|\.zshenv|\.zlogin|\.zlogout|\.kshrc|\.cshrc|\.tcshrc|\.login|\.logout|config\.fish|(?:agents|claude|gemini)(?:\.[\w-]+)*\.md|\.gitattributes|\.gitignore)$/i;
 const safeExtension = /^(?:\*\*\/)?\*\.(?:tsx?|jsx?|css|rs|go|swift|py|md|html)$/;
 export const searchRisk = "This search could show a file that may contain secrets.";
 export function insideClone(clone: string, value: string) {
@@ -75,10 +77,12 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
   let cwd = ctx.clone, reason = unknown;
   function safe(value: string, edit: boolean) {
     if (!insideClone(ctx.clone,value)) { reason = "This path is outside the chat’s copy."; return false; }
-    const parts = relative(ctx.clone,value).split("/");
+    const local = relative(ctx.clone,value), parts = local.split("/");
     if (parts.some((part,i) => secretName(part,i < parts.length - 1) &&
       (secretFolder.test(part) || !ctx.isDirectory(value)))) { reason = "This file may contain secrets."; return false; }
-    if (parts.some((part,i) => settings.test(part) || (edit && (editSettings.test(part) || (part.toLowerCase() === ".github" && parts[i+1]?.toLowerCase() === "workflows"))))) {
+    const lower = "/" + local.toLowerCase() + "/";
+    if (parts.some(part => readSettings.test(part)) ||
+        (edit && (protectedPaths.some(name => lower.includes(name)) || parts.some(part => editSettings.test(part))))) {
       reason = "This could affect Git or agent settings."; return false;
     }
     return true;
@@ -98,11 +102,11 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
     return false;
   };
   const regular = (v: string) => ctx.isFile?.(resolve(cwd,v)) === true;
-  const search = (v: string) => {
+  const search = (v: string, recursiveGrep = false) => {
     if (!path(v)) return false;
     const root = resolve(cwd,v);
     try {
-      if (ctx.isFile?.(root) || ctx.hasSecretFile?.(root) === false) return true;
+      if ((!recursiveGrep && ctx.isFile?.(root)) || ctx.hasSecretFile?.(root,recursiveGrep) === false) return true;
     } catch { /* An unreadable search root needs the same warning. */ }
     reason = searchRisk;
     return false;

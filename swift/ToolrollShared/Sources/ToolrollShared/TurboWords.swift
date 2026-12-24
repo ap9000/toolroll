@@ -5,3 +5,9 @@ public enum TurboWords {
         (count < 1000 ? String(count) : "1,000+") + " automatic"
     }
 }
+
+public extension DirectChatGuardrails {
+    var projectCodeWarning: String? {
+        scopes.contains { $0.id == "checks" } ? "Tests and builds run project code." : nil
+    }
+}

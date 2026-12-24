@@ -2,6 +2,7 @@ import { writeFileSync, mkdtempSync, realpathSync, rmSync, symlinkSync, mkdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
+import { PROTECTED_DIRS, PROTECTED_FILES } from "./agent-fence.js";
 import { classifyStep, scopes, searchRisk, stepDetail } from "./turbo-guardrails.js";
 import { turboPaths } from "./agent-thread/turbo-paths.js";
 
@@ -145,7 +146,7 @@ test("checks every scope in a chain and withholds secrets",() => {
 });
 
 test.each([".env",".env.local","key.pem","server.crt","cert.cer","id_rsa","id_ed25519",".netrc",".npmrc",".pypirc",
-  ".git-credentials","credential","credentials.txt","secret.ini","secrets.json","service-account.yaml",".ssh/a",".aws/x",".gnupg/x",".kube/x",".docker/x"
+  ".yarnrc.private",".git-credentials","credential","credentials.txt","secret.ini","secrets.json","service-account.yaml",".ssh/a",".aws/x",".gnupg/x",".kube/x",".docker/x"
 ])("protects %s",file_path => {
   expect(classifyStep("Read",{file_path},ctx).verdict).toBe("ask");
 });
@@ -160,6 +161,23 @@ test.each([".gitignore",".github/workflows/test.yml",".vscode/settings.json","AG
     expect(classifyStep("Read",{file_path},ctx).verdict).toBe("auto");
     expect(classifyStep("Edit",{file_path,old_string:"x",new_string:"y"},ctx).verdict).toBe("ask");
   });
+test.each([...PROTECTED_FILES,...PROTECTED_DIRS,...PROTECTED_DIRS.map(dir => dir + "/config"),
+  ".yarnrc.local",".pi/settings.json",".bash_login",".zshenv",".zlogin",".zlogout",".bash_logout",".config/fish/config.fish"
+])("asks before editing protected paths at any depth – %s",name => {
+  for (const file_path of [name,"pkg/sub/"+name.toUpperCase()]) {
+    expect(classifyStep("Edit",{file_path,old_string:"x",new_string:"y"},clean).verdict).toBe("ask");
+    expect(classifyStep("Write",{file_path,content:"x"},clean).verdict).toBe("ask");
+    expect(classifyStep("Bash",{command:"touch "+file_path},clean).verdict).toBe("ask");
+  }
+});
+test.each([".git","node_modules",".claude",".codex"])("recursive grep checks %s",name => {
+  const dir = join(root,"grep-"+name);
+  mkdirSync(join(dir,"src",name),{recursive:true});
+  writeFileSync(join(dir,"src",name,"config"),"hello");
+  const context = {...clean,...turboPaths(dir,dir)};
+  for (const command of ["grep -r hello .","grep -nrE hello src","grep -r hello src/"+name,"grep -r hello src/"+name+"/config"])
+    expect(classifyStep("Bash",{command},context).verdict).toBe("ask");
+});
 test.each(["none","root","nested","symlink","error"])("folder searches check hidden entries – %s",kind => {
   const dir = join(root,kind);
   mkdirSync(join(dir,"src","secrets"),{recursive:true});

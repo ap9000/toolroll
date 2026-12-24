@@ -33,30 +33,31 @@ struct TurboModeSheet: View {
     @ViewBuilder
     private var details: some View {
         if rails.governed {
-            let paused = rails.state == "paused"
+            let canChange = rails.canPause || rails.canResume
             if let note = rails.note { Text(verbatim: note) }
-            if paused { Text("Every step asks until you resume.") }
+            if rails.canResume { Text("Every step asks until you resume.") }
             Section {
-                if rails.scopes.isEmpty {
+                if rails.scopes.isEmpty && canChange {
                     Text("No routine steps selected.").foregroundStyle(.secondary)
                 } else {
                     ForEach(rails.scopes) { scope in Text(verbatim: scope.label) }
+                    if let warning = rails.projectCodeWarning { Text(warning).foregroundStyle(.secondary) }
                 }
                 if let error { Text(verbatim: error).foregroundStyle(ToolrollTheme.danger) }
-                if rails.canPause || rails.canResume {
-                    Button {
-                        change(rails.canPause ? .pause : .resume)
-                    } label: {
-                        HStack {
-                            Text(rails.canPause ? "Pause" : "Resume")
-                            if saving { ProgressView().controlSize(.small) }
-                        }
-                        .frame(minHeight: 44)
+                Button {
+                    change(rails.canResume ? .resume : .pause)
+                } label: {
+                    HStack {
+                        Text(rails.canResume ? "Resume" : "Pause")
+                        if saving { ProgressView().controlSize(.small) }
                     }
-                    .disabled(!enabled || saving)
+                    .frame(minHeight: 44)
                 }
+                .disabled(!canChange || !enabled || saving)
             } header: {
-                Text(paused ? "Runs on its own when resumed" : "Runs on its own")
+                if canChange {
+                    Text(rails.canResume ? "Runs on its own when resumed" : "Runs on its own")
+                }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Always asks").bold()

@@ -653,6 +653,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return stepHistory(store,id,before);
     }
     if (target && (method === "chat.direct.step" || method === "chat.direct.turbo")) {
+      take(p);
       const result = store.transact(() => {
         const actor = admit(p), current = thread(p,id);
         if (method === "chat.direct.step") {

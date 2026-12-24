@@ -78,7 +78,7 @@ type Paths = {
   path: (value: string, edit?: boolean) => boolean;
   treePath: (value: string) => boolean;
   glob: (value: string) => boolean;
-  search: (value: string) => boolean;
+  search: (value: string, recursiveGrep: boolean) => boolean;
   unused: (value: string) => boolean;
   /** An existing regular file: a folder can hold protected names its own name doesn't show. */
   regular: (value: string) => boolean;
@@ -159,20 +159,24 @@ function checkCommand(name: string, args: string[], paths: Paths): boolean {
 
 function searchCommand(name: string, args: string[], paths: Paths) {
   const rg = name === "rg";
-  let namesOnly = false, pattern = false;
+  let namesOnly = false, pattern = false, recursiveGrep = false;
   const roots: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const v = args[i]!;
     if (rg && v === "--files") { if (pattern) return false; namesOnly = true; continue; }
     if (rg && v === "--type") { if (!/^\w+$/.test(args[++i] ?? "")) return false; continue; }
     if (rg && v === "-g") { if (!/^(?:\*\*\/)?\*\.[a-zA-Z0-9]+$/.test(args[++i] ?? "")) return false; continue; }
-    if (/^(?:--line-number|--fixed-strings)$/.test(v) || (rg ? /^-[inwFcl]+$/ : /^-[rinwFclE]+$/).test(v)) continue;
+    if (/^(?:--line-number|--fixed-strings)$/.test(v)) continue;
+    if ((rg ? /^-[inwFcl]+$/ : /^-[rinwFclE]+$/).test(v)) {
+      if (!rg && v.includes("r")) recursiveGrep = true;
+      continue;
+    }
     if (!plain(v)) return false;
     if (namesOnly || pattern) roots.push(v);
     else pattern = true;
   }
   if (namesOnly) return roots.every(v => paths.path(v));
-  return pattern && (roots.length ? roots : ["."]).every(paths.search);
+  return pattern && (roots.length ? roots : ["."]).every(root => paths.search(root,recursiveGrep));
 }
 
 function findCommand(args: string[], paths: Paths) {

@@ -11,7 +11,7 @@ Let Claude handle routine steps in Direct Chat.
 
 ### New
 - **Turbo mode.** In Settings → Project, choose whether Claude can read or edit files, run tests and builds,
-  or use local Git without asking. Pause Turbo mode in the chat at any time.
+  or use local Git without asking. Pause it in the chat at any time.
 
 ## 0.9.215 — 2026-12-23
 

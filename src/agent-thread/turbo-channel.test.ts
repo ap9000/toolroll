@@ -4,14 +4,14 @@ import { afterEach,expect,test,vi } from "vitest";
 import { makeTurnSpec,makeFakeClaude } from "../../test/claude-chat.js";
 import { cleanTempDirs,mkTempDir } from "./_test-kit.js";
 import { openStore } from "../store.js";
-import { changeTurbo,decideStep } from "../turbo.js";
+import { changeTurbo,decideStep,guardrails } from "../turbo.js";
 import { scopes } from "../turbo-guardrails.js";
 import { runChatTurn } from "./chat-turn.js";
 import { initError,channelError,turboChannel } from "./turbo-channel.js";
 
 const dirs:string[] = [];
 afterEach(() => { vi.useRealTimers(); cleanTempDirs(dirs); });
-test.each(["off","allow","deny","changed","expired","stop","pause","initialize","parallel","unmatched"])("Claude step control channel – %s",async scenario => {
+test.each(["off","disable","allow","deny","changed","expired","stop","pause","initialize","parallel","unmatched"])("Claude step control channel – %s",async scenario => {
   const repo = mkTempDir(dirs), file = join(repo,"messages"), store = openStore(join(repo,"db"));
   let now = new Date("2026-12-20T12:00:00Z");
   const controller = new AbortController();
@@ -36,7 +36,8 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
       else if(frame.type==="user") step("one","npm test");
       const id = frame.response?.request_id;
       if(id==="oneHook") {
-        step("two","git push",mode!=="unmatched");
+        if(mode==="disable" && frame.response.response.hookSpecificOutput.permissionDecision==="ask") step("one","npm test",false);
+        else step("two","git push",mode!=="unmatched");
         if(mode==="parallel") step("three","rm a");
       }
       if(id==="twoHook") step("two",mode==="changed"?"git push --force":"git push",false);
@@ -54,7 +55,20 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
   // Advance just the idle deadline once a request exists. Real child startup and the database poll
   // do not compete with a short wall-clock deadline under parallel test load.
   vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
-  const run = runChatTurn(specPath,line => out.push(line),{ prepareTools:async () => null,clock:()=>now,signal:controller.signal,
+  const rails = () => guardrails(store,{id:threadId,repo,provider:"claude"},"Claude");
+  const run = runChatTurn(specPath,line => out.push(line),{ prepareTools:async () => {
+    // The launch mode is fixed, but Claude has not yet requested a tool.
+    if (scenario === "off") {
+      changeTurbo(store,repo,"alex",now,{action:"on",version:0,selected:scopes,proved:true});
+      expect.soft(rails()).toMatchObject({governed:false,line:expect.stringMatching(/next message/i),canPause:false,canResume:false});
+    }
+    if (scenario === "disable") {
+      expect.soft(rails()).toMatchObject({governed:true,canPause:true});
+      changeTurbo(store,repo,"alex",now,{action:"off",version:1,selected:[],proved:true});
+      expect.soft(rails()).toMatchObject({governed:true,state:"paused",line:"Turbo mode off",canPause:false,canResume:false,scopes:[]});
+    }
+    return null;
+  },clock:()=>now,signal:controller.signal,
     spawnedIdentity:pid => ({ pid,pgid:pid,startIdentity:"stand-in" }) });
   const pending = () => store.handle.prepare("SELECT * FROM turbo_step WHERE state='pending' ORDER BY id").all();
   async function waitForPending(count:number) {
@@ -85,6 +99,7 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
     }
     if (scenario !== "changed") {
       await waitForPending(scenario === "parallel" ? 2 : 1);
+      if (scenario === "disable") expect(pending()[0]?.["tool_use_id"]).toBe("one");
       expect(store.listNotifications("pending").find(n => n.kind === "direct-chat-step")?.body).toBe("BG test");
       vi.advanceTimersByTime(31 * 60_000);
       if (scenario === "stop") controller.abort();
@@ -108,7 +123,7 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
     expect(frames[0]).toEqual(expect.arrayContaining(["--permission-mode","default","--permission-prompt-tool","stdio"]));
     expect(frames[1].request.hooks.PreToolUse).toEqual([{matcher:"*",hookCallbackIds:["g1"],timeout:20}]);
     expect(frames[2].type).toBe("user");
-    expect(frames[3].response.response.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(frames[3].response.response.hookSpecificOutput.permissionDecision).toBe(scenario === "disable" ? "ask" : "allow");
     const results = frames.flatMap(f => f.response?.response.behavior ? [f.response.response] : []);
     if (scenario !== "stop") {
       expect(results).toHaveLength(["pause","parallel"].includes(scenario) ? 2 : 1);
@@ -122,7 +137,7 @@ test.each(["off","allow","deny","changed","expired","stop","pause","initialize",
 });
 
 // Exercise the real SQLite writer, hook protocol and clock without a child process.
-test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question","cancelled"])("permission follow-up – %s",scenario => {
+test.each(["repeat","changed","pause","disable","scopes","cwd","busy","blocked","question","cancelled"])("permission follow-up – %s",scenario => {
   const repo = mkTempDir(dirs), db = join(repo,"db"), store = openStore(db);
   const turn = {...makeTurnSpec({store,repo,stateRoot:join(repo,"state"),binary:"/fake/claude",prompt:"Review"}),repo,person:"alex"};
   let now = new Date("2026-12-20T12:00:00Z");
@@ -197,7 +212,11 @@ test.each(["repeat","changed","pause","scopes","cwd","busy","blocked","question"
       hook("one",folder);
       expect(rows()[0]?.["state"]).toBe("auto");
       if (scenario === "pause") changeTurbo(store,repo,"alex",now,{action:"pause"});
-      if (scenario === "scopes") changeTurbo(store,repo,"alex",now,{action:"scopes",version:1,selected:[],proved:false});
+      if (scenario === "disable") changeTurbo(store,repo,"alex",now,{action:"off",version:1,selected:[],proved:true});
+      if (scenario === "scopes") {
+        changeTurbo(store,repo,"alex",now,{action:"scopes",version:1,selected:[],proved:false});
+        expect(guardrails(store,{id:turn.threadId,repo,provider:"claude"},"Claude")).toMatchObject({governed:true,canPause:true,scopes:[]});
+      }
       check("one",scenario === "changed" ? "other.ts" : "app.ts");
       if (scenario === "repeat" || scenario === "changed") {
         expect(frames.at(-1)).toMatchObject({response:{response:{behavior:scenario === "repeat" ? "allow" : "deny"}}});

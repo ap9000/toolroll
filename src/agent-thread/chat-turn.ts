@@ -221,6 +221,8 @@ export async function runChatTurn(
           .get(owner.turnId,owner.threadId,owner.person,owner.repo);
         if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
         turbo = turn.provider === "claude" && turboProject(opened.store, String(row["repo"])).enabled;
+        // The permission channel is fixed at launch. Keep its mode with this turn across host restarts.
+        if (turn.provider === "claude") opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
         if (turbo && realpathSync.native(String(row["clone_path"])) !== turn.cwd) throw Error(initError);
         if (row["pid"] === null) {
           if (!identity || identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");

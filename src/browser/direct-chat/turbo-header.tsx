@@ -3,7 +3,7 @@ import type { infer as Infer } from "zod";
 import type { directChatStepsSchema } from "../../contracts/engine-api.js";
 import { FormToken } from "../ui/index.js";
 import { KButton, KIcon, KLinkButton, useKMenu } from "../ui/kit/index.js";
-import { alwaysAsks, changeChat, displayName, readChat, type Guardrails } from "./turbo-api.js";
+import { alwaysAsks, changeChat, displayName, projectCode, readChat, type Guardrails } from "./turbo-api.js";
 
 type Page = Infer<typeof directChatStepsSchema>;
 type Step = Page["steps"][number];
@@ -104,7 +104,7 @@ export function useTurboControl(thread: string, rails: Guardrails | null | undef
   const [problem, setProblem] = useState("");
   const menu = useKMenu();
   const action = !rails?.governed ? null : rails.canPause ? "pause" : rails.canResume ? "resume" : null;
-  const label = action === "pause" ? "Pause" : "Resume";
+  const label = action === "resume" ? "Resume" : "Pause";
   useEffect(() => setProblem(""), [thread, action]);
   async function run() {
     if (busy || !action) return;
@@ -115,7 +115,7 @@ export function useTurboControl(thread: string, rails: Guardrails | null | undef
     if (result) setProblem(result.message);
     if (!result || result.conflict) refresh();
   }
-  const button = action && <KButton label={label} disabled={busy} busy={busy && "Saving…"} onClick={() => void run()} />;
+  const button = rails?.governed && <KButton label={label} disabled={!action || busy} busy={busy && "Saving…"} onClick={() => void run()} />;
   const more = action && <KButton variant="ghost" sm iconOnly="more" label="More" aria-haspopup="dialog" disabled={busy}
     onClick={e => menu(e.currentTarget, "More", [{ label: label + " Turbo mode", act: () => void run() }])} />;
   return { button, more, problem };
@@ -128,11 +128,12 @@ function Details({ rails, thread, button }: DetailsProps) {
   const paused = rails.state === "paused";
   return <>
     {rails.note && <p className="dc-turbo-note">{rails.note}</p>}
-    {paused && <strong>Every step asks until you resume.</strong>}
-    <div>
+    {rails.canResume && <strong>Every step asks until you resume.</strong>}
+    {(rails.canPause || rails.canResume) && <div>
       <h4>{paused ? "Runs on its own when resumed" : "Runs on its own"}</h4>
       {rails.scopes.length ? rails.scopes.map(s => <div key={s.id}>{s.label}</div>) : "No routine steps selected."}
-    </div>
+      {rails.scopes.some(s => s.id === "checks") && <p className="dc-turbo-note">{projectCode}</p>}
+    </div>}
     <div>
       <h4>Always asks</h4>
       <p className="dc-turbo-note">{alwaysAsks}</p>

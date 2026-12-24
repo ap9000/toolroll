@@ -74,7 +74,8 @@ struct ProjectTurboSection: View {
                 Text("An approver for this project changes Turbo mode.").foregroundStyle(muted)
             } else if settings.enabled != enabled || selection != settings.selection {
                 let needsPassword = settings.needsPassword(enabled: enabled, selection: selection)
-                Text(settings.enabled != enabled ? "Applies from the next message." : "Applies from the next step.")
+                Text(!enabled ? "Running Turbo chats will ask before each step. Claude returns to its usual permissions with the next message."
+                     : settings.enabled ? "Applies from the next step." : "Applies from the next message.")
                     .font(.footnote).foregroundStyle(muted)
                 if needsPassword {
                     SecureField("Toolroll password", text: $password)

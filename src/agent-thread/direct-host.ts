@@ -1728,6 +1728,7 @@ export class DirectChatHost {
   }
   private finalizeSettledTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, settled: DirectChatTurnRow, captureArtifacts: boolean, notifyLead: boolean, diffOverride?: DirectChatDiffSummary | null): void {
     this.turboUpdates.delete(turn.id);
+    if (thread.provider === "claude") this.qRun("DELETE FROM service_cursor WHERE key=?", "turbo-turn:" + turn.id);
     withdrawSteps(this.store, turn.id, this.now());
     // Save client-readable relative paths into SQLite assistant_text on settle too (for readers like companion).
     if (!thread.isLegacy && thread.clonePath && settled.assistantText !== "") {

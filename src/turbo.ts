@@ -49,7 +49,8 @@ export function changeTurbo(store: Store, repo: string, actor: string, now: Date
       .run(repo, enabled ? "on" : "off", JSON.stringify(selected), pausedBy, pausedAt, version, actor, at);
     store.recordAction({ actor, repo, at, taskId: null, runId: null, source: "policy", action: "Turbo mode", outcome: change.action,
       detail: JSON.stringify({ version, enabled, selected, pausedBy }) });
-    return { ok: true, said: enabled !== before.enabled ? `Turbo mode is ${enabled ? "on" : "off"} from the next message.` :
+    return { ok: true, said: !enabled ? "Turbo mode is off. Running Turbo chats now ask before each step." :
+      !before.enabled ? "Turbo mode starts with the next message." :
       change.action === "pause" ? "Turbo mode paused." : change.action === "resume" ? "Turbo mode resumed." : "Saved." };
   });
 }
@@ -71,8 +72,8 @@ export function recordStep(store: Store, t: Turn, toolUse: string, tool: string,
     if (!db.prepare("SELECT 1 FROM direct_chat_turn WHERE id=? AND thread_id=? AND status='running' AND stop_requested_at IS NULL").get(t.turnId,t.threadId))
       throw Error("The chat stopped.");
     const project = turboProject(store, t.repo);
-    const verdict = snapshot.version === project.version ? checked : {
-      verdict:"ask" as const, reason:"Turbo mode changed. Review this step.", summary:checked.summary,
+    const verdict = snapshot.version === project.version && (project.enabled || checked.verdict === "ask") ? checked : {
+      verdict:"ask" as const, reason:project.enabled ? "Turbo mode changed. Review this step." : "Turbo mode is off.", summary:checked.summary,
     };
     if (recheck !== undefined) {
       const row = db.prepare("SELECT created_at FROM turbo_step WHERE id=? AND turn_id=? AND tool_use_id=? AND input_digest=? AND state='auto'")
@@ -141,19 +142,25 @@ export function decideStep(store: Store, threadId: string, actor: string, id: nu
 type Thread = { id: string; repo: string; provider: string };
 export function guardrails(store: Store, thread: Thread, label: string) {
   const p = turboProject(store,thread.repo);
-  const governed = thread.provider === "claude";
+  const claude = thread.provider === "claude";
+  const channel = claude ? store.handle.prepare(`SELECT c.value FROM direct_chat_turn t
+    JOIN service_cursor c ON c.key='turbo-turn:' || t.id WHERE t.thread_id=? AND t.status='running' LIMIT 1`).get(thread.id)?.["value"] : undefined;
+  const governed = claude && channel !== 0;
   const pending = store.handle.prepare(`SELECT id,input_digest,summary,reason,detail,hidden,created_at FROM turbo_step
     WHERE thread_id=? AND state='pending' ORDER BY id LIMIT 10`).all(thread.id).map(r => ({
       id:Number(r["id"]),digest:String(r["input_digest"]),title:String(r["summary"]),reason:String(r["reason"]),
       detail:String(r["detail"]),hidden:!!r["hidden"],askedAt:String(r["created_at"]),
     }));
-  if (!p.enabled && !pending.length) return null;
-  const paused = p.pausedBy !== null;
+  if (!p.enabled && !pending.length && channel !== 1) return null;
+  // An open channel still takes answers when switched off. Clients hide an "off" channel.
+  const paused = !p.enabled || p.pausedBy !== null;
   return { state: paused ? "paused" as const : "on" as const, governed,
-    scopes:p.selected.map(id => ({ id,label:scopeLabels[id] })),
-    line:!governed ? label + " runs without asking" : paused ? "Turbo mode paused" : "Turbo mode on",
-    note:!governed ? "Turbo mode covers Claude chats only for now." : !p.enabled ? "Turbo mode turns off from the next message." : null,
-    canPause:p.enabled && !paused,canResume:p.enabled && paused,pending,
+    scopes:(p.enabled && governed ? p.selected : []).map(id => ({ id,label:scopeLabels[id] })),
+    line:!claude ? label + " runs without asking" : !governed ? "Turbo starts next message" :
+      !p.enabled ? "Turbo mode off" : paused ? "Turbo mode paused" : "Turbo mode on",
+    note:!claude ? "Turbo mode covers Claude chats only for now." : !governed ? "Claude is using its usual permissions for this reply." :
+      !p.enabled ? "Claude asks before each step for the rest of this reply." : null,
+    canPause:governed && !paused,canResume:governed && p.enabled && paused,pending,
     autoCount:Number(store.handle.prepare("SELECT COUNT(*) AS n FROM (SELECT 1 FROM turbo_step WHERE thread_id=? AND state='auto' LIMIT 1000)").get(thread.id)?.["n"]) };
 }
 export function stepHistory(store: Store, thread: string, before: number) {

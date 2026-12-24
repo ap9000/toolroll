@@ -33,6 +33,7 @@ final class TurboModeJourneyUITests: JourneyCase {
 
                 tap("Turbo mode on")
                 waitFor("Runs on its own")
+                waitFor("Tests and builds run project code.")
                 waitFor("Always asks")
                 waitFor("Activity")
                 waitFor("3 automatic")

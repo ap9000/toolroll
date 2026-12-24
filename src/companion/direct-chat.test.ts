@@ -328,6 +328,8 @@ test("cached changes, ownership, project visibility, secrets, normal send and si
   for (let n = 11; n <= 15; n++) await call("send", { threadId, message: "Next", idempotencyKey: key(n) });
   expect(launches).toBe(2);
   await expect(call("send", { threadId, message: "Next", idempotencyKey: key(16) })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("step", { threadId, step: 1, digest: "stale", decision: "deny" })).rejects.toMatchObject({ code: "rate_limited" });
+  await expect.soft(call("turbo", { threadId, action: "pause" })).rejects.toMatchObject({ code: "rate_limited" });
   await call("stop", { threadId });
   expect(custody.signaled.length).toBeGreaterThan(0);
   for (const condition of ["hidden", "other owner"]) {

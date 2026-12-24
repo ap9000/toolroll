@@ -26,13 +26,16 @@ struct TurboPopover: View {
                 .buttonStyle(.plain)
                 TurboActivity { try await store.loadTurboSteps(threadID, before: $0) }
             } else {
-                let paused = rules.state == "paused"
+                let canChange = rules.canPause || rules.canResume
                 if let note = rules.note { Text(verbatim: note).foregroundStyle(muted) }
-                if paused { Text("Every step asks until you resume.").font(.headline) }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(paused ? "Runs on its own when resumed" : "Runs on its own").font(.headline)
-                    if rules.scopes.isEmpty { Text("No routine steps selected.").foregroundStyle(muted) }
-                    ForEach(rules.scopes) { scope in Text(verbatim: scope.label) }
+                if rules.canResume { Text("Every step asks until you resume.").font(.headline) }
+                if canChange {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(rules.canResume ? "Runs on its own when resumed" : "Runs on its own").font(.headline)
+                        if rules.scopes.isEmpty { Text("No routine steps selected.").foregroundStyle(muted) }
+                        ForEach(rules.scopes) { scope in Text(verbatim: scope.label) }
+                        if let warning = rules.projectCodeWarning { Text(warning).foregroundStyle(muted) }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Always asks").font(.headline)
@@ -51,16 +54,14 @@ struct TurboPopover: View {
                 }
                 .buttonStyle(.plain)
                 HStack {
-                    if rules.canPause || rules.canResume {
-                        let action: TurboAction = rules.canPause ? .pause : .resume
-                        Button(action == .pause ? "Pause" : "Resume") {
-                            Task { await store.changeTurbo(threadID, action: action) }
-                        }
-                        .buttonStyle(ThemeButtonStyle(.secondary, compact: false))
-                        .disabled(store.turboSending.contains(threadID))
-                        .help(action == .pause ? "Pause Turbo mode for this project" : "Resume Turbo mode for this project")
-                        if store.turboSending.contains(threadID) { ProgressView().controlSize(.small) }
+                    let action: TurboAction = rules.canResume ? .resume : .pause
+                    Button(action == .pause ? "Pause" : "Resume") {
+                        Task { await store.changeTurbo(threadID, action: action) }
                     }
+                    .buttonStyle(ThemeButtonStyle(.secondary, compact: false))
+                    .disabled(!canChange || store.turboSending.contains(threadID))
+                    .help(action == .pause ? "Pause Turbo mode for this project" : "Resume Turbo mode for this project")
+                    if store.turboSending.contains(threadID) { ProgressView().controlSize(.small) }
                     Spacer()
                     if let chat = store.chatThreads.first(where: { $0.id == threadID }) {
                         Button {
