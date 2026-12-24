@@ -9,7 +9,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
-import type { StatusAnswer } from "./status-executor.js";
+import { statusWorker, type StatusAnswer } from "./status-executor.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { loadPtySpawn, TerminalHost } from "./live-terminal.js";
@@ -17,6 +17,9 @@ import { loadPtySpawn, TerminalHost } from "./live-terminal.js";
 const calls = vi.hoisted(() => ({
   bin: "",
   workers: new Set<import("node:child_process").ChildProcess>(),
+  /** Workers started by loadWorkers, handed to the console in place of its next forks. */
+  loaded: [] as import("node:child_process").ChildProcess[],
+  loading: false,
   leaked: false,
   nativeStarts: 0,
   onAdmit: () => {},
@@ -74,11 +77,21 @@ vi.mock("node:child_process", async original => {
         return child;
       };
       syncBuiltinESMExports();
+      if (${calls.loading}) {
+        // The worker listens for its job last, once everything it imports has run.
+        const on = process.on;
+        process.on = function (event, ...rest) {
+          const listening = on.call(this, event, ...rest);
+          if (event === "message") { process.on = on; process.send({ kind: "loaded" }); }
+          return listening;
+        };
+      }
     `;
     // Exercise the same built entry as an installed console. Vitest's ensure-build verifies it before
     // collection. Compiling the whole Store with tsx under load can consume the entire enqueue budget.
-    const worker = tools.fork(new URL("../dist/status-worker-child.js", file), args, { ...options,
+    const worker = (calls.loading ? undefined : calls.loaded.shift()) ?? tools.fork(new URL("../dist/status-worker-child.js", file), args, { ...options,
       execArgv: ["--import", "data:text/javascript;base64," + Buffer.from(setup).toString("base64")] });
+    if (calls.loading) return worker;
     calls.workers.add(worker);
     worker.on("message", message => {
       if (message && typeof message === "object" && "kind" in message) {
@@ -122,7 +135,22 @@ function stub(name: string, script: string) {
   writeFileSync(file, script);
   chmodSync(file, 0o755);
 }
-beforeEach(() => {
+/** Load real workers before a test's checks begin. On a busy macOS runner, importing the worker's modules took most
+ * of the 3 s a check has (its command takes under 0.1 s), and a check that ends before its command starts is never
+ * asked again. These tests are about where a check runs, so the wait for a loaded worker is theirs, not the check's. */
+async function loadWorkers() {
+  let ready = 0;
+  calls.loading = true;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const worker = statusWorker();
+      worker.once("message", () => { ready++; });
+      calls.loaded.push(worker);
+    }
+  } finally { calls.loading = false; }
+  await expect.poll(() => ready, { timeout: 30_000, message: "status workers loaded" }).toBe(2);
+}
+beforeEach(async () => {
   // Each resolution reads the ACL of every ancestor. Keep the stand-ins out of the deeply
   // nested macOS test root so that path depth alone cannot consume the real command deadline.
   dir = shortTempDir("status-console-");
@@ -146,10 +174,12 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   store.saveWebSession({ idHash: PersistentSessions.hash("a".repeat(64)), account: "alex", csrf, role: "approver",
     generation: store.approverGeneration("alex")!, createdAt: now, lastSeen: now, project: null, projectRevision: 0,
     ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+  await loadWorkers();
   reset();
 });
 afterEach(async () => {
   release();
+  for (const worker of calls.loaded.splice(0)) worker.kill("SIGKILL");
   await new Promise<void>(done => server.close(() => done()));
   store.close();
   vi.unstubAllEnvs();
