@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PageRead } from "../../contracts/canvas-page.js";
 import { pageCitations, type PageEvidence } from "../../contracts/page-citations.js";
-import { KButton } from "../ui/kit/index.js";
-import { section } from "./changes.js";
+import { KButton, KLinkButton } from "../ui/kit/index.js";
+import { DiffRows, section } from "./changes.js";
 import { Preview } from "./markdown.js";
 import { pageRequest } from "./page-drafts.js";
 
@@ -52,6 +52,12 @@ export function CitedPreview({ detail, option, open }: {
   }}><Preview text={text} project={detail.project.id} /></div>;
 }
 
+const localTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function duration(seconds: number) {
+  return seconds < 60 ? seconds + " sec" : Math.round(seconds / 60) + " min";
+}
+
 export default function Evidence({ detail, index, unavailable }: { detail: PageRead; index: number; unavailable: () => void }) {
   const [part, select] = useState(0);
   const [item, show] = useState<PageEvidence | null>();
@@ -85,9 +91,9 @@ export default function Evidence({ detail, index, unavailable }: { detail: PageR
       scope.current = current;
       const result = await read(current + "." + index + ":" + part);
       const next: PageEvidence | null = result.items[0];
-      if (!next || signal.aborted || result.items.length !== 1) throw Error();
+      if (!next?.kind || signal.aborted || result.items.length !== 1) throw Error();
       if (tab) {
-        if (!next.url || next.url !== item?.url || !/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(next.url)) throw Error();
+        if (next.kind !== "pr" || item?.kind !== "pr" || next.url !== item.url || !/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(next.url)) throw Error();
         tab.location.replace(next.url);
       }
       if (!document.hidden) show(next);
@@ -113,18 +119,30 @@ export default function Evidence({ detail, index, unavailable }: { detail: PageR
       <KButton label="Try again" onClick={() => retry(attempt + 1)} />
     </> : <>
       <h2 className="cv-title"><bdi>{item.title}</bdi></h2>
-      <pre className="cv-evidence">{item.text}</pre>
+      {item.kind === "run" && <>
+        <p>{item.status}</p>
+        <p className="cv-time">{localTime.format(item.finishedAt)} · {duration(item.durationSeconds)}</p>
+        <KLinkButton label="Open task" href={`/t/${encodeURIComponent(item.task)}`} />
+      </>}
+      {item.kind === "check" && <>
+        <code>{item.command}</code>
+        {item.exitCode !== undefined && <p>Exit code {item.exitCode}</p>}
+        {item.status && <p>{item.status}</p>}
+      </>}
+      {item.kind === "file" && (item.lines.length ? <DiffRows lines={item.lines} size={item.lines.length} /> :
+        <p>No line changes to show.</p>)}
       {item.shortened && <p>Only part of this item is available.</p>}
-      {item.url && <KButton label="Open on GitHub" onClick={() => {
+      {item.kind === "pr" && <><p>{item.status}</p><KButton label="Open on GitHub" onClick={() => {
         const tab = window.open("about:blank", "_blank");
         if (tab) { tab.opener = null; void load(tab); }
         else show(null);
-      }} />}
-      {item.parts && item.parts > 1 && <>
+      }} /></>}
+      {item.kind === "file" && item.parts > 1 && <>
         <p>Part {part + 1} of {item.parts}</p>
         {part > 0 && <KButton label="Previous part" onClick={() => select(part - 1)} />}
         {part + 1 < item.parts && <KButton label="Next part" onClick={() => select(part + 1)} />}
       </>}
+      {item.commit && <details><summary>Details</summary>Commit <code>{item.commit}</code></details>}
     </>}
   </div></div>;
 }

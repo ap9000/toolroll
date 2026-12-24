@@ -2,22 +2,30 @@
  * Offsets and the 160-unit label limit are UTF-16 on both clients. The ordinal, never
  * the label or a client-provided id, selects the citation on the engine. */
 export type Citation = { start: number; end: number; label: string; kind: string; run: number; file: number | null };
-export type PageEvidence = { title: string; text: string; url?: string; parts?: number; shortened?: boolean };
+export type EvidenceLine = { kind: "added" | "removed" | "same" | "fold"; text: string };
+export type PageEvidence = { title: string; commit?: string; shortened?: boolean } & (
+  | { kind: "run"; task: string; status: string; finishedAt: number; durationSeconds: number }
+  | { kind: "check"; command: string; exitCode?: number; status?: string }
+  | { kind: "pr"; status: string; url: string }
+  | { kind: "file"; lines: EvidenceLine[]; parts: number }
+);
 
 export function pageCitations(body: string): Citation[] {
   const found: Citation[] = [];
   if (!body.includes("[[")) return found;
   let fence = "", ticks = 0, brackets = 0, destination = 0;
-  for (const line of body.matchAll(/[^\r\n]+|\r\n?|\n/g)) {
-    const raw = line[0];
-    if (raw[0] === "\r" || raw[0] === "\n") continue;
+  for (const line of body.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    const raw = line[0].replace(/[\r\n]+$/, "");
     const text = raw.replace(/^(?: {0,3}>[ \t]?)+/, "");
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    const marker = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(text);
     if (fence) {
-      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = "";
+      if (marker?.[1]?.startsWith(fence) && /^[ \t]*$/.test(marker[2]!)) fence = "";
       continue;
     }
-    if (marker) { fence = marker[1]!; ticks = brackets = destination = 0; continue; }
+    if (/^[ \t]*$/.test(text)) { ticks = brackets = destination = 0; continue; }
+    if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) {
+      fence = marker[1]!; ticks = brackets = destination = 0; continue;
+    }
     if (/^(?: {4}|\t| {0,3}\[[^\]]+\]:)/.test(text)) continue;
     for (let i = 0; i < raw.length;) {
       const ch = raw[i++]!;

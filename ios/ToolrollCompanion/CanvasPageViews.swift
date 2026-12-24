@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ToolrollCompanionCore
 import ToolrollSharedUI
 import UniformTypeIdentifiers
@@ -529,7 +530,11 @@ private struct PageDocument<Footer: View>: View {
         }
         .navigationDestination(item: $citation) { target in
             if let current = detail, current.page.digest == target.digest, target.session == app.canvasSession {
-                PageEvidenceView(index: target.index) { reference in
+                PageEvidenceView(index: target.index, openTask: { task in
+                    guard citation == target, current == detail, target.session == app.canvasSession else { return }
+                    close()
+                    openRoute(.task(task))
+                }) { reference in
                     guard citation == target, current == detail, target.session == app.canvasSession else { throw CancellationError() }
                     do {
                         let reply = try await app.canvasFetch { try await $0.pageEvidence(current, reference: reference) }
@@ -765,7 +770,7 @@ private struct PagePreview: View {
             Text("Nothing written yet.").foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(ChatMarkdown.blocks(markdown).enumerated()), id: \.offset) { _, block in
+                ForEach(Array(ChatMarkdown.blocks(markdown, page: true).enumerated()), id: \.offset) { _, block in
                     switch block {
                     case .prose(let text):
                         if let citations, !citations.labels.isEmpty {
@@ -773,8 +778,13 @@ private struct PagePreview: View {
                                 let value = citations.links(in: Self.prose(paragraph))
                                 if let url = value.link, PageCitations.index(url) != nil {
                                     Button { openURL(url) } label: {
-                                        Text(verbatim: String(value.characters)).frame(minWidth: 44, minHeight: 44)
-                                    }
+                                        Text(verbatim: String(value.characters))
+                                            .multilineTextAlignment(.leading)
+                                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain).foregroundStyle(.tint)
+                                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
+                                    CitedParagraph(value: value)
                                 } else {
                                     Text(value).font(.body).lineSpacing(4)
                                 }
@@ -820,6 +830,63 @@ private struct PagePreview: View {
             result.replaceSubrange(range, with: link)
         }
         return result
+    }
+}
+
+/// Keep the sentence in one text container. TextKit wraps the links with the prose and
+/// gives each line a full tap target, including when a link spans two lines.
+private struct CitedParagraph: UIViewRepresentable {
+    let value: AttributedString
+    @Environment(\.openURL) private var openURL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var open: OpenURLAction?
+
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return nil }
+            return UIAction { [weak self] _ in self?.open?(url) }
+        }
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.isEditable = false
+        view.adjustsFontForContentSizeCategory = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.open = openURL
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 44
+        let text = NSMutableAttributedString(attributedString: NSAttributedString(value))
+        text.addAttributes([.foregroundColor: UIColor.label, .font: body, .paragraphStyle: style,
+                            .baselineOffset: max(0, (44 - body.lineHeight) / 2)],
+                           range: NSRange(location: 0, length: text.length))
+        for run in value.runs {
+            guard let intent = run.inlinePresentationIntent else { continue }
+            var traits: UIFontDescriptor.SymbolicTraits = []
+            if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
+            if intent.contains(.emphasized) { traits.insert(.traitItalic) }
+            if intent.contains(.code) { traits.insert(.traitMonoSpace) }
+            if let descriptor = body.fontDescriptor.withSymbolicTraits(traits) {
+                text.addAttribute(.font, value: UIFont(descriptor: descriptor, size: 0), range: NSRange(run.range, in: value))
+            }
+        }
+        view.attributedText = text
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
     }
 }
 

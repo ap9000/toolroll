@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { phoneDiffPart } from "./companion/diff-parts.js";
-import { pageCitations, type Citation, type PageEvidence } from "./contracts/page-citations.js";
+import { pageCitations, type Citation, type EvidenceLine, type PageEvidence } from "./contracts/page-citations.js";
 import { readVerificationView } from "./contracts/verification-view.js";
-import { patchFiles } from "./engine-reads.js";
+import { patchFiles, shownName, shownPatch } from "./engine-reads.js";
+import { cleanLiveText } from "./live-records.js";
 import { pageFileStands, pageProjectId, readPage } from "./pages.js";
 import { terminalDiffView } from "./result-evidence-readers.js";
 import { parseReviewDiff } from "./result-projection.js";
@@ -49,15 +50,17 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
   if (!task || (part && file === null)) return null;
   const run = store.getRun(id);
   if (!run || !runtime.runVisible?.(run)) return null;
-  const heading = "Run " + id;
-  const head = run.headRevision ? "\n" + run.headRevision : "";
+  const revision = run.headRevision && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(run.headRevision) ? { commit: run.headRevision.slice(0, 7) } : {};
   if (kind === "run") {
     const title = store.getTask(task)?.title;
-    if (!title || !run.outcome) return null;
+    if (!title || !run.outcome || !run.finishedAt) return null;
+    const finishedAt = Date.parse(run.finishedAt), started = Date.parse(run.startedAt);
+    if (!Number.isFinite(finishedAt) || !Number.isFinite(started)) return null;
     const outcome = { built: "finished", failed: "failed", refused: "was refused", parked: "paused",
       "no-change": "finished without changes", interrupted: "was interrupted" }[run.outcome];
-    const summary = (run.role === "scout" ? "Investigation " : "Build ") + outcome;
-    return { title: heading, text: [title, summary, "Started " + run.startedAt, "Finished " + run.finishedAt].join("\n") + head };
+    const status = (run.role === "scout" ? "Investigation " : "Build ") + outcome;
+    return { kind, title: cleanLiveText(title), task, status, finishedAt,
+      durationSeconds: Math.max(0, Math.round((finishedAt - started) / 1000)), ...revision };
   }
   if (kind === "pr") {
     const pr = store.publicationForRun(id), grant = store.publicationGrantFor(repo);
@@ -66,8 +69,8 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
         !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/.test(grant.githubRepo) ||
         !pr.prNumber || !Number.isSafeInteger(pr.prNumber) || pr.prNumber < 1) return null;
     const url = "https://github.com/" + grant.githubRepo + "/pull/" + pr.prNumber;
-    return pr.prUrl === url ? { title: grant.githubRepo + " #" + pr.prNumber,
-      text: [heading, pr.remoteState, pr.headSha].filter(Boolean).join("\n"), url } : null;
+    const status = pr.remoteState === "MERGED" ? "Merged" : pr.remoteState === "CLOSED" ? "Closed" : "Open";
+    return pr.prUrl === url ? { kind, title: cleanLiveText(grant.githubRepo) + " #" + pr.prNumber, status, url, ...revision } : null;
   }
   // Bound the artifact set before calling readers that consume all artifacts of one run.
   if (!evidenceRoot || store.handle.prepare("SELECT id FROM artifact WHERE run=? LIMIT 1 OFFSET 256").get(id)) return null;
@@ -80,11 +83,12 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
     if (!result.configured) return null;
     const incomplete = !result.ran && result.failure === "coverage-incomplete";
     const status = result.ran ? result.exitCode === 0 ? "passed" : "failed" : incomplete ? "failed" : "didn’t finish";
-    const exit = result.ran ? "Exit code " + result.exitCode : incomplete ? "Some required checks were missing." : null;
-    return { title: (command.repo.startsWith("quick:") ? "Quick checks " : "Checks ") + status,
-      text: [heading, command.command, exit].filter(Boolean).join("\n") + head };
+    return { kind, title: (command.repo.startsWith("quick:") ? "Quick checks " : "Checks ") + status,
+      command: cleanLiveText(command.command), ...revision,
+      ...(result.ran && result.exitCode !== 0 ? { exitCode: result.exitCode } : {}),
+      ...(incomplete ? { status: "Some required checks were missing." } : {}) };
   }
-  if (file === null) return null;
+  if (kind !== "file" || file === null) return null;
   const artifacts = store.artifactsFor(id).filter(a => a.kind === "terminal-diff");
   if (artifacts.length !== 1 || artifacts[0]!.captureStatus === "failed") return null;
   // Never use the result viewer's live checkout fallback. File indices belong to this sealed patch.
@@ -92,13 +96,19 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
   if (!patch || "problem" in patch) return null;
   const source = patchFiles(patch.text)[file];
   if (!source) return null;
-  const parsed = parseReviewDiff(source), one = parsed.files[0];
+  const parsed = parseReviewDiff(shownPatch(source)), one = parsed.files[0];
   if (!one) return null;
   const read = phoneDiffPart({ version: 1, task, run: id, file: { ...one, file, lineCount: null },
     linesTruncated: parsed.linesTruncated || patch.truncated }, part);
-  const lines = read.file.hunks.flatMap(h => [h.header, ...h.lines.map(line =>
-    (line.kind === "addition" ? "+" : line.kind === "deletion" ? "-" : " ") + line.text)]);
-  return { title: one.path, text: [heading, ...one.meta, ...lines].join("\n"), parts: read.parts, shortened: read.linesTruncated };
+  const lines: EvidenceLine[] = [];
+  for (const hunk of read.file.hunks) {
+    lines.push({ kind: "fold", text: hunk.header.slice(0, hunk.header.indexOf("@@", 2) + 2) });
+    for (const line of hunk.lines) {
+      if (line.kind === "meta") continue;
+      lines.push({ kind: line.kind === "addition" ? "added" : line.kind === "deletion" ? "removed" : "same", text: line.text });
+    }
+  }
+  return { kind, title: shownName(one.path), lines, parts: read.parts, shortened: read.linesTruncated, ...revision };
 }
 
 // No promises, cross-request data cache or transaction. Recheck the reader and the physical Page at both boundaries.
@@ -127,7 +137,9 @@ export function readCitations(runtime: Runtime, repo: string, slug: string, proj
         if (!item) return null;
         const bytes = Buffer.byteLength(JSON.stringify(item));
         if (bytes <= 4096 || (part !== undefined && bytes <= 512 * 1024)) return item;
-        const preview = { ...item, text: item.text.slice(0, 512), shortened: true };
+        const preview = { ...item, title: item.title.slice(0, 512), shortened: true,
+          ...(item.kind === "file" ? { lines: item.lines.slice(0, 5).map(line => ({ ...line, text: line.text.slice(0, 120) })) } : {}),
+          ...(item.kind === "check" ? { command: item.command.slice(0, 512) } : {}) };
         return Buffer.byteLength(JSON.stringify(preview)) <= 4096 ? preview : null;
       } catch { return null; }
     });

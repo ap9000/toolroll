@@ -102,7 +102,7 @@ private actor DemoPage {
     func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
         if id == project.id, let note = notes[name] { return note }
         guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
-        let body = "A half cent can change the total.\n\n[[run:482|Build]]\n\n[[check:482|Project checks]]\n\n" +
+        let body = "See the [[check:482|rounding checks]] for half-cent discounts.\n\n[[run:482|Build]]\n\n[[check:482|Project checks]]\n\n" +
             "[[file:482/3|Checkout.swift]]\n\n[[pr:482|Pull request]]\n\n" + options.map {
             "## Option \($0.key): \($0.title)\n\n\($0.preview ?? "")\n"
         }.joined(separator: "\n") + "\n## Why\n\nThe receipt should match the amount charged."
@@ -174,10 +174,18 @@ struct DemoCanvasSource: CanvasDataSource {
         }
         let scope = String(repeating: "a", count: 64)
         if reference == "capabilities" { return PageEvidenceReply(scope: scope) }
-        let examples = [PageEvidence(title: "Run 482", text: "Round discounts at checkout"),
-                        PageEvidence(title: "Checks passed", text: "Run 482\nswift test\nExit code 0"),
-                        PageEvidence(title: "Checkout.swift", text: "Run 482\n- round(item)\n+ round(total)"),
-                        PageEvidence(title: "example/shop #17", text: "Run 482\nMerged")]
+        let check = PageEvidence(.check, title: "Checks passed", command: "swift test", commit: "12abc34")
+        let examples = [
+            check,
+            PageEvidence(.run, title: "Round discounts at checkout", status: "Build finished",
+                         task: CompanionDemoFixtures.decideTask, finishedAt: 1_798_113_600_000, durationSeconds: 720, commit: "12abc34"),
+            check,
+            PageEvidence(.file, title: "cart/Checkout.swift",
+                         lines: [.init(.fold, "@@ -38 +38 @@"), .init(.removed, "round(item)"), .init(.added, "round(total)")],
+                         commit: "12abc34"),
+            PageEvidence(.pr, title: "example/shop #17", status: "Merged", commit: "12abc34",
+                         url: "https://github.com/example/shop/pull/17")
+        ]
         guard await demoPage.editedBody == nil,
               let index = examples.indices.first(where: { reference == "\(scope).\($0):0" }) else {
             return PageEvidenceReply(items: [nil])

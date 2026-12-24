@@ -11,10 +11,33 @@ public struct PageCitations: Sendable {
         #"^\[\[(run|check|pr|file):([1-9][0-9]{0,15})(?:/(0|[1-9][0-9]{0,5}))?\|([^\[\]|\\`\x00-\x1f\x7f]+)\]\]$"#)
     private static let token = try! NSRegularExpression(pattern: prefix + "([0-9]{1,2})Z")
 
+    // Match ECMAScript trim and URL boundaries exactly. An ordinal selects the record on the server.
+    private static let spaces = CharacterSet(charactersIn:
+        "\u{9}\u{a}\u{b}\u{c}\u{d} \u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}")
+        .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200a}"))
+
+    /// Shared with the native Page block renderers so inline backticks never start a code block.
+    public struct Fence {
+        let marker: String
+        public let info: String
+        private static let pattern = try! NSRegularExpression(pattern: #"^ {0,3}(`{3,}|~{3,})([\s\S]*)$"#)
+
+        public init?(_ line: String) {
+            let raw = line as NSString
+            guard let match = Self.pattern.firstMatch(in: line, range: NSRange(location: 0, length: raw.length)) else { return nil }
+            marker = raw.substring(with: match.range(at: 1))
+            info = raw.substring(with: match.range(at: 2)).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            if marker.hasPrefix("`") && info.contains("`") { return nil }
+        }
+
+        public func closes(_ open: Self) -> Bool { info.isEmpty && marker.hasPrefix(open.marker) }
+    }
+
     public init(_ body: String) {
         guard body.contains("[[") else { labels = []; markdown = body; return }
         let units = Array(body.utf16)
-        var fence = "", ticks = 0, brackets = 0, destination = 0
+        var fence: Fence?
+        var ticks = 0, brackets = 0, destination = 0
         var names: [String] = [], output = "", last = 0, line = 0
         func string(_ range: Range<Int>) -> String { String(decoding: units[range], as: UTF16.self) }
         while line < units.count && names.count < 40 {
@@ -23,16 +46,16 @@ public struct PageCitations: Sendable {
             var i = line
             let start = line
             line = end + 1
-            if start == end { continue }
+            if end + 1 < units.count && units[end] == 13 && units[end + 1] == 10 { line += 1 }
             let raw = string(start..<end)
             let text = raw.replacingOccurrences(of: #"^(?: {0,3}>[ \t]?)+"#, with: "", options: .regularExpression)
-            let marker = text.prefixMatch(of: /[ ]{0,3}(`{3,}|~{3,})(.*)/)
-            if !fence.isEmpty {
-                if let marker, marker.1.hasPrefix(fence), marker.2.trimmingCharacters(in: .whitespaces).isEmpty { fence = "" }
+            let marker = Fence(text)
+            if let open = fence {
+                if marker?.closes(open) == true { fence = nil }
                 continue
             }
-            if let marker {
-                fence = String(marker.1)
+            if marker != nil || text.utf8.allSatisfy({ $0 == 32 || $0 == 9 }) {
+                fence = marker
                 ticks = 0; brackets = 0; destination = 0
                 continue
             }
@@ -51,7 +74,7 @@ public struct PageCitations: Sendable {
                     let prefix = string(at..<min(at + 8, end)).lowercased()
                     if prefix.hasPrefix("http://") || prefix.hasPrefix("https://") {
                         while i < end && units[i] != 60 && units[i] != 62 {
-                            if let scalar = Unicode.Scalar(units[i]), CharacterSet.whitespacesAndNewlines.contains(scalar) { break }
+                            if let scalar = Unicode.Scalar(units[i]), Self.spaces.contains(scalar) { break }
                             i += 1
                         }
                         continue
@@ -81,7 +104,7 @@ public struct PageCitations: Sendable {
                       let run = Int((candidate as NSString).substring(with: match.range(at: 2))), run <= 9_007_199_254_740_991,
                       candidate.hasPrefix("[[file:") == (match.range(at: 3).location != NSNotFound),
                       match.range(at: 4).length <= 160 else { continue }
-                let label = (candidate as NSString).substring(with: match.range(at: 4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (candidate as NSString).substring(with: match.range(at: 4)).trimmingCharacters(in: Self.spaces)
                 guard !label.isEmpty, label.range(of: #"[\p{Cc}\p{Cf}]"#, options: .regularExpression) == nil else { continue }
                 output += string(last..<at) + Self.prefix + String(names.count) + "Z"
                 last = i
@@ -116,16 +139,42 @@ public struct PageCitations: Sendable {
 }
 
 public struct PageEvidence: Decodable, Sendable {
-    public let title, text: String
+    public enum Kind: String, Decodable, Sendable { case run, check, file, pr }
+    public struct Line: Decodable, Sendable {
+        public enum Kind: String, Decodable, Sendable { case added, removed, same, fold }
+        public let kind: Kind
+        public let text: String
+
+        public init(_ kind: Kind, _ text: String) { self.kind = kind; self.text = text }
+    }
+
+    public let kind: Kind
+    public let title: String
+    public var task, status, command, commit: String?
+    public var finishedAt: Double?
+    public var durationSeconds, exitCode: Int?
+    public var lines: [Line]?
     public var parts: Int?
     public var shortened: Bool?
     private var url: String?
     public var pullRequest: URL? {
-        guard let url, url.wholeMatch(of: #/https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/#) != nil else { return nil }
+        guard kind == .pr, let url, url.wholeMatch(of: #/https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/#) != nil else { return nil }
         return URL(string: url)
     }
 
-    public init(title: String, text: String) { self.title = title; self.text = text }
+    public init(_ kind: Kind, title: String, status: String? = nil, task: String? = nil, finishedAt: Double? = nil,
+                durationSeconds: Int? = nil, command: String? = nil, lines: [Line]? = nil, commit: String? = nil, url: String? = nil) {
+        self.kind = kind
+        self.title = title
+        self.status = status
+        self.task = task
+        self.finishedAt = finishedAt
+        self.durationSeconds = durationSeconds
+        self.command = command
+        self.lines = lines
+        self.commit = commit
+        self.url = url
+    }
 }
 
 public struct PageEvidenceReply: Decodable, Sendable {

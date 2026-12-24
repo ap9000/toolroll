@@ -264,7 +264,7 @@ struct NativeMarkdownView: View {
     var citations: PageCitations?
 
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(markdown)
+        MarkdownBlockParser.parse(markdown, page: canvasPage)
     }
 
     var body: some View {
@@ -510,7 +510,7 @@ private enum MarkdownBlock {
 }
 
 private enum MarkdownBlockParser {
-    static func parse(_ source: String) -> [MarkdownBlock] {
+    static func parse(_ source: String, page: Bool) -> [MarkdownBlock] {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var i = 0
@@ -524,11 +524,15 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let fence = page ? PageCitations.Fence(line) : nil
+            if page ? fence != nil : trimmed.hasPrefix("```") {
+                let lang = fence?.info ?? String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 i += 1
                 var codeLines: [String] = []
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count {
+                    if let fence {
+                        if PageCitations.Fence(lines[i])?.closes(fence) == true { break }
+                    } else if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { break }
                     codeLines.append(lines[i])
                     i += 1
                 }
@@ -623,7 +627,8 @@ private enum MarkdownBlockParser {
             var paraLines: [String] = []
             while i < lines.count {
                 let t = lines[i].trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") || t.hasPrefix("```") || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
+                let startsCode = page ? PageCitations.Fence(lines[i]) != nil : t.hasPrefix("```")
+                if t.isEmpty || t.hasPrefix("#") || startsCode || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
                     break
                 }
                 if t.contains("|"), i + 1 < lines.count, lines[i + 1].contains("---") {

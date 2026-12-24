@@ -48,10 +48,11 @@ func renderWindowsForReview() async throws {
         ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("canvas-evidence", CGSize(width: 620, height: 580), { _ in
-            AnyView(PageEvidenceView(index: 0) { reference in
+            AnyView(PageEvidenceView(index: 0, openTask: { _ in }) { reference in
                 if reference == "capabilities" { return PageEvidenceReply(scope: String(repeating: "a", count: 64)) }
-                return PageEvidenceReply(items: [PageEvidence(title: "Checkout.swift",
-                    text: "Run 482\n@@ -38 +38 @@\n- round(item)\n+ round(total)")])
+                return PageEvidenceReply(items: [PageEvidence(.file, title: "cart/Checkout.swift",
+                    lines: [.init(.fold, "@@ -38 +38 @@"), .init(.removed, "round(item)"), .init(.added, "round(total)")],
+                    commit: "12abc34")])
             })
         }, { _ in }),
         ("canvas-history", CGSize(width: 620, height: 580), { _ in

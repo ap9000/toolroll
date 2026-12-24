@@ -164,4 +164,14 @@
   border: none; background: none; color: var(--tr-tint-action); font: inherit; text-decoration: underline;
   white-space: normal; overflow-wrap: anywhere; text-align: start; cursor: pointer;
 }
-.cv-pane .cv-evidence { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--tr-type-mono); }
+/* Keep the same header and keyboard treatment in History and Evidence. */
+.cv-back .cv-top { flex-wrap: nowrap; gap: 16px; }
+.cv-back .cv-top strong { flex: 0 1 auto; }
+.cv-back .cv-top button { flex-shrink: 0; min-height: 44px; }
+.cv-back .cv-top button:focus:not(:focus-visible) { outline: none; box-shadow: none; background: transparent; }
+.cv-pane .cv-back .cv-paper .cv-title::first-letter { text-transform: none; }
+.cv-pane .cv-back .cv-body .cv-paper .cv-title { margin: 0; text-transform: none; }
+.cv-back .cv-history > .k-btn { justify-self: start; min-height: 44px; }
+.cv-back .cv-history p { margin: 0; font: var(--tr-type-body); }
+.cv-back .cv-history .cv-time { color: var(--tr-text-secondary); }
+.cv-back .cv-history code { font: var(--tr-type-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

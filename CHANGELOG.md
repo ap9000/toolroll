@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Page evidence** — Open a cited run, check result, saved file diff or pull request and return to the same spot in Canvas.
+- **Page evidence** — Open builds, checks, color-coded file changes and pull requests from Canvas. Saved diffs hide credentials as chat does.
 
 ## 0.9.218 — 2026-12-24
 

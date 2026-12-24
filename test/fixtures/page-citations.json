@@ -1,4 +1,10 @@
 [
+  {"body":"[[run:1|\uFEFFBuild]] [[run:2|Second]] [[run:3|\u0085bad]] [[run:4|Fourth]]","labels":["Build","Second","Fourth"]},
+  {"body":"https://example.org/\uFEFF[[run:1|After]] https://example.org/\u0085[[run:2|ignored]]","labels":["After"]},
+  {"body":"```\n```\u000cnot-a-close\n[[run:1|hidden]]\n```\n[[run:2|Visible]]","labels":["Visible"]},
+  {"body":"TODO [check\n\n[[run:1|One]]\n`oops\n \t\n[[run:2|Two]]\n[x](open\r\n\r\n[[run:3|Three]]","labels":["One","Two","Three"]},
+  {"body":"```inline``` [[run:1|Outside]]\n```\n[[run:2|Code]]\n```\n[[run:3|After]]","labels":["Outside","After"]},
+  {"body":"`code\r\n[[run:1|inside]]` [[run:2|After]]","labels":["After"]},
   {"body":"See [[check:482|Project checks]], [[run:482|Build]], [[file:482/3|Checkout.swift]] and [[pr:482|Pull request]].","labels":["Project checks","Build","Checkout.swift","Pull request"]},
   {"body":"`[[run:1|example]]` and ``a ` [[run:2|code]]``\n~~~swift\r\n[[pr:2|ignored]]\n~~~\n    [[run:1|indented]]\n[[file:1/0|First]]","labels":["First"]},
   {"body":"\\[[run:2|escaped]] [see [[check:3|label]]](https://example.org) [a](url([[run:4|target]])) [[pr:3|PR]]","labels":["PR"]},

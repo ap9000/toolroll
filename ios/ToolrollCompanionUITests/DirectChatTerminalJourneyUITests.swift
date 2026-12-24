@@ -99,14 +99,38 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(option.waitForExistence(timeout: 10))
         option.tap()
         shot("canvas-page-\(mode)")
-        for (label, title) in [("Build", "Run 482"), ("Project checks", "Checks passed"),
-                               ("Checkout.swift", "Checkout.swift"), ("Pull request", "example/shop #17")] {
-            let link = app.buttons[label].firstMatch
+        var left: CGFloat?
+        for (label, title) in [("rounding checks", "Checks passed"), ("Build", "Round discounts at checkout"),
+                               ("Project checks", "Checks passed"), ("Checkout.swift", "cart/Checkout.swift"),
+                               ("Pull request", "example/shop #17")] {
+            let inline = label == "rounding checks"
+            let link = inline ? app.links[label].firstMatch : app.buttons[label].firstMatch
             XCTAssertTrue(link.waitForExistence(timeout: 10))
             XCTAssertGreaterThanOrEqual(link.frame.height, 43.9)
+            if !inline {
+                if let left { XCTAssertEqual(link.frame.minX, left, accuracy: 1) }
+                else { left = link.frame.minX }
+            }
             let y = link.frame.midY
             link.tap()
             waitFor(title)
+            switch label {
+            case "Build":
+                waitFor("Build finished")
+                waitFor("12 min")
+                waitFor("Open task")
+            case "Checkout.swift":
+                waitFor("Removed round(item)")
+                waitFor("Added round(total)")
+            case "Pull request":
+                waitFor("Merged")
+                waitFor("Open on GitHub")
+            default:
+                waitFor("swift test")
+                XCTAssertFalse(element(containing: "Exit code").exists)
+            }
+            waitFor("Details").tap()
+            waitFor("12abc34")
             shot("canvas-evidence-\(label)-\(mode)")
             app.navigationBars["Evidence"].buttons.firstMatch.tap()
             XCTAssertTrue(link.waitForExistence(timeout: 10))

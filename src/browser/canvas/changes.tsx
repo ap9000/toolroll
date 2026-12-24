@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import type { EvidenceLine as Line } from "../../contracts/page-citations.js";
 import { pageParts } from "../../contracts/canvas-page.js";
 import type { PageRead as Detail } from "../../contracts/canvas-page.js";
 
@@ -11,8 +12,6 @@ export function section(body: string, key: string) {
     `## Option ${key}${selected.title ? ": " + selected.title : ""}\n${selected.body}`;
   return [parts.before, middle, parts.after].join("\n");
 }
-
-type Line = { kind: "added" | "removed" | "same" | "fold"; text: string };
 
 function compare(before: string, after: string) {
   if (before === after) return [];
@@ -56,10 +55,10 @@ export function Changes({ base, current, option, paged = false }: {base: Detail[
   if (base.state === "unreadable") return <p role="status">Couldn’t read the last saved version.</p>;
   if (base.state === "none") return <p role="status">Nothing saved in git yet, so everything here is new.</p>;
   if (!lines.length) return <p role="status">{base.state === "edit" ? "The title and text are the same." : "No changes since the last commit."}</p>;
-  return <Rows lines={lines} size={paged ? 300 : lines.length} />;
+  return <DiffRows lines={lines} size={paged ? 300 : lines.length} />;
 }
 
-function Rows({lines,size}: {lines:Line[];size:number}) {
+export function DiffRows({lines,size}: {lines:Line[];size:number}) {
   const [range, move] = useState<{ lines: Line[]; start: number }>();
   const start = range?.lines === lines ? range.start : 0;
   const show = (start: number) => move({lines,start});
