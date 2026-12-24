@@ -2107,10 +2107,12 @@ export function runAcpSession(
 
     const onLine = (framed: BoundedJsonlLine): void => {
       if (settled) return;
+      // The agent has exited and answered: this is another writer on its output.
+      if (framed.overflowed && exited() && conversation.phase() === "ended") return;
       armHandshake();
       const reaction = framed.overflowed
         ? (conversation.refuse("the agent wrote a line too long to read"), { send: [], live: [] })
-        : conversation.receive(framed.prefix.toString("utf8"));
+        : conversation.receive(framed.prefix.toString("utf8"), exited());
       write(reaction.send);
       const id = conversation.sessionId();
       if (id !== null && announced === null) {

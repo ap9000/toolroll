@@ -4,6 +4,13 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.213 — 2026-12-23
+
+A finished build stays finished.
+
+### Fixed
+- A build that had finished could be marked as failed when a program its agent left running wrote something afterwards.
+
 ## 0.9.212 — 2026-12-23
 
 Toolroll stays quick when several projects work at once.
