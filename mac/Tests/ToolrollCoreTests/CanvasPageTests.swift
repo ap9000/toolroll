@@ -81,6 +81,38 @@ struct CanvasPageTests {
         let fields = try JSONDecoder().decode([String: String].self, from: Data(post.body.utf8))
         #expect(fields["expectedDigest"] == "seen" && fields["project"] == "p1" && fields["csrf"] == "csrf-1")
         #expect(fields["body"] == edit.body && fields["draftScope"] == edit.owner)
+        #expect(fields["idempotencyKey"] == edit.idempotencyKey)
+    }
+
+    @Test func pageSaveRefusals() async throws {
+        let server = StubServer { _, index in
+            switch index {
+            case 0: return .refused(409, "Toolroll restarted — reconnect to make changes.")
+            case 1: return .json(409, #"{"error":"pages-folder","message":"stale"}"#)
+            case 2: return .json(409, "<h1>Toolroll restarted</h1>")
+            case 3: return .json(413, #"{"error":"too-large"}"#)
+            default: return .json(409, #"{"error":"exists","message":"Already here."}"#)
+            }
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let edit = CanvasPageEdit(project: "p1", owner: "reader", slug: "receipt", title: "Receipt",
+                                  body: "Show the total.", expectedDigest: nil)
+        for hint in ["reconnect", "try again", "reconnect", "256 KB"] {
+            do {
+                _ = try await client.saveCanvasPage(edit)
+                Issue.record("Unexpected save")
+            } catch {
+                #expect(!(error is CanvasPageConflict))
+                #expect(error.localizedDescription.localizedCaseInsensitiveContains(hint))
+            }
+        }
+        await #expect(throws: CanvasPageConflict.self) { try await client.saveCanvasPage(edit) }
+        for request in server.requests {
+            let fields = try JSONDecoder().decode([String: String].self, from: Data(request.body.utf8))
+            #expect(fields["idempotencyKey"] == edit.idempotencyKey)
+        }
     }
 
     @Test func decisionBoundaries() {

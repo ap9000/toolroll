@@ -504,12 +504,18 @@ export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<st
   return JSON_BODIES.get(params) ?? null;
 }
 
+export class BodyTooLarge extends Error {}
+
 export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request) {
+  // Leave the socket open for a 413 even when the request is still streaming.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += (chunk as Buffer).length;
-    if (size > cap) throw new Error("body too large");
+    if (size > cap) {
+      request.resume();
+      throw new BodyTooLarge("body too large");
+    }
     chunks.push(chunk as Buffer);
   }
   const raw = Buffer.concat(chunks).toString("utf8");

@@ -1,5 +1,5 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import type { PageRead, PageRecord } from "../../contracts/canvas-page.js";
+import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, type PageRead, type PageRecord } from "../../contracts/canvas-page.js";
 import { FormToken } from "../ui/index.js";
 import { KButton } from "../ui/kit/index.js";
 import { threadWhen } from "../views/when.js";
@@ -8,6 +8,7 @@ import { loadDocument } from "../navigate.js";
 import { draftKey, draftsEnded, pageRequest, readPageDraft, storePageDraft } from "./page-drafts.js";
 import { Changes } from "./changes.js";
 import { pageLink, Preview } from "./markdown.js";
+import { canvasEscape } from "./pane.js";
 
 export const api = "/engine/canvas/pages";
 
@@ -18,21 +19,24 @@ export async function read(slug: string, project: string, base = false): Promise
   if (!response.ok) throw new Error("Page unavailable", { cause: response.status });
   return response.json();
 }
-const limit = 256 * 1024;
 type Text = { title: string; body: string };
-type Draft = Text & { slug: string; digest: string | null; mine?: Text };
+type Draft = Text & { slug: string; digest: string | null; mine?: Text; idempotencyKey?: string };
 const documentText = ({title,body}:Text) => title + "\n" + body;
 const fromPage = (p: PageRecord) => ({title:p.frontmatter.title, body:p.body});
 export const savedText = (p: PageRecord) => documentText(fromPage(p));
 const fits = (t:Text) => typeof t.title === "string" && t.title.length <= 200 &&
-  typeof t.body === "string" && new TextEncoder().encode(t.body).length <= limit;
+  typeof t.body === "string" && new TextEncoder().encode(t.body).length <= MAX_PAGE_BYTES;
 
 export function recover(key:string, slug?:string): Draft | null {
   try {
     const data = readPageDraft(key);
     if (data && typeof data.slug === "string" && fits(data) && (!data.mine || fits(data.mine)) &&
         (slug ? typeof data.digest === "string" && data.slug === slug && /^[a-f0-9]{64}$/.test(data.digest) :
-          /^page-[a-f0-9]{32}$/.test(data.slug) && data.digest === null)) return data;
+          /^page-[a-f0-9]{32}$/.test(data.slug) && data.digest === null)) {
+      // Drafts saved before retry keys were introduced still need a stable key on retry.
+      if (typeof data.idempotencyKey !== "string") data.idempotencyKey = crypto.randomUUID();
+      return data;
+    }
   } catch { /* Editing still works when local storage is unavailable. */ }
   return null;
 }
@@ -140,6 +144,7 @@ export function Writing({owner,project,original,cancel,saved}: {
 
   function change(next:Draft, latest = current) {
     if (!fits(next)) { say("Use up to 200 characters for the title and keep the page under 256 KB."); return; }
+    next = {...next, idempotencyKey:crypto.randomUUID()};
     setCopyText("");
     setDraft(next);
     say("");
@@ -169,12 +174,21 @@ export function Writing({owner,project,original,cancel,saved}: {
       const path = current ? api + "/" + encodeURIComponent(draft.slug) : api;
       const response = await pageRequest(path, {
         method:"POST", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
-        body:JSON.stringify({project, draftScope:owner, title, body:draft.body,
+        body:JSON.stringify({project, draftScope:owner, title, body:draft.body, idempotencyKey:draft.idempotencyKey,
           ...(current ? {expectedDigest:draft.digest,rationale:"Edited in Canvas."} : {slug:draft.slug,rationale:"Created in Canvas."})}),
       });
       if (!mounted.current) return;
       if (response.status === 409) {
+        const reason = await response.json().then(value => value?.error, () => null);
+        if (reason !== "stale" && reason !== "exists") {
+          say(reason === "pages-folder" ? "Check the project’s Pages folder and try again." :
+            reason === "different-edit" ? "Copy your text and reopen the page to check what was saved." :
+            "Copy your text, reconnect to Toolroll, then save again.");
+          return;
+        }
+        if (!mounted.current) return;
         const detail = await read(draft.slug,project);
+        if (!mounted.current) return;
         if (!detail.canEdit || detail.draftScope !== owner || detail.project.id !== project || detail.page.slug !== draft.slug) throw Error();
         setBase(detail);
         show(false);
@@ -182,7 +196,8 @@ export function Writing({owner,project,original,cancel,saved}: {
       }
       if (!response.ok) {
         say(response.status === 403 ? "You can’t save this page. Copy your text before leaving." :
-          response.status === 413 || response.status === 400 ? "Check the title and shorten the page, then save again." :
+          response.status === 413 ? PAGE_TOO_LARGE :
+          response.status === 400 ? "Check the title and shorten the page, then save again." :
           "Couldn’t save. Check your connection and try again.");
         return;
       }
@@ -209,7 +224,7 @@ export function Writing({owner,project,original,cancel,saved}: {
     const keys = (event:KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
       const saving = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
-      if (!saving && event.key !== "Escape") return;
+      if (!saving && !canvasEscape(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (saving) void save(); else discard();

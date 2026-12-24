@@ -67,6 +67,30 @@ describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
 
+  test.each(["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"])("large edits and bounded requests at %s", async base => {
+    const w = await openWorld(); worlds.push(w);
+    const send = (path: string, fields: object) => w.send(base + path,
+      { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json" }, "POST",
+      JSON.stringify({ repo: w.repo, rationale: "Write notes", ...fields }));
+    const body = 'é"\n'.repeat(65_400);
+    const made = await send("", { slug: "notes", body });
+    expect(made.status, made.body.slice(0, 120)).toBe(201);
+    const saved = await send("/notes", { expectedDigest: JSON.parse(made.body).page.digest, body: body + "End" });
+    expect(saved.status).toBe(200);
+    const expectedDigest = JSON.parse(saved.body).page.digest;
+    for (const size of [256 * 1024, 256 * 1024 + 1, 2 * 1024 * 1024]) {
+      const refused = await send("/notes", { expectedDigest, body: "x".repeat(size) });
+      expect(refused.status).toBe(413);
+      expect(JSON.parse(refused.body)).toMatchObject({ ok: false, message: expect.stringMatching(/256 KB/) });
+    }
+    for (const action of ["link", "attach"]) {
+      const refused = await send("/notes/" + action, { padding: "x".repeat(64 * 1024), target: "other", taskId: "one" });
+      expect(refused.status).toBe(413);
+    }
+    const read = await w.send(base + "/notes?repo=" + encodeURIComponent(w.repo), { cookie: w.cookie });
+    expect(JSON.parse(read.body).page).toMatchObject({ digest: expectedDigest, body: body + "End" });
+  });
+
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {
     const w = await openWorld(); worlds.push(w);
     const anon = await w.send("/api/pages?repo=" + encodeURIComponent(w.repo));

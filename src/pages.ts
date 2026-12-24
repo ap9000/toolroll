@@ -14,7 +14,7 @@ import { run } from "./exec.js";
 import { canonicalProject } from "./project.js";
 import { identityOf } from "./project-learning.js";
 import { checkoutGit, recordedCommonDir } from "./teardown-git.js";
-import { PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
+import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
   type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
 import { readRoadmapBoard, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
@@ -23,7 +23,6 @@ export type { Backlink, PageOption, PageRecord, PageReturn, PageSummary, Resolve
 
 const PAGE_SCHEMA = "page/v1";
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
-const MAX_PAGE_BYTES = 256 * 1024;
 const MAX_PAGES = 500;
 const MAX_ATTACHMENTS = 20;
 const THREAD_ID = /^[a-f0-9]{32}$/;
@@ -313,7 +312,8 @@ function checkWrite(input: PageWrite): PageFailure | null {
   if (input.title !== undefined && (typeof input.title !== "string" || input.title.trim() === "" || input.title.length > 200)) return fail(400, "bad-title", "title must be 1 to 200 characters.");
   if (input.genre !== undefined && !isPageGenre(input.genre)) return fail(400, "bad-genre", "genre must be one of " + PAGE_GENRES.join(", ") + ".");
   if (input.status !== undefined && !(PAGE_STATUSES as readonly string[]).includes(input.status)) return fail(400, "bad-status", "status must be one of " + PAGE_STATUSES.join(", ") + ".");
-  if (input.body !== undefined && (typeof input.body !== "string" || Buffer.byteLength(input.body) > MAX_PAGE_BYTES)) return fail(400, "bad-body", "body must be text under 256 KB.");
+  if (input.body !== undefined && typeof input.body !== "string") return fail(400, "bad-body", "Page content must be text.");
+  if (input.body !== undefined && Buffer.byteLength(input.body) > MAX_PAGE_BYTES) return pageTooLarge();
   if (input.links !== undefined && (!Array.isArray(input.links) || input.links.length > 100 || input.links.some(one => pageSlugProblem(one) !== null))) return fail(400, "bad-links", "links must be up to 100 page slugs.");
   const attachments = (value: unknown, shape: RegExp) => Array.isArray(value) && value.length <= MAX_ATTACHMENTS && value.every(one => typeof one === "string" && shape.test(one));
   if (input.threadIds !== undefined && !attachments(input.threadIds, THREAD_ID)) return fail(400, "bad-thread", "threadIds must be up to 20 Direct Chat thread ids (32 hex characters).");
@@ -324,10 +324,13 @@ function checkWrite(input: PageWrite): PageFailure | null {
   return null;
 }
 
+function pageTooLarge(): PageFailure {
+  return fail(413, "too-large", PAGE_TOO_LARGE);
+}
+
 function writeAtomic(dir: string, slug: string, text: string, previous?: string): ParsedPage {
-  if (Buffer.byteLength(text) > MAX_PAGE_BYTES || Buffer.from(text).toString() !== text) {
-    return fail(400, "bad-body", "Check the text and keep the whole page under 256 KB.");
-  }
+  if (Buffer.byteLength(text) > MAX_PAGE_BYTES) return pageTooLarge();
+  if (Buffer.from(text).toString() !== text) return fail(400, "bad-body", "Check the page for invalid characters.");
   const parsed = parsePage(slug, text);
   if (!parsed.ok) return parsed;
   const path = join(dir, slug + ".md");

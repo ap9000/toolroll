@@ -373,6 +373,14 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await capture("empty");
       await title.fill("Payment notes");
       await body.fill("Offer a receipt.");
+      const loseReply = async route => {
+        const answer = await route.fetch();
+        if (!answer.ok()) throw Error("First save failed");
+        await route.abort("connectionreset");
+      };
+      await page.route("**/engine/canvas/pages", loseReply, { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
       await button("Save").click();
       await button("Edit").waitFor();
       const slug = await pane.getAttribute("data-canvas-pane");
@@ -395,7 +403,8 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       const preview = await positions();
       await button("Write").click();
       await title.fill("Receipts");
-      const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(32);
+      const lines = width === 1280 && colorScheme === "light" ? 2000 : 32;
+      const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(lines);
       await body.fill(mine);
       const innerScroll = await body.evaluate(node => node.scrollHeight - node.clientHeight);
       if ([writing, preview].some(mode => mode.some(([x,y], i) => x !== reading[i][0] || Math.abs(y - reading[i][1]) > 2)))
@@ -409,11 +418,26 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await body.waitFor();
       if (await body.inputValue() !== mine || await title.inputValue() !== "Receipts") throw Error("Lost page draft");
       await capture("editing");
+      const savePath = "**/engine/canvas/pages/" + slug;
+      for (const [status, html, action] of [
+        [409, "Toolroll restarted", /reconnect/i],
+        [403, "Only approvers can edit", /copy your text/i],
+      ]) {
+        await page.route(savePath, route => route.fulfill({ status, contentType: "text/html", body: html }), { times: 1 });
+        await button("Save").click();
+        await pane.locator('[role="status"]').filter({ hasText: action }).waitFor();
+        if (await body.inputValue() !== mine || !await button("Copy mine").isVisible()) throw Error("Lost text on refusal");
+        await capture("refused-" + status);
+      }
       await page.route("**/engine/canvas/pages/" + slug, route => route.abort("internetdisconnected"), { times: 1 });
       await button("Save").click();
       await pane.getByText(/Couldn’t confirm the save/).waitFor();
       if (await body.inputValue() !== mine) throw Error("Lost changes after disconnect");
       await capture("offline");
+      // Lose the reply after the write reached disk. A retry must confirm that same save.
+      await page.route(savePath, loseReply, { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
       await button("Preview").click();
       await pane.getByText(/Email the receipt/).first().waitFor();
       await page.keyboard.press("Meta+s");
@@ -459,6 +483,19 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       const stores = () => shared.evaluate(() => [sessionStorage, localStorage].map(store =>
         Object.keys(store).filter(key => key.startsWith("toolroll.page.")).length).join());
       if (await stores() !== "1,0") throw Error("Expected one draft in this tab only");
+      for (const [trigger, overlay] of [["[aria-label=Account]", ".k-menu"], ["[data-rail-search]", "[role=dialog]"]]) {
+        const dismissals = [];
+        const dismiss = dialog => { dismissals.push(dialog.type()); return dialog.dismiss(); };
+        shared.on("dialog", dismiss);
+        try {
+          await shared.locator(trigger).click();
+          await shared.locator(overlay).waitFor();
+          await shared.keyboard.press("Escape");
+          if (dismissals.length) throw Error("Escape prompted to discard while an overlay was open");
+          await shared.locator(overlay).waitFor({ state: "hidden" });
+          if (await markdown.inputValue() !== "Check the refund amount privately.") throw Error("Escape lost draft");
+        } finally { shared.off("dialog", dismiss); }
+      }
       await shared.getByRole("button", { name: "Account", exact: true }).click();
       const prompts = [];
       shared.on("dialog", dialog => { prompts.push(dialog.type()); return dialog.accept(); });

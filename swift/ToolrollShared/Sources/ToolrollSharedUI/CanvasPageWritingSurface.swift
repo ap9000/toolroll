@@ -215,7 +215,12 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
             #endif
             VStack(alignment: .leading, spacing: 8) {
                 if storageFailed && dirty { Text("Draft not saved here. Copy before leaving.") }
-                if let message { Text(verbatim: message) }
+                if let message {
+                    Text(verbatim: message)
+                    #if os(macOS)
+                    if dirty && !conflict { Button("Copy mine") { copy(mine) }.buttonStyle(.link) }
+                    #endif
+                }
             }
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: 680, alignment: .leading)
@@ -306,6 +311,8 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
             value.base = CanvasPageBase(state: "edit", body: base?.fullText ?? "")
             clear()
             saved(value)
+        } catch let problem as CanvasPageSaveFailure {
+            message = problem.errorDescription
         } catch {
             message = "Couldn’t confirm the save. Check your connection."
         }

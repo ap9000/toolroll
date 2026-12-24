@@ -201,6 +201,20 @@ public struct CanvasPageConflict: Error {
     public init() {}
 }
 
+public enum CanvasPageSaveFailure: LocalizedError {
+    case reconnect, tooLarge, readOnly, folder, differentEdit
+
+    public var errorDescription: String? {
+        switch self {
+        case .reconnect: "Copy your text, reconnect to Toolroll and try again."
+        case .tooLarge: "Shorten the page to fit within 256 KB, including page details."
+        case .readOnly: "You can’t save this page. Copy your text before leaving."
+        case .folder: "Check the project’s Pages folder and try again."
+        case .differentEdit: "Copy your text and reopen the page to check what was saved."
+        }
+    }
+}
+
 public struct CanvasPageEdit: Codable, Sendable, Equatable {
     public let project: String
     public let owner: String

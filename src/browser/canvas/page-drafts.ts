@@ -49,11 +49,11 @@ export function clearPageDrafts(signOut = false) {
 export async function pageRequest(path: string, init: RequestInit) {
   const response = await fetch(path, {...init, redirect:"manual"});
   if (response.status === 403) {
-    // A read-only account can still copy its work. The server also uses 403 for a rejected sign-in.
+    // Route policy can return HTML when an approver becomes a viewer. Only an explicit session
+    // refusal ends the draft here. Signed-out requests also get a 401 or a redirect to login.
     const reason = await response.clone().json().then(body => body?.error, () => null);
-    if (reason === "viewer-read-only" || reason === "demo") return response;
-  }
-  if (response.status === 401 || response.status === 403 || response.type === "opaqueredirect") clearPageDrafts();
+    if (reason === "session") clearPageDrafts();
+  } else if (response.status === 401 || response.type === "opaqueredirect") clearPageDrafts();
   return response;
 }
 

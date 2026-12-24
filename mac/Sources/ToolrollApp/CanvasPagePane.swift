@@ -27,10 +27,11 @@ struct CanvasPagePane: View {
             CanvasPageWritingSurface(project: list.project.id, owner: owner, original: pages.detail, storage: drafts,
                 save: { edit in
                     guard client === store.client, store.pageDrafts === drafts, pages.writing else { throw CancellationError() }
+                    let cookie = store.localSessionCookie?.value
                     let result: CanvasPageDetail
                     do { result = try await client.saveCanvasPage(edit) }
                     catch ToolrollClientError.unauthenticated {
-                        guard store.pageDrafts === drafts else { throw CancellationError() }
+                        guard store.pageDrafts === drafts, store.localSessionCookie?.value == cookie else { throw CancellationError() }
                         store.resetPageDrafts()
                         pages.close()
                         throw CancellationError()

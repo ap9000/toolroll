@@ -55,6 +55,7 @@ extension ToolrollClient {
 
     public func saveCanvasPage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail {
         var fields = edit.fields
+        fields["idempotencyKey"] = edit.idempotencyKey
         let creating = edit.expectedDigest == nil
         if creating { fields["slug"] = edit.slug }
         fields["rationale"] = creating ? "Created in Canvas." : "Edited in Canvas."
@@ -62,8 +63,16 @@ extension ToolrollClient {
         let request = try makeRequest(path: Self.pagesPath(creating ? nil : edit.slug), method: "POST",
                                       body: JSONSerialization.data(withJSONObject: fields), includeMutationKey: true)
         do {
-            return try await send(request, as: CanvasPageDetail.self, allowRedirects: false, preserveConflict: true)
-        } catch ToolrollClientError.httpStatus(409, _) { throw CanvasPageConflict() }
+            return try await send(request, as: CanvasPageDetail.self, allowRedirects: false, conflictError: { code, _ in
+                switch code {
+                case "stale", "exists": CanvasPageConflict()
+                case "pages-folder": CanvasPageSaveFailure.folder
+                case "different-edit": CanvasPageSaveFailure.differentEdit
+                default: CanvasPageSaveFailure.reconnect
+                }
+            }, preserveForbidden: true)
+        } catch ToolrollClientError.httpStatus(413, _) { throw CanvasPageSaveFailure.tooLarge }
+        catch ToolrollClientError.httpStatus(403, _) { throw CanvasPageSaveFailure.readOnly }
     }
 
     public func chooseCanvasPage(_ detail: CanvasPageDetail, option: String) async throws -> CanvasPageDetail {
@@ -74,7 +83,9 @@ extension ToolrollClient {
         if case .localSession(let credentials) = transport { fields["csrf"] = credentials.csrf }
         let request = try makeRequest(path: Self.pagesPath(detail.page.slug), method: "POST",
                                       body: JSONSerialization.data(withJSONObject: fields), includeMutationKey: true)
-        var saved = try await send(request, as: CanvasPageDetail.self, allowRedirects: false, preserveConflict: true)
+        var saved = try await send(request, as: CanvasPageDetail.self, allowRedirects: false, conflictError: { code, message in
+            code == "stale" ? ToolrollClientError.httpStatus(409, message) : ToolrollClientError.refused(message)
+        })
         guard saved.page.slug == detail.page.slug, saved.project.id == detail.project.id,
               saved.page.frontmatter.chosenOption == option, saved.page.frontmatter.status == "decided"
         else { throw ToolrollClientError.refused("Couldn’t confirm the choice.") }

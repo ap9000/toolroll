@@ -799,14 +799,16 @@ public final class WorkbenchStore {
 
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
+    private let pageDraftDirectory: URL
+    private var pageDraftIdentity: (account: String, install: String)?
     private(set) var pageDrafts: CanvasPageDraftStore?
 
     func resetPageDrafts(session: String? = nil) {
+        pageDraftIdentity = nil
         pageDrafts?.endSession()
         pageDrafts = session.flatMap { key in
             guard !key.isEmpty else { return nil }
-            return CanvasPageDraftStore(directory: URL.applicationSupportDirectory.appending(path: "Toolroll/CanvasPageDrafts"),
-                                        session: key)
+            return CanvasPageDraftStore(directory: pageDraftDirectory, session: key)
         }
     }
 
@@ -827,7 +829,10 @@ public final class WorkbenchStore {
     private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
-    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"), preferences: UserDefaults = .standard) {
+    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"),
+                preferences: UserDefaults = .standard,
+                pageDraftDirectory: URL = URL.applicationSupportDirectory.appending(path: "Toolroll/CanvasPageDrafts")) {
+        self.pageDraftDirectory = pageDraftDirectory
         self.savedLogin = SavedLogin(preferences: preferences)
         self.profileStore = profileStore
         self.preferences = preferences
@@ -4406,10 +4411,20 @@ public final class WorkbenchStore {
     }
 
     func adoptRenewedSession(_ creds: LocalSessionCredentials) {
-        guard let eq = creds.cookieHeader.firstIndex(of: "=") else { return }
+        guard let eq = creds.cookieHeader.firstIndex(of: "="), eq != creds.cookieHeader.startIndex,
+              creds.cookieHeader.index(after: eq) != creds.cookieHeader.endIndex,
+              !creds.account.isEmpty, !creds.databasePath.isEmpty else {
+            localSessionCookie = nil
+            resetPageDrafts()
+            return
+        }
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
-        if pageDrafts == nil || localSessionCookie?.value != value { resetPageDrafts(session: value) }
+        let install = ToolrollClient.installPath(creds.databasePath)
+        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install {
+            resetPageDrafts(session: value)
+            pageDraftIdentity = (creds.account, install)
+        }
         localSessionCookie = (name, value, creds.origin)
     }
 
@@ -4703,6 +4718,7 @@ public final class WorkbenchStore {
         let order = needsOrder
         let terminalGen = terminalStore.sessionGeneration
         let drafts = pageDrafts
+        let cookie = localSessionCookie?.value
         do {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
@@ -4742,7 +4758,8 @@ public final class WorkbenchStore {
             restartSSE()
             maybeAutoRefreshSubscriptionUsage()
         } catch {
-            if self.client === client, pageDrafts === drafts, error as? ToolrollClientError == .unauthenticated { resetPageDrafts() }
+            if self.client === client, pageDrafts === drafts, localSessionCookie?.value == cookie,
+               error as? ToolrollClientError == .unauthenticated { resetPageDrafts() }
             guard order == needsOrder else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }

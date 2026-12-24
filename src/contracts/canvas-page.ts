@@ -1,3 +1,7 @@
+/** The complete UTF-8 file, including frontmatter. The transport also has to fit JSON escaping. */
+export const MAX_PAGE_BYTES = 256 * 1024;
+export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including page details.";
+
 export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
 export type PageGenre = (typeof PAGE_GENRES)[number];
 export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;

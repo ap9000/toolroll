@@ -10,12 +10,13 @@
  * ?thread= or ?task= is what a thread or task view shows as its inline Page cards, and a Page read returns `returns`,
  * the threads and tasks to go back to, each with its address.
  */
+import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
   pageBase, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
-import type { PageProject, PageRights } from "../contracts/canvas-page.js";
+import type { PageFailure, PageProject, PageRights } from "../contracts/canvas-page.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
@@ -168,12 +169,39 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       return "bad" in got ? got : { input: got };
     };
 
+    // Retry only a scoped editor save. Keep digests in the existing mutation ledger, never
+    // page text or permissions. A later edit cannot be acknowledged as this one.
+    const save = (slug: unknown, input: PageWrite, creating: boolean) => {
+      const write = () => creating ? createPage(project, slug, input) : updatePage(project, slug, input);
+      const key = body.idempotencyKey;
+      if (key === undefined) return write();
+      if (!body.draftScope || typeof key !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key) ||
+          typeof slug !== "string" || Object.keys(body).some(k =>
+            !["project", "draftScope", "idempotencyKey", "title", "body", "rationale", creating ? "slug" : "expectedDigest"].includes(k))) {
+        return { ok: false as const, status: 400, error: "bad-request", message: "Reopen the page before saving." };
+      }
+      const hash = createHash("sha256").update(JSON.stringify([found.project.id, slug, creating, input.expectedDigest,
+        input.title, input.body, input.rationale])).digest("hex");
+      const mutation = { idempotencyKey: `page-save:${rights.draftScope}:${key.toLowerCase()}`, actor: who.person, at: ctx.now };
+      const receipt = store.replay<PageFailure | { ok: true; hash: string; digest: string }>(mutation, "page-save", () => {
+        const result = write();
+        return result.ok ? { ok: true, hash, digest: result.page.digest } : result;
+      }, result => result.ok);
+      if (!receipt.ok) return receipt;
+      if (receipt.hash !== hash) return { ok: false as const, status: 409, error: "different-edit", message: "Check your changes and try again." };
+      const current = readPage(project, slug);
+      if (current.ok && current.page.digest !== receipt.digest) {
+        return { ok: false as const, status: 409, error: "stale", message: "The page changed. Read it again." };
+      }
+      return current;
+    };
+
     const action = actionOf(ctx.route.id);
     if (action === "list" || action === "create") {
       if (!write) return json(200, { ok: true, ...found, ...rights, ...listPages(project, filter) });
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
-      const made = createPage(project, body["slug"], got.input);
+      const made = save(body["slug"], got.input, true);
       return made.ok ? json(201, { ok: true, page: made.page, ...detail(made.page) }) : json(made.status, made);
     }
     if (action === "data") {
@@ -205,7 +233,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       if ((body.title !== undefined || body.body !== undefined) && !got.input.expectedDigest) {
         return json(400, { ok: false, error: "digest-required", message: "Read this page before saving." });
       }
-      const saved = updatePage(project, slug, got.input);
+      const saved = save(slug, got.input, false);
       return saved.ok ? json(200, { ok: true, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
     }
     if (action === "backlinks") return json(200, { ok: true, repo: project, slug, backlinks: pageBacklinks(project, slug) });

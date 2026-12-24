@@ -218,11 +218,19 @@ test("auth and changed conversation identities require explicit reconnection", a
   storePageDraft(key, { body:"private" }, now);
   vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce(Response.json({ error:"viewer-read-only" }, { status:403 }))
+    .mockResolvedValueOnce(new Response("<h1>Only approvers can edit</h1>", { status:403, headers: { "Content-Type":"text/html" } }))
     .mockResolvedValueOnce(Response.json({ error:"session" }, { status:403 })));
   await expect(pageRequest("/engine/canvas/pages", {})).rejects.toThrow("offline");
   expect(readPageDraft(key, now)?.body).toBe("private");
   await pageRequest("/engine/canvas/pages", {});
   expect(readPageDraft(key, now)?.body).toBe("private");
+  await pageRequest("/engine/canvas/pages", {});
+  expect(readPageDraft(key, now)?.body).toBe("private");
+  await pageRequest("/engine/canvas/pages", {});
+  expect(sessionStorage.getItem(key)).toBeNull();
+  startPageDrafts(a, now);
+  storePageDraft(key, { body:"private" }, now);
+  vi.stubGlobal("fetch", fetcher);
   await pageRequest("/engine/canvas/pages", {});
   expect(sessionStorage.getItem(key)).toBeNull();
   sessionStorage.setItem("toolroll.page.old", "private");
