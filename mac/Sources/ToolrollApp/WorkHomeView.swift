@@ -49,7 +49,6 @@ struct LocalSignInStrip: View {
 
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
-    @State private var showWorkflows = false
     @State private var isComposerDropTargeted = false
     @FocusState private var quickPromptFocused: Bool
     @State private var deck: [DecideCard] = []
@@ -553,7 +552,7 @@ struct WorkHomeView: View {
     private var composerSettings: some View {
         HStack(spacing: 8) {
             projectSelectorMenu.frame(maxWidth: 160)
-            gearSwitch.sheet(isPresented: $showWorkflows) { MacWorkflowSheet(store: store, project: activeProject) }
+            gearSwitch
             if currentGear == .task {
                 planFirstToggle
             } else if currentGear == .chat {
@@ -579,7 +578,7 @@ struct WorkHomeView: View {
             Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
             Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
             Button("New task") { store.preferredOrchestrationMode = "task" }
-            Button(Vocabulary.Verbs.workflow) { showWorkflows = true }
+            Button(Vocabulary.Verbs.workflow) { store.isWorkflowListOpen = true }
             Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
                 .disabled(!store.supportsProjectTerminals)
             Divider()

@@ -13,6 +13,30 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         return app.descendants(matching: .any)["Message"].firstMatch
     }
 
+    func testBuildersAndProjects() {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])
+            let first = waitFor("Design Studio")
+            if !first.isHittable { app.swipeDown() }
+            XCTAssertTrue(first.isHittable)
+            XCTAssertTrue(waitFor("Office Mini").isHittable)
+            waitFor("3 of 8 running")
+            waitFor("Online, nothing running")
+            waitFor("Projects")
+            XCTAssertFalse(button("Open on Mac").exists)
+            XCTAssertFalse(button("More: Builders").exists)
+            shot("lead-builders-\(mode)")
+            let expand = button("Show all 10")
+            if !expand.isHittable { expand.scrollIntoViewIfNeeded(in: app) }
+            XCTAssertGreaterThanOrEqual(expand.frame.height, 44)
+            expand.tap()
+            let last = waitFor("Customer support and order history")
+            last.scrollIntoViewIfNeeded(in: app)
+            XCTAssertTrue(last.isHittable)
+            XCTAssertFalse(expand.exists)
+        }
+    }
+
     func testKeyboardKeepsLastRowVisible() {
         for direct in [false, true] {
             launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))

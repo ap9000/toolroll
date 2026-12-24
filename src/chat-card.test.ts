@@ -8,10 +8,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readCardSpec } from "./card-catalog.js";
+import { injectMachineIdentity } from "./machine-identity.js";
+import { register } from "./runner.js";
 import { runCardCommand } from "./card-cli.js";
 import { cardPlainText, discordCardEmbed, slackCardBlocks, telegramCardMessage, webCardHtml } from "./card-render.js";
 import { readCardSource } from "./card-sources.js";
-import { cardOfProposal, cardsFirst, cardWithin } from "./chat-card.js";
+import { cardButtonProject, publicCard, cardOfProposal, cardsFirst, cardWithin } from "./chat-card.js";
 import { cardPart, withoutCard } from "./chat-card-part.js";
 import { readChatCard, type ChatCard } from "./contracts/chat-card.js";
 import { readChatPart, savedChatPart } from "./contracts/chat-content.js";
@@ -221,6 +223,27 @@ describe("the lead shows a card", () => {
     return { id, card: cardOfProposal(store.getLeadProposal(id)!) };
   };
 
+  test("builder records name this computer, describe activity and count older offline builders", () => {
+    const since = new Date(now.getTime() - 84 * 86_400_000);
+    register(store, { name: "build-1", host: "studio.local", capacity: 8, repos: [repo], now, newToken: () => "fixture" });
+    injectMachineIdentity(null, ["studio.local"], "Design Studio");
+    try {
+      const workers = () => [
+        { name: "build-1", state: "Online · 3 of 8 busy", capacity: 8, running: 3 },
+        { name: "Mini", state: "Online · 0 of 2 busy", capacity: 2, running: 0 },
+        { name: "Archive", state: "Offline since " + since.toISOString(), capacity: 1, running: 0 },
+      ];
+      const reader = { store, who, now, workers };
+      expect(readCardSource(reader, "builders", { repo: null })).toMatchObject({
+        rows: [{ name: "Design Studio", state: "3 of 8 running" }, { state: "Online, nothing running" }], more: 1,
+      });
+      expect(readCardSource(reader, "builders", { repo: null, includeOffline: true })).toMatchObject({
+        rows: [{}, {}, { state: "Offline for 12 weeks" }], more: 0,
+      });
+      expect(readCardSpec(spec({ type: "Table", props: { source: "builders", includeOffline: true } })).ok).toBe(true);
+    } finally { injectMachineIdentity(null); }
+  });
+
   test("Toolroll fills the card from its records, scrubbed", () => {
     const { card } = keptCard(lead("show_card", { spec: spec(table, { type: "Chart", props: { source: "tasks", chart: "bar" } }) }));
     expect(card?.repos).toEqual([repo]);
@@ -256,6 +279,15 @@ describe("the lead shows a card", () => {
     const withButton = (props: Record<string, unknown>) => ({ root: "c", elements: { c: { type: "Card", props: {}, children: ["t", "a"] }, t: { type: "Table", props: { source: "tasks" }, children: [] }, a: { type: "Actions", props: {}, children: ["b"] }, b: { type: "Button", props, children: [] } } });
     const shown = keptCard(lead("show_card", { spec: withButton({ control: "flows" }) }));
     expect(shown.card?.buttons).toEqual([{ label: "Open flows", path: "/flows" }]);
+    const skills = keptCard(lead("show_card", { spec: withButton({ control: "skills", repo: "r1" }) }));
+    const link = publicCard(skills.card!, skills.id).buttons[0]!.path;
+    expect(link).toBe(`/settings/skills?cardButton=${skills.id}.0`);
+    const url = new URL(link, "https://toolroll.invalid");
+    expect(cardButtonProject(store, who.name, [repo], url)).toBe(repo);
+    expect(cardButtonProject(store, "other", [repo], url)).toBeNull();
+    expect(cardButtonProject(store, who.name, [other], url)).toBeNull();
+    url.pathname = "/settings/tools";
+    expect(cardButtonProject(store, who.name, [repo], url)).toBeNull();
     expect(lead("show_card", { spec: withButton({ control: "task", task: "not-a-task" }) })).toMatchObject({ ok: false });
     // An earlier reply's card, or any proposal that isn't this reply's, is refused.
     expect(lead("show_card", { spec: withButton({ proposal: shown.id }) })).toMatchObject({ ok: false });

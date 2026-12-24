@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollSharedUI.LeadInformationView
 import enum ToolrollShared.ChatReplyWords
 import enum ToolrollShared.RelativeTime
 
@@ -344,7 +345,14 @@ struct LeadMessageRow: View {
 
     @ViewBuilder private var cardsAndQuestion: some View {
         ForEach(message.cards) { card in
-            if card.workflow == true, card.state == "pending", let workflowLabel {
+            if let view = card.card {
+                LeadInformationView(card: view) { button in
+                    let link = card.links.first { $0.href == button.path }
+                    onOpenLink?(link ?? LeadChatLink(label: button.label, href: button.path))
+                }
+                .padding(12)
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if card.workflow == true, card.state == "pending", let workflowLabel {
                 workflowLabel(card)
             } else if card.kind == "control", let headline = card.taskHeadline, let link = card.links.first {
                 Button { onOpenLink?(link) } label: {

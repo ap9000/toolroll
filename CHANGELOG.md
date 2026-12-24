@@ -8,6 +8,7 @@ the older format.
 ## Unreleased
 
 ### New
+- **Lead chat views.** Read tables, charts, facts and notes right in chat on iPhone and Mac.
 - **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
   The review shows what starts it and every step before you say yes.
 

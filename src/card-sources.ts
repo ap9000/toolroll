@@ -12,6 +12,7 @@ import { familyInReach, findingLine, findingsInReach, findingSourceWords, findin
 import { flowInsights } from "./flow-insights.js";
 import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import type { Integration } from "./integrations.js";
+import { thisComputerName } from "./machine-identity.js";
 import { projectOutcomes } from "./project-outcomes.js";
 import { monthOf } from "./spend.js";
 import { spendReport, spendRows, type SpendLine } from "./spend-report.js";
@@ -27,7 +28,7 @@ export type CardReader = {
   providers?: (repos: readonly string[]) => readonly { project: string; provider: string; model: string; roles: readonly string[]; state: string }[];
   workers?: (repos: readonly string[]) => readonly { name: string; state: string; capacity: number; running: number }[];
 };
-export type CardQuery = { repo: string | null; task?: string; state?: string; limit?: number; flow?: number; days?: number };
+export type CardQuery = { repo: string | null; task?: string; state?: string; includeOffline?: boolean; limit?: number; flow?: number; days?: number };
 type CardColumn = { id: string; label: string; numeric?: true };
 type CardFact = { id: string; label: string; value: string };
 type CardPoint = { label: string; value: number; shown: string };
@@ -147,15 +148,38 @@ function projects(reader: CardReader, query: CardQuery): Read {
   };
 }
 
+function offlineDuration(ms: number): string {
+  if (!Number.isFinite(ms)) return "Offline";
+  for (const [unit, length] of [["week", 604_800_000], ["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000]] as const) {
+    const count = Math.floor(ms / length);
+    if (count > 0) return `Offline for ${count} ${unit}${count === 1 ? "" : "s"}`;
+  }
+  return "Offline for less than a minute";
+}
+
 function builders(reader: CardReader, query: CardQuery): Read {
   if (!instanceWide(reader)) return INSTANCE_ONLY;
   if (reader.workers === undefined) return { problem: "Builders can't be read here." };
-  const repos = reposOf(reader, query), limit = query.limit ?? 10, list = reader.workers(repos);
+  const repos = reposOf(reader, query), limit = query.limit ?? 10, all = reader.workers(repos);
+  const hosts = new Map(reader.store.listRunners().map(one => [one.name, one.host]));
+  const list = all.flatMap(one => {
+    const host = hosts.get(one.name);
+    const name = clean((host && thisComputerName(host)) || one.name);
+    let state = one.state;
+    if (state.startsWith("Offline since ")) {
+      const age = reader.now.getTime() - Date.parse(state.slice("Offline since ".length));
+      if (!query.includeOffline && age > 30 * 86_400_000) return [];
+      state = offlineDuration(age);
+    } else if (state.startsWith("Online")) {
+      state = one.running ? `${one.running} of ${one.capacity} running` : "Online, nothing running";
+    }
+    return [{ ...one, name, state }];
+  });
   return {
     heading: "Builders", repos,
     columns: [{ id: "name", label: "Builder" }, { id: "state", label: "State" }, { id: "capacity", label: "Capacity", numeric: true }, { id: "running", label: "Running", numeric: true }],
-    rows: list.slice(0, limit).map(one => ({ name: clean(one.name), state: clean(one.state), capacity: String(one.capacity), running: String(one.running) })),
-    more: Math.max(0, list.length - limit),
+    rows: list.slice(0, limit).map(one => ({ name: one.name, state: clean(one.state), capacity: String(one.capacity), running: String(one.running) })),
+    more: all.length - Math.min(list.length, limit),
     facts: [{ id: "builders", label: "Builders", value: String(list.length) }, { id: "capacity", label: "Capacity", value: String(list.reduce((sum, one) => sum + one.capacity, 0)) }],
     points: count(list.map(one => [one.name, one.running] as [string, number])),
   };

@@ -1,0 +1,37 @@
+{
+  "id": 56, "kind": "control", "label": "Builders", "state": "pending", "data": true,
+  "lines": [], "links": [], "dismissable": false,
+  "card": {
+    "version": 1, "title": "Builders", "repos": [], "asOf": "2026-12-24T15:07:12.030Z",
+    "blocks": [
+      {
+        "kind": "table", "heading": "Builders", "origin": "records", "more": 0,
+        "columns": [
+          {"label":"Builder","numeric":false}, {"label":"State","numeric":false},
+          {"label":"Capacity","numeric":true}, {"label":"Running","numeric":true}
+        ],
+        "rows": [
+          ["Design Studio", "3 of 8 running", "8", "3"],
+          ["Office Mini", "Online, nothing running", "4", "0"]
+        ]
+      },
+      {"kind":"divider"},
+      {
+        "kind": "table", "heading": "Projects", "origin": "records", "more": 0,
+        "columns": [
+          {"label":"Project","numeric":false}, {"label":"Running","numeric":true},
+          {"label":"Queued","numeric":true}, {"label":"Failed","numeric":true},
+          {"label":"Automatic approvals","numeric":false}
+        ],
+        "rows": [
+          ["Checkout","2","1","0","None"], ["Catalog","1","0","0","None"],
+          ["Billing","0","2","0","None"], ["Search","0","0","1","None"],
+          ["Accounts","0","1","0","None"], ["Inventory","0","0","0","None"],
+          ["Shipping","0","0","0","None"], ["Reports","0","0","0","None"],
+          ["Returns","0","0","0","None"], ["Customer support and order history","0","0","0","None"]
+        ]
+      }
+    ],
+    "buttons": [], "actions": []
+  }
+}

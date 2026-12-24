@@ -281,6 +281,7 @@ public final class WorkbenchStore {
     public private(set) var directChatAlerts: [DirectChatAlert] = []
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
+    var isWorkflowListOpen = false
     public var isAddProjectSheetOpen: Bool = false
     public private(set) var isAutoConnectingLocal: Bool = false
     public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
@@ -7042,6 +7043,12 @@ public final class WorkbenchStore {
     }
 
     public func openLeadLink(_ link: LeadChatLink) async {
+        // Keep links to exact results and findings on the page that can select them.
+        let destination = URLComponents(string: link.href)
+        if destination?.fragment == "findings" || destination?.queryItems?.contains(where: { ["run", "result"].contains($0.name) }) == true {
+            openInBrowser(path: link.href)
+            return
+        }
         if let taskId = link.task, !taskId.isEmpty {
             await selectTask(taskId)
             if link.tab == "diff" {
@@ -7065,9 +7072,14 @@ public final class WorkbenchStore {
             isAddProjectSheetOpen = true
             return
         }
-        if href == "/settings/appearance" {
-            showSettings(.appearance)
-            return
+        switch href {
+        case "/recipes": isWorkflowListOpen = true; return
+        case "/settings": showSettings(.general); return
+        case "/settings/approval#fast-approvals" where isLocalSession: showSettings(.general); return
+        case "/settings/appearance", "/settings/general?section=appearance": showSettings(.appearance); return
+        case "/settings/lead", "/settings/agents#providers": showSettings(.agents); return
+        case "/settings/phone#phone-devices": showSettings(.phone); return
+        default: break
         }
         if href.hasPrefix("/direct-chats/") {
             let tail = String(href.dropFirst("/direct-chats/".count)).components(separatedBy: "?").first ?? ""

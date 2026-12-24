@@ -1,10 +1,26 @@
 import Foundation
 import Testing
 import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.SharedDemoFixtures
 @testable import ToolrollCore
 
 @Suite("The work behind a Lead answer")
 struct LeadWorkTests {
+    @Test func informationCardRoundTrip() throws {
+        let view = try SharedDemoFixtures.decode("lead-builders", as: LeadChatCard.self)
+        let saved = try JSONDecoder().decode(LeadChatCard.self, from: JSONEncoder().encode(view))
+        let card = try #require(saved.card)
+        #expect(card.blocks.count == 3)
+        let counts = card.blocks.compactMap { block -> Int? in
+            if case let .table(_, _, _, rows, _) = block { return rows.count }
+            return nil
+        }
+        #expect(counts == [2, 10])
+        let legacy = try JSONDecoder().decode(LeadChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
+        #expect(legacy.label == "Builders")
+        #expect(legacy.card == nil)
+    }
+
     @Test("Page references and task headlines survive unreadable work and a cached reply")
     func replyCards() throws {
         let body = #"{"id":22,"role":"assistant","text":"Updated","work":{"v":2},"pageRefs":[{"id":9,"latest":false,"options":true,"revision":2}],"cards":[{"id":4,"kind":"control","taskHeadline":"Ready"}]}"#

@@ -3,6 +3,7 @@
  * button from its own tables. Nothing the model wrote reaches a card except a Text part, and every app labels that as
  * the lead's note, never as one of Toolroll's records (card-render.ts).
  */
+import type { Store } from "./store.js";
 import type { CardPlan, CardSourceName } from "./card-catalog.js";
 import { readCardSource, type CardData, type CardQuery, type CardReader } from "./card-sources.js";
 import { publicChatText } from "./chat-display.js";
@@ -14,7 +15,7 @@ export type CardButtons = (props: Record<string, unknown>) => { ok: true; button
 const queryOf = (props: Record<string, unknown>, repoOf: (id: unknown) => string | null): CardQuery | null => {
   const repo = props["repo"] === undefined ? null : repoOf(props["repo"]);
   if (props["repo"] !== undefined && repo === null) return null;
-  return { repo, ...(props["task"] === undefined ? {} : { task: String(props["task"]) }), ...(props["state"] === undefined ? {} : { state: String(props["state"]) }), ...(props["limit"] === undefined ? {} : { limit: Number(props["limit"]) }),
+  return { repo, ...(props["includeOffline"] === true ? { includeOffline: true } : {}), ...(props["task"] === undefined ? {} : { task: String(props["task"]) }), ...(props["state"] === undefined ? {} : { state: String(props["state"]) }), ...(props["limit"] === undefined ? {} : { limit: Number(props["limit"]) }),
     ...(props["flow"] === undefined ? {} : { flow: Number(props["flow"]) }), ...(props["days"] === undefined ? {} : { days: Number(props["days"]) }) };
 };
 
@@ -86,6 +87,37 @@ export function cardOfProposal(proposal: { kind: string; payload: Record<string,
 export function isCardProposal(proposal: { kind: string; payload: Record<string, unknown> }): boolean {
   return proposal.kind === "control" && proposal.payload["control"] === CARD_CONTROL;
 }
+/** Check even an older card's scope before allowing its saved text through. */
+export function cardInReach(proposal: { kind: string; payload: Record<string, unknown> }, repos: readonly string[]): boolean {
+  if (!isCardProposal(proposal)) return true;
+  const raw = proposal.payload["card"];
+  if (!raw || typeof raw !== "object" || !("repos" in raw)) return false;
+  return Array.isArray(raw.repos) && cardWithin({ repos: raw.repos }, repos);
+}
+
+/** Keep the existing engine shape for older clients. Project paths stay on the server. */
+export function publicCard(card: ChatCard, id: number): ChatCard {
+  return { ...card, repos: [], buttons: card.buttons.map((button, index) => {
+    // Skills and Tools normally encode a local path. Refer back to the saved destination instead.
+    if (!/[?&]repo=/.test(button.path)) return button;
+    return { ...button, path: `${button.path.split("?")[0]}?cardButton=${id}.${index}` };
+  }) };
+}
+
+/** Resolve only this person's original button, on the same screen, within today's visible projects. */
+export function cardButtonProject(store: Store, name: string, projects: readonly string[], url: URL): string | null {
+  const ref = /^(\d+)\.(\d+)$/.exec(url.searchParams.get("cardButton") ?? "");
+  if (!ref || !Number.isSafeInteger(Number(ref[1]))) return null;
+  const proposal = store.getLeadProposal(Number(ref[1]));
+  if (!proposal || proposal.state === "drafting" || store.getLeadThread(proposal.thread)?.approver !== name) return null;
+  const card = cardOfProposal(proposal);
+  if (!card || !cardWithin(card, projects)) return null;
+  const button = card.buttons[Number(ref[2])];
+  if (!button || !button.path.startsWith(url.pathname + "?")) return null;
+  const repo = new URLSearchParams(button.path.slice(url.pathname.length)).get("repo");
+  return repo && projects.includes(repo) ? repo : null;
+}
+
 /** The plain version kept beside a card, for when the card itself can't be read. */
 export const cardPlainOf = (proposal: { payload: Record<string, unknown> }): string =>
   typeof proposal.payload["plain"] === "string" ? proposal.payload["plain"] : "This card can't be shown.";
