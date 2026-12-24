@@ -152,7 +152,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { host.close(); store.close(); }
   });
 
-  test.each(["failed", "refused", "missing", "clean"])("deleting a chat checks its copy before removal (%s)", async state => {
+  test.each(["failed", "refused", "missing", "clean", "skip-worktree"])("deleting a chat checks its copy before removal (%s)", async state => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
     const host = makeHost(store, join(root, "state"), custody, () => {
       const pid = fakePid(120);
@@ -171,11 +171,14 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
         expect(host.deleteThread(request)).toEqual({ ok: true, removedClone: state === "clean" });
         expect(host.getThread(owner, threadId)).toBeNull();
       } else {
-        const draft = join(clonePath, "notes.txt");
+        const hidden = state === "skip-worktree";
+        const draft = join(clonePath, hidden ? "README.md" : "notes.txt");
+        if (hidden) gitOut(clonePath, "update-index", "--skip-worktree", "README.md");
         writeFileSync(draft, "unsaved notes");
         if (state === "failed") writeFileSync(join(gitDir!, "index"), "incomplete");
+        else if (hidden) expect(gitOut(clonePath, "status", "--porcelain")).toBe("");
         else unlinkSync(join(clonePath, ".git"));
-        expect(gw.assertTrustedCloneGit(host.bindingOf(made.thread)!).ok).toBe(state === "failed");
+        expect(gw.assertTrustedCloneGit(host.bindingOf(made.thread)!).ok).toBe(state !== "refused");
         expect(host.deleteThread(request)).toMatchObject({ ok: false, status: 409, code: "unmerged_changes", error: expect.stringMatching(/couldn't check/i) });
         expect(host.getThread(owner, threadId)).not.toBeNull();
         expect(readFileSync(draft, "utf8")).toBe("unsaved notes");

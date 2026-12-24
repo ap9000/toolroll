@@ -7,6 +7,7 @@
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
 import { quarantined } from "./checkout-hold.js";
+import { copyMarksArgs, copyMayHideWork } from "./copy-deletion.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
@@ -1580,7 +1581,9 @@ export class TerminalHost {
         lost.push(`${commits.length} commit${commits.length === 1 ? "" : "s"} (${list}${commits.length > 5 ? "; …" : ""})`);
       }
       if (status.stdout.trim() !== "") lost.push("changes not committed");
-      return lost.length === 0 ? null : stays(lost.join(" and "));
+      if (lost.length > 0) return stays(lost.join(" and "));
+      const marks = await read(copyMarksArgs);
+      return marks.code !== 0 || copyMayHideWork(folder, marks.stdout) ? unreadable : null;
     } catch { return unreadable; }
   }
 

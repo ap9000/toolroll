@@ -74,6 +74,28 @@ test("removing a terminal keeps a copy Git refuses without running its filter", 
   } finally { await host.stop(); }
 });
 
+test("removing a terminal keeps hidden edits but allows an absent sparse file", async () => {
+  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(repo, "live"), processes: () => new Map(),
+    programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
+  try {
+    const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });
+    await host.close(id);
+    const file = join(worktree, "a.txt");
+    git("-C", worktree, "update-index", "--assume-unchanged", "a.txt");
+    writeFileSync(file, "unsaved notes");
+    expect(git("-C", worktree, "status", "--porcelain")).toBe("");
+    await expect(host.remove(id)).rejects.toThrow(/couldn't check/i);
+    expect(readFileSync(file, "utf8")).toBe("unsaved notes");
+    git("-C", worktree, "update-index", "--no-assume-unchanged", "a.txt");
+    git("-C", worktree, "restore", "a.txt");
+    git("-C", worktree, "sparse-checkout", "set", "--no-cone", "/other");
+    expect(git("-C", worktree, "ls-files", "-v")).toBe("S a.txt");
+    expect(existsSync(file)).toBe(false);
+    await host.remove(id);
+    expect(existsSync(worktree)).toBe(false);
+  } finally { await host.stop(); }
+});
+
 test("comparison reports omit Git details when the package checkout is refused", async () => {
   const dist = join(repo, "dist");
   mkdirSync(dist);

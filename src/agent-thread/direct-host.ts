@@ -2,6 +2,7 @@ import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
+import { copyMarksArgs, copyMayHideWork } from "../copy-deletion.js";
 import { piHomeFiles } from "../pi-build.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -511,7 +512,8 @@ export class DirectChatHost {
         return diff.unread ? "unreadable" : diff.dirty ? "changed" : "clean";
       }
       if (runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "") return "changed";
-      return runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() === "" ? "clean" : "changed";
+      if (runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== "") return "changed";
+      return copyMayHideWork(binding.clonePath, runTrustedCloneGit(binding, copyMarksArgs)) ? "unreadable" : "clean";
     } catch { return "unreadable"; }
   }
   bindingOf = (t: Pick<DirectChatThreadRow, "clonePath" | "gitDir" | "configSha256">): TrustedCloneBinding | null =>
