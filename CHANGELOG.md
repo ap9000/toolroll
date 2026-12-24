@@ -5,9 +5,20 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.218 — 2026-12-24
 
-- **Release checks** run without an agent sign-in, show earlier GitHub failures and stop publication if approval lapses.
+See how a Page changed over time.
+
+### New
+- **Page history.** Open a Page in Canvas and choose History, on web, Mac and iPhone.
+  Pick any two saved versions to see what was added and removed.
+
+### Changed
+- **Release approval** shows GitHub checks that failed before they passed.
+  Toolroll checks the approval again before publishing.
+
+### Fixed
+- **Release checks** start even when Claude or Codex is signed out, because they don't use an agent.
 
 ## 0.9.217 — 2026-12-24
 
