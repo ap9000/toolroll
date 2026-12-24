@@ -543,7 +543,7 @@ describe("the CI workflows", () => {
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
-      ...["ios.yml: core-tests", "ios.yml: app-build", "mac-screenshots.yml: screenshots", "mac-computer-use.yml: signed"].map(job => job + " ${{ !cancelled() }}"),
+      ...["ios.yml: core-tests", "ios.yml: app-build", "mac-screenshots.yml: screenshots"].map(job => job + " ${{ !cancelled() }}"),
       ...RELEASE_PR_SKIP_JOBS.map(job => `${job} ${NOT_RELEASE_PR}`),
     ].sort());
     for (const one of conditional) expect(Object.keys(CONDITIONS), one).toContain(one.slice(one.indexOf("${{")));
@@ -1237,7 +1237,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
   });
 
   test("release pull requests give all three unit shards priority without gating the Mac checks on success", () => {
-    for (const file of ["ios.yml", "mac-screenshots.yml", "mac-computer-use.yml"]) {
+    for (const file of ["ios.yml", "mac-screenshots.yml"]) {
       const jobs = workflow(file).jobs;
       expect(jobs["priority"]).toMatchObject({ uses: "./.github/workflows/mac-priority.yml", permissions: { actions: "read" } });
       for (const job of Object.values(jobs).filter(job => job["runs-on"]?.startsWith("macos"))) {
