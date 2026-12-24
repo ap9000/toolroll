@@ -159,7 +159,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(Buffer.byteLength(JSON.stringify(long))).toBeLessThanOrEqual(4096);
     expect((await fetchItems("7:1")).items[0].lines).toContainEqual({ kind: "added", text: "last receipt" });
     expect(await fetchItems("7:2")).toEqual(missing);
-    for (const n of ["12", "13", "14", "15", "16", "17"]) {
+    for (const n of ["12", "13", "14", "15", "16", "18"]) {
       for (const key of [n, n + ":0"]) {
         const wire = JSON.stringify(await fetchItems(key));
         expect(wire).toContain("may hold a private key");
@@ -167,7 +167,7 @@ test("Page selectors follow current thread ownership, project membership and wri
       }
     }
     // Ordinary long lines hide nothing, and none of them makes the check slow.
-    const longFrom = performance.now(), ordinary = JSON.stringify(await fetchItems("18:0"));
+    const longFrom = performance.now(), ordinary = JSON.stringify(await fetchItems("17:0"));
     expect(performance.now() - longFrom).toBeLessThan(1_000);
     expect(ordinary).toContain("const sha");
     const last = (await fetchItems("19:0")).items[0];
