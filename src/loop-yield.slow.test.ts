@@ -172,7 +172,11 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     } finally { clearImmediate(canary); }
   });
 
-  test.each([false, true])("a lease bypasses queued turns and checks for shutdown while waiting (stopping %s)", async stopping => {
+  test.each([
+    { priority: "high", stopping: false },
+    { priority: "high", stopping: true },
+    { priority: "normal", stopping: true },
+  ] as const)("leases and cancelled writers bypass queued turns ($priority, stopping $stopping)", async ({ priority, stopping }) => {
     store = openStore(join(base, "orders.db"));
     const mine = store;
     let stop = false;
@@ -180,12 +184,12 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     const normal = Array.from({ length: 7 }, () => projectTurn().then(() => order.push("normal")));
     const renew = () => writerFree(mine, 0, { priority: "high", perProject: true });
     const earlier = stopping ? [renew(), renew(), renew()].map(turn => turn.then(() => order.push("earlier"))) : [];
-    const lease = writerFree(mine, 0, { priority: "high", perProject: true, shouldStop: () => stop })
-      .then(free => { order.push("lease"); return free; });
+    const writer = writerFree(mine, 0, { priority, perProject: true, shouldStop: () => stop })
+      .then(free => { order.push("writer"); return free; });
     stop = stopping;
-    await Promise.all([...normal, ...earlier, lease]);
-    expect(await lease).toBe(!stopping);
-    expect(order.indexOf("lease")).toBeLessThanOrEqual(stopping ? 1 : 0);
+    await Promise.all([...normal, ...earlier, writer]);
+    expect(await writer).toBe(!stopping);
+    expect(order.indexOf("writer")).toBeLessThanOrEqual(stopping ? 1 : 0);
   });
 
   test("withPriorityWriter yields normal-priority writerFree callers while a high-priority lease proof waits", async () => {

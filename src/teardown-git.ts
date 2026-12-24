@@ -1375,9 +1375,10 @@ const versionArgs = ["--no-lazy-fetch", "version"];
 const versionEnv = () => ({ PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" });
 
 /** A normal nonzero exit can mean an older git. A missing answer must never become a cached capability. */
-function workerProbe(file: string, args: string[], env: Record<string, string>): Promise<string | null> {
+function workerProbe(file: string, args: string[], env: Record<string, string>, signal?: AbortSignal): Promise<string | null> {
   return new Promise((done, reject) => {
-    execFile(file, args, { cwd: "/", encoding: "utf8", timeout: setupTimeout(), killSignal: "SIGKILL", env }, (error, stdout) => {
+    signal?.throwIfAborted();
+    execFile(file, args, { cwd: "/", encoding: "utf8", timeout: setupTimeout(), killSignal: "SIGKILL", env, signal }, (error, stdout) => {
       if (!error) done(stdout.trim());
       else if (typeof error.code === "number" && !error.killed && !error.signal) done(null);
       else reject(new Error("the git version couldn't be checked"));
@@ -1385,25 +1386,28 @@ function workerProbe(file: string, args: string[], env: Record<string, string>):
   });
 }
 
-// Share startup work across concurrent watches. Only completed answers live on in the ordinary caches.
-const preparingGit = new Map<string, Promise<void>>();
-export function prepareWorkerGit(): Promise<void> {
+// Share probes only across watches with the same cancellation lifetime.
+const preparingGit = new Map<string, { signal: AbortSignal | undefined; check: Promise<void> }>();
+export function prepareWorkerGit(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   const file = gitExecutablePath("git");
   if (!isAbsolute(file)) return Promise.reject(new Error("the git version couldn't be checked"));
   const pending = preparingGit.get(file);
-  if (pending) return pending;
+  if (pending && pending.signal === signal) return pending.check;
   const check = (async () => {
     let executable = file;
     if (process.platform === "darwin" && file === "/usr/bin/git") {
-      if (darwinSystemGit === undefined) darwinSystemGit = developerGit(await workerProbe("/usr/bin/xcode-select", ["-p"], developerEnv) ?? "");
+      if (darwinSystemGit === undefined) darwinSystemGit = developerGit(await workerProbe("/usr/bin/xcode-select", ["-p"], developerEnv, signal) ?? "");
       executable = darwinSystemGit ?? file;
     }
     if (lazyFetchOverride === undefined && !lazyFetchByGit.has(executable)) {
-      const answer = await workerProbe(executable, versionArgs, versionEnv());
+      const answer = await workerProbe(executable, versionArgs, versionEnv(), signal);
       lazyFetchByGit.set(executable, answer !== null);
     }
-  })().finally(() => preparingGit.delete(file));
-  preparingGit.set(file, check);
+  })().finally(() => {
+    if (preparingGit.get(file)?.check === check) preparingGit.delete(file);
+  });
+  preparingGit.set(file, { signal, check });
   return check;
 }
 

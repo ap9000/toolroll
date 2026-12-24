@@ -15,32 +15,36 @@ function loopTurn(): Promise<void> {
 }
 
 // Start one project per turn. Pick the next caller *when the turn arrives* so a lease can
-// overtake queued work. A stopped lease needn't wait for even the other leases to drain.
-const projects: (() => void)[] = [];
-type LeaseTurn = { done: () => void; shouldStop: (() => boolean) | undefined; reject: (error: unknown) => void };
-const leases = new Set<LeaseTurn>();
+// overtake queued work. Stopped callers needn't wait for either queue to drain.
+const projects = new Set<() => void>();
+const leases = new Set<() => void>();
+const cancellable = new Map<() => void, { shouldStop: () => boolean; reject: (error: unknown) => void }>();
 
 function giveTurn(): void {
-  for (const lease of leases) {
+  for (const [done, waiter] of cancellable) {
     try {
-      if (!lease.shouldStop?.()) continue;
-      lease.done();
-    } catch (error) { lease.reject(error); }
-    leases.delete(lease);
+      if (!waiter.shouldStop()) continue;
+      done();
+    } catch (error) { waiter.reject(error); }
+    leases.delete(done);
+    projects.delete(done);
+    cancellable.delete(done);
   }
-  const next = leases.values().next().value;
+  const queue = leases.size ? leases : projects;
+  const next = queue.values().next().value;
   if (next) {
-    leases.delete(next);
-    next.done();
-  } else projects.shift()?.();
-  if (leases.size || projects.length) setImmediate(giveTurn);
+    queue.delete(next);
+    cancellable.delete(next);
+    next();
+  }
+  if (leases.size || projects.size) setImmediate(giveTurn);
 }
 
 export function projectTurn(priority: WriterPriority = "normal", shouldStop?: () => boolean): Promise<void> {
   return new Promise((done, reject) => {
-    if (!leases.size && !projects.length) setImmediate(giveTurn);
-    if (priority === "high") leases.add({ done, shouldStop, reject });
-    else projects.push(done);
+    if (!leases.size && !projects.size) setImmediate(giveTurn);
+    (priority === "high" ? leases : projects).add(done);
+    if (shouldStop) cancellable.set(done, { shouldStop, reject });
   });
 }
 

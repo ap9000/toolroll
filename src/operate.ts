@@ -8903,7 +8903,9 @@ async function runWatchLoop(args: {
   if (leaseLost) {
     return { ok: false, reason: "lease-lost", lost: leaseLostReason ?? "error", detail: `the watch lease for ${runner} on ${repo} stopped renewing — ${renewalRefusedWords(leaseLostReason ?? "error")}`, ticks, built, broke: brokeCount };
   }
-  if (reconciliationFailure !== null) {
+  // A stop that could not save its last writes says so, whatever an unfinished recovery pass also reported.
+  const unsavedStop = args.isStopping() && (!episodeEnded || !leaseReleased || !acpCheckCleared);
+  if (reconciliationFailure !== null && !unsavedStop) {
     return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount, busy: reconciliationBusy };
   }
   if (!episodeEnded || !leaseReleased || !acpCheckCleared) {
@@ -15946,7 +15948,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     // starting up cannot release another runner's freshly taken claim before it opens its run.
     if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
-      await startupSweep(store, stateDir, clock, false);
+      await startupSweep(store, stateDir, clock, false, () => stopping);
     }
 
     // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
@@ -19777,7 +19779,11 @@ export async function adoptStartupRunsForRepo(
   const tasks: Promise<void>[] = [];
   const canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(args.repo) ?? resolve(args.repo) : args.repo;
   // Run whole-store startup sweeps once per worker store instead of repeating them N times across parallel repo starts.
-  if (args.interruptedRun === undefined) await startupSweep(store, args.stateDir, args.clock, true);
+  if (args.interruptedRun === undefined) {
+    if (args.shouldStop()) return { carried, tasks };
+    await startupSweep(store, args.stateDir, args.clock, true, args.shouldStop);
+    if (args.shouldStop()) return { carried, tasks };
+  }
 
   const runnerRow = store.getRunner(args.runner)?.runner;
   const registeredRepos = new Set([...(runnerRow?.repos ?? []), ...(runnerRow?.deferredRepos ?? [])]);
@@ -21161,7 +21167,7 @@ async function startEngineDispatch(
     args.onEngineAvailability?.(available);
   };
   // Asked ahead so no project's first look at git holds the others up. Unanswered here, it is asked again when needed.
-  await prepareWorkerGit().catch(() => {});
+  await prepareWorkerGit(args.startupSignal).catch(() => {});
   const engine = await OwnEngine.start({
     dbPath: context.databaseFile,
     stateDir: dirname(context.databaseFile),
@@ -21221,19 +21227,25 @@ const UP_STARTUP_PROBE_CONCURRENCY = 6;
 /** Bounded settle window (ms) after the console is already serving so fast healthy repos join before worker ready. */
 const UP_STARTUP_PROBE_SETTLE_MS = 500;
 /** Whole-store startup adoption sweeps (run-host pruning, processless claim settlement) run once per worker store. */
-const startupSweeps = new WeakMap<Store, Promise<void>>();
-function startupSweep(store: Store, stateDir: string, clock: () => Date, settleClaims: boolean): Promise<void> {
+const startupSweeps = new WeakMap<Store, { done: Promise<void>; waiters?: (() => boolean)[] }>();
+function startupSweep(store: Store, stateDir: string, clock: () => Date, settleClaims: boolean, shouldStop: () => boolean): Promise<void> {
   const pending = startupSweeps.get(store);
-  if (pending) return pending;
-  const sweep = (async () => {
-    try { await pruneStartupRunHosts(stateDir, store, clock, () => updateActivationGated(stateDir)); } catch { /* the next start tries again */ }
-    if (settleClaims) {
+  if (pending) {
+    pending.waiters?.push(shouldStop);
+    return pending.done;
+  }
+  // The census can outlast a watch's custody. Only a watch still starting can authorize cleanup.
+  const waiters = [shouldStop];
+  const stopped = () => waiters.every(stop => stop());
+  const done = (async () => {
+    try { await pruneStartupRunHosts(stateDir, store, clock, () => stopped() || updateActivationGated(stateDir)); } catch { /* the next start tries again */ }
+    if (settleClaims && !stopped()) {
       // Claimed runs that never started a process go back to the queue with no strike.
       try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
-  })();
-  startupSweeps.set(store, sweep);
-  return sweep;
+  })().finally(() => { startupSweeps.set(store, { done }); });
+  startupSweeps.set(store, { done, waiters });
+  return done;
 }
 
 /**

@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Worker responsiveness.** Toolroll stays responsive while checking Git and gives lease renewals priority when projects wake together.
+- **Worker responsiveness.** Toolroll stops promptly during Git checks, protects new work during restarts and prioritizes lease renewals when projects wake together.
 
 ## 0.9.218 — 2026-12-24
 
