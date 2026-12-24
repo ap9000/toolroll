@@ -130,7 +130,7 @@ struct CanvasPagePane: View {
             if let client = pages.source?.client, client === store.client,
                target.session == store.pageSessionID, pages.detail == target.detail {
                 PageEvidenceView(index: target.index) { reference in
-                    func current() -> Bool {
+                    @MainActor func current() -> Bool {
                         !Task.isCancelled && citation?.id == target.id && target.session == store.pageSessionID &&
                             client === store.client && pages.detail == target.detail
                     }
