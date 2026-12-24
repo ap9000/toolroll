@@ -12,7 +12,7 @@ import { openStore, recordCiChecks, type Store } from "../store.js";
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 const T0 = new Date("2026-10-27T12:00:00.000Z");
 
-type World = { root: string; repo: string; other: string; store: Store; token: string; cookie: string; csrf: string;
+type World = { root: string; repo: string; other: string; store: Store; port: number; token: string; cookie: string; csrf: string;
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
@@ -55,7 +55,7 @@ async function openWorld(): Promise<World> {
   const home = await send("/projects", { cookie });
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)?.[1] ?? "";
   if (!csrf) throw new Error("no csrf");
-  return { root, repo, other, store, token: op.token, cookie, csrf, send,
+  return { root, repo, other, store, port, token: op.token, cookie, csrf, send,
     async close() {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
@@ -93,6 +93,19 @@ describe("Pages HTTP API", () => {
     const history = await w.send(address + "list", { cookie: w.cookie });
     expect(JSON.parse(history.body)).toEqual({ state: "list", entries: [], limited: false });
     expect((await w.send(address + "list&base=head", { cookie: w.cookie })).status).toBe(400);
+  });
+
+  test("only Pages read past their limit; sign-in cuts an oversized request off at 64 KB", async () => {
+    const w = await openWorld(); worlds.push(w);
+    // Promises 2 MB, sends a little over the limit, then waits. Nothing but the server can end this request.
+    const ended = await new Promise<string>(resolve => {
+      const req = httpRequest({ host: "127.0.0.1", port: w.port, path: "/login", method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(2 * 1024 * 1024) } }, res => { res.resume(); });
+      req.on("error", () => { /* A cut connection is the expected end. */ });
+      req.on("close", () => resolve("closed"));
+      req.write("x".repeat(96 * 1024));
+    });
+    expect(ended).toBe("closed");
   });
 
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {

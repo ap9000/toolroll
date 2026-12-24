@@ -118,6 +118,15 @@ const BANNER = "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */";
 // backslash on Windows), so both go through the platform's basename, which on Windows splits on either.
 const base = path => basename(path);
 
+/** Every piece is in core, so the minified imports that open a file name core once per piece. Joins the ones that name
+ * the same file, in the order the files are first named, so they still load and run in the same order. */
+function oneImportPerFile(text) {
+  const opening = /^(?:import\{[^{}]*\}from"[^"]+";)+/.exec(text)?.[0] ?? "";
+  const names = new Map();
+  for (const [, list, file] of opening.matchAll(/import\{([^{}]*)\}from"([^"]+)";/g)) names.set(file, [...(names.get(file) ?? []), list]);
+  return [...names].map(([file, lists]) => `import{${lists.join(",")}}from"${file}";`).join("") + text.slice(opening.length);
+}
+
 /**
  * The chunks the workspace bundle imports at once arrive together on every page, so they are one file, `chunk-core`.
  * esbuild splits shared code by which entry points reach it, and the split views cut it into a dozen pieces, several
@@ -169,7 +178,7 @@ async function joinAtOnce(built) {
         },
       }] });
     const info = Object.values(out.metafile.outputs)[0];
-    return { text: out.outputFiles[0].text, imports: info.imports.filter(one => chunkPath.test(one.path)).map(one => ({ path: chunkPath.exec(one.path)[1], kind: one.kind })) };
+    return { text: oneImportPerFile(out.outputFiles[0].text), imports: info.imports.filter(one => chunkPath.test(one.path)).map(one => ({ path: chunkPath.exec(one.path)[1], kind: one.kind })) };
   };
   // Core: every piece as pass one wrote it, its exports renamed by piece.
   const coreSource = pieces.map((piece, at) => exportsOf(piece).length === 0 ? `import "./${piece}";`
