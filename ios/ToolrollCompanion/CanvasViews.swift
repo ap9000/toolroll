@@ -182,6 +182,7 @@ struct CanvasProjectView: View {
     let project: CanvasProject
     var openScreen: String?
     let openTask: (String) -> Void
+    @State private var showingPages = false
     @State private var viewing: CanvasViewing?
     @State private var refreshed = 0
     @Environment(\.colorScheme) private var colorScheme
@@ -256,6 +257,9 @@ struct CanvasProjectView: View {
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if store.appState.usesDemoData || CanvasFeature.supportsPages(store.appState.macFeatures) {
+                ToolbarItem(placement: .topBarTrailing) { Button("Pages") { showingPages = true } }
+            }
             if canCapture, listing.value?.sections.contains(where: { $0.capturedCount > 0 }) == true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -287,6 +291,7 @@ struct CanvasProjectView: View {
             openDebugScreen()
             #endif
         }
+        .sheet(isPresented: $showingPages) { CanvasProjectPages(app: store.appState, canvas: project.id) }
         .fullScreenCover(item: $viewing) { item in
             CanvasScreenViewer(store: store, project: project, screen: item.screen, startVariant: item.variant, openFirstPin: item.openPin) { task in
                 viewing = nil

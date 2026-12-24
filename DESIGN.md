@@ -72,6 +72,8 @@ Start in Auto on every platform. Follow the current system appearance, including
 | Thread, editor, canvas | Opaque text or system background | `--tr-surface-content` | Content paper |
 | Terminal | Opaque terminal palette | `--tr-terminal-background` | Terminal paper |
 
+Document titles and text stay on the content surface while editing. The tinted caret shows focus without a field fill or ring.
+
 Keep content free of blur. Glass belongs to floating controls, menus and chrome. Classic uses opaque grouped surfaces. Reduce Transparency always selects the Classic rendering, preserving the saved choice.
 
 [design/tokens.json](design/tokens.json) defines each color’s Apple semantic name or asset, light/dark web values and TUI role. Web names start with `--tr-` and use hyphens. Keep the `--so-*` compatibility names for one release while screens migrate.

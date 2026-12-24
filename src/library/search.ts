@@ -45,7 +45,7 @@ function readList(actor: LibraryActor, query: LibraryQuery, now: Date): LibraryV
     || ((i.adapter === "page" || i.adapter === "deck") && i.native_id === query.q)).sort((a,b) =>
     score(b)-score(a) || b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
   const offset = query.offset ?? 0;
-  return { kind:"library", query, count:sorted.length,
+  return { kind:"library", ...(actor.pages?.draftScope && { draftScope: actor.pages.draftScope }), query, count:sorted.length,
     projects: [...projects.values()].map(p => [p.identity,p.name]),
     items:sorted.slice(offset,offset+50).map(i => {
       const row = libraryRow(i, i.repo ? projects.get(i.repo)!.name : "General");

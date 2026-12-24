@@ -5,13 +5,18 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## 0.9.216 — 2026-12-24
+## 0.9.217 — 2026-12-24
 
-Let Claude handle routine steps in Direct Chat.
+Let Claude handle routine steps, and write Pages right in Canvas.
 
 ### New
 - **Turbo mode.** In Settings → Project, choose whether Claude can read or edit files, run tests and builds,
   or use local Git without asking. Pause it in the chat at any time.
+- **Write in Canvas.** Open a Page and select Edit, or start a new one from Library, on web, Mac and iPhone.
+  See what changed before you save. If someone else saved first, compare both versions.
+
+### Fixed
+- **Reviews and Roadmap updates** keep moving while the database is busy.
 
 ## 0.9.215 — 2026-12-23
 

@@ -34,7 +34,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
+import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { missingIndependentReviewerReason, resolvePhaseAgent, selectIndependentFinalReviewer, type IndependentFinalReviewer } from "./agentconfig.js";
 export { selectIndependentFinalReviewer } from "./agentconfig.js";
@@ -57,7 +57,7 @@ import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvid
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind, UNCONFIRMED_PREFIX } from "./findings.js";
-import { writerRecentlyBusy } from "./loop-yield.js";
+import { markWriterBusy, writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal, isBugFixFiling } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -2430,7 +2430,7 @@ export type BuildReviewOptions = {
  * worker. Never runs the review again.
  */
 function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => Date): void {
-  const mine = (repo: string | null) => repo !== null && repos.includes(repo);
+  const projects = JSON.stringify(repos);
   const staleRunIds: { reviewerRun: number; repo: string }[] = [];
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
@@ -2438,18 +2438,16 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
   // but always re-read the candidates inside the transaction before settling.
   const candidates = store.handle.prepare(`SELECT b.run, b.repo, b.request, b.reviewer_run, rr.pass_kind FROM build_review b JOIN review_request rr ON rr.id = b.request
       LEFT JOIN run r ON r.id = b.reviewer_run
-      WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`);
-  if (candidates.get() !== undefined) store.transact(() => {
-    for (const row of candidates.all()) {
-      const repo = String(row["repo"]);
-      if (mine(repo)) {
-        if (row["reviewer_run"] !== null) staleRunIds.push({ reviewerRun: Number(row["reviewer_run"]), repo });
-        settle(store, Number(row["run"]), "not-reviewed", {
-          reason: "the review was interrupted",
-          passKind: row["pass_kind"] === "final" ? "final" : "primary",
-          requestId: row["request"] === null ? null : Number(row["request"]),
-        }, clock());
-      }
+      WHERE b.state = 'pending' AND b.repo IN (SELECT value FROM json_each(?))
+        AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`);
+  if (candidates.get(projects) !== undefined) store.transact(() => {
+    for (const row of candidates.all(projects)) {
+      if (row["reviewer_run"] !== null) staleRunIds.push({ reviewerRun: Number(row["reviewer_run"]), repo: String(row["repo"]) });
+      settle(store, Number(row["run"]), "not-reviewed", {
+        reason: "the review was interrupted",
+        passKind: row["pass_kind"] === "final" ? "final" : "primary",
+        requestId: row["request"] === null ? null : Number(row["request"]),
+      }, clock());
     }
   });
   // Clean up any orphaned detached review worktrees belonging to stale/finished reviewer runs.
@@ -3005,13 +3003,15 @@ async function reviewBuildRequest(
   request: OpenReviewRequest,
   options: BuildReviewOptions,
 ): Promise<{ status: "next" | "stop"; report: BuildReviewReport | null }> {
+  let admitted: AdmittedReview | undefined;
   try {
-    const admitted = admitBuildReviewRequest(store, request, options);
+    admitted = admitBuildReviewRequest(store, request, options);
     if (admitted.kind === "stop") return { status: "stop", report: null };
     if (admitted.kind === "done") return { status: "next", report: admitted.report };
     const report = await runAdmittedReview(store, request, admitted, options);
     return { status: "next", report };
   } catch (error) {
+    if (!admitted && isDatabaseBusy(error)) return { status: "stop", report: null };
     return { status: "next", report: settleUnexpectedError(store, request, options.clock, error) };
   }
 }
@@ -3051,14 +3051,21 @@ export function startReviewSlots(store: Store, args: {
   return {
     start: options => {
       const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+      const write = <T>(body: () => T) => briefly(store, body, CONTROL_WRITER_WAIT_MS);
       for (const [id, one] of [...owed]) {
-        try { reportSafe(settleUnexpectedError(store, one.request, options.clock, one.error)); owed.delete(id); } catch { /* still owed; next beat */ }
+        try { reportSafe(write(() => settleUnexpectedError(store, one.request, options.clock, one.error))); owed.delete(id); } catch { /* still owed; next beat */ }
       }
       // Durably backfill at most one small bounded batch of pre-v212 `build_review.findings_json` rows per beat (O(1) no-op once caught up; skips while writer is busy).
       if (!writerRecentlyBusy(store)) {
         try { backfillReviewFindings(store, options.clock(), { batchSize: BACKFILL_BATCH_SIZE, maxBatches: 1, attemptWaitMs: 25 }); } catch { /* next beat retries */ }
       }
-      sweepStaleReviews(store, options.repos, options.clock);
+      // A writer may have arrived since the beat's probe. Leave stale reviews
+      // for the next beat without holding up every project on this thread.
+      try { write(() => sweepStaleReviews(store, options.repos, options.clock)); }
+      catch (error) {
+        if (!isDatabaseBusy(error)) throw error;
+        markWriterBusy(store);
+      }
       let started = 0;
       for (const request of store.openReviewRequests()) {
         if (!mine(request.repo)) continue;
@@ -3066,9 +3073,13 @@ export function startReviewSlots(store: Store, args: {
         if (active.size >= limit) break;
         let admitted: AdmittedReview;
         try {
-          admitted = admitBuildReviewRequest(store, request, options);
+          admitted = write(() => admitBuildReviewRequest(store, request, options));
         } catch (error) {
-          reportSafe(settleUnexpectedError(store, request, options.clock, error));
+          if (isDatabaseBusy(error)) {
+            markWriterBusy(store);
+            break; // Nothing admitted or consumed. Retry on the next beat.
+          }
+          reportSafe(write(() => settleUnexpectedError(store, request, options.clock, error)));
           continue;
         }
         if (admitted.kind === "stop") break;

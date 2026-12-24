@@ -4,8 +4,9 @@
  * ([[page-slug]], [[rm-N]]) and live roadmap embeds ([[roadmap:board=<id> view=<view>]]), and computes backlinks.
  * Nothing here is copied into the database: the files are the only store.
  */
+import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
 import { checkoutGitEnv, HARDENED_GIT_ARGS } from "./agent-fence.js";
@@ -13,7 +14,7 @@ import { run } from "./exec.js";
 import { canonicalProject } from "./project.js";
 import { identityOf } from "./project-learning.js";
 import { checkoutGit, recordedCommonDir } from "./teardown-git.js";
-import { PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
+import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBase, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
   type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
 import { readRoadmapBoard, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
@@ -22,7 +23,6 @@ export type { Backlink, PageOption, PageRecord, PageReturn, PageSummary, Resolve
 
 const PAGE_SCHEMA = "page/v1";
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
-const MAX_PAGE_BYTES = 256 * 1024;
 const MAX_PAGES = 500;
 const MAX_ATTACHMENTS = 20;
 const THREAD_ID = /^[a-f0-9]{32}$/;
@@ -73,10 +73,15 @@ function renderPage(frontmatter: PageFrontmatter, body: string): string {
   if (frontmatter.task_ids.length > 0) lines.push("task_ids: [" + frontmatter.task_ids.map(quote).join(", ") + "]");
   if (frontmatter.chosen_option !== null) lines.push("chosen_option: " + quote(frontmatter.chosen_option));
   lines.push("---", "");
-  return lines.join("\n") + body.replace(/^\n+/, "");
+  return lines.join("\n") + body;
 }
 
 const digestOf = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A local draft survives a new session but never follows a different workspace or account. */
+export function pageDraftScope(store: Store, person: string): string {
+  return digestOf(JSON.stringify([store.workspaceIdentity().id, person, store.accountOf(person)?.generation]));
+}
 
 /** Splits and validates a page file. */
 function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
@@ -164,6 +169,7 @@ function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): C
       offset += n;
     }
     if (!sameFile(stat, lstatSync(path, { bigint: true })) || realpathSync(path) !== path) return null;
+    if (!isUtf8(data)) return null;
     const entry = { stat, parsed: parsePage(slug, data.toString("utf8")) };
     if (cache) {
       cache.delete(path);
@@ -306,7 +312,8 @@ function checkWrite(input: PageWrite): PageFailure | null {
   if (input.title !== undefined && (typeof input.title !== "string" || input.title.trim() === "" || input.title.length > 200)) return fail(400, "bad-title", "title must be 1 to 200 characters.");
   if (input.genre !== undefined && !isPageGenre(input.genre)) return fail(400, "bad-genre", "genre must be one of " + PAGE_GENRES.join(", ") + ".");
   if (input.status !== undefined && !(PAGE_STATUSES as readonly string[]).includes(input.status)) return fail(400, "bad-status", "status must be one of " + PAGE_STATUSES.join(", ") + ".");
-  if (input.body !== undefined && (typeof input.body !== "string" || Buffer.byteLength(input.body) > MAX_PAGE_BYTES)) return fail(400, "bad-body", "body must be text under 256 KB.");
+  if (input.body !== undefined && typeof input.body !== "string") return fail(400, "bad-body", "Page content must be text.");
+  if (input.body !== undefined && Buffer.byteLength(input.body) > MAX_PAGE_BYTES) return pageTooLarge();
   if (input.links !== undefined && (!Array.isArray(input.links) || input.links.length > 100 || input.links.some(one => pageSlugProblem(one) !== null))) return fail(400, "bad-links", "links must be up to 100 page slugs.");
   const attachments = (value: unknown, shape: RegExp) => Array.isArray(value) && value.length <= MAX_ATTACHMENTS && value.every(one => typeof one === "string" && shape.test(one));
   if (input.threadIds !== undefined && !attachments(input.threadIds, THREAD_ID)) return fail(400, "bad-thread", "threadIds must be up to 20 Direct Chat thread ids (32 hex characters).");
@@ -317,10 +324,36 @@ function checkWrite(input: PageWrite): PageFailure | null {
   return null;
 }
 
-function writeAtomic(dir: string, slug: string, text: string): void {
+function pageTooLarge(): PageFailure {
+  return fail(413, "too-large", PAGE_TOO_LARGE);
+}
+
+function writeAtomic(dir: string, slug: string, text: string, previous?: string): ParsedPage {
+  if (Buffer.byteLength(text) > MAX_PAGE_BYTES) return pageTooLarge();
+  if (Buffer.from(text).toString() !== text) return fail(400, "bad-body", "Check the page for invalid characters.");
+  const parsed = parsePage(slug, text);
+  if (!parsed.ok) return parsed;
+  const path = join(dir, slug + ".md");
   const tmp = join(dir, "." + slug + "." + process.pid + "." + randomBytes(6).toString("hex") + ".tmp");
   writeFileSync(tmp, text, { flag: "wx", mode: 0o644 });
-  renameSync(tmp, join(dir, slug + ".md"));
+  try {
+    if (realpathSync(dir) !== dir) return fail(409, "pages-folder", "The Pages folder moved.");
+    if (previous === undefined) {
+      // Publish only if absent, including when two clients create at once.
+      try { linkSync(tmp, path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        return fail(409, "exists", "This page already exists.");
+      }
+    } else {
+      const current = pageFile(dir, slug)?.parsed;
+      if (!current?.ok || current.page.digest !== previous) return fail(409, "stale", "The page changed. Read it again.");
+      renameSync(tmp, path);
+    }
+    return parsed;
+  } finally {
+    if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
+  }
 }
 
 export function createPage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
@@ -335,10 +368,9 @@ export function createPage(project: string, slug: unknown, input: PageWrite): Re
   const genre = (input.genre ?? "note") as PageGenre;
   const title = (input.title ?? name).trim();
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
-  writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
+  return writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
     thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body));
-  return readPage(project, name);
 }
 
 export function updatePage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
@@ -353,15 +385,14 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
   const f = current.page.frontmatter;
-  writeAtomic(dir, slug as string, renderPage({
+  return writeAtomic(dir, slug as string, renderPage({
     title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
     updated_at: input.now.toISOString(), updated_by: input.actor.trim(), rationale: input.rationale.trim(),
     links: input.links !== undefined ? [...new Set(input.links)] : f.links,
     thread_ids: input.threadIds !== undefined ? [...new Set(input.threadIds)] : f.thread_ids,
     task_ids: input.taskIds !== undefined ? [...new Set(input.taskIds)] : f.task_ids,
     chosen_option: input.chosenOption !== undefined ? input.chosenOption : f.chosen_option,
-  }, input.body ?? current.page.body));
-  return readPage(project, slug);
+  }, input.body ?? current.page.body), current.page.digest);
 }
 
 /** Adds target to the page's frontmatter links (idempotent). The body is untouched. */

@@ -17,6 +17,7 @@
  * sessions and revoked tokens.
  */
 
+import { MAX_PAGE_BYTES } from "../contracts/canvas-page.js";
 import type { LocalOwnerAct } from "../local-owner.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 
@@ -606,33 +607,36 @@ del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}
 const PAGE_SLUG = "[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?";
 const PAGES_READ = { callers: ["cookie", "bearer"] as Caller[], project: "none" as const, limited: "unscoped" as const, ...free };
 const PAGES_ACT = { ...PAGES_READ, jsonBody: true as const, ...anyApprover("Sign in as an approver to change Pages.", "/library") };
+// Quotes, backslashes and line breaks can double the 256 KiB of Markdown in JSON.
+// Allow another 16 KiB for fields. The complete file still has to fit in 256 KiB.
+const PAGES_SAVE = { ...PAGES_ACT, bodyCap: 2 * MAX_PAGE_BYTES + 16 * 1024 };
 // The same Pages answer under Canvas (/api/canvas/pages, /engine/canvas/pages), where the Mac, iPhone and web Canvas open them.
 get("pages", "api.pages.list", "/api/pages", PAGES_READ);
-post("pages", "api.pages.create", "/api/pages", PAGES_ACT);
+post("pages", "api.pages.create", "/api/pages", PAGES_SAVE);
 get("pages", "api.pages.data", "/api/pages/data", PAGES_READ);
 get("pages", "api.pages.roadmap-backlinks", `^\\/api\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/pages/roadmap/rm-1" });
 get("pages", "api.pages.read", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/pages/notes" });
-post("pages", "api.pages.update", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/pages/notes" });
+post("pages", "api.pages.update", `^\\/api\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/api/pages/notes" });
 get("pages", "api.pages.backlinks", `^\\/api\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/api/pages/notes/backlinks" });
 get("pages", "api.pages.embeds", `^\\/api\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/api/pages/notes/embeds" });
 post("pages", "api.pages.link", `^\\/api\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/api/pages/notes/link" });
 post("pages", "api.pages.attach", `^\\/api\\/pages\\/${PAGE_SLUG}\\/attach$`, { ...PAGES_ACT, sample: "/api/pages/notes/attach" });
 get("pages", "api.canvas.pages.list", "/api/canvas/pages", PAGES_READ);
-post("pages", "api.canvas.pages.create", "/api/canvas/pages", PAGES_ACT);
+post("pages", "api.canvas.pages.create", "/api/canvas/pages", PAGES_SAVE);
 get("pages", "api.canvas.pages.data", "/api/canvas/pages/data", PAGES_READ);
 get("pages", "api.canvas.pages.roadmap-backlinks", `^\\/api\\/canvas\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/api/canvas/pages/roadmap/rm-1" });
 get("pages", "api.canvas.pages.read", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes" });
-post("pages", "api.canvas.pages.update", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes" });
+post("pages", "api.canvas.pages.update", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/api/canvas/pages/notes" });
 get("pages", "api.canvas.pages.backlinks", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/backlinks" });
 get("pages", "api.canvas.pages.embeds", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/api/canvas/pages/notes/embeds" });
 post("pages", "api.canvas.pages.link", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/link" });
 post("pages", "api.canvas.pages.attach", `^\\/api\\/canvas\\/pages\\/${PAGE_SLUG}\\/attach$`, { ...PAGES_ACT, sample: "/api/canvas/pages/notes/attach" });
 get("pages", "engine.canvas.pages.list", "/engine/canvas/pages", PAGES_READ);
-post("pages", "engine.canvas.pages.create", "/engine/canvas/pages", PAGES_ACT);
+post("pages", "engine.canvas.pages.create", "/engine/canvas/pages", PAGES_SAVE);
 get("pages", "engine.canvas.pages.data", "/engine/canvas/pages/data", PAGES_READ);
 get("pages", "engine.canvas.pages.roadmap-backlinks", `^\\/engine\\/canvas\\/pages\\/roadmap\\/rm-[1-9][0-9]{0,9}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/roadmap/rm-1" });
 get("pages", "engine.canvas.pages.read", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes" });
-post("pages", "engine.canvas.pages.update", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes" });
+post("pages", "engine.canvas.pages.update", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}$`, { ...PAGES_SAVE, sample: "/engine/canvas/pages/notes" });
 get("pages", "engine.canvas.pages.backlinks", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/backlinks$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/backlinks" });
 get("pages", "engine.canvas.pages.embeds", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/embeds$`, { ...PAGES_READ, sample: "/engine/canvas/pages/notes/embeds" });
 post("pages", "engine.canvas.pages.link", `^\\/engine\\/canvas\\/pages\\/${PAGE_SLUG}\\/link$`, { ...PAGES_ACT, sample: "/engine/canvas/pages/notes/link" });

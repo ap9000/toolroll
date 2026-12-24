@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.CanvasPageDetail
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.DirectChatGuardrails
 import struct ToolrollShared.TurboRequest
@@ -43,6 +44,16 @@ func renderWindowsForReview() async throws {
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("canvas-edit", CGSize(width: 800, height: 680), { _ in
+            let detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
+                page: .init(slug: "receipts", path: "docs/pages/receipts.md",
+                            frontmatter: .init(title: "Receipts", genre: "note", status: "draft"),
+                            digest: "sample", body: "Include the order number and total.\n\n## Discounts\nShow each saving beside its item."),
+                canEdit: true, options: [], returns: [])
+            return AnyView(CanvasPageWritingSurface(project: "shop", owner: "sample", original: detail,
+                save: { _ in throw CancellationError() }, latest: { _ in throw CancellationError() },
+                cancel: {}, saved: { _ in }, preview: { Text(verbatim: $0) }, changes: { CanvasPageChanges(detail: $0, key: nil) }))
+        }, { _ in }),
         ("canvas", CGSize(width: 1100, height: 820), { AnyView(CanvasWorkspaceView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("automations", CGSize(width: 1100, height: 820), { AnyView(AutomationsView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("settings-appearance", CGSize(width: 640, height: 720), { AnyView(AppearanceSettings(store: $0)) }, { _ in }),

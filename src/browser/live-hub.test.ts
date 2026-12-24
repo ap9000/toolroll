@@ -34,8 +34,11 @@ test("dropping a room the server refused keeps the open stream; `ended` closes i
   expect(FakeStream.opened).toHaveLength(1);
   expect(stream.closed).toBe(false);
   // Then the workspace room goes and the stream ends: nothing reconnects until the retry.
+  sessionStorage.setItem("toolroll.page.old", "private");
   stream.emit("gone", { room: "workspace" });
+  expect(sessionStorage.getItem("toolroll.page.old")).toBe("private");
   stream.emit("ended");
+  expect(sessionStorage.getItem("toolroll.page.old")).toBeNull();
   expect(stream.closed).toBe(true);
   vi.advanceTimersByTime(29_000);
   expect(FakeStream.opened).toHaveLength(1);

@@ -73,21 +73,34 @@ private actor DemoPage {
     let thread = DemoDirectChatBook.claudeThreadID
     let task = CompanionDemoFixtures.decideTask
     let slug = "discounts"
-    let title = "How should we round discounts?"
+    var title = "How should we round discounts?"
+    var editedBody: String?
+    var notes: [String: CanvasPageDetail] = [:]
+    let owner = "demo"
     let updated = Date.now.ISO8601Format()
     var selection: String?
     var digest = UUID().uuidString
     var receipts: [String: CanvasPageDetail] = [:]
 
-    func list(_ place: CanvasPagePlace) -> CanvasPageList {
+    func list(_ place: CanvasPagePlace?) -> CanvasPageList {
         let row = CanvasPageSummary(slug: slug, title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided",
                                     updatedAt: updated, path: "docs/pages/discounts.md", digest: digest, threadIds: [thread], taskIds: [task],
                                     chosenOption: selection, options: options, preview: "A half cent can change the total.")
-        let rows = place == .thread(thread) || place == .task(task) ? [row] : []
-        return CanvasPageList(project: project, canEdit: true, pages: rows, total: rows.count)
+        var rows = place == nil || place == .thread(thread) || place == .task(task) ? [row] : []
+        if place == nil {
+            rows += notes.values.map { value in
+                CanvasPageSummary(slug: value.page.slug, title: value.page.frontmatter.title, genre: "note", status: "draft",
+                                  updatedAt: updated, path: value.page.path, digest: value.page.digest, threadIds: [], taskIds: [],
+                                  options: [], preview: String(value.page.body.prefix(100)))
+            }
+        }
+        var list = CanvasPageList(project: project, canEdit: true, pages: rows, total: rows.count)
+        list.draftScope = owner
+        return list
     }
 
     func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
+        if id == project.id, let note = notes[name] { return note }
         guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
         let body = "A half cent can change the total.\n\n" + options.map {
             "## Option \($0.key): \($0.title)\n\n\($0.preview ?? "")\n"
@@ -95,12 +108,34 @@ private actor DemoPage {
         let base = CanvasPageBase(state: "ok", body: body.replacingOccurrences(of: "then round once at checkout.", with: "then round."))
         var page = CanvasPageDetail.Page(slug: slug, path: "docs/pages/discounts.md",
             frontmatter: .init(title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided", chosenOption: selection),
-            digest: digest, body: body)
+            digest: digest, body: editedBody ?? body)
         page.frontmatter.updatedAt = updated
-        return CanvasPageDetail(project: project, page: page, canEdit: true, options: options, returns: [
+        var value = CanvasPageDetail(project: project, page: page, canEdit: true, options: options, returns: [
             .init(kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Check the discount helper", visible: true),
             .init(kind: "task", id: task, href: "/t/" + task, title: "Refresh auth tokens", visible: true)
         ], base: head ? base : nil)
+        value.draftScope = owner
+        return value
+    }
+
+    func save(_ edit: CanvasPageEdit) throws -> CanvasPageDetail {
+        if let saved = receipts[edit.idempotencyKey] { return saved }
+        guard edit.project == project.id, edit.owner == owner,
+              (try? read(edit.project, edit.slug, false))?.page.digest == edit.expectedDigest else { throw CanvasPageConflict() }
+        if edit.slug == slug {
+            digest = UUID().uuidString
+            title = edit.title
+            editedBody = edit.body
+        } else {
+            let page = CanvasPageDetail.Page(slug: edit.slug, path: "docs/pages/\(edit.slug).md",
+                frontmatter: .init(title: edit.title, genre: "note", status: "draft"), digest: UUID().uuidString, body: edit.body)
+            var value = CanvasPageDetail(project: project, page: page, canEdit: true, options: [], returns: [])
+            value.draftScope = owner
+            notes[edit.slug] = value
+        }
+        let value = try read(edit.project, edit.slug, false)
+        receipts[edit.idempotencyKey] = value
+        return value
     }
 
     func choose(_ id: String, _ name: String, _ option: String, _ expected: String, _ key: String) throws -> CanvasPageDetail {
@@ -118,6 +153,10 @@ private actor DemoPage {
 
 struct DemoCanvasSource: CanvasDataSource {
     private let demoPage = DemoPage()
+
+    func pages(canvas: String) async throws -> CanvasPageList { await demoPage.list(nil) }
+
+    func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail { try await demoPage.save(edit) }
 
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList {
         await demoPage.list(place)

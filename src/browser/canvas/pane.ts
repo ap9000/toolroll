@@ -5,6 +5,11 @@ import { openOverlay } from "../ui/kit/index.js";
 
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+export function canvasEscape(event: KeyboardEvent) {
+  return bareEscape(event) && !(event.target instanceof HTMLSelectElement) &&
+    !document.querySelector('[role=dialog]:not([data-canvas-pane]):not([hidden]),dialog[open],[role=menu]:not([hidden]),[aria-expanded=true][aria-haspopup]');
+}
+
 export function move(card: HTMLElement, opening: boolean, update: () => void) {
   const pane = () => document.querySelector<HTMLElement>("[data-canvas-pane]");
   const from = opening ? card : pane();
@@ -64,8 +69,7 @@ export function usePane(trigger: HTMLElement | null, close: () => void) {
   useLayoutEffect(() => {
     if (!trigger) return;
     const escape = (event: KeyboardEvent) => {
-      if (!bareEscape(event) || event.target instanceof HTMLSelectElement) return;
-      if (document.querySelector('[role=dialog]:not([data-canvas-pane]):not([hidden]),dialog[open],[role=menu]:not([hidden]),[aria-expanded=true][aria-haspopup]')) return;
+      if (panel.current?.querySelector(".cv-writing") || !canvasEscape(event)) return;
       event.preventDefault();
       event.stopPropagation();
       if (focus) setFocus(false);

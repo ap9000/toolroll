@@ -212,21 +212,30 @@ export async function runChatTurn(
     const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
     if (!opened.ok) { custodyMs = Math.round(performance.now() - tCustody); emitTiming("error"); out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
     try {
-      const initial = opened.store.handle.prepare("SELECT pid FROM direct_chat_turn WHERE id=?").get(turn.tools.turnId);
+      const owner = turn.tools;
+      const record = opened.store.handle.prepare(`SELECT t.pid, h.repo, h.clone_path FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id=t.id
+        JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=? AND h.archived_at IS NULL AND c.settled_at IS NULL`);
+      const readRecord = () => record.get(owner.turnId, owner.threadId, owner.person, owner.repo);
+      const initial = readRecord();
       const identity = initial?.["pid"] === null ? lookupProcessSpawn(defaultCustodyIO(), process.pid) : null;
+      // Resolve without holding the writer. Only the launch mode read inside the transaction decides if this is required.
+      const clonePath = initial?.["clone_path"];
+      let resolved: string | null = null;
+      if (turn.provider === "claude" && typeof clonePath === "string") {
+        try { resolved = realpathSync.native(clonePath); } catch { /* A folder that can't be resolved never matches, so the turn is refused below. */ }
+      }
       opened.store.transact(() => {
-        const owner = turn.tools!;
-        const row = opened.store.handle.prepare(`SELECT t.pid, h.repo, h.clone_path FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id=t.id
-          JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=? AND h.archived_at IS NULL AND c.settled_at IS NULL`)
-          .get(owner.turnId,owner.threadId,owner.person,owner.repo);
+        const row = readRecord();
         if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
         turbo = turn.provider === "claude" && turboProject(opened.store, String(row["repo"])).enabled;
         // The permission channel is fixed at launch. Keep its mode with this turn across host restarts.
         if (turn.provider === "claude") opened.store.setServiceCursor("turbo-turn:" + owner.turnId, Number(turbo), opts?.clock?.() ?? new Date());
-        if (turbo && realpathSync.native(String(row["clone_path"])) !== turn.cwd) throw Error(initError);
+        if (turbo) {
+          if (row["clone_path"] !== clonePath || resolved !== turn.cwd) throw Error(initError);
+        }
         if (row["pid"] === null) {
           if (!identity || identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
-          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, turn.tools!.turnId);
+          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, owner.turnId);
         }
       });
     } catch (error) { custodyMs = Math.round(performance.now() - tCustody); emitTiming("error"); out({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); return 1; }

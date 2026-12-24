@@ -65,6 +65,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { canvasPagesHandlers } from "./server/canvas-pages.js";
+import { PAGE_TOO_LARGE } from "./contracts/canvas-page.js";
 import { createDecideHandlers } from "./server/decide.js";
 import { createChatThreadHandlers, readMarkOf, threadWindowExtras } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
@@ -258,7 +259,7 @@ import { bareDocument,focusDocument,pinnedSwipeDecide,pinnedTheme } from "./serv
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
 import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
-import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
+import { BODY_CAP,BodyTooLarge,PAGE_DRAIN,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
 import { type Compression } from "./server/compress.js";
 import { validatorMatches, weakValidator } from "./server/validators.js";
 import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardData,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/chat-projection.js";
@@ -1235,7 +1236,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
     if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
-      const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
+      const consoleRoute = matchedRoute?.stage === "console" ? matchedRoute : null;
+      const pages = consoleRoute?.id.includes(".pages.") === true;
+      let body: URLSearchParams | null = null;
+      try {
+        if (isWriteMethod) body = await form(request, consoleRoute?.bodyCap ?? BODY_CAP, consoleRoute?.jsonBody === true, pages ? PAGE_DRAIN : 0);
+      } catch (error) {
+        if (!(error instanceof BodyTooLarge) || !pages) throw error;
+        response.setHeader("Connection", "close");
+        const message = consoleRoute?.bodyCap ? PAGE_TOO_LARGE : "Keep the request within 64 KB.";
+        return respond(response, 413, "application/json", JSON.stringify({ ok: false, error: "too-large", message }));
+      }
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
       // Only caller and scope are conclusive here. Project resolution can answer, so it must follow the audit.
       const bearerPolicy = isWriteMethod && who.via === "bearer" && matchedRoute?.stage === "console"
@@ -1244,7 +1255,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
         // path and admits this kind of caller. Undeclared addresses retain the legacy instance-access refusal
         // for project-limited accounts, before the unrestricted router's not-found response.
-        const route = matchedRoute?.stage === "console" ? matchedRoute : null;
+        const route = consoleRoute;
         if (route === null) return restricted()
           ? refuse(response, who, 403, "This area requires instance access. Your account operates within its assigned projects.", "/projects")
           : refuse(response, who, 404, "There's no page at this address.", "/chat");

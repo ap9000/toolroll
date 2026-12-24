@@ -15,7 +15,7 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { isReviewFollowUpFamily } from "./build-review.js";
 import { storeEvidence } from "./evidence.js";
 import { fileTaskProposal } from "./proposal.js";
@@ -30,6 +30,9 @@ import {
   type RoadmapWriteContext,
 } from "./roadmap.js";
 import { captureRoadmapFollowUps, readRecentIngestNotice } from "./roadmap-ingest.js";
+import * as ingest from "./roadmap-ingest.js";
+import { reviewBeatPass } from "./operate.js";
+import { register } from "./runner.js";
 import { readRoadmapBoard, readRoadmapEvents, readRoadmapItemDetail } from "./roadmap-reads.js";
 import { reconcileRoadmapSync } from "./roadmap-sync.js";
 import { addApprover, approve, propose } from "./scope.js";
@@ -113,6 +116,40 @@ function seedCompletedTask(store: Store, repo: string, id: string, title: string
 }
 
 describe("Durable reviewBeat capture (build_review & HandoffResult)", () => {
+  test("a yielding capture keeps the shared wait and a failed capture still allows pruning", async () => {
+    const { store, repo, evidenceRoot, now } = setupWorld();
+    const { token } = register(store, { name: "r", host: "test", repos: [repo], now: new Date() });
+    const timeout = () => Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+    const normal = timeout();
+    let during: number | undefined;
+    const capture = vi.spyOn(ingest, "captureRoadmapFollowUps").mockImplementationOnce(async () => {
+      await Promise.resolve();
+      during = timeout();
+      throw Object.assign(new Error("busy"), { errcode: 5 });
+    });
+    try {
+      store.handle.prepare("INSERT INTO roadmap_quota_event (principal_key, kind, created_at) VALUES ('r', 'create', ?)").run(new Date(0).toISOString());
+      await reviewBeatPass(store, { runner: "r", token, repos: [repo], evidenceRoot, clock: () => now }, () => {});
+      expect(during).toBe(normal);
+      expect(store.handle.prepare("SELECT id FROM roadmap_quota_event").all()).toEqual([]);
+    } finally { capture.mockRestore(); store.close(); }
+  });
+
+  test("a busy review capture stays due and creates its card on the next beat", async () => {
+    const { store, repo, evidenceRoot, now, alexToken } = setupWorld();
+    try {
+      const { taskId, runId } = seedCompletedTask(store, repo, "t-retry", "Retry webhook delivery", now, alexToken);
+      const findings = { version: 1, findings: [{ severity: "LOW", file: "hook.ts", line: 1, scenario: "Missing retry cap" }] };
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+        .run(runId, taskId, repo, JSON.stringify(findings), now.toISOString(), now.toISOString());
+      const beat = () => captureRoadmapFollowUps(store, { repos: [repo], evidenceRoot, now });
+      vi.spyOn(store, "transact").mockImplementationOnce(() => { throw Object.assign(new Error("busy"), { errcode: 5 }); });
+      await expect(beat()).rejects.toMatchObject({ errcode: 5 });
+      expect(store.handle.prepare("SELECT status FROM roadmap_ingest_receipt").all()).toEqual([]);
+      expect((await beat()).reviewCaptured).toBe(1);
+    } finally { store.close(); }
+  });
+
   test("captures 1 aggregated Inbox card per settled review with secret redaction, idempotency, and recursion guard", async () => {
     const { store, repo, evidenceRoot, now, alexToken } = setupWorld();
     try {

@@ -284,6 +284,8 @@ type ReleaseAuthorityAdapter = {
    * the authority could not be stopped (a stale epoch, a merge already reserved): the coordinator fails closed. */
   needsApproval(authority: number, reason: string, epoch: number): Promise<boolean>;
   operations(authority: number): Promise<OperationView[]>;
+  /** The latest finished release check still awaits settlement and has no recorded failure. */
+  settling?(taskId: string, digest: string, shownRun: number | null): Promise<boolean>;
   /** After a failed release check (check-failure.ts): the plane classifies it from its own records and, only for
    * confirmed infrastructure within its limits, runs the check again on the same candidate under the same approval.
    * Absent on an older plane: a failed check stops as before. */
@@ -706,15 +708,16 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
    * Toolroll's own git still holding the checkout (git-views.ts CheckoutBusy: a check's build, say): the release waits
    * for it, it is never told to anyone as a config problem. `atLimit`: what to stop with instead of a plain timeout when
    * the limit runs out (a check that failed and nobody fixed, say). */
-  const waitFor = async <T>(at: WaitingStep, what: string, probe: () => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
+  const waitFor = async <T>(at: WaitingStep, what: string, probe: (wakeBy: (time: number) => void) => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
     const started = adapters.now().getTime();
     const deadline = started + limits[at] * 60_000;
     let said = false, nextProgress = started + PROGRESS_MS, unreachable: string | null = null, busy = false;
     for (;;) {
       const markedBefore = markSeq;
+      let wakeAt = Infinity;
       let answer: T | null;
       try {
-        answer = await probe();
+        answer = await probe(time => { wakeAt = time; });
         unreachable = null;
         busy = false;
       } catch (error) {
@@ -737,7 +740,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         throw new Stop("timeout", `Still waiting for ${what} after ${limits[at]} minutes${unreachable === null ? busy ? " (Toolroll's own git on this checkout was still busy)" : "" : ` (GitHub last didn't answer: ${unreachable})`}.`, false, at);
       }
       if (!said) {
-        say(`  waiting for ${what} (up to ${limits[at]} min)`);
+        if (wakeAt === Infinity) say(`  waiting for ${what} (up to ${limits[at]} min)`);
         said = true;
         if (journal !== null && markSeq === markedBefore) mark(journal.step, "waiting", `waiting for ${what}`);
       } else if (now >= nextProgress) {
@@ -745,7 +748,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         say(`  still waiting for ${what} (${elapsed} of ${limits[at]} min)`);
         while (nextProgress <= now) nextProgress += PROGRESS_MS;
       }
-      await adapters.sleep(pollMs);
+      await adapters.sleep(Math.min(pollMs, Math.max(0, wakeAt - now)));
     }
   };
 
@@ -1496,14 +1499,32 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         }
         case "check": {
           let lastDispatch: string | null = null;
-          const checkProbe = async () => {
+          let settleUntil: number | null = null;
+          const checkProbe = async (wakeBy: (time: number) => void) => {
             // Before acting on an old candidate's failure: a moved head restarts the release first.
             await watch("dispatch");
             const gate = await adapters.toolroll.gate(j.task.id);
             await approved(gate);
             const dispatch = gate.dispatch ?? null;
+            // task show can read the assignment before the builder finishes and dispatch after.
+            // Settlement doesn't change the proof. Read the Full check again before acting.
+            const settling = dispatch?.code === "needs-verification" && gate.failed === null && gate.scopeDigest !== null
+              && await rel?.settling?.(j.task.id, gate.scopeDigest, gate.result?.run ?? null);
+            if (settling) {
+              const now = adapters.now().getTime();
+              if (settleUntil === null) {
+                settleUntil = now + 2 * 60_000;
+                const reason = `waiting for the worker to finish saving the release check for ${j.task.id}`;
+                say(`  ${reason}`);
+                mark("check", "waiting", reason);
+              }
+              if (now < settleUntil) {
+                wakeBy(settleUntil);
+                return null;
+              }
+            }
             const resultRunning = gate.result !== null && (gate.result.check === "running" || gate.result.check === "pending");
-            const waitingForRun = (gate.pending === true && gate.result?.check !== "passed") || (gate.failed === null && gate.result === null);
+            const waitingForRun = settling || (gate.pending === true && gate.result?.check !== "passed") || (gate.failed === null && gate.result === null);
             // A move to running is said once and lifts a waiting mark, whichever signal shows it first: the dispatch
             // code or a running result from task show (a plane that says no dispatch at all stays quiet, as before).
             // A running result is never stopped by dispatch.
@@ -1565,8 +1586,8 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
             }
             return { run: gate.result.run, receipt: gate.result.receipt, worktree: gate.result.worktree, head };
           };
-          const result = await waitFor("check", `the release check of ${j.candidate.sha.slice(0, 7)}`, async () => {
-            try { return await checkProbe(); }
+          const result = await waitFor("check", `the release check of ${j.candidate.sha.slice(0, 7)}`, async wakeBy => {
+            try { return await checkProbe(wakeBy); }
             catch (error) {
               // A failed check (or a changed candidate) ends the automatic road: the owner is told, and a person decides.
               // A failed check is told, and stays checkable again on the same commit (a flake); anything else ends the road.

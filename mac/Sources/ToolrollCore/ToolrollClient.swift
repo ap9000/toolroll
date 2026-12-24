@@ -205,7 +205,7 @@ public actor ToolrollClient {
     }
 
     func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true,
-                            preserveConflict: Bool = false, preserveForbidden: Bool = false,
+                            conflictError: (@Sendable (String?, String) -> any Error)? = nil, preserveForbidden: Bool = false,
                             fields: [(String, String)] = []) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate: any URLSessionTaskDelegate = allowRedirects
@@ -226,7 +226,8 @@ public actor ToolrollClient {
                 ?? (obj?["error"] as? String)
                 ?? (obj?["said"] as? String)
                 ?? ""
-            if (http.statusCode == 403 && !preserveForbidden) || (http.statusCode == 409 && !preserveConflict) {
+            if http.statusCode == 409, let conflictError { throw conflictError(obj?["error"] as? String, msg) }
+            if (http.statusCode == 403 && !preserveForbidden) || http.statusCode == 409 {
                 throw ToolrollClientError.refused(msg.isEmpty ? "Action refused (\(http.statusCode))." : msg)
             }
             throw ToolrollClientError.httpStatus(http.statusCode, msg)
@@ -414,7 +415,7 @@ public actor ToolrollClient {
         return permissionDatabase == database ? status : nil
     }
 
-    static func installPath(_ path: String) -> String {
+    public static func installPath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 

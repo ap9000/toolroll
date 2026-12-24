@@ -55,3 +55,41 @@ import Testing
     #expect(CanvasPageDiff.lines(old: "", new: "first") == [.added("first")])
     #expect(CanvasPageDiff.lines(old: a, new: a).isEmpty)
 }
+
+@MainActor @Test func pageDraftSignOutAndRetention() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CanvasPageDraftStore(directory: folder)
+    var draft = CanvasPageDraft(edit: .init(project: "shop", owner: "one", slug: "notes",
+                                             title: "Summary", body: "Private", expectedDigest: "base"))
+    try store.save(draft)
+    #expect(store.load(owner: "one", project: "shop", slug: "notes") == draft)
+    #expect(store.load(owner: "two", project: "shop", slug: "notes") == nil)
+    let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isExcludedFromBackupKey])
+    let file = try #require(files.first)
+    #if os(macOS)
+    // On macOS the URL getter can return false even with the Time Machine exclusion present.
+    #expect(getxattr(file.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) > 0)
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    #else
+    #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType == .complete)
+    #endif
+    let later = Date().addingTimeInterval(86_401)
+    #expect(store.load(owner: "one", project: "shop", slug: "notes", now: later) == nil)
+    draft.earlier = String(repeating: "z", count: 257 * 1024)
+    #expect(throws: Error.self) { try store.save(draft) }
+    draft.earlier = nil
+    for i in 0..<9 {
+        draft.edit = .init(project: "shop", owner: "one", slug: "p-\(i)", title: "Summary", body: "Private", expectedDigest: "base")
+        try store.save(draft)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 8)
+    let next = CanvasPageDraftStore(directory: folder, session: "next")
+    #expect(next.load(owner: "one", project: "shop", slug: "p-8") == nil)
+    try store.save(draft)
+    store.endSession()
+    #expect(throws: Error.self) { try store.save(draft) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    #expect(CanvasPageDraftStore(directory: folder).load(owner: "one", project: "shop", slug: "p-8") == nil)
+}

@@ -40,7 +40,7 @@ function pageDetail(actor: LibraryActor, repo: string, project: PageProject, slu
   const account = actor.store.accountOf(actor.name);
   const view = pageView(actor.store, repo, project, slug, { person: actor.name, repos,
     includeUnscoped: account?.projects === null, canEdit: actor.pages?.canEdit === true }, now);
-  return view.ok ? { type: "page" as const, ...view, ...(actor.pages?.signIn ? { signIn: true as const } : {}) } : null;
+  return view.ok ? { type: "page" as const, ...view, ...actor.pages } : null;
 }
 
 export function pageAlias(actor: LibraryActor, slug: string, project: string | null): URLSearchParams | null {

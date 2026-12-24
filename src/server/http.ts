@@ -504,14 +504,20 @@ export function jsonBodyOf(params: URLSearchParams): { ok: true; data: Record<st
   return JSON_BODIES.get(params) ?? null;
 }
 
-export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
+export class BodyTooLarge extends Error {}
+/** How far Pages read past their limit, so a browser still sending gets its 413 instead of a broken connection. */
+export const PAGE_DRAIN = 4 * 1024 * 1024;
+
+/** Reads a request body up to `cap` and cuts the connection past it. With `drain`, up to that much more is read and dropped first. */
+export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false, drain = 0): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > cap) throw new Error("body too large");
-    chunks.push(chunk as Buffer);
+    if (size > cap + drain) throw new BodyTooLarge("body too large");
+    if (size <= cap) chunks.push(chunk as Buffer); else chunks.length = 0;
   }
+  if (size > cap) throw new BodyTooLarge("body too large");
   const raw = Buffer.concat(chunks).toString("utf8");
   const contentType = String(request.headers["content-type"] ?? "");
   if (allowJson && request.method === "DELETE" && raw.trim() === "" && contentType === "") {

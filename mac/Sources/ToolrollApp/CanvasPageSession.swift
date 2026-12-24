@@ -33,6 +33,26 @@ final class CanvasPageSession {
     private(set) var opener: String?
     var presentation = CanvasPagePresentation.closed
     var changes = false
+    var writing = false
+
+    func startPage() {
+        guard list?.canEdit == true, list?.draftScope != nil, !applying else { return }
+        close()
+        presentation = .split
+        writing = true
+    }
+
+    func didSave(_ value: CanvasPageDetail) {
+        guard value.project.id == list?.project.id, value.draftScope == list?.draftScope else { return }
+        loadID = UUID()
+        detail = value
+        name = value.page.slug
+        changes = false
+        failure = nil
+        message = nil
+        writing = false
+        Task { await refresh() }
+    }
     private(set) var message: String?
     var paneMessage: String? { receipt == name ? message : nil }
 
@@ -106,7 +126,7 @@ final class CanvasPageSession {
     }
 
     func show(_ slug: String) {
-        guard name != slug || !open else { return }
+        guard !writing, name != slug || !open else { return }
         if !open {
             opener = slug
             presentation = .split
@@ -120,6 +140,7 @@ final class CanvasPageSession {
     }
 
     func close(keepMessage: Bool = false) {
+        writing = false
         presentation = .closed
         name = nil
         loadID = UUID()
@@ -130,7 +151,7 @@ final class CanvasPageSession {
 
     func load(again: Bool = false) async {
         guard let name, let client = source?.client, let project = list?.project.id,
-              !applying, again || detail == nil || (changes && detail?.base == nil) else { return }
+              !writing, !applying, again || detail == nil || (changes && detail?.base == nil) else { return }
         let id = UUID()
         loadID = id
         failure = nil
@@ -158,7 +179,7 @@ final class CanvasPageSession {
     static let stale = "This page changed. Check it and apply again."
 
     func apply(store: WorkbenchStore, card: CanvasPageSummary? = nil, to target: CanvasPageScope?) async {
-        guard !applying, list?.canEdit == true, let source, let client = source.client, store.client === client,
+        guard !writing, !applying, list?.canEdit == true, let source, let client = source.client, store.client === client,
               !store.activeProfile.isDemo, let project = list?.project.id,
               let slug = card?.slug ?? name else { return }
         let id = UUID()

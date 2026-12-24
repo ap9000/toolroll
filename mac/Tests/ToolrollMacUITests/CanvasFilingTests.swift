@@ -1,7 +1,48 @@
 import Foundation
 import Testing
+import struct ToolrollShared.CanvasPageDraft
 @testable import ToolrollApp
 @testable import ToolrollCore
+
+@Test("Cookie rotation keeps the page editor alive only for the same account and installation")
+@MainActor
+func canvasPageRenewal() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("drafts")
+    let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles.json")),
+                               pageDraftDirectory: folder)
+    let draft = CanvasPageDraft(edit: .init(project: "shop", owner: "one", slug: "notes",
+                                          title: "Summary", body: "Private", expectedDigest: "base"), earlier: "Earlier draft")
+    func login(_ account: String, _ database: String, _ cookie: String) {
+        store.adoptRenewedSession(.init(origin: "http://127.0.0.1:4180", account: account, cookieHeader: "session=" + cookie,
+            csrf: "csrf", key: "key", epoch: UUID().uuidString, databasePath: root.appendingPathComponent(database).path))
+    }
+    login("alex", "first.db", UUID().uuidString)
+    let original = try #require(store.pageDrafts)
+    try original.save(draft)
+    let renewed = UUID().uuidString
+    login("alex", "first.db", renewed)
+    #expect(store.pageDrafts === original)
+    #expect(store.localSessionCookie?.value == renewed)
+    #expect(store.pageDrafts?.load(owner: "one", project: "shop", slug: "notes") == draft)
+    login("sam", "first.db", renewed)
+    let changed = try #require(store.pageDrafts)
+    #expect(changed !== original)
+    #expect(throws: CancellationError.self) { try original.save(draft) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    try changed.save(draft)
+    login("sam", "second.db", renewed)
+    let other = try #require(store.pageDrafts)
+    #expect(other !== changed)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    try other.save(draft)
+    store.resetPageDrafts()
+    #expect(store.pageDrafts == nil)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    login("sam", "second.db", renewed)
+    #expect(store.pageDrafts !== other)
+}
 
 @Test("A disconnected Mac keeps an immediate pin as the same draft through retries")
 @MainActor

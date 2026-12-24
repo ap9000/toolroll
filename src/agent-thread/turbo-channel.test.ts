@@ -1,4 +1,4 @@
-import { appendFileSync,readFileSync,mkdirSync,symlinkSync } from "node:fs";
+import { appendFileSync,readFileSync,mkdirSync,realpathSync,symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach,expect,test,vi } from "vitest";
 import { makeTurnSpec,makeFakeClaude } from "../../test/claude-chat.js";
@@ -134,6 +134,31 @@ test.each(["off","disable","allow","deny","changed","expired","stop","pause","in
     expect(store.listNotifications("pending").filter(n => n.kind === "direct-chat-step")).toHaveLength(0);
     if (scenario === "stop") expect(store.handle.prepare("SELECT state FROM turbo_step WHERE tool_use_id='two'").get()?.["state"]).toBe("withdrawn");
   } finally { controller.abort(); await run; store.close(); }
+});
+
+test.each(["changed path","different directory"])("Turbo refuses launch before tool setup – %s", async scenario => {
+  const repo = mkTempDir(dirs), store = openStore(join(repo,"db"));
+  const native = realpathSync.native;
+  const resolve = vi.spyOn(realpathSync, "native");
+  try {
+    const { specPath, turnId, threadId } = makeTurnSpec({ store, repo, stateRoot: join(repo,"state"), binary: "/fake/claude", prompt: "Review" });
+    changeTurbo(store, repo, "owner", new Date("2026-12-20T12:00:00Z"), { action: "on", version: 0, selected: scopes, proved: true });
+    const update = store.handle.prepare("UPDATE direct_chat_thread SET clone_path = ? WHERE id = ?");
+    // A second connection must be able to commit during resolution, even if both strings name the same folder.
+    store.handle.exec("PRAGMA busy_timeout = 0");
+    if (scenario === "different directory") update.run(mkTempDir(dirs), threadId);
+    else resolve.mockImplementation((path, options) => {
+      const resolved = native(path, options);
+      if (path === repo) update.run(repo + "/.", threadId);
+      return resolved;
+    });
+    const out: unknown[] = [];
+    const prepareTools = vi.fn(async () => ({ refused: "Unexpected tool setup" }));
+    expect(await runChatTurn(specPath, line => out.push(line), { prepareTools })).toBe(1);
+    expect(out).toEqual([{ kind: "failed", message: initError }]);
+    expect(prepareTools).not.toHaveBeenCalled();
+    expect(store.handle.prepare("SELECT value FROM service_cursor WHERE key = ?").get("turbo-turn:" + turnId)).toBeUndefined();
+  } finally { resolve.mockRestore(); store.close(); }
 });
 
 // Exercise the real SQLite writer, hook protocol and clock without a child process.

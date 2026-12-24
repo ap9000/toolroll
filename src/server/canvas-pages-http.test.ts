@@ -12,7 +12,7 @@ import { openStore, recordCiChecks, type Store } from "../store.js";
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 const T0 = new Date("2026-10-27T12:00:00.000Z");
 
-type World = { root: string; repo: string; other: string; store: Store; token: string; cookie: string; csrf: string;
+type World = { root: string; repo: string; other: string; store: Store; port: number; token: string; cookie: string; csrf: string;
   send: (path: string, headers?: Record<string, string>, method?: string, body?: string) => Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>;
   close: () => Promise<void> };
 
@@ -55,7 +55,7 @@ async function openWorld(): Promise<World> {
   const home = await send("/projects", { cookie });
   const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(home.body)?.[1] ?? "";
   if (!csrf) throw new Error("no csrf");
-  return { root, repo, other, store, token: op.token, cookie, csrf, send,
+  return { root, repo, other, store, port, token: op.token, cookie, csrf, send,
     async close() {
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
@@ -66,6 +66,43 @@ async function openWorld(): Promise<World> {
 describe("Pages HTTP API", () => {
   const worlds: World[] = [];
   afterEach(async () => { while (worlds.length > 0) await worlds.pop()!.close(); });
+
+  test.each(["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"])("large edits and bounded requests at %s", async base => {
+    const w = await openWorld(); worlds.push(w);
+    const send = (path: string, fields: object) => w.send(base + path,
+      { cookie: w.cookie, "x-csrf-token": w.csrf, "content-type": "application/json" }, "POST",
+      JSON.stringify({ repo: w.repo, rationale: "Write notes", ...fields }));
+    const body = 'é"\n'.repeat(65_400);
+    const made = await send("", { slug: "notes", body });
+    expect(made.status, made.body.slice(0, 120)).toBe(201);
+    const saved = await send("/notes", { expectedDigest: JSON.parse(made.body).page.digest, body: body + "End" });
+    expect(saved.status).toBe(200);
+    const expectedDigest = JSON.parse(saved.body).page.digest;
+    for (const size of [256 * 1024, 256 * 1024 + 1, 2 * 1024 * 1024]) {
+      const refused = await send("/notes", { expectedDigest, body: "x".repeat(size) });
+      expect(refused.status).toBe(413);
+      expect(JSON.parse(refused.body)).toMatchObject({ ok: false, message: expect.stringMatching(/256 KB/) });
+    }
+    for (const action of ["link", "attach"]) {
+      const refused = await send("/notes/" + action, { padding: "x".repeat(64 * 1024), target: "other", taskId: "one" });
+      expect(refused.status).toBe(413);
+    }
+    const read = await w.send(base + "/notes?repo=" + encodeURIComponent(w.repo), { cookie: w.cookie });
+    expect(JSON.parse(read.body).page).toMatchObject({ digest: expectedDigest, body: body + "End" });
+  });
+
+  test("only Pages read past their limit; sign-in cuts an oversized request off at 64 KB", async () => {
+    const w = await openWorld(); worlds.push(w);
+    // Promises 2 MB, sends a little over the limit, then waits. Nothing but the server can end this request.
+    const ended = await new Promise<string>(resolve => {
+      const req = httpRequest({ host: "127.0.0.1", port: w.port, path: "/login", method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(2 * 1024 * 1024) } }, res => { res.resume(); });
+      req.on("error", () => { /* A cut connection is the expected end. */ });
+      req.on("close", () => resolve("closed"));
+      req.write("x".repeat(96 * 1024));
+    });
+    expect(ended).toBe("closed");
+  });
 
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {
     const w = await openWorld(); worlds.push(w);

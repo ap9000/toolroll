@@ -135,7 +135,8 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   });
 
   const gate = deviceActors(runtime);
-  const pages = createPageHandler(runtime, deps.pageBase, deps.onMutated);
+  const pages = createPageHandler(runtime, deps.pageBase, deps.onMutated,
+    (phone, id) => resolveCanvasProject(scopeOf(phone), id));
   const { admit } = gate;
   const receipts = deviceReceipts(store, runtime.clock, admit, {
     conflict: "This pin was already saved with different details. Reopen it to review the note.",

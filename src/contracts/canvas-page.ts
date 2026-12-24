@@ -1,3 +1,7 @@
+/** The complete UTF-8 file, including frontmatter. The transport also has to fit JSON escaping. */
+export const MAX_PAGE_BYTES = 256 * 1024;
+export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including page details.";
+
 export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
 export type PageGenre = (typeof PAGE_GENRES)[number];
 export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
@@ -35,11 +39,12 @@ export type ResolvedLink =
 export type PageProject = { id: string; name: string };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
+  | { state: "edit"; body: string }
   | { state: "none" }
   | { state: "unreadable" };
 export type PageFailure = { ok: false; status: number; error: string; message: string };
 /** `signIn`: this person may change Pages, once they sign in with their password. */
-export type PageRights = { canEdit: boolean; signIn?: true };
+export type PageRights = { canEdit: boolean; draftScope?: string; signIn?: true };
 type PageResponse = PageRights & { ok: true; repo: string; project: PageProject };
 export type PageList = PageResponse & {
   pages: PageSummary[];
