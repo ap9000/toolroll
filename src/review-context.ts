@@ -317,6 +317,30 @@ function safeContextPath(path: string): boolean {
   return path.split("/").every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
+/** Only verified source items cross into the automatic review broker. Never
+ * expose the evidence root, raw handoff, observations or previous judgements. */
+export function sealedReviewContext(store: Store, root: string, run: number, head: string) {
+  const artifacts = store.artifactsFor(run).filter(one => one.kind === "review-context");
+  const artifact = artifacts[0];
+  if (artifacts.length !== 1 || !artifact || artifact.truncated || artifact.captureStatus !== "ok") return null;
+  const read = readVerifiedArtifact(root, artifact);
+  if (!read.ok) return null;
+  const parsed = parseReviewContext(read.content.toString("utf8"));
+  if (!parsed.ok) return null;
+  const inventory = parsed.inventory;
+  if (inventory.run !== run || inventory.head !== head || reviewContextCustodyProblem(store, root, inventory) !== null) return null;
+  const items = new Map(inventory.items.map(item => [item.id, item.content]));
+  items.set("index", [
+    ...inventory.items.map(item => JSON.stringify({ id: item.id, path: item.path, criteria: item.criteria,
+      coverage: item.patch?.coverage ?? "file", redacted: item.redacted, unchangedSinceSource: item.unchangedSinceSource })),
+    ...inventory.gaps.map(gap => JSON.stringify({ gap: gap.reason, path: gap.path, criteria: gap.criteria })),
+  ].join("\n"));
+  // The artifact binds this run. Only the broker's index and verified source bytes
+  // affect review reuse across runs with different custody records.
+  const contentDigest = createHash("sha256").update(JSON.stringify([items.get("index"), inventory.items.map(item => item.sha256)])).digest("hex");
+  return { sha256: artifact.sha256, contentDigest, items };
+}
+
 export function serializeReviewContext(inventory: ReviewContextInventory): string {
   return JSON.stringify(inventory, null, 1);
 }

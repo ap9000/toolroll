@@ -13,7 +13,7 @@ export type NeedKey =
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
 export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | "other-computer" | "card-reply" | "card-time" | "card-ci"
-  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "getting-code" | "app-update" | "other-task" | "builder-restarting" | "release-check" | "review";
+  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "getting-code" | "app-update" | "other-task" | "builder-restarting" | "release-check";
 
 /** The action's code: the WorkAction that owns the act, or one of the acts a surface renders itself. */
 /** The reason a storage hold carries before the check's own words (dispose.ts holdForStorage; dispatch.ts and
@@ -192,9 +192,12 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
   "builder-restarting": () => "Waiting: this project's builder stopped, and Toolroll is restarting it.",
   // Plane-enforced quiet (release-quiet.ts): new builds wait while a release check runs here, then start by themselves.
   "release-check": () => "Waiting: a release check is running on this Mac.",
-  // Automatic review (build-review.ts): the result waits on its configured reviewer, never Needs you.
-  review: context => `Waiting for review — ${context.reviewer?.trim() || "the automatic review"} reviews it next.`,
 };
+
+/** A review may be queued or running. Its assignment is known in both cases. */
+export function reviewSentence(reviewer?: string | null): string {
+  return reviewer?.trim() ? `Assigned to ${reviewer.trim()}.` : "Automatic review is pending.";
+}
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
  * them, and a recorded reason that does is replaced by the need's own words. */
@@ -246,7 +249,8 @@ export type CodeReading = { stage: CodeStage; need?: NeedKey; wait?: WaitKey; ac
 export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   // Plain states: nothing is asked and nothing is waited on by name.
   queued: { stage: "queued" }, ready: { stage: "queued" }, "provider-quota": { stage: "queued" },
-  running: { stage: "building" }, "checks-running": { stage: "checking" },
+  running: { stage: "building" }, checking: { stage: "checking" }, "checks-running": { stage: "checking" },
+  reviewing: { stage: "reviewing" }, "review-pending": { stage: "reviewing" },
   "ready-to-check": { stage: "finished", act: "open-result" }, "ready-to-review": { stage: "finished" }, "report-ready": { stage: "finished" }, "no-change": { stage: "finished" },
   "pr-opened": { stage: "finished" }, "merge-observed": { stage: "finished" }, "pr-closed": { stage: "finished" }, "agent-attested": { stage: "finished" }, "accepted-exception": { stage: "finished" },
   complete: { stage: "complete", act: "open-result" }, cancelled: { stage: "stopped", act: "inspect-task" }, paused: { stage: "stopped" },
@@ -267,8 +271,6 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   updating: { stage: "waiting", wait: "app-update" }, "waiting-dependency": { stage: "waiting", wait: "other-task" },
   "watch-stalled": { stage: "waiting", wait: "builder-restarting" },
   "release-check-quiet": { stage: "waiting", wait: "release-check" },
-  reviewing: { stage: "waiting", wait: "review" },
-  "review-pending": { stage: "waiting", wait: "review" },
   // Needs, each over the act it has always had.
   "history-problem": { stage: "needs-you", need: "history", act: "inspect-task" },
   "earlier-active": { stage: "needs-you", need: "earlier-version", act: "inspect-task" },
@@ -303,8 +305,6 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "evidence-mismatch": { stage: "needs-you", need: "review-result" }, "record-incomplete": { stage: "needs-you", need: "review-result" },
   "evidence-damaged": { stage: "needs-you", need: "review-result" },
 };
-/** A code that waits on Toolroll or another task: no person is asked. */
-export const isWaitCode = (code: string): boolean => CODE_READING[code]?.stage === "waiting";
 
 /** Notification kinds that need nothing from a person: they stay in the activity log and never ping a phone. */
 export const ACTIVITY_ONLY_KINDS: ReadonlySet<string> = new Set(["check-progress"]);

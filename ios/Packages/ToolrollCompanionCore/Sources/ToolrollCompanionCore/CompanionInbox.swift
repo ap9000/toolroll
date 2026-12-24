@@ -211,7 +211,9 @@ public enum RowKind: Equatable, Sendable {
         case .decide: return row?.need?.ask == .answer ? "Answer" : "Approve plan"
         case .review: return "Review result"
         case .unblock: return "Unblock"
-        case .running: return row?.status.label == "Planning" ? "Planning" : "Running"
+        case .running:
+            if let label = row?.status.label, ["Planning", "Checking", "Reviewing"].contains(label) { return label }
+            return "Running"
         case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
         case .ready: return "Ready"
         case .done: return "Done"
