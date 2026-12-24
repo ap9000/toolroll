@@ -234,9 +234,9 @@ describe("Pages HTTP API", () => {
     for (const base of ["/api/pages", "/api/canvas/pages", "/engine/canvas/pages"]) {
       expect(await read(cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1"]);
       expect(await read(cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
-      // Someone with every project still sees work that has none, but not another project's on this one's page.
-      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1", "3"]);
-      expect(await read(w.cookie, base, "tasks_runs", "task"), base).toEqual(["loose", "mine"]);
+      // An unrestricted account still sees only this project on its Page.
+      expect(await read(w.cookie, base, "pr_ci_budgets", "pr"), base).toEqual(["1"]);
+      expect(await read(w.cookie, base, "tasks_runs", "task"), base).toEqual(["mine"]);
     }
   });
 });

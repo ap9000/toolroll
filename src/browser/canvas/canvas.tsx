@@ -22,7 +22,10 @@ export const ensureStyles = createLazyStyleLoader(() => typeof __SO_CANVAS_CSS__
 type Access = Pick<Detail, "project" | "canEdit" | "signIn">;
 export type Place = {
   id:string;
-  kind:"thread" | "task";
+  kind:"thread" | "task" | "chat";
+  reply?: HTMLElement;
+  resume?: boolean;
+  refresh?: () => void;
   competing:boolean;
   readOnly?:boolean;
   onOpen: () => void;
@@ -30,6 +33,12 @@ export type Place = {
   attach?: (file:File) => void;
   activity?: () => void;
 };
+
+const Evidence = lazy(() => import("./evidence.js").catch(() => ({ default: () =>
+  <p role="alert">This item is unavailable.</p> })));
+const CitedPreview = lazy(() => import("./evidence.js").then(module => ({ default: module.CitedPreview }))
+  .catch(() => ({ default: ({detail,option}: {detail: Detail; option: string}) =>
+    <Preview text={section(detail.page.body,option)} project={detail.project.id} /> })));
 
 const History = lazy(() => import("./history.js").catch(() => ({ default: () =>
   <div role="alert" className="cv-body">Couldn’t load history. Reload the page to try again.</div> })));
@@ -46,7 +55,7 @@ function Options({options, current, select}: {options:PageOption[]; current:stri
 }
 
 function messageBox(place: Place) {
-  return document.querySelector<HTMLTextAreaElement>(place.kind === "thread" ? "#direct-chat-reply" :
+  return document.querySelector<HTMLTextAreaElement>(place.kind === "chat" ? "[data-workspace-composer] textarea" : place.kind === "thread" ? "#direct-chat-reply" :
     "#task-activity :is(#task-message, [data-steer-note] textarea)");
 }
 
@@ -93,6 +102,14 @@ function summaryOf({page,options}: Detail): Summary {
 type Open = {slug:string; host:HTMLElement; trigger:HTMLElement};
 type Context = {place:Place; open:Open | null; show:(slug:string, trigger:HTMLElement) => void; close:(after?:() => void) => void};
 
+export function canLeavePage(host: Element) {
+  if (host.querySelector("[data-draft-unsaved]")) {
+    host.querySelector<HTMLElement>("[data-draft-unsaved] .cv-note")?.scrollIntoView({ block: "nearest" });
+    return false;
+  }
+  return !host.querySelector("[data-page-dirty]") || confirm("Leave this page and keep your draft?");
+}
+
 export function Cards({list, place}: {list:Listing; place:Place}) {
   const [open,setOpen] = useState<Open | null>(null);
   const entry = useRef<ReturnType<typeof pushPane>>(null);
@@ -134,28 +151,30 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
   useLayoutEffect(() => () => entry.current?.stop(), []);
   useEffect(() => { if (open && place.competing) close(); }, [place.competing,open]);
 
-  function show(slug:string, trigger:HTMLElement) {
-    const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page]");
+  function show(slug:string, trigger:HTMLElement, resume = false) {
+    const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page],[data-workspace-chat]");
     const card = trigger.closest<HTMLElement>("[data-canvas-card]");
     if (!host || !card) return;
-    if (entry.current && host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) return;
+    if (entry.current && !canLeavePage(host)) return;
     active.current = trigger;
     if (entry.current) { setOpen({slug,host,trigger}); return; }
-    const scroll = host.querySelector("[data-direct-chat-scroll-body]") ?? host.closest(".so-page-content") ?? host;
-    const top = scroll.scrollTop;
+    const scroll = host.querySelector("[data-direct-chat-scroll-body],.lc-scroll-body") ?? host.closest(".so-page-content") ?? host;
+    const saved = resume && place.reply ? history.state?.canvasReturn : null;
+    const top = saved?.reply === place.id && Number.isFinite(saved.chatTop) ? saved.chatTop : scroll.scrollTop;
     const back = () => {
-      if (host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) {
+      if (!canLeavePage(host)) {
         then.current = undefined;
         entry.current = pushPane(back);
         return;
       }
       entry.current = null;
-      const origin = active.current ?? trigger;
+      const origin = place.reply ? host.querySelector<HTMLElement>('[data-page-ref="' + place.id + '"]') ?? trigger : active.current ?? trigger;
       move(origin.closest<HTMLElement>("[data-canvas-card]") ?? card,false,() => {
         setOpen(null);
         queueMicrotask(() => {
           if (!host.isConnected) return;
           scroll.scrollTop = top;
+          current.current.refresh?.();
           origin.focus({preventScroll:true});
           const next = then.current;
           then.current = undefined;
@@ -163,9 +182,10 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
         });
       });
     };
-    const item = pushPane(back);
+    const item = pushPane(back, resume);
     if (!item) return;
     entry.current = item;
+    if (resume) { current.current.onOpen(); setOpen({slug,host,trigger}); return; }
     move(card,true,() => {
       if (entry.current !== item) return;
       current.current.onOpen();
@@ -173,12 +193,34 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     });
   }
 
+  useEffect(() => {
+    const trigger = place.reply, page = list.pages[0];
+    if (!trigger || !page) return;
+    let alive = true;
+    queueMicrotask(() => { if (alive && !entry.current) show(page.slug, trigger, place.resume); });
+    return () => { alive = false; };
+  }, [place.reply]);
+
+  // Back from a live task lands on the pane's existing history entry.
+  useLayoutEffect(() => {
+    function resume() {
+      const place = history.state?.canvasReturn;
+      if (entry.current || place?.reply || !place?.attached || place.project !== list.project.id) return;
+      const page = list.pages.slice(0,3).find(p => p.slug === place.slug && p.digest === place.digest);
+      const trigger = page && document.querySelector<HTMLElement>(`[data-canvas-card="${CSS.escape(page.slug)}"] .cv-open`);
+      if (page && trigger) show(page.slug, trigger, true);
+    }
+    resume();
+    window.addEventListener("popstate", resume);
+    return () => window.removeEventListener("popstate", resume);
+  }, [list]);
   const context = {place,open,show,close};
   const cards = list.pages.slice(0,3);
   useEffect(() => {
     if (open && !list.pages.slice(0,3).some(page => page.slug === open.slug)) close();
   }, [list,open]);
   if (!cards.length && !receipt) return null;
+  if (place.reply && cards[0]) return <Page source={list} summary={cards[0]} context={context} />;
   return <div className="cv-cards">
     {receipt && <div className="cv-status" role="status">{receipt}</div>}
     {cards.map(summary => <Page key={list.project.id + summary.slug} source={list} summary={summary} context={context} />)}
@@ -209,7 +251,11 @@ function Page({source,summary,initial,context,back}: {
   const [error,setError] = useState("");
   const [status,say] = useState("");
   const [busy,setBusy] = useState(false);
-  const [selected,select] = useState(() => initial?.option || (initial && new URLSearchParams(location.search).get("option")) || "");
+  const [selected,select] = useState(() => {
+    const place = typeof window !== "undefined" && window.history.state?.canvasReturn;
+    if (place && place.project === project && place.slug === slug && place.digest === summary.digest) return String(place.option);
+    return initial?.option || (initial && new URLSearchParams(location.search).get("option")) || "";
+  });
   const [changes,setChanges] = useState(false);
   const [retry,reload] = useState(0);
   const open = context?.open?.slug === slug ? context.open : null;
@@ -279,7 +325,7 @@ function Page({source,summary,initial,context,back}: {
       if (!data.canEdit) { setDetail(data); say("You can no longer apply this page."); return; }
       const latest = data.options.find(o => o.key === key) ?? null;
       // Only the exact version on screen is applied.
-      if (data.page.digest !== card.digest || (place && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
+      if (data.page.digest !== card.digest || (place && place.kind !== "chat" && !data.returns.some(r => r.visible && r.kind === place.kind && r.id === place.id))) {
         setDetail(data);
         say(changed);
         return;
@@ -329,6 +375,7 @@ function Page({source,summary,initial,context,back}: {
     attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
     kind={place?.kind} />;
   if (!context) return reader;
+  if (context.place.reply) return open ? createPortal(reader, open.host) : null;
   return <>
     <article className="cv-card" data-canvas-card={slug}>
       <div><strong>{card.title}</strong>
@@ -366,11 +413,12 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
 }) {
   const owner = canEdit && detail?.draftScope;
   const [writing,write] = useState<"new" | "edit" | null>(null);
-  const [history, showHistory] = useState(false);
+  const [history, showHistory] = useState<boolean | { index: number; trigger: HTMLElement; detail: Detail }>(false);
+  const citation = typeof history === "object" ? history : null;
   const entry = useRef<ReturnType<typeof pushPane>>(null);
   const backToPage = () => {
     showHistory(false);
-    requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>(".cv-more")?.focus({preventScroll:true}));
+    requestAnimationFrame(() => (citation?.trigger ?? panel.current?.querySelector<HTMLButtonElement>(".cv-more"))?.focus({preventScroll:true}));
   };
   const leave = () => entry.current ? entry.current.close() : backToPage();
   const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close,history ? leave : undefined);
@@ -428,7 +476,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     } catch { say("Couldn’t make the image. Try again."); }
     finally { paint(false); }
   }
-  return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-focus={focus || undefined}
+  return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-reply-origin={open?.trigger.dataset.pageRef} data-focus={focus || undefined}
     data-library={!open || undefined} aria-label="Canvas" role={phone && open ? "dialog" : "region"}>
     {writing && owner && detail ? <Writing key={owner + detail.project.id + card.slug} owner={owner} project={detail.project.id}
       {...(writing === "edit" ? {original:detail} : {})} cancel={done} saved={(data,before) => { onSave(data,before); done(); }} /> : <>
@@ -456,7 +504,11 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
         {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
           <div className="cv-paper">
             <h1 className="cv-title">{card.title}</h1>
-            <div ref={preview} hidden={changes}><Preview text={text} project={detail.project.id} /></div>
+            <div ref={preview} hidden={changes}>{detail.page.body.includes("[[") ?
+              <Suspense fallback={<p role="status">Opening…</p>}>
+                <CitedPreview key={detail.project.id + card.slug + detail.page.digest + option}
+                  active={!changes && !browsing} unavailable={unavailable} detail={detail} option={option} open={(index, trigger) => showHistory({ index, trigger, detail })} />
+              </Suspense> : <Preview text={text} project={detail.project.id} />}</div>
             {changes && (detail.base?.state === "edit"
               ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
               : <Changes current={text} option={option} base={detail.base} />)}
@@ -473,9 +525,11 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     </>}
     </div>
     {browsing && <div className="cv-surface cv-back">
-      <header className="cv-top"><KButton variant="ghost" lead="back" label="Back to page" onClick={leave} /><strong>History</strong></header>
-      <Suspense fallback={<p role="status">Opening history…</p>}>
-        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />
+      <header className="cv-top"><KButton variant="ghost" lead="back" label="Back to page" onClick={leave} /><strong>{citation ? "Evidence" : "History"}</strong></header>
+      <Suspense fallback={<p role="status">Opening…</p>}>
+        {citation ? citation.detail === detail ? <Evidence detail={detail} index={citation.index} unavailable={() => { unavailable(); leave(); }} />
+          : <p role="status">This item is unavailable.</p> :
+        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />}
       </Suspense>
     </div>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>

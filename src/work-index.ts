@@ -45,7 +45,7 @@ import { baseStoreOf } from './sqlite-telemetry.js';
 import { WORK_HEARTBEAT_MS } from "./workspace-revision.js";
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
-import { limitWorkReuse, prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
+import { limitWorkReuse, prefetchedPage, withWorkReads, workReadsOf, type WorkReads } from './work-reads.js';
 import { forDisplay } from './evidence.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
@@ -218,11 +218,13 @@ const CUSTODY_WAITS = `(custody_unresolved AND code IN ('process-needs-attention
  * each CTE is referenced once. sqlite-compat.test.ts checks the resulting statements at a third of the limit. */
 /** A free builder for the task's project (the `available_count` read, as dispatch.ts buildersFor decides). */
 const FREE_WORKER = `w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND w.watching AND w.occupied<w.capacity`;
-const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
+// A live Page has already selected the members of its few families. Start with
+// their primary keys, including for open questions and unsettled processes.
+const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIALIZED (
   SELECT t.id, t.title, t.state, t.created_at, t.updated_at, r.id ref_id, r.repo,
     r.revision_of, r.revision_brief_artifact, r.assigned_runner, r.plan,
     r.deliverable, r.coordinator_cid, r.capability_requirements, r.park_rate, r.auth_wait_pause
-  FROM task_ref r JOIN task t ON t.id = r.external_id
+  FROM ${selected ? 'json_each($refs) pick CROSS JOIN task_ref r ON r.id=pick.value CROSS JOIN' : 'task_ref r JOIN'} task t ON t.id = r.external_id
   WHERE r.backend = 'built-in' AND ((r.repo IS NULL AND $unplaced = 1)
     OR (r.repo IS NOT NULL AND ($all = 1 OR r.repo IN (SELECT value FROM json_each($repos)))))
     AND ($projectSet = 0 OR r.repo IS $project)
@@ -235,15 +237,16 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   JOIN artifact brief ON brief.id=child.revision_brief_artifact AND brief.kind='revision-brief'
   JOIN run source ON source.id=brief.run AND source.task_ref=parent.ref_id WHERE l.depth<63
 ), questions AS MATERIALIZED (
-  SELECT r.task_ref,MAX(d.id) decision_id FROM decision d INDEXED BY work_open_decision
-  JOIN run r ON r.id=d.run JOIN admitted a ON a.ref_id=r.task_ref
+  SELECT r.task_ref,MAX(d.id) decision_id FROM ${selected
+    ? 'admitted a CROSS JOIN run r ON r.task_ref=a.ref_id CROSS JOIN decision d INDEXED BY work_open_decision ON d.run=r.id'
+    : 'decision d INDEXED BY work_open_decision JOIN run r ON r.id=d.run JOIN admitted a ON a.ref_id=r.task_ref'}
   WHERE d.state<>'answered' AND d.answered_at IS NULL GROUP BY r.task_ref
-), custody AS MATERIALIZED (
+), custody AS MATERIALIZED (${selected ? 'SELECT value AS task_ref FROM json_each($custody)' : `
   SELECT r.task_ref FROM run r INDEXED BY work_spawned_run JOIN admitted a ON a.ref_id=r.task_ref
     WHERE r.provider_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id) AND NOT EXISTS(SELECT 1 FROM run_process_summary s WHERE s.run=r.id)
   UNION
   SELECT r.task_ref FROM run_process p INDEXED BY work_unsettled_custody JOIN run r ON r.id=p.run JOIN admitted a ON a.ref_id=r.task_ref
-    WHERE p.exited_at IS NULL AND p.container_empty_at IS NULL
+    WHERE p.exited_at IS NULL AND p.container_empty_at IS NULL`}
 ), members AS MATERIALIZED (
   SELECT a.*,COALESCE(l.root_ref,a.ref_id) root_ref,l.ref_id IS NULL broken,
     (SELECT lease_id FROM claim WHERE task_ref=a.ref_id AND released_at IS NULL AND expires_at>$now
@@ -452,6 +455,8 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   FROM claimed c LEFT JOIN action_ledger completed ON completed.id=c.checked_id WHERE ($state IS NULL OR c.state=$state) AND ($leadId IS NULL OR EXISTS(SELECT 1 FROM team_task_owner own WHERE own.task_ref=c.root_ref AND own.lead=$leadId))
 )`;
 
+const PROJECTION = projectionSql(false);
+const SELECTED_PROJECTION = projectionSql(true);
 const registered = new WeakMap<object, string>();
 /** Scope verdicts remembered per connection (registerValidators): how many, their texts' total length, and the longest
  * text remembered (a longer one is validated every time). */
@@ -532,12 +537,18 @@ function registerValidators(store: Store): string {
  * Null when it has since settled; `open` runs are the classification's own.
  * `workspace`: a finished task whose last build's workspace note is still
  * there, which only the store can read (a held or unreadable workspace). */
-function custodyReadings(store: Store): { readings: Map<number, StopFact | null>; workspace: Set<number> } {
-  const refs = store.handle.prepare(`SELECT r.task_ref FROM run r WHERE r.provider_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id) AND NOT EXISTS(SELECT 1 FROM run_process_summary s WHERE s.run=r.id)
-    UNION SELECT r.task_ref FROM run_process p JOIN run r ON r.id=p.run WHERE p.exited_at IS NULL AND p.container_empty_at IS NULL`).all().map(row => Number(row['task_ref']));
+function custodyReadings(store: Store, selected?: string): { readings: Map<number, StopFact | null>; workspace: Set<number>; selection?: { $refs: string; $custody: string } } {
+  const refs = (selected !== undefined ? store.handle.prepare(`SELECT DISTINCT r.task_ref FROM json_each(?) pick
+    CROSS JOIN run r ON r.task_ref=pick.value
+    WHERE (r.provider_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id)
+      AND NOT EXISTS(SELECT 1 FROM run_process_summary s WHERE s.run=r.id))
+      OR EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id AND p.exited_at IS NULL AND p.container_empty_at IS NULL)`).all(selected)
+    : store.handle.prepare(`SELECT r.task_ref FROM run r WHERE r.provider_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id) AND NOT EXISTS(SELECT 1 FROM run_process_summary s WHERE s.run=r.id)
+    UNION SELECT r.task_ref FROM run_process p JOIN run r ON r.id=p.run WHERE p.exited_at IS NULL AND p.container_empty_at IS NULL`).all()).map(row => Number(row['task_ref']));
   const worktrees = store.handle.prepare(`SELECT r.task_ref,r.worktree FROM task t JOIN task_ref tr ON tr.external_id=t.id
     JOIN run r ON r.id=(SELECT MAX(id) FROM run WHERE task_ref=tr.id AND role IN ('builder','scout') AND finished_at IS NOT NULL)
-    WHERE t.state='done' AND r.worktree IS NOT NULL`).all();
+    WHERE t.state='done' AND r.worktree IS NOT NULL${selected === undefined ? '' : ' AND tr.id IN (SELECT value FROM json_each(?))'}`)
+    .all(...(selected === undefined ? [] : [selected]));
   // Even an absent marker can appear between requests with no database write.
   if (worktrees.length || refs.length) limitWorkReuse();
   const noted = worktrees.filter(row => existsSync(join(String(row['worktree']), MARKER))).map(row => Number(row['task_ref']));
@@ -547,7 +558,8 @@ function custodyReadings(store: Store): { readings: Map<number, StopFact | null>
     for (const run of store.runsFor(ref)) { const fact = stopFactOf(store, run.id); if (fact !== null && fact.kind !== 'open') { found = fact; break; } }
     readings.set(ref, found);
   }
-  return { readings, workspace: new Set(noted) };
+  return { readings, workspace: new Set(noted),
+    ...(selected === undefined ? {} : { selection: { $refs: selected, $custody: JSON.stringify(refs) } }) };
 }
 
 /** The list can't read a release's sealed state in SQL: each queued task (the only state a plan waiting for a yes is in)
@@ -561,7 +573,8 @@ function releaseTaskIds(store: Store): string {
 
 function parameters(store: Store, now: Date, access: WorkSummaryAccess, options: WorkIndexOptions, custody: ReturnType<typeof custodyReadings>, reads: WorkReads | null = null) {
   const ids = (keep: (ref: number, fact: StopFact | null) => boolean) => JSON.stringify([...custody.readings].filter(([ref, fact]) => keep(ref, fact)).map(([ref]) => ref));
-  return { $releaseTasks: reads === null ? releaseTaskIds(store) : reads.value('release-tasks', () => releaseTaskIds(store)), $settledCustody: ids((_, fact) => fact === null), $waitingCustody: ids((_, fact) => fact !== null && 'wait' in (processNeedOf(fact) ?? {})),
+  // Release grouping only affects list counts and actions, never a headline.
+  return { ...custody.selection, $releaseTasks: custody.selection ? '[]' : reads === null ? releaseTaskIds(store) : reads.value('release-tasks', () => releaseTaskIds(store)), $settledCustody: ids((_, fact) => fact === null), $waitingCustody: ids((_, fact) => fact !== null && 'wait' in (processNeedOf(fact) ?? {})),
     $workspaceCustody: ids((ref, fact) => fact !== null && custody.workspace.has(ref)),
     $now: now.toISOString(), $alive: new Date(now.getTime() - WORK_HEARTBEAT_MS).toISOString(),
     $all: access.repos === null ? 1 : 0, $repos: JSON.stringify(access.repos ?? []),
@@ -593,6 +606,8 @@ function projectionRows(store: Store, now: Date, access: WorkSummaryAccess, opti
     const one = query(text, kept), sql = `${text}${one.sql}`;
     return (one.cached === true ? prepared(store, sql) : store.handle.prepare(sql)).all(bound(sql, { ...inputs, ...one.params }));
   };
+  // One statement, no temp table or snapshot transaction across receipt reads.
+  if (custody.selection) return run(SELECTED_PROJECTION, false);
   if (reads !== null) {
     // Two inputs often decide nothing: with no unplaced work at all, admitting it admits no row; with no claim by this
     // reader's lead in the ledger, every lead_claim reads 0, as with no lead. Then the copy is the same either way, and
@@ -696,14 +711,39 @@ export function workIndexTask(store: Store, taskId: string, now: Date, access: W
   return readWorkIndexPage(store, now, access, { limit: 1, ...(root === undefined ? {} : { root }) }, taskId).items[0] ?? null;
 }
 
-function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, options: WorkIndexOptions, taskId: string | null = null): WorkIndexPage {
+/** Work's own labels for recent task IDs, including earlier versions of a displayed family.
+ * Only the read worker supplies the evidence root. This is a display read, never an authorization. */
+export function workIndexHeadlines(store: Store, now: Date, ids: string[], repo: string, viewer: string | null, root?: string) {
+  const roots = new Map<string, string>(), refs = new Set<number>();
+  for (const id of ids) {
+    if (roots.has(id)) continue;
+    const family = store.taskFamilyOf(id, [repo], false);
+    if (!family) continue;
+    for (const version of family.versions) {
+      roots.set(version.id, family.root.id);
+      refs.add(version.refId);
+    }
+  }
+  const labels = new Map<string, string>();
+  if (!refs.size) return labels;
+  const page = withWorkReads(() => readWorkIndexPage(store, now, { principal: 'operator', repos: [repo], viewer },
+    { project: repo, limit: ids.length, ...(root === undefined ? {} : { root }) }, null, JSON.stringify([...refs])));
+  const byRoot = new Map(page.items.map(item => [item.rootId, item.status.label]));
+  for (const id of ids) {
+    const label = byRoot.get(roots.get(id) ?? '');
+    if (label) labels.set(id, label);
+  }
+  return labels;
+}
+
+function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, options: WorkIndexOptions, taskId: string | null = null, selectedRefs?: string): WorkIndexPage {
   // A page a read worker already read for this request, for exactly this reader and options (work-snapshots.ts).
-  if (taskId === null) {
+  if (taskId === null && selectedRefs === undefined) {
     const held = prefetchedPage<WorkIndexPage>(store, access, options);
     if (held !== undefined) return held;
   }
   const reads = workReadsOf(store);
-  const custody = custodyOf(store, reads);
+  const custody = selectedRefs === undefined ? custodyOf(store, reads) : custodyReadings(store, selectedRefs);
   const view = VIEWS.includes(options.view ?? 'all') ? options.view ?? 'all' : 'all';
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(WORK_INDEX_MAX_LIMIT, Math.floor(options.limit!))) : WORK_INDEX_PAGE_LIMIT;
   const scope = cursorScope(access, options, view), cursor = readCursor(options.cursor, scope);
@@ -800,7 +840,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   // A finished result reads the same readiness the task page does (task-status.ts): its requirements, acceptance,
   // automatic review and, with checks Off, the release check that covers it.
   const memo: ReleaseMemo = new Map();
-  if (reads !== null) prefetchResults(reads, store, page);
+  if (reads !== null) prefetchResults(reads, store, page, selectedRefs !== undefined);
   // What a row shows of its result, never a decision (the task page and every act read again): a display read.
   const readiness = (row: Row, checks: ChecksFact | null) => {
     // This can consult receipts, follow-up evidence and release ancestry outside SQLite.
@@ -1015,10 +1055,10 @@ const picked = (row: Record<string, unknown>, names: readonly string[]) => Objec
  * acceptance, review, files, check level and follow-up checks; each row's own check choice), read for the whole page in
  * a few statements and saved as the one-row reads would have answered them (work-reads.ts seed). The SQL texts are the
  * readers' own (store.ts, check-levels.ts, result-follow-ups.ts, review-switch.ts): one that drifts only reads again. */
-function prefetchResults(reads: WorkReads, store: Store, rows: readonly Row[]): void {
+function prefetchResults(reads: WorkReads, store: Store, rows: readonly Row[], selected: boolean): void {
   const runIds = [...new Set(rows.map(row => n(row, 'result_id')).filter(id => id > 0))];
   if (runIds.length === 0) return;
-  prefetchResultRuns(store, runIds, reads);
+  prefetchResultRuns(store, runIds, reads, selected);
   const all = (sql: string, ...params: unknown[]) => store.handle.prepare(sql).all(...params);
   // Each shown task's own check choice (check-levels.ts taskCheckLevel's first step): reuse task_ref rows already seeded by prefetchResultRuns.
   const taskIds = [...new Set(rows.filter(row => n(row, 'result_id') > 0).map(row => String(row['id'])))];
@@ -1054,7 +1094,7 @@ export function resultLedger(store: Store, runIds: readonly number[]): ReadonlyM
 /** A page read's results' own saved facts (their runs, tasks, verdicts, acceptances, reviews, files, check levels and
  * follow-up check lines), read for all of them at once and saved as the one-row reads would answer them; nothing
  * outside a page read (work-reads.ts). The sidebar's states read the same results' checks. */
-export function prefetchResultRuns(store: Store, runIds: readonly number[], reads: WorkReads | null = workReadsOf(store)): void {
+export function prefetchResultRuns(store: Store, runIds: readonly number[], reads: WorkReads | null = workReadsOf(store), selected = false): void {
   if (reads === null || runIds.length === 0) return;
   const all = (sql: string, ...params: unknown[]) => store.handle.prepare(sql).all(...params);
   const keyed = (list: Record<string, unknown>[], column: string) => new Map(list.map(row => [row[column], row] as const));
@@ -1235,7 +1275,12 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     const ancList = [...ancestralTasks];
     try {
       const reviewsByTask = new Map<string, Record<string, unknown>[]>(ancList.map(id => [id, []]));
-      for (const row of all('SELECT run, task_id, state, findings_json, sent_back_as FROM build_review WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY run ASC', JSON.stringify(ancList))) {
+      const reviews = selected ? all(`SELECT b.run, b.task_id, b.state, b.findings_json, b.sent_back_as
+        FROM json_each(?) v CROSS JOIN run r ON r.task_ref=v.value
+        CROSS JOIN build_review b ON b.run=r.id AND b.task_id=v.key ORDER BY b.run`,
+        JSON.stringify(Object.fromEntries(ancList.map(id => [id, fullRefs.get(id)?.['id']]))))
+        : all('SELECT run, task_id, state, findings_json, sent_back_as FROM build_review WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY run ASC', JSON.stringify(ancList));
+      for (const row of reviews) {
         reviewsByTask.get(String(row['task_id']))?.push(row);
         reviewPassRunIds.add(Number(row['run']));
       }

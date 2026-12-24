@@ -13,7 +13,12 @@ export function canvasEscape(event: KeyboardEvent, history = false) {
 export function move(card: HTMLElement, opening: boolean, update: () => void) {
   const pane = () => document.querySelector<HTMLElement>("[data-canvas-pane]");
   const from = opening ? card : pane();
-  if (!from || document.hidden || reduced()) { flushSync(update); return; }
+  if (!from || document.hidden) { flushSync(update); return; }
+  if (reduced()) {
+    flushSync(update);
+    if (card.matches(".lc-page")) (opening ? pane() : card)?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
+    return;
+  }
   const animate = (node: HTMLElement | null, reverse: boolean) => node?.animate(
     [{opacity:0, transform:"translateY(10px)"}, {opacity:1, transform:"none"}],
     { duration:160, easing:"ease-out", direction:reverse ? "reverse" : "normal" });

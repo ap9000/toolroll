@@ -1,11 +1,12 @@
 import Foundation
+import ToolrollShared
 
 public enum CanvasPageMarkdown {
     public static func isWebLink(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false
     }
 
-    public static func inline(_ raw: String) -> AttributedString {
+    public static func inline(_ raw: String, citations: PageCitations? = nil) -> AttributedString {
         guard let parsed = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         else { return AttributedString(raw) }
         var output = AttributedString()
@@ -31,6 +32,6 @@ public enum CanvasPageMarkdown {
             }
             output += AttributedString(String(text[start...]), attributes: run.attributes)
         }
-        return output
+        return citations?.links(in: output) ?? output
     }
 }

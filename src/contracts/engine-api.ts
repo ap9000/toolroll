@@ -668,6 +668,7 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 /** One card attached to a Lead reply: either a Toolroll data card (`data: true`, with `card` carrying the validated
  * `ChatCard` blocks) or an actionable proposal (`data: false`, plain-text `lines`, confirmable via POST /chat/proposal/<id>/confirm). */
 export const leadChatCardSchema = z.object({
+  taskHeadline: z.string().optional(),
   id: z.number().int(),
   kind: z.string(),
   label: z.string(),
@@ -703,7 +704,11 @@ const leadWorkSchema = z.object({
   fold: z.string().optional(),
 });
 
+const pageRefSchema = z.strictObject({ id: z.int().positive(), latest: z.boolean(), options: z.boolean(), revision: z.int() });
+export type LeadPageRef = z.infer<typeof pageRefSchema>;
+
 const leadMessageSchema = z.object({
+  pageRefs: z.array(pageRefSchema).optional(),
   updateTitle: z.string().optional(),
   earlierUpdate: z.boolean().optional(),
   automatic: z.boolean().optional(),
@@ -1729,7 +1734,7 @@ const threadBlockSchema = z.discriminatedUnion("kind", [
 const threadAttachmentSchema = z.strictObject({ id: z.string(), filename: z.string(), mime: z.string(), bytes: z.number().int().nonnegative() });
 const threadItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("message"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, origin: z.string(), pending: z.literal(true).optional(),
-    blocks: z.array(threadBlockSchema), cards: z.array(leadChatCardSchema), attachments: z.array(threadAttachmentSchema) }),
+    pageRefs: z.array(pageRefSchema).optional(), blocks: z.array(threadBlockSchema), cards: z.array(leadChatCardSchema), attachments: z.array(threadAttachmentSchema) }),
   z.strictObject({ kind: z.literal("aside"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, replyTo: z.string().nullable() }),
   z.strictObject({ kind: z.literal("pin"), key: z.string(), pinKind: z.enum(["status", "digest"]), sender: threadSenderSchema, text: z.string(), at: iso, editedAt: iso, revision: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("decision"), key: z.string(), anchorId: z.number().int(), decisionKind: z.enum(["decision", "proposal", "lead_ask", "acp_request"]), refId: z.string(), underMessageKey: z.string().nullable(),

@@ -42,6 +42,11 @@ extension ToolrollClient {
         return path
     }
 
+    public func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {
+        let query = ids.map(String.init).joined(separator: ",")
+        return try await send(makeRequest(path: "/engine/canvas/pages?replies=" + query), as: LeadPageBatch.self)
+    }
+
     public func canvasPages(_ scope: CanvasPageScope) async throws -> CanvasPageList {
         try await send(makeRequest(path: Self.pagesPath(scope: scope)), as: CanvasPageList.self)
     }
@@ -53,20 +58,45 @@ extension ToolrollClient {
         return result
     }
 
-    public func canvasPageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
+    public func canvasPageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply {
+        guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              reference.wholeMatch(of: /capabilities|[a-f0-9]{64}\.[1-3]?[0-9]:[0-9]{1,4}/) != nil else {
+            throw ToolrollClientError.refused("This item is unavailable.")
+        }
+        return try await pageRead(detail, field: "evidence", reference: reference)
+    }
+
+    public func canvasPageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
+        guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              reference.wholeMatch(of: /capabilities|[0-5](?:,[0-5]){0,5}/) != nil
+        else { throw PageBlocksReply.Failure.invalid }
+        guard transport.isLocalSession else { return PageBlocksReply(supported: false) }
+        do { return try await pageRead(detail, field: "blocks", reference: reference) }
+        catch ToolrollClientError.httpStatus(404, _),
+              ToolrollClientError.httpStatus(400, _) where reference == "capabilities" {
+            return PageBlocksReply(supported: false)
+        }
+    }
+
+    private func pageRead<T: Decodable>(_ detail: CanvasPageDetail, field: String, reference: String) async throws -> T {
         let path = try Self.pagesPath(detail.page.slug, scope: .project(detail.project.id))
+        var request = try makeRequest(path: path + "&digest=" + detail.page.digest + "&" + field + "=" + reference)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return try await send(request, as: T.self, allowRedirects: false, preserveForbidden: true)
+    }
+
+    public func canvasPageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
               reference.wholeMatch(of: /list|[vn][a-f0-9]{48}/) != nil else {
             throw CanvasPageHistory.Failure("invalid")
         }
-        let address = path + "&digest=" + detail.page.digest + "&history="
         if reference == "list" {
             struct Support: Decodable { let state: String? }
-            let result = try await send(makeRequest(path: address + "capabilities"), as: Support.self, allowRedirects: false, preserveForbidden: true)
+            let result: Support = try await pageRead(detail, field: "history", reference: "capabilities")
             guard result.state == "supported" else { throw CanvasPageHistory.Failure("unsupported") }
             try Task.checkCancellation()
         }
-        return try await send(makeRequest(path: address + reference), as: CanvasPageHistory.self, allowRedirects: false, preserveForbidden: true)
+        return try await pageRead(detail, field: "history", reference: reference)
     }
 
     public func saveCanvasPage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail {

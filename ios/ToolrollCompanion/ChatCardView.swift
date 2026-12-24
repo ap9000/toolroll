@@ -55,13 +55,13 @@ struct ChatCardView: View {
     private var receipt: some View {
         let symbol = card.state == "expired" || card.direct?.queueState != nil ? "clock" : card.state == "dismissed" ? "xmark.circle" : "checkmark.circle"
         return HStack(spacing: 8) {
-            Image(systemName: symbol).accessibilityHidden(true)
+            if card.receiptTaskHeadline == nil { Image(systemName: symbol).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: receiptWords)
                 if card.state == "confirmed", card.direct?.reply == true, let note = card.note { Text(verbatim: note) }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if card.task != nil || (card.direct?.threadId != nil && onDirect != nil) {
+            if card.receiptTaskHeadline == nil && (card.task != nil || (card.direct?.threadId != nil && onDirect != nil)) {
                 Image(systemName: "chevron.right").accessibilityHidden(true)
             }
         }
@@ -80,6 +80,7 @@ struct ChatCardView: View {
             return "\(ChatReplyWords.cardState(card.state)) · \(title)"
         }
         if let state = card.direct?.queueState { return "\(state) · \(title)" }
+        if let status = card.receiptTaskHeadline { return "\(title) · \(status)" }
         var result = card.said
         if card.state == "pending", case .done(let words) = outcome { result = words }
         if let said = result, !said.isEmpty {
@@ -90,7 +91,7 @@ struct ChatCardView: View {
             }
             return said.contains(title) ? said : "\(said) \(title)"
         }
-        return "\(stateWord?.text ?? "Done") · \(title)"
+        return "\(stateWord?.text ?? "Confirmed") · \(title)"
     }
 
     private var proposal: some View {
@@ -216,7 +217,7 @@ struct ChatCardView: View {
 
     private var stateWord: (text: String, tone: WorkTone)? {
         if inFlight { return ("Working on it", .live) }
-        if outcomeIsDone, card.state == "pending" { return ("Done", .done) }
+        if outcomeIsDone, card.state == "pending" { return (ChatReplyWords.cardState("confirmed"), .done) }
         if card.showsTapRefusal, case .refused? = outcome { return ("Didn't go through", .failed) }
         switch card.state {
         case "pending": return (ChatReplyWords.cardState("pending"), .needs)
@@ -237,7 +238,6 @@ struct ChatTaskList: View {
     let cards: [PhoneChatCard]
     let taskLink: (String) -> URL?
     let onOpenTask: (String) -> Void
-    var taskCard: (String) -> ThreadCard? = { _ in nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -245,32 +245,29 @@ struct ChatTaskList: View {
                 if let task = card.task {
                     if card.id != cards.first?.id { Divider().padding(.leading, 14) }
                     HStack(spacing: 0) {
-                        if let live = taskCard(task) {
-                            LiveThreadCard(card: live) { onOpenTask(task) }.padding(14)
-                        } else {
-                            Button { onOpenTask(task) } label: {
-                                HStack {
-                                    Text(verbatim: card.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(ToolrollTheme.ink)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote)
-                                        .foregroundStyle(ToolrollTheme.muted)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .padding(.vertical, 12)
-                                .padding(.leading, 14)
-                                .contentShape(Rectangle())
+                        Button { onOpenTask(task) } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(verbatim: card.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(ToolrollTheme.ink)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                Text(verbatim: card.taskHeadline ?? "Open task")
+                                    .font(.subheadline)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(card.actionLabel ?? "Open task"): \(card.label)")
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Open task")
                         if let url = taskLink(task) {
                             CardMenu(label: "More: \(card.label)") { CopyLinkButton(url: url) }
                         }
                     }
+                    .padding(.horizontal, 14)
                 }
             }
         }

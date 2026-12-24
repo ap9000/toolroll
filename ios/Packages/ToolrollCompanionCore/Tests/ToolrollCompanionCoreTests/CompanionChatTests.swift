@@ -28,6 +28,19 @@ func helloWithoutFeatures() throws {
 
 // MARK: - Models
 
+@Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
+    let legacy = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1"}"#
+    let card = try JSONDecoder().decode(PhoneChatCard.self, from: Data(legacy.utf8))
+    #expect(card.receiptTaskHeadline == nil)
+    #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
+    for state in ["confirmed", "dismissed", "expired"] {
+        for headline in ["Ready", "Needs you", "Done"] {
+            let receipt = PhoneChatCard(id: 1, kind: "task", label: "Refunds", state: state, task: "t-1", taskHeadline: headline)
+            #expect(receipt.receiptTaskHeadline == (state == "confirmed" ? headline : nil))
+        }
+    }
+}
+
 // chat.read after moving Second before First in src/companion/chat.test.ts.
 @Test("Edit queue gets both waiting IDs in execution order, including after a round trip")
 func waitingMessagesRoundTrip() throws {
@@ -516,6 +529,10 @@ func demoChatStreams() async throws {
 
 @Test("Replies split into prose and fenced code; bullets and headings become plain forms; an open fence is code so far")
 func splitsReplyMarkdown() {
+    let citations = PageCitations("```example```\n```\n[[run:1|Code]]\n```\n[[run:2|Build]]")
+    let page = ChatMarkdown.blocks(citations.markdown, page: true)
+    #expect(page.contains(.code(language: nil, text: "[[run:1|Code]]")))
+    #expect(citations.labels == ["Build"])
     let blocks = ChatMarkdown.blocks("# Plan\n- one\n  * two\n\n```swift\nlet x = 1\n```\nDone.\n```\nhalf")
     #expect(blocks == [
         .prose("**Plan**\n• one\n  • two"),
@@ -867,6 +884,11 @@ func taskThreadFacts() throws {
     #expect(card("working", signal: start).quiet(at: now))
     let question = card("needs-you", why: "question", signal: start, steps: ["in_progress"])
     #expect(question.status == .asking && question.steps.isEmpty && question.age(at: now) == nil)
+    #expect(!card("done").summary.contains("Done"))
+    let ready = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: "Ready", tone: .ready, token: "ready"),
+                        word: .init(word: "Ready", tone: .none), group: .rest, rank: 3)
+    #expect(ready.kind == .ready)
+    #expect(ThreadCard(ready, tile: nil).summary.contains("Ready"))
     for (state, expected) in [("failed", ThreadStatus.stuck), ("stopped", .stuck), ("done", .fine), ("parked", .waiting)] {
         let ended = card(state, signal: start, steps: ["in_progress"])
         #expect(ended.status == expected && ended.steps.isEmpty && ended.age(at: now) == nil)

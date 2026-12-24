@@ -106,7 +106,7 @@ final class CanvasPageSession {
     }
 
     func refresh() async {
-        guard let source, let client = source.client else { return }
+        guard let source, let client = source.client, opener?.hasPrefix("reply-") != true else { return }
         if case .thread(let id) = source.scope, !ToolrollClient.isHex32ThreadId(id) { return }
         if source.scope == .task("") { return }
         let id = UUID()
@@ -122,6 +122,32 @@ final class CanvasPageSession {
             listFailed = false
         } catch {
             if self.source == source, refreshID == id, !Task.isCancelled { listFailed = true }
+        }
+    }
+
+    func setReplyAccess(_ editable: Bool) {
+        if opener?.hasPrefix("reply-") == true { list?.canEdit = editable }
+    }
+
+    func showReply(_ page: LeadPage, client: ToolrollClient?, demo: Bool, editable: Bool) {
+        guard !writing, !applying, let project = page.project, let slug = page.slug else { return }
+        if list?.project.id != project { close() }
+        let identity = CanvasPageProject(id: project, name: "")
+        let scope = CanvasPageScope.project(project)
+        source = Source(scope: scope, client: client)
+        refreshID = UUID()
+        list = CanvasPageList(project: identity, canEdit: editable, pages: [], total: 0)
+        selections = [:]
+        show(slug)
+        opener = "reply-\(page.id)"
+        if demo {
+            let options = page.options ?? []
+            let body = options.isEmpty ? "Refund each order using the amount on the receipt." :
+                "## Option A: Per item\nRound the discount on each item.\n\n## Option B: Per order\nRound once, after adding all discounts."
+            detail = CanvasPageDetail(project: identity, page: .init(slug: slug, path: "docs/pages/\(slug).md",
+                frontmatter: .init(title: page.title ?? "Page", genre: options.isEmpty ? "note" : "ab-decision",
+                                   status: "draft", chosenOption: page.chosenOption), digest: "demo", body: body),
+                canEdit: false, options: options, returns: [])
         }
     }
 
@@ -168,6 +194,7 @@ final class CanvasPageSession {
             guard fresh.project.id == project else { throw ToolrollClientError.unauthenticated }
             if let detail, detail.page.digest != fresh.page.digest { note(Self.stale) }
             if head && fresh.base == nil { failure = "Couldn’t read the last saved version." }
+            if opener?.hasPrefix("reply-") == true { list?.draftScope = fresh.draftScope }
             detail = fresh
         } catch {
             guard id == loadID, !Task.isCancelled else { return }
@@ -260,14 +287,15 @@ final class CanvasPageSession {
         }
     }
 
-    func navigate(_ place: CanvasPageScope, store: WorkbenchStore) async {
-        guard let client = source?.client, store.client === client else { return }
+    @discardableResult
+    func navigate(_ place: CanvasPageScope, store: WorkbenchStore) async -> Bool {
+        guard let client = source?.client, store.client === client else { return false }
         switch place {
         case .thread(let id):
             if !store.chatThreads.contains(where: { $0.id == id }) { await store.refreshDirectChatDetail(threadId: id) }
             guard store.client === client, store.chatThreads.contains(where: { $0.id == id }) else {
                 note("Couldn’t open this thread.")
-                return
+                return false
             }
             store.selectChatThread(id)
             store.setChatThreadViewMode(.chat, for: id)
@@ -278,15 +306,17 @@ final class CanvasPageSession {
             if !available() { await store.refreshWorkList() }
             guard store.client === client, available() else {
                 note("Couldn’t open this task.")
-                return
+                return false
             }
             await store.selectTask(id)
+            guard store.client === client, store.selectedTaskId == id else { return false }
             store.taskViewMode = .activity
-        default: return
+        default: return false
         }
         store.composerFocusTick += 1
         leftLibrary = true
         close()
+        return true
     }
 }
 

@@ -1,6 +1,56 @@
 import Foundation
 import Testing
+import SwiftUI
+import ToolrollSharedUI
 @testable import ToolrollShared
+@testable import ToolrollSharedUI
+
+@Test func pagePrefixKeepsCaretInText() {
+    for (offset, expected) in [(3, 3), (4, 10), (5, 10), (6, 10), (8, 12)] {
+        #expect(offset + prefixShift(at: offset, line: 4, old: 2, new: 6) == expected)
+    }
+    #expect(prefixShift(at: 1, line: 0, old: 6, new: 2) == 1)
+    #expect(prefixShift(at: 1, line: 0, old: 6, new: 0) == -1)
+}
+
+#if os(iOS)
+import SwiftUI
+import UIKit
+
+private final class DraftTextView: UITextView {
+    var dismissed = false
+    override func resignFirstResponder() -> Bool { dismissed = true; return true }
+}
+
+@MainActor @Test func pageMarkedDraft() throws {
+    var saved = ""
+    var requested = true
+    let editor = PageTextEditor(text: Binding(get: { saved }, set: { saved = $0 }),
+                                selection: .constant(NSRange(location: 0, length: 0)),
+                                focusRequested: Binding(get: { requested }, set: { requested = $0 }))
+    let coordinator = editor.makeCoordinator()
+    let view = DraftTextView()
+    coordinator.focusIfRequested(view)
+    #expect(!requested)
+    let bar = coordinator.bar(for: view)
+    func button(_ label: String, in root: UIView) -> UIButton? {
+        if let item = root as? UIButton, item.accessibilityLabel == label { return item }
+        return root.subviews.compactMap { button(label, in: $0) }.first
+    }
+    for label in ["Undo", "Redo"] {
+        let item = try #require(button(label, in: bar))
+        #expect(!item.isEnabled)
+    }
+    view.setMarkedText("日本語", selectedRange: NSRange(location: 3, length: 0))
+    try #require(view.markedTextRange != nil)
+    coordinator.textViewDidChange(view)
+    #expect(saved == "日本語")
+    #expect(view.markedTextRange != nil)
+    let hide = try #require(button("Hide keyboard", in: bar))
+    hide.sendActions(for: .primaryActionTriggered)
+    #expect(view.dismissed)
+}
+#endif
 
 @Test func pageWireAndChoice() throws {
     let json = #"""
@@ -9,6 +59,10 @@ import Testing
      "options":[{"key":"B","title":"Stack"}],"returns":[],"base":{"state":"future"}}
     """#
     let detail = try JSONDecoder().decode(CanvasPageDetail.self, from: Data(json.utf8))
+    var edit = CanvasPageEdit(project: "opaque", owner: "owner", slug: "layouts", title: "Layouts", body: "", expectedDigest: nil)
+    #expect(edit.fields["genre"] == nil)
+    edit.genre = "spec"
+    #expect(try JSONDecoder().decode(CanvasPageEdit.self, from: JSONEncoder().encode(edit)).fields["genre"] == "spec")
     #expect(detail.page.frontmatter.chosenOption == "B")
     #expect(detail.canEdit == nil)
     #expect(detail.base?.state == "future")
@@ -18,6 +72,16 @@ import Testing
             == "Use docs/pages/layouts.md: Layouts next.")
     let list = #"{"project":{"id":"p","name":"App"},"canEdit":false,"pages":[],"invalid":[{"slug":"bad","message":"error"}],"total":0}"#
     #expect(try JSONDecoder().decode(CanvasPageList.self, from: Data(list.utf8)).invalid.count == 1)
+}
+
+@Test func checklistUsesTheOriginalLineInTheSelectedOption() throws {
+    let source = "## Option A\r\n- [ ] Ship\r\n## Option B\r\n🎁\r\n- [ ] Ship\r\n```\r\n- [ ] Ship\r\n```"
+    let checklist = PageChecklist(source)
+    let shown = CanvasPageParts.split(checklist.marked(source)).body(for: "B")
+    let boxes = checklist.parts(shown).compactMap(\.item)
+    #expect(boxes.count == 1)
+    let box = try #require(boxes.first)
+    #expect(checklist.toggling(box) == source.replacingOccurrences(of: "🎁\r\n- [ ]", with: "🎁\r\n- [x]"))
 }
 
 @Test func pagesSplitAsTheServerSplitsThem() throws {
@@ -105,4 +169,45 @@ import Testing
     #expect(lines.contains(.removed("Total")))
     #expect(lines.contains(.removed("Details")))
     #expect(lines.contains(.added("Discount totals")))
+}
+
+@Test func pageCitationGrammar() throws {
+    struct Example: Decodable { let body: String, labels: [String] }
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-citations.json")
+    for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: file)) {
+        let citations = PageCitations(item.body)
+        #expect(citations.labels == item.labels)
+        let rendered = citations.links(in: AttributedString(citations.markdown))
+        #expect(rendered.runs.compactMap { $0.link }.compactMap(PageCitations.index) == Array(item.labels.indices))
+    }
+    #expect(PageCitations(String(repeating: "[[run:1|Build]] ", count: 500)).labels.count == 40)
+    #expect(PageCitations("[[run:1|" + String(repeating: "a", count: 161) + "]]").labels.isEmpty)
+}
+
+@Test func pageBlockGrammar() throws {
+    struct Example: Decodable { let body: String, blocks: [PageBlock], labels: [String]? }
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-blocks.json")
+    for item in try JSONDecoder().decode([Example].self, from: Data(contentsOf: file)) {
+        #expect(PageCitations(item.body).labels == (item.labels ?? []))
+        #expect(PageBlock.parse(item.body) == item.blocks)
+    }
+}
+
+@MainActor @Test func replyPageDisconnectKeepsReadOnlyCardsUntilAccessIsDenied() async {
+    @MainActor final class State { var window = LeadPageWindow() }
+    enum Failure: Error { case disconnected, refused }
+    let state = State()
+    let binding = Binding(get: { state.window }, set: { state.window = $0 })
+    let refs = [LeadPageRef(id: 1, latest: true, options: false)]
+    let card = LeadPage.examples[0]
+    await LeadPageWindow.load(refs, into: binding) { _ in LeadPageBatch(cards: [card], canEdit: true) }
+    #expect(state.window.canEdit)
+    await LeadPageWindow.load(refs, into: binding, disconnected: { $0 as? Failure == .disconnected }) { _ in
+        throw Failure.disconnected
+    }
+    #expect(state.window.cards == [card])
+    #expect(state.window.failed && !state.window.canEdit)
+    await LeadPageWindow.load(refs, into: binding) { _ in throw Failure.refused }
+    #expect(state.window.cards.isEmpty)
+    #expect(!state.window.canEdit)
 }

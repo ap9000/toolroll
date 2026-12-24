@@ -42,7 +42,7 @@ import { readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionCanvasHandlers {
-  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 }
 
 type CompanionCanvasRuntime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock">;
@@ -333,9 +333,9 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     return canvasPins(reads, scope, { project, ...(screen === undefined ? {} : { screen }) }).pins.find(one => one.id === pinId) ?? null;
   }
 
-  async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
+  async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (method === "canvas.pages.list" || method === "canvas.page.read" || method === "canvas.page.choose") {
-      return pages(principal, method, params);
+      return pages(principal, method, params, signal);
     }
     const scope = scopeOf(principal), reads = readDeps(principal);
     // Old Swift decoders require a string. An empty byline conveys no claim of authorship.
@@ -533,10 +533,12 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   }
 
   return {
-    call: async (principal, method, params) => {
+    call: async (principal, method, params, signal) => {
       const release = limiter.enter(principal.deviceId);
       try {
-        const result = await asDevice(principal, () => read(principal, method, params));
+        const prepared = await asDevice(principal, () => read(principal, method, params, signal));
+        const result = method === "canvas.page.read" && typeof prepared === "function"
+          ? gate.as(principal, () => prepared()) : prepared;
         // The answer as the daemon will send it, envelope included, under the unary limit.
         if (Buffer.byteLength(JSON.stringify({ ok: true, result })) > MAX_LOGICAL_UNARY_RESPONSE_BYTES) {
           throw new CanvasReadError("too_large", "That is too much to send to your phone at once.");

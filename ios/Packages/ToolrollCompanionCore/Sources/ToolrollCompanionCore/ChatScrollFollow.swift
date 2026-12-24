@@ -65,6 +65,11 @@ public struct ChatScrollFollowState: Equatable, Sendable {
 
     public init() {}
 
+    /// For scroll views without a native size-change anchor.
+    public func needsEndAnchor(from oldHeight: Double, to newHeight: Double) -> Bool {
+        followingBottom && newHeight > 0 && newHeight < oldHeight
+    }
+
     /// Processes a scroll geometry update. Returns `.catchUp` when content growth (streaming or asynchronous Markdown
     /// parsing) pushed the bottom out of view while the user intends to follow the bottom.
     ///
@@ -92,6 +97,13 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             followingBottom = false
             pinnedOffsetY = nil
             jumpingToBottom = false
+            return .none
+        }
+
+        // During keyboard presentation the viewport and offset can arrive in different
+        // layouts. Even a one-point shrink with a transient offset correction isn't a drag.
+        if followingBottom, !userScrolling, let previous, metrics.viewportHeight < previous.viewportHeight {
+            pinnedOffsetY = clampedOffset
             return .none
         }
 

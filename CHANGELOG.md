@@ -5,6 +5,30 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.219 — 2026-12-24
+
+Pages you can reach, write and watch from anywhere, including the Lead chat.
+
+### New
+- **Pages in Lead chat.** When the Lead writes or edits a Page, its card appears in the reply on web, Mac and iPhone.
+  Open it beside the chat, and go back to the same place.
+- **Pages on iPhone.** Open Pages from For you or Lead, search every project, and start from an outline or ask the Lead.
+  Format as you write and tick checklists.
+- **Live lists on Pages.** Tasks and Roadmap items on a Page show where they stand now, on web, Mac and iPhone.
+- **Evidence on Pages.** Open builds, checks, file changes and pull requests from a Page.
+  Saved file changes hide passwords and keys, as chat does.
+
+### Changed
+- **Task cards in Lead chat** always say where the task stands, and say Done only when it's complete.
+
+### Fixed
+- **iPhone chat** moves smoothly with the keyboard.
+- **Chat on a computer** no longer jumps as it opens on a busy machine.
+- **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
+- **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
+- **Task buttons** such as Define the task are readable again in chat and Work.
+- **After a crash**, the helper that checks protected folders stops too.
+
 ## 0.9.218 — 2026-12-24
 
 See how a Page changed over time.

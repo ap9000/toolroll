@@ -20,6 +20,7 @@ import type { LeadObservation, LeadObservationJob } from './lead-follow.js';
  * running the same builder in-process.
  */
 export type ReadJob =
+  | { kind: 'page-task-status'; now: string; ids: string[]; repo: string; viewer: string | null; root: string }
   | { kind: 'work-index-page'; now: string; access: WorkSummaryAccess; options: WorkIndexOptions }
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
   | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
@@ -39,6 +40,8 @@ const READ_CACHE_MAX = 64;
 const READ_CACHE_TTL_MS = 1_000;
 /** Max age for coalescing concurrent identical reads onto an already-running worker job. */
 const INFLIGHT_COALESCE_MS = 250;
+/** Count callers, including those sharing a job. Leave the interactive queue room for Work. */
+const PAGE_WAITERS_MAX = 32;
 
 type Pending = {
   id: number;
@@ -53,6 +56,11 @@ type Pending = {
 type Slot = { worker: Worker; dedicated: boolean; busy: Pending | null };
 type CacheEntry = { value: unknown; dataVersion: number; at: number };
 type InflightEntry = { promise: Promise<unknown>; startedAt: number };
+type PageRead = {
+  startedAt: number;
+  controller: AbortController;
+  waiters: Set<(answer: Map<string, string> | Error) => void>;
+};
 
 function canonicalAccess(access: WorkSummaryAccess): Record<string, unknown> {
   return {
@@ -97,6 +105,8 @@ export class ReadExecutor {
   readonly #backgroundQueue: Pending[] = [];
   readonly #cache = new Map<string, CacheEntry>();
   readonly #inflight = new Map<string, InflightEntry>();
+  readonly #pageReads = new Map<string, PageRead>();
+  #pageWaiters = 0;
   #probeDb: Database | null | undefined = undefined;
   #probeStmt: ReturnType<Database['prepare']> | null = null;
   #next = 1;
@@ -144,6 +154,52 @@ export class ReadExecutor {
       if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
       throw error;
     }
+  }
+
+  /** Share only in flight. Receipts can disappear without a change to data_version. */
+  async pageTaskStatus(now: Date, ids: string[], repo: string, viewer: string | null, root: string,
+    signal?: AbortSignal, revision?: string): Promise<Map<string, string>> {
+    if (signal?.aborted) throw new ReadExecutorError('The request ended.');
+    if (this.#closed) throw new ReadExecutorError('The server is closing.');
+    if (this.#pageWaiters >= PAGE_WAITERS_MAX) throw new ReadQueueFull('The server is too busy to read this now; try again shortly.');
+    const version = this.dataVersion();
+    const key = version === null ? null : JSON.stringify([version, revision, repo, viewer, root, ids, Math.floor(now.getTime() / 1_000)]);
+    const startedAt = performance.now();
+    const existing = key === null ? undefined : this.#pageReads.get(key);
+    const read: PageRead = existing && startedAt - existing.startedAt <= INFLIGHT_COALESCE_MS
+      ? existing : { startedAt, controller: new AbortController(), waiters: new Set() };
+    const forget = () => {
+      if (key !== null && this.#pageReads.get(key) === read) this.#pageReads.delete(key);
+    };
+    if (read !== existing) {
+      const job: ReadJob = { kind: 'page-task-status', now: now.toISOString(), ids: [...ids], repo, viewer, root };
+      const finish = (answer: Map<string, string> | Error) => {
+        forget();
+        for (const done of read.waiters) done(answer);
+      };
+      if (key !== null) this.#pageReads.set(key, read);
+      void this.#run(job, 'interactive', read.controller.signal).then(value => finish(value as Map<string, string>), finish);
+    }
+    // One handler on the job, so a cancelled caller can detach even while SQLite is busy.
+    this.#pageWaiters++;
+    return new Promise((resolve, reject) => {
+      const done = (answer: Map<string, string> | Error) => {
+        signal?.removeEventListener('abort', abort);
+        read.waiters.delete(done);
+        this.#pageWaiters--;
+        if (answer instanceof Error) reject(answer);
+        else resolve(new Map(answer));
+      };
+      const abort = () => {
+        done(new ReadExecutorError('The request ended.'));
+        if (read.waiters.size === 0) {
+          forget();
+          read.controller.abort();
+        }
+      };
+      read.waiters.add(done);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
   }
 
   /** workCountsByProject(store, now, access) on a worker: the console's Tasks count and live beat. */

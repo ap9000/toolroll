@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import type { Store } from './store.js';
 import { openReadWorkerStore } from './read-worker-connection.js';
-import { workCountsByProject, workIndexPage } from './work-index.js';
+import { workCountsByProject, workIndexPage, workIndexHeadlines } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
 import { verifyLedgerChain } from './ledger-chain.js';
 import { readSnapshot } from './work-snapshots.js';
@@ -37,6 +37,7 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
   try {
     const now = new Date(job.now);
     const value = job.kind === 'work-index-page' ? workIndexPage(connection(), now, job.access, job.options)
+      : job.kind === 'page-task-status' ? workIndexHeadlines(connection(), now, job.ids, job.repo, job.viewer, job.root)
       : job.kind === 'work-counts' ? workCountsByProject(connection(), now, job.access)
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)
       : job.kind === 'ledger-chain' ? ledgerWalk(connection(), job)

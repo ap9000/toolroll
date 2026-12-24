@@ -1628,6 +1628,7 @@ export class CompanionDaemonEngine {
 
   private async dispatchMethod(peer: ActivePeerConn, streamId: number, method: string, params: Record<string, unknown>): Promise<void> {
     const principal = peer.principal!;
+    const pageSignal = method === "canvas.page.read" && params.blocks !== undefined ? peer.streamGuard.closeSignal(streamId) : undefined;
     // The account's access as the read begins: what it yields is delivered only while this still holds.
     if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
     try {
@@ -1731,7 +1732,7 @@ export class CompanionDaemonEngine {
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
           };
           const call = calls[method]
-            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
+            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params, pageSignal)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
                 : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
@@ -1755,7 +1756,7 @@ export class CompanionDaemonEngine {
       const raw = err instanceof Error ? (err as Error & { code?: unknown }).code : undefined;
       const code = typeof raw === "string" && /^[a-z_]{1,40}$/.test(raw) ? raw : "handler_error";
       const msg = code === "handler_error" ? "Something went wrong reading that on your Mac." : (err as Error).message;
-      this.sendRpcError(peer, streamId, code, msg);
+      if (!pageSignal?.aborted) this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
     }
   }

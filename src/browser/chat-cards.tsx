@@ -23,7 +23,9 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
     if (!response.headers.get("content-type")?.includes("application/json")) return { ok: false, said: "That didn't go through. Reload the conversation and try again." };
     const data: unknown = await response.json();
     const record = typeof data === "object" && data !== null ? data as Record<string, unknown> : {};
-    return { ok: record["ok"] === true, said: typeof record["said"] === "string" ? sentence(record["said"]) : "Done." };
+    const ok = record["ok"] === true;
+    const fallback = !ok ? "That didn’t go through." : verb === "confirm" ? "Confirmed." : "Dismissed.";
+    return { ok, said: typeof record["said"] === "string" ? sentence(record["said"]) : fallback };
   } catch {
     return { ok: false, said: "That didn't go through. Check your connection and try again." };
   }
@@ -63,7 +65,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
       {/* A decision still waiting on the person says so first: the one black chip in the thread. */}
       {card.state === "pending" && isConfirmPrimary && <span className="so-needs-you">Needs you</span>}
       <span className="so-chat-card-title min-w-0 flex-1 truncate">{card.label}</span>
-      {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success"><LucideCheck className="size-3.5" />Done</span>}
+      {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success">{card.taskHeadline ?? "Confirmed"}</span>}
       {card.state === "refused" && <span className="inline-flex items-center gap-1 text-destructive"><LucideX className="size-3.5" />Not done</span>}
     </header>
     {card.body.length > 0 && <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>}
@@ -107,7 +109,7 @@ function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissab
       return card.primary !== null || card.dismissable ? { word: "Needs you", tone: "needs" } : { word: "Waiting", tone: "" };
     case "drafting": return { word: "Drafting", tone: "" };
     case "confirming": return { word: "Confirming", tone: "live" };
-    case "confirmed": return { word: "Done", tone: "done" };
+    case "confirmed": return { word: "Confirmed", tone: "done" };
     case "refused": return { word: "Not done", tone: "failed" };
     case "dismissed": return { word: "Dismissed", tone: "" };
     default: return { word: "Expired", tone: "" };
@@ -138,14 +140,17 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   };
   const primary = card.primary;
   const confirmBlocked = primary?.kind === "confirm" && primary.irreversible && !armed;
-  const waits = card.state === "pending" && (primary !== null || card.dismissable);
+  const shortcut = card.taskHeadline && card.kind === "control" && primary?.kind === "link" ? primary : null;
+  const waits = !shortcut && card.state === "pending" && (primary !== null || card.dismissable);
   const [kind, icon] = CARD_KIND[card.kind] ?? ["Action", "file"];
   const chip = cardChip(card);
-  const [first, ...more] = card.links;
+  const [first, ...more] = shortcut ? [shortcut, ...card.links.filter(link => link.href !== shortcut.href)] : card.links;
   const actionLinks = (waits ? card.links : more).filter(link => !(waits && primary?.kind === "link" && link.href === primary.href));
   const head = <><span className="lc-card-ic" aria-hidden="true"><KIcon name={icon} small /></span>
     <span className="lc-card-t"><span className="lc-card-v">{kind}</span><span className="lc-card-n">{card.label}</span></span>
-    <KChip word={chip.word} tone={chip.tone} /></>;
+    {card.taskHeadline && (card.kind === "control" || card.state === "confirmed")
+      ? card.taskHeadline === "Done" ? <KChip word={card.taskHeadline} tone="done" /> : <span className="lc-task-headline">{card.taskHeadline}</span>
+      : <KChip word={chip.word} tone={chip.tone} />}</>;
   return <li data-view="chat-card" data-action-card={card.id} data-card-kind={card.kind} data-card-state={card.state} className={cn("lc-card", waits && "open")}>
     {!waits && first !== undefined ? <a className="lc-card-row" href={first.href} title={first.label}>{head}</a> : <div className="lc-card-row">{head}</div>}
     {(waits || card.said !== null || said !== null || card.note !== null || more.length > 0) && <div className="lc-card-more">
@@ -219,9 +224,6 @@ export const CHAT_COMMANDS: Record<string, { command: string; hint: string; text
  * its own, one more critical request on Chat (test/perf/speed-ceilings.json). */
 const LUCIDE = { xmlns: "http://www.w3.org/2000/svg", width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
   strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
-function LucideCheck({ className }: { className: string }) {
-  return <svg {...LUCIDE} className={`lucide lucide-check ${className}`}><path d="M20 6 9 17l-5-5" /></svg>;
-}
 function LucideX({ className }: { className: string }) {
   return <svg {...LUCIDE} className={`lucide lucide-x ${className}`}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>;
 }

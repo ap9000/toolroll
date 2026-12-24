@@ -406,10 +406,10 @@ function record(url: URL, mode: "push" | "pop"): void {
 }
 
 /** A transient pane over this very page. Its entry shares the address, so Back leaves the page mounted. */
-export function pushPane(onBack: () => void) {
+export function pushPane(onBack: () => void, resume = false) {
   if (host !== null && here() !== shownAt) return null;
   cancelSave();
-  record(new URL(window.location.href), "push");
+  if (!resume) record(new URL(window.location.href), "push");
   const entry = shownEntry;
   const stop = () => window.removeEventListener("popstate", pop);
   const pop = () => {

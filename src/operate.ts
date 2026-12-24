@@ -175,7 +175,7 @@ import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, upd
 import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
-import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -434,7 +434,7 @@ import { checksOnlyRelease, profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
-import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
+import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, prepareWorkerGit, setActiveGitEngineClient } from "./teardown-git.js";
 import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
 import { activeEngineClient, OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
@@ -2937,9 +2937,9 @@ async function tickCommand(
   // what acts on them. Single-task engine dispatches skip repo-wide housekeeping
   // scans (housekeeping ticks own them).
   if (targetTaskRef === null) {
-    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store);
+    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store, WRITER_WAIT_MS, { perProject: true });
     await probeRepo(store, repo, runner, clock());
-    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store);
+    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store, WRITER_WAIT_MS, { perProject: true });
     // A model pick kept for when its run ended applies before the ready set is read, so the next run is the one it named.
     applyPendingAgentChanges(store, clock());
   }
@@ -7797,7 +7797,7 @@ async function runWatchLoop(args: {
       const attempt = await withPriorityWriter(store, async (): Promise<{ answer: WatchRenewal | null; problem: string | null; busy: boolean }> => {
         for (;;) {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
-          const free = await writerFree(store, 0, { priority: "high", shouldStop: () => heartbeatStopped || leaseLost });
+          const free = await writerFree(store, 0, { priority: "high", perProject: true, shouldStop: () => heartbeatStopped || leaseLost });
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
           if (free && !writerRecentlyBusy(store)) {
             try {
@@ -8540,7 +8540,7 @@ async function runWatchLoop(args: {
       // Housekeeping (and the ledger seal after it) writes synchronously: it runs once no other process holds the write
       // lock (loop-yield.ts). Still held after WRITER_WAIT_MS (or taken during an async step inside tickCommand): this
       // pass is let go as broken (no re-spin), and the next look tries again, instead of crashing the watch loop.
-      let busy = !(await writerFree(store, WRITER_WAIT_MS));
+      let busy = !(await writerFree(store, WRITER_WAIT_MS, { perProject: true }));
       if (busy) {
         lastTick = now;
         brokeCount++;
@@ -8903,7 +8903,9 @@ async function runWatchLoop(args: {
   if (leaseLost) {
     return { ok: false, reason: "lease-lost", lost: leaseLostReason ?? "error", detail: `the watch lease for ${runner} on ${repo} stopped renewing — ${renewalRefusedWords(leaseLostReason ?? "error")}`, ticks, built, broke: brokeCount };
   }
-  if (reconciliationFailure !== null) {
+  // A stop that could not save its last writes says so, whatever an unfinished recovery pass also reported.
+  const unsavedStop = args.isStopping() && (!episodeEnded || !leaseReleased || !acpCheckCleared);
+  if (reconciliationFailure !== null && !unsavedStop) {
     return { ok: false, reason: "reconciliation-failed", detail: reconciliationFailure, ticks, built, broke: brokeCount, busy: reconciliationBusy };
   }
   if (!episodeEnded || !leaseReleased || !acpCheckCleared) {
@@ -15946,12 +15948,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     // starting up cannot release another runner's freshly taken claim before it opens its run.
     if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
-      if (!startupAdoptionSwept.has(store)) {
-        startupAdoptionSwept.add(store);
-        if (!updateActivationGated(stateDir)) {
-          try { pruneClosedRunHostRecords(stateDir, store, clock()); } catch { /* the next start tries again */ }
-        }
-      }
+      await startupSweep(store, stateDir, clock, false, () => stopping);
     }
 
     // Telegram: one follower for the whole service, never one per project loop. Replies and notifications go out from
@@ -19782,17 +19779,10 @@ export async function adoptStartupRunsForRepo(
   const tasks: Promise<void>[] = [];
   const canonicalRepo = args.waitingForFolder === undefined ? canonicalProject(args.repo) ?? resolve(args.repo) : args.repo;
   // Run whole-store startup sweeps once per worker store instead of repeating them N times across parallel repo starts.
-  if (args.interruptedRun === undefined && !startupAdoptionSwept.has(store)) {
-    startupAdoptionSwept.add(store);
-    // Records an earlier worker kept behind an activation gate whose runs are closed now (the update committed): gone.
-    if (!updateActivationGated(args.stateDir)) {
-      try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* the next start tries again */ }
-    }
-
-    // c3-never-stuck: claimed runs that never started a process go back to the queue with no strike.
-    try {
-      settleProcesslessClaims(store, args.clock(), { underHold: true, graceMs: 0 });
-    } catch { /* best effort on startup */ }
+  if (args.interruptedRun === undefined) {
+    if (args.shouldStop()) return { carried, tasks };
+    await startupSweep(store, args.stateDir, args.clock, true, args.shouldStop);
+    if (args.shouldStop()) return { carried, tasks };
   }
 
   const runnerRow = store.getRunner(args.runner)?.runner;
@@ -21176,6 +21166,8 @@ async function startEngineDispatch(
     setHousekeeperEngineActive(context.databaseFile, available);
     args.onEngineAvailability?.(available);
   };
+  // Asked ahead so no project's first look at git holds the others up. Unanswered here, it is asked again when needed.
+  await prepareWorkerGit(args.startupSignal).catch(() => {});
   const engine = await OwnEngine.start({
     dbPath: context.databaseFile,
     stateDir: dirname(context.databaseFile),
@@ -21235,7 +21227,26 @@ const UP_STARTUP_PROBE_CONCURRENCY = 6;
 /** Bounded settle window (ms) after the console is already serving so fast healthy repos join before worker ready. */
 const UP_STARTUP_PROBE_SETTLE_MS = 500;
 /** Whole-store startup adoption sweeps (run-host pruning, processless claim settlement) run once per worker store. */
-const startupAdoptionSwept = new WeakSet<Store>();
+const startupSweeps = new WeakMap<Store, { done: Promise<void>; waiters?: (() => boolean)[] }>();
+function startupSweep(store: Store, stateDir: string, clock: () => Date, settleClaims: boolean, shouldStop: () => boolean): Promise<void> {
+  const pending = startupSweeps.get(store);
+  if (pending) {
+    pending.waiters?.push(shouldStop);
+    return pending.done;
+  }
+  // The census can outlast a watch's custody. Only a watch still starting can authorize cleanup.
+  const waiters = [shouldStop];
+  const stopped = () => waiters.every(stop => stop());
+  const done = (async () => {
+    try { await pruneStartupRunHosts(stateDir, store, clock, () => stopped() || updateActivationGated(stateDir)); } catch { /* the next start tries again */ }
+    if (settleClaims && !stopped()) {
+      // Claimed runs that never started a process go back to the queue with no strike.
+      try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
+    }
+  })().finally(() => { startupSweeps.set(store, { done }); });
+  startupSweeps.set(store, { done, waiters });
+  return done;
+}
 
 /**
  * Probe saved repositories with bounded concurrency while preserving input order.

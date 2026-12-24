@@ -413,6 +413,51 @@ describe("the watch (F7)", () => {
     } finally { if (watch.ok) watch.unsubscribe(); }
   });
 
+  test("each watch follows only the tasks in its own message window on the next tick", async () => {
+    const { threadChatFingerprint } = await import("../server/live-deltas.js");
+    const { chat } = harness(), phone = pairPhone("live-cards");
+    send(chat, phone, "Show tasks", KEY(1));
+    const thread = store.liveLeadThreadFor("alex", LEAD)!.id;
+    const room = chat.liveRoomOf!(phone, null)!;
+    const web = () => threadChatFingerprint(store, thread, "alex");
+    const update = store.handle.prepare("UPDATE task SET state='running' WHERE id=?");
+    for (let turn = 1; turn <= 41; turn++) {
+      store.appendLeadMessage({ thread, turn, role: "assistant", text: "Update" }, T0);
+      if (turn <= 2) store.draftLeadProposal({ thread, turn, kind: "control", payload: { task: "t-" + turn, control: "task" }, ceilingDigest: "" }, T0);
+    }
+    store.handle.prepare("UPDATE lead_proposal SET state='pending' WHERE thread=?").run(thread);
+    const before = web(), phoneBefore = room.fingerprint();
+    update.run("t-1");
+    expect.soft(web() === before, "older than both windows").toBe(true);
+    expect.soft(room.fingerprint() === phoneBefore, "older than phone window").toBe(true);
+    update.run("t-2");
+    expect.soft(web() === before, "only the phone shows message 40").toBe(true);
+    expect(room.fingerprint()).not.toBe(phoneBefore);
+    // Web sorts by time and skips internal prompts. The last visible slot can predate the last 20 rows.
+    store.handle.prepare("UPDATE lead_message SET created_at=? WHERE turn=2").run(new Date(T0.getTime() + 1).toISOString());
+    for (let n = 0; n < 20; n++) store.appendLeadMessage({ thread, turn: 100 + n, role: "operator", text: "Internal", activity: "Automatic update" }, new Date(T0.getTime() + 2));
+    const shown = web();
+    store.handle.prepare("UPDATE task SET state='failed' WHERE id='t-2'").run();
+    expect(web()).not.toBe(shown);
+    // A still-pending card can move to a new automatic reply without changing its owning turn.
+    store.appendLeadMessage({ thread, turn: 140, role: "assistant", text: "Follow up", activity: "Automatic update\nearlier=2,1" }, new Date(T0.getTime() + 3));
+    const carried = web(), phoneCarried = room.fingerprint();
+    store.setTaskState("t-1", "cancelled", T0);
+    expect(web()).not.toBe(carried);
+    expect(room.fingerprint()).not.toBe(phoneCarried);
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: expect.arrayContaining([
+      expect.objectContaining({ text: "Follow up", cards: [expect.objectContaining({ task: "t-1", taskHeadline: "Stopped" })] }),
+    ]) });
+    // A superseded automatic reply hides any pending card that wasn't carried forward.
+    const prior = store.appendLeadMessage({ thread, turn: 141, role: "assistant", text: "Earlier", activity: "Automatic update" }, new Date(T0.getTime() + 4));
+    store.handle.prepare("UPDATE lead_proposal SET turn=141 WHERE turn=2 AND thread=?").run(thread);
+    store.appendLeadMessage({ thread, turn: 142, role: "assistant", text: "Latest", activity: "Automatic update\nearlier=" + prior }, new Date(T0.getTime() + 5));
+    const latest = web(), phoneLatest = room.fingerprint();
+    update.run("t-2");
+    expect(web()).toBe(latest);
+    expect(room.fingerprint()).toBe(phoneLatest);
+  });
+
   test("the phone refreshes when setup changes without a model change", () => {
     let enabled = enablement();
     const { chat } = harness({ enabled: () => enabled });
@@ -508,7 +553,10 @@ describe("the watch (F7)", () => {
     // Older phones keep what they read before.
     expect(writing).toMatchObject({ status: "Writing…", steps: [{ tools: [{ label: "Reading the task", state: "succeeded" }] }, { tools: [] }] });
     const parts = Array.from({ length: 60 }, (_, i) => ({ kind: "say" as const, id: `s${i}`, text: "w".repeat(1_900) }));
-    const read = boundedRead({ v: 1 }, [{ id: 1, role: "assistant", text: "ok", createdAt: T0.toISOString(), activity: null, cards: [], work: { v: 1, ms: 5, parts } }], false) as { messages: { work: { parts: { id: string }[] } }[] };
+    const pageRefs = [{ id: 42, latest: true, revision: 1, options: false }];
+    const read = boundedRead({ v: 1 }, [{ id: 1, role: "assistant", text: "ok", pageRefs, createdAt: T0.toISOString(), activity: null, cards: [], work: { v: 1, ms: 5, parts } }], false) as { messages: { work: { parts: { id: string }[] } }[] };
+    expect(read.messages[0]).toMatchObject({ pageRefs });
+    expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThanOrEqual(CHAT_READ_BYTES);
     expect(read.messages[0]!.work.parts.length).toBeLessThan(6);
     expect(read.messages[0]!.work.parts.at(-1)!.id).toBe("s59");
   });

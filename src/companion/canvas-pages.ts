@@ -1,14 +1,18 @@
+import { replyPageIds, replyPages } from "../lead-pages.js";
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
-import { historyReader, historyRequest } from "../page-history.js";
+import { projectRowKnown } from "../store.js";
+import { citationRequest, readCitations } from "../page-citations.js";
+import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
 import * as pages from "../pages.js";
 import type { PageBase, PageProject } from "../contracts/canvas-page.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { settleDeviceIdempotency } from "./store.js";
+import { phoneProjects } from "./projects.js";
 import { WORK_LIMITS } from "./work.js";
 
-type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList">>;
+type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList" | "runVisible" | "evidenceRoot">>;
 const missing = (): never => refuse("not_found", "This page was moved or deleted.");
 const stale = (): never => refuse("stale", "This page changed. Check it and apply again.");
 
@@ -31,7 +35,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     full: "This iPhone has reached its saved action limit. Pair it again from Settings on your Mac.",
   }, () => {});
 
-  return async (phone: Phone, method: string, params: Record<string, unknown>) => {
+  return async (phone: Phone, method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
     gate.admit(phone);
     const person = phone.accountName;
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
@@ -64,6 +68,47 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     }
 
     if (method === "canvas.pages.list") {
+      if (params["recent"] === true) {
+        onlyKeys(params, ["recent"]);
+        // Materialize a bounded set before any project or file checks. A live SQLite
+        // iterator here would hold a read lock throughout the directory scan.
+        const access = store.accountOf(person)?.projects;
+        if (access === undefined) return missing();
+        const limit = pages.MAX_RECENT_PROJECTS;
+        const rows = store.handle.prepare(`SELECT path, name FROM project
+          ${access === null ? "" : "WHERE path IN (SELECT value FROM json_each(?))"}
+          ORDER BY last_opened_at DESC LIMIT ?`).all(...(access === null ? [] : [JSON.stringify(access)]), limit + 1);
+        const allowed = rows.slice(0, limit).map(row => ({ path: String(row["path"]), name: String(row["name"]) }))
+          .filter(p => gate.canSee(phone, p.path));
+        const chats = new Map(phoneProjects(runtime, phone, new Set(allowed.map(p => p.path))).map(p => [p.repo, p]));
+        const draftScope = canEdit() ? pages.pageDraftScope(store, person) : undefined;
+        // Same project bound as task.projects. Keep the two identifiers distinct even for duplicate names.
+        const sources = allowed.flatMap(({ path, name }) => {
+          const id = pages.pageProjectId(path);
+          if (!id) return [];
+          const chat = chats.get(path);
+          return [{ path, id, name: (chat?.name ?? name).slice(0, 200), chat: chat?.id,
+            draftScope: draftScope && libraryIdentity(path) === id ? draftScope : undefined }];
+        });
+        const listing = pages.recentPages(sources);
+        gate.admit(phone);
+        const projects = sources.map(({ path, ...project }) => {
+          if (!gate.canSee(phone, path) || !projectRowKnown(store, path) || pages.pageProjectId(path) !== project.id) return missing();
+          return project;
+        });
+        return { projects, pages: listing.pages, truncated: listing.truncated || rows.length > limit || projects.length !== allowed.length };
+      }
+      if (params["replies"] !== undefined) {
+        onlyKeys(params, ["replies"]);
+        const ids = replyPageIds(params["replies"]);
+        if (!ids) return refuse("invalid_params", "Check the page references.");
+        const projects = () => gate.approver(phone, "Sign in again.").repos.filter(repo => gate.canSee(phone, repo));
+        const before = projects();
+        const cards = replyPages(store, person, before, ids);
+        gate.admit(phone);
+        if (JSON.stringify(before) !== JSON.stringify(projects())) return missing();
+        return { cards, canEdit: canEdit() };
+      }
       const { repo, filter } = attachment();
       const record = visible().find(p => p.path === repo);
       const id = record && pages.pageProjectId(repo);
@@ -71,16 +116,19 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const listing = pages.listPages(repo, filter);
       gate.admit(phone);
       if (!gate.canSee(phone, repo) || attachment().repo !== repo || pages.pageProjectId(repo) !== id) return missing();
-      return { ...listing, ok: true, project: { id, name: record.name }, ...rights(repo) };
+      return { ...listing, ok: true, genres: true, project: { id, name: record.name }, ...rights(repo) };
     }
 
     // Keep the existing paired Page mutation, including its durable receipts and rate limit.
     const write = method === "canvas.page.choose", operation = params["operation"];
     const creating = operation === "create", editing = creating || operation === "update";
     const keys = ["project", "slug", "idempotencyKey"];
-    const browsing = !write && (params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
-      ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
+    const live = !write && params["blocks"] !== undefined ? pages.pageBlocksRequest(params, params.slug) : null;
+    if (params["blocks"] !== undefined && !live) return refuse("invalid_params", "Check the page blocks request.");
+    const citing = !write && !live && params["evidence"] !== undefined;
+    const browsing = !write && !live && (citing || params["history"] !== undefined || params["digest"] !== undefined);
+    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : editing
+      ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? ["genre"] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
     if (pages.pageSlugProblem(slug) || (params["base"] !== undefined && params["base"] !== "head")) {
@@ -93,11 +141,11 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const repo = record.path, project: PageProject = { id, name: record.name };
     const check = () => {
       gate.admit(phone);
-      if (browsing || params["base"] === "head") {
+      if (live || browsing || params["base"] === "head") {
         const admitted = runtime.admissionList ? runtime.admissionList() : runtime.managedRepos();
         if (admitted !== null && !admitted.includes(repo)) return missing();
       }
-      if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || identity(repo) !== id) return missing();
+      if (!gate.canSee(phone, repo) || !projectRowKnown(store, repo) || identity(repo) !== id) return missing();
       if (write) {
         gate.approver(phone, "Only approvers can change pages.");
         if (editing && params["draftScope"] !== pages.pageDraftScope(store, person)) return missing();
@@ -114,6 +162,19 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     };
 
     if (!write) {
+      if (live) {
+        const folder = pageFolderId(repo);
+        if (!folder) return missing();
+        const { refreshPageBlocks } = await import("../page-blocks.js");
+        return await refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot, person, signal) ?? missing();
+      }
+      if (citing) {
+        if (!citationRequest(params)) return refuse("invalid_params", "Check the page request.");
+        const reader = JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]);
+        // Resolve after the outer device guard has finished waiting, immediately before framing.
+        const request = { evidence: params.evidence, digest: params.digest };
+        return () => readCitations(runtime, repo, slug, id, reader, request, check) ?? missing();
+      }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
         const result = await history(repo, slug, id, JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]), params, check);
@@ -136,9 +197,11 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const view = pages.pageView(store, repo, project, slug, access, clock());
       if (!view.ok) return view.status === 404 ? missing() : refuse("unavailable", "Couldn’t read this page.");
       check();
-      return { ...detail(view.page), links: view.links, backlinks: view.backlinks, ...(base ? { base } : {}) };
+      return { ...detail(view.page), links: view.links, ...(view.truncated ? { truncated: true } : {}), backlinks: view.backlinks, ...(base ? { base } : {}) };
     }
 
+    const genre = params["genre"];
+    if (genre !== undefined && !pages.isPageGenre(genre)) return refuse("invalid_params", "Choose a page type.");
     const key = idempotencyKeyOf(params);
     const expectedDigest = creating ? null : stringOf(params, "expectedDigest", true)!;
     if (!creating && !/^[a-f0-9]{64}$/.test(expectedDigest!)) return refuse("invalid_params", "Reopen the page before saving.");
@@ -146,7 +209,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const change = editing ? { title: stringOf(params, "title", true)!, body: stringOf(params, "body", true)!,
       rationale: creating ? "Created in Canvas." : "Edited in Canvas." }
       : { chosenOption: option, status: "decided", rationale: "Chose option " + option + " in Canvas." };
-    const hash = sha256(JSON.stringify(editing ? [id, slug, operation, change.title, change.body, expectedDigest]
+    const hash = sha256(JSON.stringify(editing ? [id, slug, operation, change.title, change.body, expectedDigest, ...(genre === undefined ? [] : [genre])]
       : [id, slug, option, expectedDigest]));
     const prior = receipts.replay(phone, key, method, hash);
     if (prior?.["pending"]) return refuse("outcome_unknown", "Check this page before saving again.");
@@ -167,7 +230,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (intent["replayed"]) return refuse("outcome_unknown", "Check this page before applying again.");
     check();
     const now = clock();
-    const input = { actor: person, now, ...change };
+    const input = { actor: person, now, ...change, ...(genre === undefined ? {} : { genre }) };
     const saved = expectedDigest === null ? pages.createPage(repo, slug, input)
       : pages.updatePage(repo, slug, { ...input, expectedDigest });
     if (!saved.ok) {

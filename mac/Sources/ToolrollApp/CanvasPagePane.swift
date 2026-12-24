@@ -13,6 +13,14 @@ struct CanvasPagePane: View {
     @Environment(\.toolrollThemeColors) private var colors
     @FocusState private var closeFocused: Bool
     @State private var history: UUID?
+    private struct Citation: Identifiable {
+        let id = UUID()
+        let session: UUID
+        let detail: CanvasPageDetail
+        let index: Int
+    }
+    @State private var citation: Citation?
+    @State private var position = PageScrollPosition()
 
     private var targets: [CanvasPageReturn] {
         pages.detail?.returns.filter { $0.place != nil } ?? []
@@ -68,7 +76,7 @@ struct CanvasPagePane: View {
                         if pages.changes {
                             CanvasPageChanges(detail: detail, key: pages.selected?.key)
                         } else {
-                            CanvasPageDocument(detail: detail, option: pages.selected)
+                            document(detail, session: session)
                                 .environment(\.openURL, OpenURLAction(handler: openLink))
                         }
                     } else {
@@ -95,36 +103,99 @@ struct CanvasPagePane: View {
             if history == session, session == store.pageSessionID,
                let detail = pages.detail, let client = pages.source?.client, client === store.client {
                 CanvasPageHistoryView(detail: detail, read: { reference in
-                    guard session == store.pageSessionID else { throw CancellationError() }
-                    let cookie = store.localSessionCookie?.value
-                    do {
-                        let result = try await client.canvasPageHistory(detail, reference: reference)
-                        guard session == store.pageSessionID, client === store.client, detail == pages.detail else { throw CancellationError() }
-                        return result
-                    } catch let error as ToolrollClientError {
-                        guard !Task.isCancelled, session == store.pageSessionID, client === store.client,
-                              pages.detail == detail else { throw CancellationError() }
-                        switch error {
-                        case .unauthenticated:
-                            guard cookie == store.localSessionCookie?.value else { throw CancellationError() }
-                            store.resetPageDrafts()
-                        case .httpStatus(404, _), .httpStatus(403, _): break
-                        default: throw error
-                        }
-                        history = nil
-                        pages.pageUnavailable()
-                        throw CancellationError()
+                    try await guardedRead(detail, client: client, session: session, visible: { history == session }) {
+                        try await client.canvasPageHistory(detail, reference: reference)
                     }
                 }, changes: { CanvasPageChanges(detail: $0, key: nil) })
                 .id(detail.project.id + detail.page.slug + detail.page.digest)
             }
         }
-        .onChange(of: pages.name) { history = nil }
+        .sheet(item: $citation) { target in
+            if let client = pages.source?.client, client === store.client,
+               target.session == store.pageSessionID, pages.detail == target.detail {
+                PageEvidenceView(index: target.index, openTask: { task in
+                    guard citation?.id == target.id, target.session == store.pageSessionID,
+                          client === store.client, pages.detail == target.detail else { return }
+                    citation = nil
+                    Task { await pages.navigate(.task(task), store: store) }
+                }) { reference in
+                    try await guardedRead(target.detail, client: client, session: target.session, visible: { citation?.id == target.id }) {
+                        try await client.canvasPageEvidence(target.detail, reference: reference)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading) {
+                    Button("Back to page") { citation = nil }.keyboardShortcut(.cancelAction).frame(minHeight: 44)
+                    Text("This item is unavailable.")
+                }.padding()
+            }
+        }
+        .onChange(of: store.pageSessionID) { citation = nil }
+        .onChange(of: pages.name) { history = nil; citation = nil }
         .task(id: pages.name) { closeFocused = true; await pages.load() }
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
         }
         .onChange(of: store.passwordSet) { Task { await pages.refresh(); await pages.load(again: true) } }
+    }
+
+    @ViewBuilder private func document(_ detail: CanvasPageDetail, session: UUID) -> some View {
+        if let client = pages.source?.client, client === store.client,
+           detail.page.body.contains("[[live:") || detail.page.body.contains("roadmap:") {
+            let key = detail.project.id + detail.page.digest + detail.page.slug + (pages.selected?.key ?? "")
+            PageBlocksView(detail: detail, option: pages.selected?.key, active: history == nil && citation == nil,
+                read: { reference in
+                    try await guardedRead(detail, client: client, session: session, visible: { !pages.changes && !pages.writing }) {
+                        try await client.canvasPageBlocks(detail, reference: reference)
+                    }
+                }, openTask: { id in
+                    guard session == store.pageSessionID, client === store.client, detail == pages.detail else { return }
+                    let offset = position.offset
+                    Task {
+                        if await pages.navigate(.task(id), store: store), session == store.pageSessionID {
+                            store.pageReturnPosition = (key, offset)
+                        }
+                    }
+                }, markdown: { text, citations in
+                    NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false, citations: citations)
+                })
+                .font(.system(size: 15))
+                .background(PageScrollAnchor(position: position, store: store, key: key))
+                .id(key).id(session)
+        } else {
+            CanvasPageDocument(detail: detail, option: pages.selected)
+        }
+    }
+
+    private func guardedRead<T: Sendable>(_ detail: CanvasPageDetail, client: ToolrollClient, session: UUID,
+        visible: () -> Bool, read: () async throws -> T) async throws -> T {
+        @MainActor func current() -> Bool {
+            !Task.isCancelled && visible() && session == store.pageSessionID && client === store.client && pages.detail == detail
+        }
+        guard current() else { throw CancellationError() }
+        let cookie = store.localSessionCookie?.value
+        do {
+            let result = try await read()
+            guard current() else { throw CancellationError() }
+            return result
+        } catch let error as ToolrollClientError {
+            guard current() else { throw CancellationError() }
+            try Self.handlePageRefusal(error, cookie: cookie, store: store)
+            history = nil
+            citation = nil
+            pages.pageUnavailable()
+            throw CancellationError()
+        }
+    }
+
+    static func handlePageRefusal(_ error: ToolrollClientError, cookie: String?, store: WorkbenchStore) throws {
+        switch error {
+        case .unauthenticated:
+            guard cookie == store.localSessionCookie?.value else { throw CancellationError() }
+            store.resetPageDrafts()
+        case .httpStatus(404, _), .httpStatus(403, _): break
+        default: throw error
+        }
     }
 
     private var toolbar: some View {
@@ -264,6 +335,10 @@ struct CanvasPagePane: View {
     }
 
     private func openLink(_ url: URL) -> OpenURLAction.Result {
+        if let index = PageCitations.index(url), let detail = pages.detail, !pages.applying {
+            citation = Citation(session: store.pageSessionID, detail: detail, index: index)
+            return .handled
+        }
         if CanvasPageMarkdown.isWebLink(url) { return .systemAction }
         guard url.scheme == "canvas-wiki", url.host == "page", !pages.applying,
               ToolrollClient.validPageName(url.lastPathComponent) else { return .discarded }
@@ -320,4 +395,38 @@ struct CanvasPagePane: View {
             pages.note(attach ? "Couldn’t attach the image." : "Couldn’t save the image.")
         }
     }
+}
+
+@MainActor final class PageScrollPosition {
+    weak var anchor: NSView?
+    var offset: CGFloat { anchor?.enclosingScrollView?.documentVisibleRect.minY ?? 0 }
+}
+
+struct PageScrollAnchor: NSViewRepresentable {
+    let position: PageScrollPosition
+    let store: WorkbenchStore
+    let key: String
+
+    final class Anchor: NSView {
+        var target: CGFloat?
+        override func layout() {
+            super.layout()
+            guard let target, let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
+            let bottom = max(0, doc.bounds.height - scroll.documentVisibleRect.height)
+            self.target = nil
+            doc.scroll(NSPoint(x: 0, y: min(target, bottom)))
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        position.anchor = anchor
+        if let place = store.pageReturnPosition, place.key == key {
+            anchor.target = place.offset
+            store.pageReturnPosition = nil
+        }
+        return anchor
+    }
+
+    func updateNSView(_ nsView: Anchor, context: Context) {}
 }

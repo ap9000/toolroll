@@ -803,9 +803,11 @@ public final class WorkbenchStore {
     private var pageDraftIdentity: (account: String, install: String)?
     private(set) var pageDrafts: CanvasPageDraftStore?
     private(set) var pageSessionID = UUID()
+    @ObservationIgnored var pageReturnPosition: (key: String, offset: CGFloat)?
 
     func resetPageDrafts(session: String? = nil) {
         pageSessionID = UUID()
+        pageReturnPosition = nil
         pageDraftIdentity = nil
         pageDrafts?.endSession()
         pageDrafts = session.flatMap { key in
@@ -8353,6 +8355,9 @@ public final class WorkbenchStore {
         case .everything:
             await refreshAll()
         case .workList:
+            if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
+                await refreshLeadChat()
+            }
             await refreshWorkList()
             await loadOptionsReceipts()
         case .fleet:

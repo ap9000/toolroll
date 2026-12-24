@@ -22,7 +22,8 @@ import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validat
 import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } from "./smart-composer.js";
 import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 import { keyed } from "./mutation-key.js";
-import { mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
+import { ReplyPages, ReplyPageBatch } from "./reply-pages.js";
+import { MessageRow, mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -271,6 +272,7 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
       <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached\b/, "").split("\n").map((line, index) => <span key={index} className="block break-words">{line}</span>)}</span></KDisclose></div>}
     {bodyBlocks.length > 0 && <div className="lc-body"><ReplyBlocks blocks={bodyBlocks} wrapCopy /></div>}
     {stopped && <p className="lc-stopped" data-stopped-answer>{STOPPED_ANSWER}</p>}
+    {message.pageRefs && <ReplyPages refs={message.pageRefs} />}
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
     {message.work && message.work.parts.length > 0 && !stopped && <p className="lc-row lc-took" data-worked>Worked for {workTime(message.work.ms)}</p>}
     {(!readOnly || !message.automatic) && <div className="lc-meta">
@@ -282,6 +284,7 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
   </article>;
   // A routine update is one line; its words open under it.
   if (message.work?.fold) return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} data-routine-update aria-label="Automatic update">
+    {message.pageRefs && <ReplyPages refs={message.pageRefs} />}
     <WorkFold label={message.work.fold} after={<When at={message.createdAt} />}><ReplyBlocks blocks={message.blocks} /></WorkFold>
   </article>;
   return message.earlierUpdate ? <KDisclose summary="Earlier updates">{reply}</KDisclose> : reply;
@@ -680,9 +683,10 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
+      <ReplyPageBatch items={threadItems} offline={offline} edit={edit} key={threadKey}>
       <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
-        if (message === undefined) return undefined;
+        if (message === undefined) return item.pageRefs ? <><MessageRow item={item} /><ReplyPages refs={item.pageRefs} /></> : undefined;
         if (joinedIds.has(message.id) || waitingIds.has(message.id)) return null;
         const index = chat.messages.indexOf(message);
         if (message.role === "operator") {
@@ -702,11 +706,13 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
         {showingLive && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
+        {chat.messages.map(m => m.role === "operator" && m.pageRefs && <ReplyPages key={m.id} refs={m.pageRefs} />)}
         {waitingMessages.map(message => <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={null} onEdit={null} />)}
         {showFailure && (isStoppedText(chat.failure!)
           ? <p className="lc-stopped" data-stopped-answer>{STOPPED_ANSWER}</p>
           : <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>)}
       </ThreadView>
+      </ReplyPageBatch>
     </LeadScroll>
     {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
       <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>

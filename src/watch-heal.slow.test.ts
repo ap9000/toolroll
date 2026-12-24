@@ -9,6 +9,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, mkdir, writeFile, chmod } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -477,7 +478,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
-  test("a zero-loop worker startup leaves another runner's fresh claim intact", async () => {
+  test.each(["available", "missing", "hung"])("a zero-loop worker starts with Git %s and leaves another runner's fresh claim intact", async gitState => {
     const blocked = join(base, "blocked");
     const registryPath = join(base, "repos.json");
     expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
@@ -497,6 +498,9 @@ describe("self-healing: the watch survives a busy storm", () => {
     expect(claimed.ok).toBe(true);
     if (!claimed.ok) { store.close(); return; }
     expect(store.setTaskState("other-fresh", "running", now)).toMatchObject({ ok: true });
+    const path = process.env["PATH"]!;
+    if (gitState === "hung") await writeFile(join(base, "git"), "#!/bin/sh\nread answer\n", { mode: 0o700 });
+    if (gitState !== "available") process.env["PATH"] = base;
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
     const ready = new Promise<void>(done => channel.parent.onMessage(message => { if (message.type === "ready") done(); }));
@@ -519,6 +523,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       });
       expect(store.getTask("other-fresh")?.state).toBe("running");
     } finally {
+      process.env["PATH"] = path;
       channel.parent.stop(false);
       await running;
       store.close();
@@ -725,7 +730,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
-  test("C: single-process worker latches a stop sent before engine startup finishes", async () => {
+  test.each(["immediately", "during Git"])("single-process worker latches a stop sent %s before engine startup finishes", async when => {
     const blocked = join(base, "blocked-early-stop");
     const registryPath = join(base, "repos.json");
     expect(await updateRepos(registryPath, () => [blocked])).toMatchObject({ ok: true });
@@ -743,6 +748,19 @@ describe("self-healing: the watch survives a busy storm", () => {
     channel.parent.onMessage(message => {
       if (message.type === "ready") { readyFired = true; resolveReady(); }
     });
+    const launches = diagnosticsChannel("child_process");
+    const probe = Promise.withResolvers<ChildProcess>();
+    const gitFile = join(base, "git");
+    const path = process.env["PATH"]!;
+    const observe = (message: unknown) => {
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => { if (child.spawnfile === gitFile) probe.resolve(child); });
+    };
+    if (when === "during Git") {
+      await writeFile(gitFile, "#!/bin/sh\nread answer\n", { mode: 0o700 });
+      process.env["PATH"] = base + delimiter + path;
+      launches.subscribe(observe);
+    }
     const running = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent,
       upRole: {
@@ -756,13 +774,18 @@ describe("self-healing: the watch survives a busy storm", () => {
         },
       },
     });
-    // Send stop synchronously while startEngineDispatch is still awaiting, before the worker installs later handlers.
-    channel.parent.stop(false);
+    let child: ChildProcess | undefined;
     try {
+      if (when === "during Git") child = await probe.promise;
+      channel.parent.stop(false);
+      if (child) expect(child.killed).toBe(true);
       await Promise.race([running, readySeen]);
       expect(readyFired).toBe(false);
       expect(await running).toBe(EXIT.ok);
     } finally {
+      launches.unsubscribe(observe);
+      process.env["PATH"] = path;
+      child?.stdin?.end();
       channel.parent.stop(true);
       await running.catch(() => EXIT.failed);
       store.close();

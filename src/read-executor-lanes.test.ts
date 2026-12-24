@@ -16,18 +16,20 @@ import { prepareWorkspaceRevision } from "./workspace-revision.js";
 import { workCountsByProject, workIndexPage } from "./work-index.js";
 import { projectSummaryOf } from "./console-chrome.js";
 
-// SharedArrayBuffer layout (Int32Array[4]):
+// SharedArrayBuffer layout (Int32Array[5]):
 // 0: arm barrier on ledger-chain query (1 = hold)
 // 1: count of workers currently paused at the ledger-chain barrier
 // 2: count of completed interactive work-index SQL queries inside workers
 // 3: count of ledger-chain queries started inside workers
+// 4: count of selected Page task projections
 const probe = vi.hoisted(() => ({
-  ctrl: new Int32Array(new SharedArrayBuffer(16)),
+  ctrl: new Int32Array(new SharedArrayBuffer(20)),
   install(sqlite: typeof import("node:sqlite"), ctrl: Int32Array) {
     const proto = sqlite.StatementSync.prototype;
     const original = Reflect.get(proto, "all") as (...args: unknown[]) => unknown;
     Reflect.set(proto, "all", function (this: StatementSync, ...args: unknown[]) {
       const sql = this.sourceSQL;
+      if (sql.includes("json_each($refs) pick")) Atomics.add(ctrl, 4, 1);
       if (sql.includes("SELECT through, hash FROM ledger_checkpoint ORDER BY id")) {
         Atomics.add(ctrl, 3, 1);
         if (Atomics.load(ctrl, 0) === 1) {
@@ -212,6 +214,56 @@ test("a saturated background queue rejects excess background work without affect
     releaseBarrier();
     await reads.close();
   }
+});
+
+test("Page refreshes share only the same in-flight selection, viewer, project and revision", async () => {
+  const reads = new ReadExecutor(file, 1);
+  const selection = { viewer: "reader", repo: project, root: dir, id: "lane-task-6", digest: "a" };
+  const read = (change: Partial<typeof selection> = {}, signal?: AbortSignal) => {
+    const { viewer, repo, root, id, digest } = { ...selection, ...change };
+    return reads.pageTaskStatus(now, [id], repo, viewer, root, signal, digest);
+  };
+  try {
+    const stop = new AbortController();
+    const first = read({}, stop.signal).catch(error => error);
+    const pair = Promise.all([read(), read()]);
+    stop.abort();
+    const others = [read({ viewer: "other" }), read({ root: file }), read({ id: "lane-task-7" }), read({ digest: "b" })];
+    const outside = read({ repo: dir });
+    store.handle.prepare("UPDATE task SET state='failed' WHERE id='lane-task-6'").run();
+    const changed = read();
+    const [a, b] = await pair;
+    expect(a.size).toBe(1);
+    a.clear();
+    expect(b.size).toBe(1);
+    expect((await outside).size).toBe(0);
+    await Promise.all(others);
+    expect((await changed).get("lane-task-6")).toBe("Failed");
+    expect.soft(Atomics.load(probe.ctrl, 4)).toBe(6);
+    expect.soft(await first).toMatchObject({ message: "The request ended." });
+    await read();
+    expect(Atomics.load(probe.ctrl, 4)).toBe(7);
+  } finally { await reads.close(); }
+});
+
+test("Page waiters are bounded and the last disconnect removes queued work ahead of Work", async () => {
+  const reads = new ReadExecutor(file, 1);
+  try {
+    // Keep the only slot occupied until after the synchronous burst and cancellations.
+    reads.warm(now);
+    const read = (signal?: AbortSignal) => reads.pageTaskStatus(now, ["lane-task-6"], project, null, dir, signal);
+    const stops = Array.from({ length: 32 }, () => new AbortController());
+    const waiting = stops.map(stop => read(stop.signal).catch(error => error));
+    const excess = read(stops[0]!.signal).catch(error => error);
+    const work = reads.workIndexPage(now, access, { limit: 10 });
+    for (const stop of stops) stop.abort();
+    const ended = read(stops[0]!.signal).catch(error => error);
+    expect((await work).totals.all).toBe(40);
+    expect.soft(Atomics.load(probe.ctrl, 4)).toBe(0);
+    expect.soft(await excess).toBeInstanceOf(ReadQueueFull);
+    for (const result of await Promise.all([...waiting, ended])) expect(result).toMatchObject({ message: "The request ended." });
+    expect((await read()).size).toBe(1);
+  } finally { await reads.close(); }
 });
 
 test("on a single-worker pool, queued interactive reads jump ahead of queued background scans", async () => {

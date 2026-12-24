@@ -45,7 +45,7 @@ const GROUPS = {
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 7, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
+  lead: { journeys: 8, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras; mid-answer join, reload order, Stop keeping work, and non-overlapping New reply" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
@@ -356,6 +356,8 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
   }));
   let path;
   const created = [];
+  const { livePage } = await import("../test/page-blocks.mjs");
+  const live = livePage(w, project);
   try {
     for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
       await page.setViewportSize({ width, height });
@@ -366,13 +368,15 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
           [...node.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1))) throw Error("Canvas overflow");
         await page.screenshot({ path: join(folder, ["canvas-write", state, width, colorScheme].join("-") + ".png") });
       };
+      await live.read(page, capture);
       await page.goto(base + "/library?kind=page&project=" + project.id);
       await untilHydrated(page);
       await page.getByRole("button", { name: "New page", exact: true }).click();
       await title.waitFor();
       await capture("empty");
       await title.fill("Payment notes");
-      await body.fill("Offer a receipt.");
+      await body.fill("Offer a receipt.\n\n[[run:9999999|Prior build]] [[check:9999999|Prior checks]] " +
+        "[[file:9999999/3|Receipt.swift]] [[pr:9999999|Prior pull request]]");
       const loseReply = async route => {
         const answer = await route.fetch();
         if (!answer.ok()) throw Error("First save failed");
@@ -393,6 +397,12 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
       await untilHydrated(page);
       await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
       await capture("reading");
+      for (const label of ["Prior build", "Prior checks", "Receipt.swift", "Prior pull request"]) {
+        await button(label).click();
+        await pane.getByText("This item is unavailable.", { exact: true }).waitFor();
+        await button("Back to page").click();
+        await button(label).waitFor();
+      }
       const reading = await positions();
       await button("Edit").click();
       await body.waitFor();
@@ -514,6 +524,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
     sql("UPDATE approver SET role='viewer' WHERE name='sam'");
     const reader = await signIn("sam");
     try {
+      await live.viewer(reader);
       await reader.goto(base + path);
       const view = reader.locator("[data-canvas-pane]");
       await view.getByText("Send a link or print the receipt.").waitFor();
@@ -524,6 +535,7 @@ await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concur
     for (const file of created) rmSync(file, { force: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: "light" });
+    live.close();
   }
 });
 
@@ -1734,6 +1746,145 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: o
   await waitFor(page.locator("[data-lead-failed]"), "the saved failure after a reload");
   await shot("live-reply-failed");
   return { desktop: deskFacts, phone: phoneFacts };
+});
+
+await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the same card", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Page project returned " + opened.status);
+  const slug = "checkout-pricing";
+  const fields = { repo: "r1", slug, rationale: "Document the checkout policy." };
+  script(
+    { role: "lead", when: [/^Draft the checkout policy/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create a page" } }] },
+      { text: "I’ll put the policy in a Page.", calls: [{ name: "page_create", arguments: {
+        ...fields, title: "Checkout pricing", body: "## Discounts\nOne per order.\n\n## Refunds\nWithin 14 days." } }] },
+      { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
+    ] } },
+    { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
+      { text: "", calls: [{ name: "find_tools", arguments: { query: "create and edit a page" } }] },
+      { text: "", calls: [{ name: "page_write", arguments: { ...fields,
+        title: "Checkout pricing for returning customers and international orders during the winter sale",
+        body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } },
+        { name: "page_create", arguments: { ...fields, slug: "refund-checks", title: "Refund checks",
+          body: "Check the refund window.\n\n[[live:tasks limit=8]]" } }] },
+      { text: "Both changes are in.", calls: [] },
+    ] } },
+  );
+  const original = page.viewportSize();
+  const send = async prompt => {
+    const box = page.locator("#lead-message");
+    await waitFor(box, "the composer");
+    await box.fill(prompt);
+    await box.press("Enter");
+  };
+  const cards = page.locator('.lc-page[data-canvas-card="checkout-pricing"]');
+  const pane = page.locator('[data-canvas-pane="checkout-pricing"]');
+  const release = () => writeFileSync(join(w.provider.dir, "release-checkout-policy"), "");
+  try {
+    await page.goto(base + "/chat");
+    await untilHydrated(page);
+    await send("Draft the checkout policy for discounts and refunds.");
+    await waitFor(cards.filter({ hasText: "Created" }), "the created Page while the Lead is still replying");
+    if (!await page.locator("[data-live-reply]").count()) throw Error("The reply finished before its Page appeared");
+    await cards.first().click();
+    await waitFor(pane.getByText("Within 14 days.", { exact: true }), "the Page while the reply is running");
+    release();
+    await until("the saved answer replaces the live reply", async () => !await page.locator("[data-live-reply]").count()
+      && await page.getByText("The policy is ready for review.", { exact: true }).first().isVisible());
+    if (!await pane.isVisible()) throw Error("Saving the reply closed its Page");
+    await page.goBack();
+    await until("Back from the live Page focuses the saved card", async () => !await pane.count() &&
+      await cards.first().evaluate(el => el === document.activeElement));
+    await send("Allow two discounts and extend refunds to 30 days.");
+    await waitFor(page.getByText("Both changes are in.", { exact: true }).first(), "second reply");
+    const collapsed = async () => cards.evaluateAll(nodes => nodes.length === 2 && nodes[0].dataset.latest === "false" &&
+      !nodes[0].querySelector("small") && nodes[1].innerText.includes("Updated Discounts and Refunds") &&
+      nodes[0].textContent.includes("winter sale"));
+    await until("only the latest reply has the full card", collapsed);
+    await page.reload();
+    await untilHydrated(page);
+    await until("both Page links restored after reload", collapsed);
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      const reducedMotion = colorScheme === "dark" ? "reduce" : "no-preference";
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme, reducedMotion });
+      const card = width === 390 ? cards.first() : cards.last();
+      await card.scrollIntoViewIfNeeded();
+      await settle(page);
+      const top = await page.locator(".lc-scroll-body").first().evaluate(el => el.scrollTop);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Page card overflows chat");
+      await shot("lead-page-" + width + "-" + colorScheme);
+      await card.click();
+      await waitFor(pane.getByText("Within 30 days.", { exact: true }), "the current refund policy");
+      await settle(page);
+      if (width > 760 && !await page.locator("#lead-message").isVisible()) throw Error("The Page hid chat");
+      await shot("lead-page-open-" + width + "-" + colorScheme);
+      await page.goBack();
+      await until("Back restores the same card, scroll and focus", async () => !await pane.count() &&
+        await card.evaluate((el, before) => el === document.activeElement &&
+          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const second = page.locator('.lc-page[data-canvas-card="refund-checks"]');
+    const checks = page.locator('[data-canvas-pane="refund-checks"]');
+    const draft = pane.getByLabel("Markdown", { exact: true });
+    const words = "Keep the original receipt for refunds over $100.";
+    await second.evaluate(el => el.querySelector("small").style.lineHeight = "80px");
+    if (await second.evaluate(el => el.clientHeight < 100 || el.scrollHeight > el.clientHeight)) throw Error("Enlarged Page text was clipped");
+    await second.evaluate(el => el.querySelector("small").style.removeProperty("line-height"));
+    const { openStore } = await import("../dist/store.js");
+    const fixture = openStore(w.db);
+    const task = "refund-window";
+    try {
+      const now = new Date();
+      fixture.createTask({ id: task, title: "Check the refund window" }, now);
+      fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+    } finally { fixture.close(); }
+    await cards.last().click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).click();
+    await draft.fill(words);
+    for (const leave of [false, true]) {
+      const dialog = page.waitForEvent("dialog");
+      const switching = second.click();
+      const prompt = await dialog;
+      if (leave) await prompt.accept();
+      else await prompt.dismiss();
+      await switching;
+      if (prompt.type() !== "confirm" || !prompt.message().includes("keep your draft")) throw Error("Missing Canvas draft prompt");
+      if (!leave && await draft.inputValue() !== words) throw Error("Cancel lost the first Page draft");
+    }
+    const row = checks.locator('a[href="/t/' + task + '"]');
+    await waitFor(row, "the second Page's live task");
+    if (await pane.count()) throw Error("Both Pages stayed open");
+    await row.click();
+    await page.waitForURL(address => address.pathname === "/t/" + task);
+    await page.locator("[data-task-page]").waitFor();
+    await page.goBack();
+    await waitFor(row, "Back from a task resumes the second Page");
+    await page.goBack();
+    await until("Back returns to the second card", async () => !await checks.count() && await second.evaluate(el => el === document.activeElement));
+    await cards.last().click();
+    await waitFor(draft, "recovered Page draft");
+    if (await draft.inputValue() !== words) throw Error("Switching Pages lost unsaved words");
+    page.once("dialog", dialog => dialog.accept());
+    await pane.getByRole("button", { name: "Cancel", exact: true }).click();
+    await pane.getByRole("button", { name: "Edit", exact: true }).waitFor();
+    await page.goBack();
+    await until("Back closes the first Page", async () => !await pane.count());
+    rmSync(join(repo, "docs", "pages", "refund-checks.md"));
+    rmSync(join(repo, "docs", "pages", slug + ".md"));
+    await page.reload();
+    await untilHydrated(page);
+    await waitFor(page.getByText("This page was deleted.", { exact: true }).last(), "a deleted Page");
+    await shot("lead-page-deleted");
+  } finally {
+    release();
+    await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+    if (original) await page.setViewportSize(original);
+  }
 });
 
 await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin/aside/older with zero mount thread fetch, zero CLS through POST /read, and compressed Show earlier (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
@@ -6291,6 +6442,25 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     const thread = new URL(chat).pathname.split("/").pop();
     const project = realpathSync(freshRows(install.db, "SELECT repo FROM direct_chat_thread")[0].repo);
     if (!project.startsWith(realpathSync(install.root) + "/")) throw new Error("Expected the isolated sample project");
+    const { openStore } = await import("../dist/store.js");
+    const { storeEvidence } = await import("../dist/evidence.js");
+    const { sealVerificationReceipt } = await import("../dist/verification-evidence.js");
+    const { citationRun } = await import("../test/page-evidence.mjs");
+    const fixture = openStore(install.db);
+    let build, failedCheck;
+    try {
+      const now = new Date(), id = "receipt-evidence";
+      fixture.createTask({ id, title: "Check receipt discounts" }, now);
+      fixture.placeTask(fixture.lookupRef(id).id, project, {}, now);
+      const root = join(install.state, "evidence");
+      build = citationRun(fixture, project, root, now, id, storeEvidence, sealVerificationReceipt, {
+        extraPatch: "diff --git a/receipt b/receipt\nnew file mode 100644\n",
+      });
+      const followup = "receipt-formatting";
+      fixture.createTask({ id: followup, title: "Check receipt formatting" }, now);
+      fixture.placeTask(fixture.lookupRef(followup).id, project, {}, now);
+      failedCheck = citationRun(fixture, project, root, now, followup, storeEvidence, sealVerificationReceipt, { exitCode: 2 });
+    } finally { fixture.close(); }
     const path = "docs/pages/checkout.md";
     const file = join(project, path);
     const write = text => writeFileSync(file, text);
@@ -6299,6 +6469,9 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       "---", "toolroll: page/v1", "title: Checkout layout", "genre: ab-decision", "status: active",
       'updated_at: "2026-12-18T18:30:00Z"', 'thread_ids: ["' + thread + '"]', 'task_ids: ["' + task + '"]', "---",
       "Keep the discount visible before payment.", "",
+      `The [[run:${build}|Build]] passed [[check:${build}|Project checks]]. See [[file:${build}/0|Cart diff]] and [[pr:${build}|Pull request]].`,
+      `[[file:${build}/1|Orders]] [[file:${build}/2|Empty file]] [[check:${failedCheck}|Later checks]]`,
+      "[[run:9999999|Older build]]", "",
       '<script>window.canvasRan = true</script> [Details](javascript:alert(1)) ![Receipt](https://canvas-image.invalid/receipt.png)', "",
       "## Option A: Summary", "Show one line above the total.", "",
       "## Option B: Breakdown", "List each discount.", "", "| Item | Amount |", "| --- | ---: |", "| Shipping | $5 |", "",
@@ -6380,6 +6553,70 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await waitFor(pane.getByText("each saving", { exact: true }), "option B");
       if (await pane.getByText("Show the receipt after payment.").count()) throw new Error("Two options shown");
       await capture("breakdown");
+      for (const [label, expectedItem] of [["Build", "Check receipt discounts"], ["Project checks", "Checks passed"],
+        ["Cart diff", "cart"], ["Pull request", "example/shop #17"], ["Orders", "orders"], ["Empty file", "receipt"],
+        ["Later checks", "Checks failed"], ["Older build", "This item is unavailable."]]) {
+        const link = button(pane, label);
+        await link.scrollIntoViewIfNeeded();
+        if (await link.evaluate(el => el.offsetHeight < 44 || el.offsetWidth < 44)) throw Error("Small evidence target");
+        const top = await pane.locator(".cv-body").evaluate(el => el.scrollTop);
+        const pointer = label === "Cart diff";
+        if (pointer) await link.click();
+        else await link.press("Enter");
+        const result = pane.locator(".cv-back");
+        await waitFor(result.getByText(expectedItem, { exact: true }), "open " + label);
+        const back = button(result, "Back to page");
+        if (!await back.evaluate((el, mouse) => {
+          const title = el.nextElementSibling, box = el.getBoundingClientRect(), other = title.getBoundingClientRect();
+          return document.activeElement === el && el.matches(":focus-visible") !== mouse && box.height >= 44 &&
+            box.right < other.left && Math.abs(box.top + box.height / 2 - other.top - other.height / 2) < 2 &&
+            title.clientWidth >= title.scrollWidth;
+        }, pointer)) throw Error("Evidence header lost focus or crowded its title");
+        if (label !== "Older build") {
+          if (await result.locator(".cv-title").evaluate(el => getComputedStyle(el, "::first-letter").textTransform !== "none")) {
+            throw Error("Evidence name was recased");
+          }
+          if (/diff --git|--- a\/|\+\+\+ b\/|index [0-9a-f]+\.\.|[a-f0-9]{40}|T\d\d:\d\d:\d\d/.test(await result.textContent())) {
+            throw Error("Raw evidence metadata");
+          }
+          if (await result.locator("details").evaluate(el => el.open)) throw Error("Commit shown before opening Details");
+        }
+        if (label === "Build") {
+          await waitFor(result.getByText("Build finished"), "the build outcome");
+          await waitFor(result.getByText(/ · 12 min$/), "local time and duration");
+          const taskLink = result.getByRole("link", { name: "Open task" });
+          if (await taskLink.getAttribute("href") !== "/t/receipt-evidence") throw Error("Wrong task");
+          await result.locator("summary").click();
+          await waitFor(result.locator("code", { hasText: /^aaaaaaa$/ }), "the short commit");
+        }
+        if (label.endsWith("checks")) {
+          await waitFor(result.locator("code", { hasText: "npm test" }), "the check command");
+          if (label === "Later checks") await waitFor(result.getByText("Exit code 2"), "the failing exit code");
+          else if (await result.getByText(/Exit code/).count()) throw Error("Passed check showed an exit code");
+        }
+        if (label === "Cart diff") {
+          await waitFor(result.locator(".cv-fold", { hasText: "@@ -1 +1 @@" }), "the hunk range");
+          await waitFor(result.locator(".cv-removed", { hasText: "old" }), "the removed line");
+          await waitFor(result.locator(".cv-added", { hasText: /\+discount/ }), "the saved diff");
+        }
+        if (label === "Empty file") await waitFor(result.getByText("No line changes to show."), "empty diff");
+        if (label === "Orders") {
+          await button(result, "Next part").click();
+          await waitFor(result.locator(".cv-added", { hasText: "last receipt" }), "last saved line");
+        }
+        if (label === "Pull request") {
+          await waitFor(result.getByText("Open", { exact: true }), "the recorded state");
+          await waitFor(button(result, "Open on GitHub"), "the recorded pull request");
+        }
+        await capture("evidence-" + label.replaceAll(" ", "-"));
+        await button(result, "Back to page").click();
+        await result.waitFor({ state: "detached" });
+        await until("focus returned to " + label, () => link.evaluate(el => el === document.activeElement));
+        if (Math.abs(await pane.locator(".cv-body").evaluate(el => el.scrollTop) - top) > 1 ||
+            await box.inputValue() !== draft || await button(pane, "B").getAttribute("aria-pressed") !== "true") {
+          throw Error("Evidence lost the reading position, option or draft");
+        }
+      }
       await button(pane, "Changes").click();
       await waitFor(pane.locator(".cv-added", { hasText: "beside its item" }), "the new line");
       await waitFor(pane.locator(".cv-removed", { hasText: "List each discount." }), "the old line");

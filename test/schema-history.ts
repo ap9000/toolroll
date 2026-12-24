@@ -31,6 +31,7 @@ import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
 import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "../src/lead-thread-summary-schema.js";
+import { V238_DDL } from "../src/lead-pages-schema.js";
 import { V237_DDL } from "../src/turbo-schema.js";
 import { V236_EFFORT_COLUMN } from "../src/phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "../src/lead-work-schema.js";
@@ -66,9 +67,12 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+export const V237_SHAPE_SHA256 = "6cafdea0f3846e2f9a2d2372a2042830bb6df15f36429c660504d8b93288f037";
+export const v237Schema = (): string => [...V238_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+
 /** Before v237 added Turbo mode's settings and steps. */
 export const V236_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";
-export const v236Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+export const v236Schema = (): string => [...V237_DDL].reverse().reduce(withoutAdded, v237Schema());
 /** Before per-phase effort and the expanded Models gate triggers. */
 export const V234_SHAPE_SHA256 = "1ae4f606689ea5bcd1936769b87dd0b07e2d0978a14e85bc3270e59052d3afe5";
 export function v234Schema(): string {

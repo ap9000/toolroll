@@ -550,10 +550,10 @@ const VERIFIED_BYTES = new Map<string, { identity: string; content: Buffer }>();
 const VERIFIED_BYTES_LIMIT = 16 * 1024 * 1024;
 const VERIFIED_BYTES_ENTRY_MAX = 1024 * 1024;
 const VERIFIED_BYTES_COUNT = 2_048;
-let verifiedBytesHeld = 0, hashedSoFar = 0;
-/** TESTS ONLY: what is kept, and how many files have been read and hashed. */
-export function verifiedBytesForTests(): { entries: number; bytes: number; empty: number; hashed: number } {
-  return { entries: VERIFIED_BYTES.size, bytes: verifiedBytesHeld, empty: [...VERIFIED_BYTES.values()].filter(one => one.content.length === 0).length, hashed: hashedSoFar };
+let verifiedBytesHeld = 0, hashedSoFar = 0, openedSoFar = 0;
+/** TESTS ONLY: what is kept, open attempts and files read and hashed. */
+export function verifiedBytesForTests(): { entries: number; bytes: number; empty: number; hashed: number; opened: number } {
+  return { entries: VERIFIED_BYTES.size, bytes: verifiedBytesHeld, empty: [...VERIFIED_BYTES.values()].filter(one => one.content.length === 0).length, hashed: hashedSoFar, opened: openedSoFar };
 }
 function forgetBytes(memoKey: string): void {
   const kept = VERIFIED_BYTES.get(memoKey);
@@ -627,6 +627,7 @@ function withArtifactFile<T extends { ok: boolean }>(
 
   let fd: number;
   try {
+    openedSoFar++;
     fd = openSync(resolved, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
     return { ok: false, problem: "cannot open the file without following a link" };

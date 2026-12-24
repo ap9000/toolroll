@@ -1,3 +1,5 @@
+import { projectReplyPages } from "./lead-pages.js";
+import { CHAT_PAGE_MESSAGES, replyTaskStatus, replyTurns, taskHeadlines } from "./lead-reply-status.js";
 import { secretFolder } from "./tool-secret-store.js";
 import { pendingNetworkRequests } from "./agent-network-request.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, REMOTE_TUI_READ_ROUTES, sendTerminalConnectionRefusal } from "./terminal-connection.js";
@@ -1846,8 +1848,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * live update can never show a card the page would not. A task lens
    * keeps only that task's coordinator cards; the lead's own thread is one
    * thread regardless of lens. */
-  /** The messages a chat page carries at first paint (chat-v2.md V2-A2: the last 15–20); earlier ones arrive through GET /engine/chat/thread/<key>. */
-  const CHAT_PAGE_MESSAGES = 20;
   /** An earlier conversation shows whole up to this many messages (it never grows). */
   const PAST_PAGE_MESSAGES = 200;
   function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null, timeline = false): {
@@ -1859,6 +1859,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (past !== null) {
       const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
       const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
+      projectReplyPages(store, who.name, principal.repos, messages);
+      taskHeadlines(proposals, replyTaskStatus(store, principal.repos, now, evidenceRoot));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
         queue: new Map(), previous: null, failure: null, thread: null, readMark: null, older: null, extras: [] };
     }
@@ -1874,6 +1876,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const live = store.liveLeadTurnFor(who.name);
     const messages = thread === null ? [] : store.listVisibleLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
+    projectReplyPages(store, who.name, principal.repos, messages, live?.id);
+    const { turns, pending } = replyTurns(messages);
+    taskHeadlines(proposals.filter(p => (p.state === "pending" ? pending : turns).has(p.turn)), replyTaskStatus(store, principal.repos, now, evidenceRoot));
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
     // A question about this task loses its buttons once the version shown moved after it was asked (its plan
