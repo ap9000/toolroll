@@ -3639,7 +3639,7 @@ async function settleProof(
       noteCheckSuite(label, installed);
       checkLog.push(attemptLog(label, live.command, installed));
       if (installed.notFound || installed.timedOut || installed.code !== 0) return "own-install-failed";
-      return await sealedTreeState(buildCheckoutGit(request.git ?? run, worktree)) === "clean" ? null : "setup-changed-files";
+      return await sealedTreeState(captured.git) === "clean" ? null : "setup-changed-files";
     };
     const ownInstall = baselineUnverifiable === null ? await ownInstallIfChanged() : null;
     // A missing program short-circuits the first launch; never execute build code and then infer that nothing ran.
@@ -3681,7 +3681,7 @@ async function settleProof(
       } else if (!store.proveRunnerCustodyForSpawn(runId, now())) {
         verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "custody-lost" };
       } else {
-        const gitRunner = buildCheckoutGit(request.git ?? run, worktree);
+        const gitRunner = captured.git;
         const beforeSetup = await sealedTreeState(gitRunner);
         if (beforeSetup === "head-moved") {
           verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "checkout-moved" };
@@ -4403,7 +4403,7 @@ async function selfCheckBuild(
   if (second === null || second.status !== "completed") {
     const left = await unhandedChanges(git, worktree);
     if (left !== null && left.length > 0) {
-      const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
+      const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
       store.addRunNote(request.runId, "Toolroll", `The self-check repair didn't finish; its changes stay uncommitted in ${worktree}${saved.ok ? ` and are saved as ${saved.file}` : ""}.`, clock());
     }
     const why = second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
@@ -4459,7 +4459,7 @@ async function stoppedWords(captured: Pick<CapturedBuild, "store" | "request" | 
     throw error;
   });
   const saved = changes === null || changes.length === 0 ? null
-    : await saveWorkPatch(git, worktree, join(root, String(request.runId), "service-stop-work.patch"),
+    : await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "service-stop-work.patch"),
       `# work in ${worktree} when Toolroll stopped\n# kept ${captured.clock().toISOString()}\n`);
   const kept = changes !== null && changes.length === 0 ? "It had not changed any files yet"
     : saved !== null && saved.ok ? `Its work is kept in ${worktree} and saved as ${saved.file}` : `Its work is kept uncommitted in ${worktree}`;
@@ -4482,7 +4482,7 @@ async function keepUnhandedWork(captured: CapturedBuild, sessionId: string | und
   const { store, request, git, worktree, branch, taskId, scope, root, clock } = captured;
   const changes = await unhandedChanges(git, worktree);
   if (changes === null || changes.length === 0) return null;
-  const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
+  const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
     `# work left without a handoff in ${worktree}\n# kept ${clock().toISOString()}\n`);
   if (!saved.ok) {
     return { ok: false, reason: "no-handoff", message: `${NO_HANDOFF_WORDS} Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
@@ -4628,7 +4628,7 @@ async function keepForNextAgent(captured: CapturedBuild): Promise<BuildResult | 
   const changes = await unhandedChanges(git, worktree);
   if (changes === null) return { ok: false, reason: "git", message: `could not read the changes in ${worktree}` };
   if (changes.length === 0 || scope === null) return null;
-  const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
+  const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
     `# work left when the agent ran out of its plan, in ${worktree}\n# kept ${clock().toISOString()}\n`);
   if (!saved.ok) return { ok: false, reason: "commit-failure", message: `The agent ran out of its plan. Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
   if (stopRequestedFor(store, request.runId, request.shouldStop)) return null;

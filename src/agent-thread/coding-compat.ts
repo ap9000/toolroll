@@ -154,7 +154,7 @@ function handoffCatalog(store: Store, readOnly: boolean): DatabaseSync {
   if (!readOnly) db.exec(HANDOFF_SCHEMA);
   return db;
 }
-const handoffGit = (repo: string, args: string[]): string => { try { return checkoutGitSync(repo, ["--no-replace-objects", ...noLazyFetch(), ...args]).trimEnd(); } catch { throw Error("The committed coding result could not be verified in Git. Check the project and try again."); } };
+const handoffGit = (repo: string, args: string[], project?: string): string => { try { return checkoutGitSync(repo, ["--no-replace-objects", ...noLazyFetch(), ...args], { binding: { sparseRepo: () => project ?? null } }).trimEnd(); } catch { throw Error("The committed coding result could not be verified in Git. Check the project and try again."); } };
 export function branchHead(repo: string, branch: string): string | null {
   let ran: { status: number | null; stdout: string };
   try { ran = viewedGitSync(repo, ["--no-replace-objects", ...noLazyFetch(), "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { timeoutMs: 30_000 }); } catch { throw Error("The review branch could not be inspected."); }
@@ -179,7 +179,7 @@ function previewHandoff(db: DatabaseSync, store: Store, sessionId: string, actor
   if (!SHA_RE.test(session.base)) throw Error("The coding session has no exact starting commit.");
   learningIdentity(session.repo);
   if (handoffGit(session.worktree, ["symbolic-ref", "--short", "HEAD"]) !== session.branch || realpathSync(handoffGit(session.worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !== realpathSync(handoffGit(session.repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))) throw Error("The coding checkout no longer matches its saved project and branch.");
-  if (handoffGit(session.worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) !== "") throw Error("Commit the coding changes before creating a review task. Uncommitted work stays in the coding session.");
+  if (handoffGit(session.worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], session.repo) !== "") throw Error("Commit the coding changes before creating a review task. Uncommitted work stays in the coding session.");
   const candidate = handoffGit(session.worktree, ["rev-parse", "--verify", "HEAD^{commit}"]); if (!SHA_RE.test(candidate)) throw Error("The coding result has no exact commit.");
   handoffGit(session.repo, ["merge-base", "--is-ancestor", session.base, candidate]);
   const changedPaths = handoffGit(session.repo, ["diff", "--name-only", "--no-renames", "-z", session.base, candidate]).split("\0").filter(Boolean);
@@ -637,7 +637,7 @@ export class CodingWorkspace {
     this.save({ ...s, status: this.qGet("SELECT 1 FROM coding_request WHERE session=? AND status='pending'", id) ? "needs-input" : "working" });
   }
   async changes(id: string, actor: CodingActor): Promise<CodingChanges> {
-    const s = this.get(id, actor), safe = checkoutGit(run, "read");
+    const s = this.get(id, actor), safe = checkoutGit(run, "read", { sparseRepo: () => s.repo });
     const read = async (args: string[]) => { const r = await safe("git", args, { cwd: s.worktree, timeoutMs: 60_000, maxBuffer: 1_048_576 }); if (r.code !== 0) throw Error("Git could not complete this workspace operation. Check the repository and try again."); return r.stdout; };
     const [head, status, tracked, untracked] = await Promise.all([read(["rev-parse", "HEAD"]), read(["status", "--short"]), safe("git", ["diff", "--no-ext-diff", "--no-textconv", s.base, "--"], { cwd: s.worktree, timeoutMs: 60_000, maxBuffer: 1_048_576 }), read(["ls-files", "--others", "--exclude-standard", "-z"])]);
     let diff = tracked.stdout, truncated = tracked.code !== 0; const paths = untracked.split("\0").filter(Boolean);

@@ -1563,7 +1563,7 @@ export class TerminalHost {
    * the recorded base is the person's own work, and so is any change not committed. Unreadable is never "nothing".
    */
   private async copyHasWork(folder: string, base: string): Promise<string | null> {
-    const git = checkoutGit(this.options.copyGit ?? run, "read", { repo: folder });
+    const git = checkoutGit(this.options.copyGit ?? run, "read", { repo: folder, fullCheckout: true });
     const read = async (args: string[]) => git("git", args, { cwd: folder, envAllowlist: ENV_ALLOWLIST, env: { ...ENV }, timeoutMs: 60_000, maxBuffer: 16 * 1024 * 1024 });
     const stays = (what: string) => `This copy holds ${what} that exist nowhere else, so it stays at ${folder}. Copy what you need out of it, then delete the folder.`;
     try {

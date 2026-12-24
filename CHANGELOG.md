@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- Builds work again in projects that use Git sparse checkout.
 - Builds stop and name the file when Git settings could hide an edit from checks.
 - **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.

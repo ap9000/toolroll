@@ -230,23 +230,67 @@ function checksCheckout(args: readonly string[]): boolean {
   return args.slice(command + 1, end < 0 ? undefined : end).filter(arg => !arg.startsWith("-")).length < 2;
 }
 
-/** Index metadata only. Inspect the stored bits even if sparse checkout would clear them for
- * materialized files. Toolroll creates full checkouts and can't certify a partial one. */
+/** Read the stored bits even when Git would clear them for materialized files. */
 const INDEX_TAGS = ["-c", "core.sparseCheckout=false", "ls-files", "-v", "-z", "--full-name"];
-function indexProblem(listing: string, staged = false): string | null {
+type IndexContext = { dirs: BoundDirs; binding: GitBinding | undefined; git: string; limit: Limit | undefined };
+const hiddenEdit = (path: string, flag = "skip-worktree") =>
+  `Git can hide edits to ${JSON.stringify(path)} (${flag}). Clear the flag before continuing.`;
+
+/** Only the recorded project can exempt a path. Ask Git once for all included paths, using the
+ * project's frozen config and patterns (including its cone mode), never the linked admin files.
+ * No binding, unreadable rules or a Git without check-rules all leave the marks refused. */
+function indexProblem(listing: string, context?: IndexContext, staged = false): string | null {
   if (listing !== "" && !listing.endsWith("\0")) return "the checkout's index listing was cut short";
-  // -v lowercases any assume-unchanged tag, including S (skip-worktree).
-  const marked = /(?:^|\0)([a-zS]) ([^\0]*)/.exec(listing);
+  const marks = /(?:^|\0)([a-zS]) ([^\0]*)/g;
+  let marked = marks.exec(listing);
   if (!marked) return null;
-  const path = staged ? marked[2]!.slice(marked[2]!.indexOf("\t") + 1) : marked[2]!;
-  const flag = marked[1]!.toUpperCase() === "S" ? "skip-worktree" : "assume-unchanged";
-  return `Git can hide edits to ${JSON.stringify(path)} (${flag}). Use a full checkout and clear the flag.`;
+  const skipped: string[] = [];
+  do {
+    const path = staged ? marked[2]!.slice(marked[2]!.indexOf("\t") + 1) : marked[2]!;
+    // -v lowercases any assume-unchanged tag, even a simultaneous skip-worktree.
+    if (marked[1] !== "S") return hiddenEdit(path, "assume-unchanged");
+    if (!context || path.includes("\ufffd") || /(?:^|\/)\.{0,2}(?:\/|$)/.test(path)) return hiddenEdit(path);
+    skipped.push(path);
+  } while ((marked = marks.exec(listing)) !== null);
+
+  const { dirs, binding, git, limit } = context;
+  const first = skipped[0]!;
+  try {
+    const repo = binding?.repo ?? binding?.sparseRepo?.();
+    if (!repo || binding?.fullCheckout || recordedCommonDir(repo) !== dirs.common) return hiddenEdit(first);
+    // regularFileBytes refuses a linked file. Its parent must not redirect into the build either.
+    if (!lstatSync(join(dirs.common, "info")).isDirectory()) return hiddenEdit(first);
+    const rules = viewedGitSync(repo, ["sparse-checkout", "check-rules", "-z"], {
+      binding: { repo }, git, buffer: true, input: Buffer.from(skipped.join("\0") + "\0"),
+      maxBuffer: CONFIG_READ_BYTES, timeoutMs: CONFIG_READ_MS,
+      ...(limit ? { deadline: Date.now() + limit() } : {}),
+    });
+    if (rules.status !== 0) return hiddenEdit(first);
+    if (rules.stdout.length) return hiddenEdit(rules.stdout.toString("utf8").split("\0", 1)[0]!);
+  } catch { return hiddenEdit(first); }
+
+  // Stop at the first missing component. Never follow a link (including a dangling one)
+  // or mistake an unreadable path for a missing file.
+  for (const path of skipped) {
+    try {
+      const parts = path.split("/");
+      let at = dirs.checkout;
+      for (const [i, part] of parts.entries()) {
+        at = join(at, part);
+        const entry = lstatSync(at, { throwIfNoEntry: false });
+        if (entry === undefined) break;
+        if (!entry.isDirectory() || i === parts.length - 1) return hiddenEdit(path);
+      }
+    } catch { return hiddenEdit(path); }
+  }
+  return null;
 }
 
-/** Use the same index and hardened environment as the command that needs a clean checkout. */
-export function checkCheckoutIndexSync(args: readonly string[], read: (args: string[]) => string): void {
+/** Use the same index and hardened environment as the command that needs a clean checkout.
+ * Direct Chat's isolated clones never inherit a project's sparse settings. */
+export function checkCheckoutIndexSync(args: readonly string[], read: (args: string[]) => string, context?: IndexContext): void {
   if (!checksCheckout(args)) return;
-  const problem = indexProblem(read([...INDEX_TAGS, "--", ":/"]));
+  const problem = indexProblem(read([...INDEX_TAGS, "--", ":/"]), context);
   if (problem !== null) throw new Error(problem);
 }
 
@@ -372,7 +416,9 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
       // gitlink is kept, so worktree remove's internal status can never traverse it.
       const index = await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...INDEX_TAGS, "--stage", "--", ":/"], options(target, targetView.env));
       if (index.code !== 0 || index.heldOutput || index.timedOut || index.notFound) return index.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : { ...refused("the checkout's index couldn't be read"), signal: index.signal ?? null };
-      const hidden = indexProblem(index.stdout, true);
+      // A removal called from the main checkout names the project independently of the target.
+      const project = removal && !view.dirs.linked && targetView.dirs.linked ? { repo: cwd } : binding;
+      const hidden = indexProblem(index.stdout, { dirs: targetView.dirs, binding: project, git: gitFile, limit }, true);
       if (hidden !== null) return refused(hidden);
       if (/(?:^|\0). 160000 /.test(index.stdout)) return refused("the checkout contains a gitlink");
       // git's own clean check in a removal (a `status` it runs in the target) reads the config GIT_COMMON_DIR names:
@@ -552,7 +598,13 @@ type BoundDirs = { checkout: string; gitdir: string; common: string; linked: boo
   /** The folders as the checkout's pointers spell them (before real paths), for settle's own re-read (gitDirsOf). */
   spelled: readonly string[] };
 const NO_VOUCHED: ReadonlySet<string> = new Set();
-export type GitBinding = { repo?: string | null };
+export type GitBinding = {
+  repo?: string | null;
+  /** For otherwise unbound reads, consult the project record only if the index has skipped files. */
+  sparseRepo?: () => string | null;
+  /** An independent copy's own config cannot authorize omissions. */
+  fullCheckout?: boolean;
+};
 type CheckoutBinding = GitBinding & { beforeRemove?: (() => boolean) | undefined; readLimit?: Limit };
 function boundDirs(checkout: string, binding: GitBinding = {}, vouched: ReadonlySet<string> = NO_VOUCHED): BoundDirs {
   const fail = (why: string): never => { throw new Error(`the checkout's .git ${why}`); };
@@ -698,7 +750,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       if (name === "sparse-checkout" && dirs.linked) continue;
       const path = join(dirs.common, "info", name);
       if (!existsSync(path)) continue;
-      const text = regularFile(path);
+      const text = name === "sparse-checkout" ? regularFileBytes(path) : regularFile(path);
       // A write that dropped the operator's exclude or attributes could stage what they keep out: refused instead.
       if (text === null && kind === "write") throw new Error(`the checkout's info/${name} couldn't be read as a plain file`);
       if (text !== null) writeFileSync(join(view, "info", name), text, { mode: 0o600 });
@@ -1194,7 +1246,7 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
       if (checksCheckout(args)) {
         const index = await execute(gitCmd, [...TEARDOWN_FLAGS, ...flags, ...INDEX_TAGS, "--", ":/"], internalOptions(options, env));
         if (index.code !== 0 || index.heldOutput || index.timedOut || index.notFound) return refused("the checkout's index couldn't be read");
-        const hidden = indexProblem(index.stdout);
+        const hidden = indexProblem(index.stdout, { dirs: view.dirs, binding, git: resolvedGit, limit });
         if (hidden !== null) return refused(hidden);
       }
       if (args[0] === "worktree" && args[1] === "remove" && quarantined(resolve(cwd, args.at(-1)!))) return refused("the checkout transfer is incomplete");
@@ -1300,14 +1352,24 @@ export function viewedGitSync(cwd: string, args: readonly string[], options: { t
       const index = spawnSync(gitFile, [...TEARDOWN_FLAGS, ...flags, ...indexArgs], { ...fixed, maxBuffer: CONFIG_READ_BYTES, timeout: timeoutNow() });
       if (index.status !== 0 || index.error) throw new Error("the checkout's index couldn't be read");
       return index.stdout;
-    });
+    }, { dirs: view.dirs, binding: options.binding, git: gitFile, limit });
     const argv = [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", ...carried, ...safeArgs];
+    // check-rules alone can read stale rules after sparse checkout was disabled. Check the
+    // effective switch and the presence of the rules in the same private main-checkout view.
+    const checkingRules = args[0] === "sparse-checkout" && args[1] === "check-rules";
+    if (checkingRules) {
+      const enabled = spawnSync(gitFile, [...TEARDOWN_FLAGS, ...flags, "config", "--no-includes", "--bool", "--get", "core.sparseCheckout"], { ...fixed, timeout: timeoutNow() });
+      if (view.dirs.linked || enabled.status !== 0 || enabled.stdout !== "true\n" || !existsSync(join(view.env["GIT_COMMON_DIR"]!, "info", "sparse-checkout"))) {
+        throw new Error("The project's sparse checkout settings couldn't be confirmed.");
+      }
+    }
     if (options.buffer === true) {
       // stdin is the caller's own bytes when given (cat-file --batch), else closed.
       const ran = spawnSync(gitFile, argv, { ...fixed, timeout: timeoutNow(), encoding: "buffer", ...(options.input === undefined ? {} : { input: options.input, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"] }) });
       const why = view.settle();
       if (why !== null) throw new Error(why);
       expire();
+      if (checkingRules && ran.stderr.length > 0) throw new Error("Git reported a problem reading sparse checkout rules.");
       return { status: ran.error === undefined ? ran.status : null, stdout: ran.stdout };
     }
     const ran = spawnSync(gitFile, argv, { ...fixed, timeout: timeoutNow() });
