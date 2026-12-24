@@ -59,7 +59,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             shot("pages-empty-\(mode)")
             search.buttons.firstMatch.tap()
             waitFor("How should we round discounts?")
-            app.buttons["Cancel"].firstMatch.tap()
+            app.buttons["Close"].firstMatch.tap()
             app.buttons["New page"].firstMatch.tap()
             let ask = app.buttons["Ask the Lead to draft it"].firstMatch
             XCTAssertTrue(ask.waitForExistence(timeout: 10))
