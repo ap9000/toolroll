@@ -22,6 +22,8 @@ beforeAll(async () => {
   await git(["init", "-q", "-b", "main"]);
   await git(["config", "user.email", "test@example.com"]);
   await git(["config", "user.name", "Test"]);
+  // No background maintenance: the template is copied file by file, and Git's lock can vanish mid-copy.
+  await git(["config", "maintenance.auto", "false"]);
   writeFileSync(join(template, "README.md"), "hello\n");
   await git(["add", "."]);
   await git(["commit", "-qm", "first"]);

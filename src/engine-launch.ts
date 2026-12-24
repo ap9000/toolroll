@@ -17,6 +17,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { MessagePort } from "node:worker_threads";
 import { isPatchedNodeSqlite, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
@@ -98,6 +99,9 @@ export function verifyEngineBinary(binary: string): EngineSelfCheckResult {
 
 export type RolePushEvent = { event: string; payload: unknown };
 
+/** The engine said nothing in time. It may only be a busy computer, unlike an engine that exits or refuses. */
+class EngineTimeout extends Error {}
+
 /** Multiplexed NDJSON client speaking over an inherited anonymous `socketpair` FD or Duplex stream. */
 export class EngineRoleClient {
   private readonly stream: Duplex;
@@ -160,7 +164,7 @@ export class EngineRoleClient {
     return new Promise((resolveReq, rejectReq) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        rejectReq(new Error(`engine request ${method} ${path} timed out after ${timeoutMs}ms`));
+        rejectReq(new EngineTimeout(`engine request ${method} ${path} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, {
@@ -362,7 +366,7 @@ export async function spawnEngine(options: SpawnEngineOptions, startupSignal?: A
         else resolveReady();
       };
       const timer = setTimeout(() => {
-        settle(new Error(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
+        settle(new EngineTimeout(`toolroll-engine did not report ready within 5s: ${stderrLines.join(" | ")}`));
       }, 5_000);
       timer.unref?.();
       const onAbort = () => {
@@ -759,7 +763,8 @@ export class OwnEngine implements EngineChannel {
     this.watch();
   }
 
-  /** Start the first engine and verify it opened the database; its failure is the caller's to say. */
+  /** Start the first engine and verify it opened the database; its failure is the caller's to say. One too slow to
+   * answer is stopped and replaced once, as a later one would be, so a busy moment doesn't end the builder. */
   static async start(options: OwnEngineOptions, startupSignal?: AbortSignal): Promise<OwnEngine> {
     const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, onAvailabilityChange, ...spawnBase } = options;
     const full: SpawnEngineOptions = { ...spawnBase, withExecutor: true, ephemeral: true };
@@ -767,7 +772,16 @@ export class OwnEngine implements EngineChannel {
       ? [...restartBackoffMs]
       : ENGINE_RESTART_BACKOFF_MS;
     const healthTimeoutMs = rawHealthTimeoutMs ?? HEALTH_PROBE_TIMEOUT_MS;
-    const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs, undefined, startupSignal);
+    const launch = () => OwnEngine.launchAndVerify(full, healthTimeoutMs, undefined, startupSignal);
+    const { engine, client } = await launch().catch(async error => {
+      if (!(error instanceof EngineTimeout) || startupSignal?.aborted) throw error;
+      const wait = backoffMs[0]!;
+      safeLog(options.onLog, `toolroll-engine was too slow to start (${error.message}); trying again in ${wait / 1000}s`);
+      await delay(wait, undefined, { signal: startupSignal }).catch(() => {
+        throw new Error("Aborted or timed out starting the supervision engine");
+      });
+      return launch();
+    });
     return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client, onAvailabilityChange);
   }
 
@@ -844,7 +858,7 @@ export class OwnEngine implements EngineChannel {
       const detail = startupLogs.length > 0
         ? startupLogs.join(" | ")
         : (err instanceof Error ? err.message : String(err));
-      throw new Error(detail);
+      throw err instanceof EngineTimeout ? new EngineTimeout(detail) : new Error(detail);
     } finally {
       startupSignal?.removeEventListener("abort", onAbort);
       track?.setStarting(null);
