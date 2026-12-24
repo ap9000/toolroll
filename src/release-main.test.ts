@@ -147,13 +147,13 @@ describe("toolroll release <version>: a release from main", () => {
     const id = gateTaskId("0.9.119", M);
     const put: string[] = [];
     adapters.release!.supersede = async input => { expect(s.filed).toHaveLength(1); put.push(input.taskId); return { state: "done", steps: ["approval revoked"] }; };
-    const file = adapters.toolroll.fileGate;
+    const file = adapters.toolroll.fileGate.bind(adapters.toolroll);
     if (at === "filed") adapters.toolroll.fileGate = async input => { await file(input); throw new Error("lost answer"); };
     else s.firstParent = [{ ok: true, after: [] }, { ok: false, why: "GitHub is down" }];
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false });
     expect(s.gateId).toBe(id);
     adapters.toolroll.fileGate = file;
-    const gate = adapters.toolroll.gate;
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
     adapters.toolroll.gate = async task => task === id + "-2" && s.gateId === id ? { ...NOT_FILED } : gate(task);
     s.firstParent = [{ ok: true, after: [] }];
     await runRelease(options(dir, { fresh: true }), adapters);
@@ -163,7 +163,7 @@ describe("toolroll release <version>: a release from main", () => {
 
   test("a deploy that upgrades the database is still followed by the approval check, read by the deployed build", async () => {
     const dir = stateDir(), { s, adapters } = world();
-    const gate = adapters.toolroll.gate, deploy = adapters.toolroll.deploy;
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll), deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
     let upgraded = false;
     adapters.toolroll.deploy = async (...args) => { const result = await deploy(...args); upgraded = true; return result; };
     const readers: (string | undefined)[] = [];
@@ -190,7 +190,7 @@ describe("toolroll release <version>: a release from main", () => {
     s.gateId = id;
     s.gate = { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" };
     adapters.release!.supersede = async () => { throw new Error("must not set aside someone else's task"); };
-    const gate = adapters.toolroll.gate;
+    const gate = adapters.toolroll.gate.bind(adapters.toolroll);
     adapters.toolroll.gate = async task => task === id ? { ...NOT_FILED, exists: true, candidate: M, scopeDigest: "scope-1" } : gate(task);
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "conflict" });
     s.firstParent = [{ ok: false, why: "GitHub is down" }];
@@ -350,7 +350,7 @@ describe("toolroll release <version>: a release from main", () => {
   test("resuming an interrupted deploy proves the release commit again before recovering it", async () => {
     const dir = stateDir();
     const { s, adapters } = world();
-    const deploy = adapters.toolroll.deploy;
+    const deploy = adapters.toolroll.deploy.bind(adapters.toolroll);
     let lost = true;
     adapters.toolroll.deploy = async input => { if (lost) { lost = false; s.calls.push("deploy-lost"); throw new Error("the coordinator was killed during the deploy"); } return deploy(input); };
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, step: "deploy" });
