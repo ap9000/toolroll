@@ -1,8 +1,8 @@
 /**
  * Worker event-loop lag monitor: keeps one unref'd self-rearming timer (50 ms cadence by default) and logs a single
  * line whenever a tick arrives more than `thresholdMs` (1 s by default) past its expected fire time, naming the
- * block's length and the labelled work running when it happened (anything active at the previous tick plus anything
- * entered since).
+ * block's length and the labels open during the interval. Labels span awaits, so they don't identify the blocker.
+ * Only the call up to its return (first await for async work) is timed as synchronous.
  */
 
 export type LoopLagHandle = ReturnType<typeof setTimeout> | { unref?: () => void };
@@ -39,6 +39,7 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
   const active = new Map<string, number>();
   let activeAtLastTick = new Set<string>();
   const enteredSinceLastTick = new Set<string>();
+  let longest: { label: string; ms: number } | null = null;
   let expected = 0;
   let handle: LoopLagHandle | null = null;
   let stopped = false;
@@ -61,8 +62,10 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
     if (lagMs > thresholdMs) {
       const labels = [...new Set([...activeAtLastTick, ...enteredSinceLastTick, ...active.keys()])];
       const during = labels.length === 0 ? "idle" : labels.join(", ");
-      options.say(`event loop blocked for ${(lagMs / 1000).toFixed(1)}s (${during})`);
+      const detail = longest === null ? "" : ` — longest measured sync: ${longest.label} ${longest.ms}ms`;
+      options.say(`event loop blocked for ${(lagMs / 1000).toFixed(1)}s (${during})${detail}`);
     }
+    longest = null;
     activeAtLastTick = new Set(active.keys());
     enteredSinceLastTick.clear();
     arm(current);
@@ -80,6 +83,7 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
   return {
     during<T>(label: string, fn: () => T): T {
       enter(label);
+      const start = now();
       let isAsync = false;
       try {
         const result = fn();
@@ -89,6 +93,8 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
         }
         return result;
       } finally {
+        const ms = now() - start;
+        if (ms > (longest?.ms ?? 0)) longest = { label, ms };
         if (!isAsync) leave(label);
       }
     },

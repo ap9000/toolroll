@@ -7797,7 +7797,7 @@ async function runWatchLoop(args: {
       const attempt = await withPriorityWriter(store, async (): Promise<{ answer: WatchRenewal | null; problem: string | null; busy: boolean }> => {
         for (;;) {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
-          const free = await writerFree(store, 0, { priority: "high", shouldStop: () => heartbeatStopped || leaseLost });
+          const free = await writerFree(store, 0, { priority: "high", perProject: true, shouldStop: () => heartbeatStopped || leaseLost });
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
           if (free && !writerRecentlyBusy(store)) {
             try {
@@ -8540,7 +8540,7 @@ async function runWatchLoop(args: {
       // Housekeeping (and the ledger seal after it) writes synchronously: it runs once no other process holds the write
       // lock (loop-yield.ts). Still held after WRITER_WAIT_MS (or taken during an async step inside tickCommand): this
       // pass is let go as broken (no re-spin), and the next look tries again, instead of crashing the watch loop.
-      let busy = !(await writerFree(store, WRITER_WAIT_MS));
+      let busy = !(await writerFree(store, WRITER_WAIT_MS, { perProject: true }));
       if (busy) {
         lastTick = now;
         brokeCount++;

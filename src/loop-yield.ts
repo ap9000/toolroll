@@ -87,7 +87,7 @@ export async function withPriorityWriter<T>(store: Pick<Store, "raw">, body: () 
 export async function writerFree(
   store: Pick<Store, "raw">,
   budgetMs = 15_000,
-  options: { priority?: WriterPriority; shouldStop?: () => boolean } = {},
+  options: { priority?: WriterPriority; shouldStop?: () => boolean; perProject?: boolean } = {},
 ): Promise<boolean> {
   if (options.shouldStop?.() === true) return false;
   if (typeof store.raw !== "function") return true;
@@ -102,6 +102,9 @@ export async function writerFree(
   const high = options.priority === "high";
   const pollMs = high ? HIGH_PRIORITY_POLL_MS : WRITER_POLL_MS;
   const deadline = performance.now() + budgetMs;
+  // A shared wake or overdue timers can start every project together. Stagger even the
+  // uncontended path, before probing, so neither stale probes nor slow commits pile up.
+  if (options.perProject) await projectTurn();
   let waited = false;
   for (;;) {
     if (options.shouldStop?.() === true || isClosed()) return false;

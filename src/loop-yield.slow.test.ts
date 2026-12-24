@@ -145,6 +145,22 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     expect(turns).toBeGreaterThan(0);
   });
 
+  test.each(["normal", "high"] as const)("a shared wake gives each project's %s priority write its own turn", async priority => {
+    store = openStore(join(base, "orders.db"));
+    const mine = store;
+    // Count turns independently. A sentinel queued inside a write may run after the next project's immediate.
+    let turn = 0;
+    const count = () => { turn++; canary = setImmediate(count); };
+    let canary = setImmediate(count);
+    try {
+      const turns = await Promise.all(Array.from({ length: 7 }, async () => {
+        expect(await writerFree(mine, 0, { priority, perProject: true })).toBe(true);
+        return turn;
+      }));
+      expect(new Set(turns).size).toBe(7);
+    } finally { clearImmediate(canary); }
+  });
+
   test("withPriorityWriter yields normal-priority writerFree callers while a high-priority lease proof waits", async () => {
     const file = join(base, "orders.db");
     store = openStore(file);
