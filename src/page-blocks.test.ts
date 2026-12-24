@@ -269,6 +269,9 @@ test("refresh uses indexed project seeks and bounds both rows and serialized byt
       { rows: expect.arrayContaining([{ id: "t4000", title: "Task 4000", status: "Ready" }]) },
       { rows: expect.arrayContaining([{ id: "rm-4000", title: "Edited", status: "Done" }]) },
     ]);
+    // Outside the demo, a missing reader cannot vouch for a Ready result.
+    expect((await readPageBlocks(store, repo, body, { ...request, blocks: "0,1" }, now, "/evidence"))?.blocks)
+      .toMatchObject([{ state: "unavailable", rows: [] }, { state: "ok", source: "roadmap" }]);
     db.exec(`INSERT INTO hold(task_ref,owner_kind,owner_id,reason,held_at) VALUES(3999,'operator','reader','Pause','t');
       UPDATE task SET state='running' WHERE id='t3998';
       UPDATE task_ref SET plan='requested' WHERE external_id='t3998';

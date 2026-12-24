@@ -31,7 +31,8 @@ export function parsePageBlocks(body: string) {
 // Cap the index walk BEFORE filtering out other backends, archived tasks or
 // missing tasks. Newest project references first, even on a very sparse board.
 // Never join a foreign backend's external ID to a built-in task.
-async function recentTasks(store: Store, repo: string, now: Date, limit: number, viewer: string | null, root?: string) {
+async function recentTasks(store: Store, repo: string, now: Date, limit: number, viewer: string | null,
+  revision: string, root?: string, signal?: AbortSignal) {
   const reader = readExecutorOf(store);
   const placement = store.handle.prepare("SELECT value FROM service_cursor WHERE key=?");
   const before = placement.get(WORKSPACE_PLACEMENT_KEY)?.value;
@@ -48,10 +49,11 @@ async function recentTasks(store: Store, repo: string, now: Date, limit: number,
   // Display as of readAt. Only the read worker may open receipts. In-memory
   // stores have no worker and use the list's store-only reading.
   const headlines = reader && root !== undefined && ids.length
-    ? await reader.pageTaskStatus(now, ids, repo, viewer, root)
+    ? await reader.pageTaskStatus(now, ids, repo, viewer, root, signal, revision)
     : workIndexHeadlines(store, now, ids, repo, viewer);
   if (before !== placement.get(WORKSPACE_PLACEMENT_KEY)?.value) return null;
-  if (!reader && root !== undefined && [...headlines.values()].includes("Ready")) return null;
+  // Only the fenced demo can show its synthetic results from the store alone.
+  if (!reader && root !== undefined && [...headlines.values()].includes("Ready") && !store.isDemo()) return null;
   const rows: PageBlockRow[] = [];
   let truncated = candidates.length > 100 || visible.length > limit;
   for (const task of selected) {
@@ -67,7 +69,8 @@ async function recentTasks(store: Store, repo: string, now: Date, limit: number,
 
 /** Bounded projection of the saved body after the transport has checked
  * standing, physical identity and digest. No client-provided filters or SQL. */
-export async function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date, root?: string, viewer: string | null = null, current: () => boolean = () => true): Promise<PageBlocks | null> {
+export async function readPageBlocks(store: Store, repo: string, body: string, request: PageBlocksRequest, now: Date,
+  root?: string, viewer: string | null = null, current: () => boolean = () => true, signal?: AbortSignal): Promise<PageBlocks | null> {
   const { project, slug, digest, blocks: requested } = request;
   if (!pageBlocksRequest(request, slug) || requested === "capabilities") return null;
   const parsed = parsePageBlocks(body);
@@ -90,9 +93,9 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
     let rows: PageBlockRow[];
     if (block.source === "tasks") {
       if (tasks === undefined) {
-        try { tasks = await recentTasks(store, repo, now, limit, viewer, root); }
+        try { tasks = await recentTasks(store, repo, now, limit, viewer, JSON.stringify([project, slug, digest]), root, signal); }
         catch { tasks = null; }
-        if (!current()) return null;
+        if (signal?.aborted || !current()) return null;
       }
       if (!tasks) { output.state = "unavailable"; continue; }
       rows = tasks.rows;
@@ -121,8 +124,9 @@ export async function readPageBlocks(store: Store, repo: string, body: string, r
 /** Called immediately after loading this module. The caller revalidates the
  * original principal and current project admission, including after the wait. */
 export async function refreshPageBlocks(store: Store, repo: string, request: PageBlocksRequest, now: Date,
-  check: () => void, folder: string, root: string | undefined, viewer: string): Promise<PageBlocks | PageBlockCapabilities | null> {
+  check: () => void, folder: string, root: string | undefined, viewer: string, signal?: AbortSignal): Promise<PageBlocks | PageBlockCapabilities | null> {
   const current = () => {
+    if (signal?.aborted) return false;
     check();
     return pageFolderId(repo) === folder && pageProjectId(repo) === request.project;
   };
@@ -132,6 +136,6 @@ export async function refreshPageBlocks(store: Store, repo: string, request: Pag
   if (!read.ok || read.page.digest !== digest || !current()) return null;
   const result: PageBlocks | PageBlockCapabilities | null = request.blocks === "capabilities"
     ? { state: "supported", sources: ["tasks", "roadmap"] }
-    : await readPageBlocks(store, repo, read.page.body, request, now, root, viewer, current);
-  return pageFileStands(repo, slug, digest) && current() ? result : null;
+    : await readPageBlocks(store, repo, read.page.body, request, now, root, viewer, current, signal);
+  return !signal?.aborted && pageFileStands(repo, slug, digest) && current() ? result : null;
 }

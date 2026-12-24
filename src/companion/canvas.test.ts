@@ -15,6 +15,7 @@ import type { Server } from "node:http";
 import { gitIn } from "../../test/warm-pool.js";
 import { createPage, pageProjectId, readPage } from "../pages.js";
 import { leadClaim } from "../lead-voice.js";
+import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { libraryIdentity } from "../library/access.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
@@ -423,6 +424,31 @@ async function phoneFor(handlers: CompanionReadHandlers): Promise<{ s: PhoneSess
 }
 
 describe("over the daemon's wire", () => {
+  test.each(["cancel", "disconnect"])("a phone %s ends its pending Page task read", async end => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.createTask({ id: "layout", title: "Layout" }, T0);
+    store.placeTask(store.lookupRef("layout")!.id, mine.repo);
+    const made = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]" });
+    if (!made.ok) throw Error(made.message);
+    const { s } = await phoneFor(reads);
+    const reader = new ReadExecutor(":memory:", 1);
+    const detach = attachReadExecutor(store, reader);
+    const started = Promise.withResolvers<AbortSignal | undefined>(), resume = Promise.withResolvers<void>();
+    reader.pageTaskStatus = async (_now, _ids, _repo, _viewer, _root, signal) => {
+      started.resolve(signal);
+      await resume.promise;
+      return new Map();
+    };
+    const pending = s.open("canvas.page.read", { project: pageProjectId(mine.repo), slug: "work", blocks: "0", digest: made.page.digest });
+    try {
+      const signal = await started.promise;
+      if (end === "cancel") await s.cancel(3); // First stream after device.hello.
+      else s.wire.close();
+      expect(signal?.aborted).toBe(true);
+    } finally { resume.resolve(); await pending; detach(); await reader.close(); }
+    expect(await s.frame()).toBeNull();
+  });
+
   test("without the Canvas handlers the routes are refused and hello names no feature", async () => {
     const { canvas: _canvas, ...plain } = reads;
     const { s, hello } = await phoneFor(plain);

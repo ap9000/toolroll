@@ -1,17 +1,46 @@
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
 import { mintApiToken } from "../api-tokens.js";
+import { createDemoSandbox } from "../demo.js";
 import { leadClaim } from "../lead-voice.js";
 import { libraryIdentity } from "../library/access.js";
-import { createPage, readPage } from "../pages.js";
+import { createPage, pageProjectId, readPage } from "../pages.js";
+import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { createRoadmapItem } from "../roadmap.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore } from "../store.js";
+
+test("a demo Page shows its own Ready build alongside other tasks", async () => {
+  const now = new Date();
+  const { store, seed, evidenceRoot, sandbox } = createDemoSandbox(now);
+  const host = "127.0.0.1:12345";
+  const server = createDecisionServer({ store, evidenceRoot, repos: seed.repos, clock: () => now, allowedHosts: [host] });
+  try {
+    const repo = store.lookupRef("fix-payout-rounding")!.repo!;
+    store.upsertProject(repo, "Payments", now);
+    const made = createPage(repo, "work", { actor: seed.login.name, rationale: "Review", now, body: "[[live:tasks limit=20]]" });
+    if (!made.ok) throw Error(made.message);
+    const login = await serverRequest(server, "/login", { host, "content-type": "application/x-www-form-urlencoded" },
+      { method: "POST", body: new URLSearchParams({ name: seed.login.name, token: seed.login.password }).toString() });
+    const cookie = login.headers.getSetCookie().map(s => s.split(";")[0]!).find(s => s.startsWith("standing-orders_session="))!;
+    const path = "/engine/canvas/pages/work?project=" + pageProjectId(repo) + "&digest=" + made.page.digest + "&blocks=0";
+    const answer = await serverRequest(server, path, { host, cookie });
+    expect(answer.status).toBe(200);
+    const block = JSON.parse(answer.body).blocks[0];
+    expect(block.state).toBe("ok");
+    expect(block.rows).toContainEqual(expect.objectContaining({ id: "fix-payout-rounding", status: "Ready" }));
+    expect(block.rows.length).toBeGreaterThan(1);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
 
 test("Page selectors follow current thread ownership, project membership and write authority", async () => {
   const w = canvasWorld(), now = new Date();
@@ -118,6 +147,22 @@ test("Page selectors follow current thread ownership, project membership and wri
       { index: 0, source: "tasks", rows: [{ id: "plan", status: "Needs you" }] },
       { index: 1, source: "roadmap", rows: [], state: "ok" },
     ] });
+    const reader = new ReadExecutor(join(w.base, "pages.db"), 1);
+    const detach = attachReadExecutor(store, reader);
+    try {
+      const read = reader.pageTaskStatus.bind(reader);
+      let ended = false;
+      server.prependOnceListener("request", (_, response) => {
+        reader.pageTaskStatus = async (...args) => {
+          const pending = read(...args);
+          response.emit("close");
+          try { return await pending; }
+          catch (error) { ended = error instanceof Error && error.message === "The request ended."; throw error; }
+        };
+      });
+      await refresh();
+      expect(ended).toBe(true);
+    } finally { detach(); await reader.close(); }
     expect(leadClaim(store, { account: "alex", lead: true }, "plan", now).ok).toBe(true);
     expect.soft((await refresh(alex)).blocks[0].rows[0].status).toBe("Waiting");
     expect((await refresh(viewer)).blocks[0].rows[0].status).toBe("Needs you");

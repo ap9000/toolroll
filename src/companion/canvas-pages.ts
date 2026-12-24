@@ -32,7 +32,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     full: "This iPhone has reached its saved action limit. Pair it again from Settings on your Mac.",
   }, () => {});
 
-  return async (phone: Phone, method: string, params: Record<string, unknown>) => {
+  return async (phone: Phone, method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
     gate.admit(phone);
     const person = phone.accountName;
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
@@ -121,7 +121,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         const folder = pageFolderId(repo);
         if (!folder) return missing();
         const { refreshPageBlocks } = await import("../page-blocks.js");
-        return await refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot, person) ?? missing();
+        return await refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot, person, signal) ?? missing();
       }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");

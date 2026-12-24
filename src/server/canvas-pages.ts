@@ -248,8 +248,15 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
           const folder = pageFolderId(project);
           if (!folder) return missing();
           const { refreshPageBlocks } = await import("../page-blocks.js");
+          if (ctx.response.destroyed) return;
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          ctx.response.once("close", abort);
           let result;
-          try { result = await refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot, who.person); } catch { return missing(); }
+          try { result = await refreshPageBlocks(store, project, live, ctx.now, recheck, folder, runtime.evidenceRoot, who.person, controller.signal); }
+          catch { return missing(); }
+          finally { ctx.response.off("close", abort); }
+          if (ctx.response.destroyed) return;
           return result ? json(200, result) : missing();
         }
         if (browsing && historyRequest(fields)) {
