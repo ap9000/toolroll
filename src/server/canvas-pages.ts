@@ -12,7 +12,7 @@
  */
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  pageBase, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
 import type { PageProject, PageRights } from "../contracts/canvas-page.js";
@@ -115,6 +115,10 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (write && [fields.repo, fields.project, fields.thread, fields.task].filter(value => value != null).length > 1) {
       return json(400, { ok: false, error: "bad-request", message: "Choose one project, thread or task." });
     }
+    if (write && body.draftScope !== undefined && (typeof body.project !== "string" ||
+        typeof body.title !== "string" || typeof body.body !== "string")) {
+      return json(400, { ok: false, error: "bad-request", message: "Send the project, title and page text." });
+    }
     const filter: PageListFilter = {};
     if (fields.thread !== undefined) {
       if (typeof fields.thread !== "string" || !/^[a-f0-9]{32}$/.test(fields.thread)) return json(400, { ok: false, error: "bad-thread" });
@@ -131,7 +135,13 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     const found = locate(who, fields, filter);
     if (!found) return missing();
     const project = found.repo;
-    const rights: PageRights = store.isDemo() ? { canEdit: false } : { canEdit: who.canEdit, ...(who.signIn ? { signIn: true } : {}) };
+    const access = (reader: Reader): PageRights => store.isDemo() ? { canEdit: false } : reader.canEdit
+      ? { canEdit: true, draftScope: pageDraftScope(store, reader.person) }
+      : { canEdit: false, ...(reader.signIn ? { signIn: true } : {}) };
+    const rights = access(who);
+    if (write && body.draftScope !== undefined && body.draftScope !== rights.draftScope) {
+      return json(403, { ok: false, error: "session", message: "Reopen this page to check your access." });
+    }
     const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body),
       returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
     const writeInput = (): PageWrite | { bad: string } => {
@@ -188,10 +198,13 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         const checked = base ? locate(current, fields, filter) : found;
         if (checked?.repo !== project || checked.project.id !== found.project.id) return missing();
         const view = pageView(store, project, checked.project, slug, current, ctx.now);
-        return view.ok ? json(200, { ...view, ...rights, base }) : json(view.status, view);
+        return view.ok ? json(200, { ...view, ...access(current), base }) : json(view.status, view);
       }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });
+      if ((body.title !== undefined || body.body !== undefined) && !got.input.expectedDigest) {
+        return json(400, { ok: false, error: "digest-required", message: "Read this page before saving." });
+      }
       const saved = updatePage(project, slug, got.input);
       return saved.ok ? json(200, { ok: true, page: saved.page, ...detail(saved.page) }) : json(saved.status, saved);
     }

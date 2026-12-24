@@ -46,6 +46,36 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         setAppearance(.light)
     }
 
+    func testCanvasPageEditing() throws {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--scheme", mode])
+            let threads = app.tabBars.buttons["Threads"].firstMatch
+            XCTAssertTrue(threads.waitForExistence(timeout: 20))
+            threads.tap()
+            waitFor("Check the discount helper").tap()
+            let open = app.buttons["Open in Canvas"].firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 10))
+            open.tap()
+            let edit = app.buttons["Edit"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            edit.tap()
+            let body = app.textViews["Markdown"].firstMatch
+            XCTAssertTrue(body.waitForExistence(timeout: 10))
+            body.tap()
+            body.typeText("\n\nKeep the tax line separate.\n\n")
+            shot("canvas-edit-\(mode)")
+            app.buttons["Preview"].firstMatch.tap()
+            shot("canvas-preview-\(mode)")
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            app.segmentedControls.buttons["Changes"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Keep the tax line separate.'"))
+                .firstMatch.waitForExistence(timeout: 10))
+            shot("canvas-saved-\(mode)")
+            app.terminate()
+        }
+    }
+
     func testCanvasPagePreservesThreadAndAppendsChoice() throws {
         for mode in ["light", "dark"] { try checkCanvasPage(mode) }
     }

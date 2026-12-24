@@ -21,6 +21,28 @@ struct CanvasPagePane: View {
     }
 
     var body: some View {
+        if pages.writing, let list = pages.list, let owner = list.draftScope, list.canEdit,
+           let client = pages.source?.client, client === store.client, !store.activeProfile.isDemo {
+            CanvasPageWritingSurface(project: list.project.id, owner: owner, original: pages.detail,
+                save: { edit in
+                    guard client === store.client, pages.writing else { throw CancellationError() }
+                    let result = try await client.saveCanvasPage(edit)
+                    guard client === store.client, pages.writing else { throw CancellationError() }
+                    return result
+                }, latest: { slug in
+                    try await client.canvasPage(slug, in: .project(list.project.id))
+                }, cancel: {
+                    if pages.detail == nil { pages.close() } else { pages.writing = false }
+                }, saved: pages.didSave, preview: { text in
+                    NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false)
+                }, changes: { CanvasPageChanges(detail: $0, key: nil) })
+                .id(owner + list.project.id + (pages.name ?? ""))
+        } else {
+            reader
+        }
+    }
+
+    private var reader: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 toolbar
@@ -93,6 +115,11 @@ struct CanvasPagePane: View {
                 Text("Archived").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if let detail = pages.detail, detail.canEdit == true, pages.list?.canEdit == true,
+               let owner = detail.draftScope, owner == pages.list?.draftScope, !store.activeProfile.isDemo {
+                Button("Edit") { pages.changes = false; pages.writing = true }
+                    .disabled(pages.applying || (pages.changes && detail.base == nil))
+            }
             if !pages.library && (canFocus || pages.presentation == .focus) {
                 let focus = pages.presentation == .focus
                 Button { pages.presentation = focus ? .split : .focus } label: {

@@ -51,11 +51,11 @@ function compare(before: string, after: string) {
 }
 
 export function Changes({ base, current, option }: {base: Detail["base"]; current: string; option: string}) {
-  const lines = useMemo(() => base?.state === "ok" ? compare(section(base.body, option), current) : [], [base, current, option]);
+  const lines = useMemo(() => base?.state === "ok" || base?.state === "edit" ? compare(section(base.body, option), current) : [], [base, current, option]);
   if (!base) return <div role="status" className="cv-loading">Reading changes…</div>;
   if (base.state === "unreadable") return <p role="status">Couldn’t read the last saved version.</p>;
   if (base.state === "none") return <p role="status">Nothing saved in git yet, so everything here is new.</p>;
-  if (!lines.length) return <p role="status">No changes since the last commit.</p>;
+  if (!lines.length) return <p role="status">{base.state === "edit" ? "The title and text are the same." : "No changes since the last commit."}</p>;
   return <div className="cv-lines">{lines.map(({kind,text}, index) =>
     <div key={index} className={`cv-${kind}`}>
       {(kind === "added" || kind === "removed") && <><span className="k-sr">{kind} </span><span aria-hidden>{kind === "added" ? "+" : "−"}</span></>}

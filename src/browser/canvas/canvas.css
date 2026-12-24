@@ -105,3 +105,26 @@
   ::view-transition-old(canvas-page), ::view-transition-new(canvas-page) { animation-duration: 260ms; }
   :root:has([data-canvas-card])::view-transition { pointer-events: none; }
 }
+
+.cv-writing { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cv-writing .cv-top { flex-wrap: wrap; }
+.cv-writing .cv-top .k-btn { min-height: 44px; min-width: 44px; }
+.cv-writing .cv-paper > :is(input,textarea) { margin-inline: -8px; width: calc(100% + 16px); }
+.cv-writing .cv-paper > h1 { padding-block: 8px; }
+.cv-writing .cv-top > :first-child { margin-inline-end: auto; }
+.cv-writing .cv-paper { display: flex; flex-direction: column; gap: 12px; min-height: 100%; }
+.cv-writing .cv-title { font: var(--tr-type-title2); margin: 0; min-height: 44px; }
+.cv-writing :is(input,textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+  border-radius: var(--tr-radius-md);
+  padding: 8px;
+  color: inherit;
+  background: var(--tr-surface-field);
+}
+.cv-writing textarea { flex: 1; min-height: 12em; resize: none; font: var(--tr-type-library-body); }
+.cv-writing .cv-copy-text { flex: none; height: 5em; min-height: 0; }
+.cv-writing :is(input,textarea)::placeholder { color: var(--tr-text-secondary); }
+.cv-writing :is(input,textarea):focus-visible { outline: 2px solid var(--tr-focus); outline-offset: 2px; }
+.cv-writing .cv-info:not(:empty) { padding-block: 8px; }

@@ -11,7 +11,9 @@ import { threadWhen } from "../views/when.js";
 import { Changes, section } from "./changes.js";
 import { pageLink, Preview } from "./markdown.js";
 import { move, usePane } from "./pane.js";
+import { api, draftKey, read, recover, savedText, Writing } from "./writing.js";
 import { snapshot } from "./snapshot.js";
+export { NewPage } from "./writing.js";
 
 declare const __SO_CANVAS_CSS__: string | undefined;
 export const ensureStyles = createLazyStyleLoader(() => typeof __SO_CANVAS_CSS__ === "string" ? __SO_CANVAS_CSS__ : "", 3000);
@@ -28,18 +30,9 @@ export type Place = {
   activity?: () => void;
 };
 
-const api = "/engine/canvas/pages/";
 const changed = "This page changed. Check it and apply again.";
 const applied = "Applied. Send the message when you’re ready.";
 const handoff = "toolroll.canvas.selection";
-
-async function read(slug: string, project: string, base = false): Promise<Detail> {
-  const query = new URLSearchParams({project});
-  if (base) query.set("base","head");
-  const response = await fetch(api + encodeURIComponent(slug) + "?" + query, {cache:"no-store", redirect:"error"});
-  if (!response.ok) throw new Error("Page unavailable", { cause: response.status });
-  return response.json();
-}
 
 function Options({options, current, select}: {options:PageOption[]; current:string; select:(key:string) => void}) {
   if (options.length < 2) return null;
@@ -141,11 +134,17 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
     const host = trigger.closest<HTMLElement>("[data-direct-chat-page],[data-task-page]");
     const card = trigger.closest<HTMLElement>("[data-canvas-card]");
     if (!host || !card) return;
+    if (entry.current && host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) return;
     active.current = trigger;
     if (entry.current) { setOpen({slug,host,trigger}); return; }
     const scroll = host.querySelector("[data-direct-chat-scroll-body]") ?? host.closest(".so-page-content") ?? host;
     const top = scroll.scrollTop;
-    const item = pushPane(() => {
+    const back = () => {
+      if (host.querySelector("[data-page-dirty]") && !confirm("Leave this page and keep your draft?")) {
+        then.current = undefined;
+        entry.current = pushPane(back);
+        return;
+      }
       entry.current = null;
       const origin = active.current ?? trigger;
       move(origin.closest<HTMLElement>("[data-canvas-card]") ?? card,false,() => {
@@ -159,7 +158,8 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
           next?.();
         });
       });
-    });
+    };
+    const item = pushPane(back);
     if (!item) return;
     entry.current = item;
     move(card,true,() => {
@@ -177,7 +177,7 @@ export function Cards({list, place}: {list:Listing; place:Place}) {
   if (!cards.length && !receipt) return null;
   return <div className="cv-cards">
     {receipt && <div className="cv-status" role="status">{receipt}</div>}
-    {cards.map(summary => <Page key={summary.slug} source={list} summary={summary} context={context} />)}
+    {cards.map(summary => <Page key={list.project.id + summary.slug} source={list} summary={summary} context={context} />)}
     {list.total > 3 && <a className="k-link" href={"/library?" + new URLSearchParams({kind:"page",project:list.project.id})}>{list.total-3} more in Library</a>}
   </div>;
 }
@@ -194,7 +194,14 @@ function Page({source,summary,initial,context,back}: {
   const project = source.project.id;
   const csrf = useContext(FormToken);
   const noPassword = useContext(LocalStepUpContext);
-  const [detail,setDetail] = useState(initial);
+  const [detail,setDetail] = useState(() => {
+    try {
+      if (initial?.draftScope && sessionStorage.getItem("toolroll.createdPage") === initial.draftScope + project + initial.page.digest) {
+        return {...initial,base:{state:"edit" as const,body:""}};
+      }
+    } catch { /* No session storage. */ }
+    return initial;
+  });
   const [error,setError] = useState("");
   const [status,say] = useState("");
   const [busy,setBusy] = useState(false);
@@ -274,7 +281,7 @@ function Page({source,summary,initial,context,back}: {
         return;
       }
       if (latest && data.page.frontmatter.chosen_option !== key) {
-        const response = await fetch(api + encodeURIComponent(slug), {
+        const response = await fetch(api + "/" + encodeURIComponent(slug), {
           method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
           body:JSON.stringify({project,chosenOption:key,status:"decided",expectedDigest:data.page.digest,rationale:"Chose option " + key + " in Canvas."}),
         });
@@ -306,7 +313,11 @@ function Page({source,summary,initial,context,back}: {
   const controls = <Options options={card.options} current={key} select={choose} />;
   const notice = <div role="status" className="cv-status">{status === applied && saved ? "Send the message when you’re ready." : status}{fallback && <p>{fallback}</p>}</div>;
   const check = saved && <span className="cv-applied"><KIcon name="check" small /> Applied {saved}</span>;
-  const reader = visible && <Reader {...{open,detail,card,text,changes,setChanges,controls,canEdit,busy,apply,notice,check,error}}
+  const reader = visible && <Reader onSave={(data,before) => {
+    setDetail({...data,base:{state:"edit",body:before}});
+    setChanges(false);
+    say("");
+  }} {...{open,detail,card,text,changes,setChanges,controls,canEdit,busy,apply,notice,check,error}}
     unlock={unlock} option={key} back={back ?? "/library"} close={() => context?.close()} retry={() => reload(n => n+1)}
     attach={!place?.readOnly && place?.attach ? file => context?.close(() => latest.current?.place.attach?.(file)) : undefined}
     kind={place?.kind} />;
@@ -339,13 +350,23 @@ function Page({source,summary,initial,context,back}: {
   </>;
 }
 
-function Reader({open,detail,card,text,option,unlock,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
+function Reader({onSave,open,detail,card,text,option,unlock,controls,changes,setChanges,apply,canEdit,busy,close,notice,check,back,kind,attach,error,retry}: {
+  onSave:(data:Detail,before:string) => void;
   open:Open | null; detail:Detail | undefined; card:Summary; text:string; option:string; controls:React.ReactNode;
   changes:boolean; setChanges:(changes:boolean) => void; apply:(target?:PageReturn) => Promise<void>;
   canEdit:boolean; busy:boolean; close:() => void; notice:React.ReactNode; check:React.ReactNode;
   unlock:{label:string; href:string} | undefined; back:string; kind:Place["kind"] | undefined; attach:((file:File) => void) | undefined; error:string; retry:() => void;
 }) {
+  const owner = canEdit && detail?.draftScope;
+  const [writing,write] = useState<"new" | "edit" | null>(null);
   const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close);
+  useLayoutEffect(() => {
+    if (owner && detail && recover(draftKey(owner,detail.project.id,card.slug),card.slug)) write("edit");
+  },[owner,card.slug,detail?.project.id]);
+  const done = () => {
+    write(null);
+    requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>(".cv-edit")?.focus());
+  };
   const [menu,setMenu] = useState<{trigger:HTMLElement; more:boolean} | null>(null);
   const [message,say] = useState("");
   const [painting,paint] = useState(false);
@@ -386,11 +407,15 @@ function Reader({open,detail,card,text,option,unlock,controls,changes,setChanges
   }
   return <section ref={panel} className="cv-pane" data-canvas-pane={card.slug} data-focus={focus || undefined}
     data-library={!open || undefined} aria-label="Canvas" role={phone && open ? "dialog" : "region"}>
+    {writing && owner && detail ? <Writing key={owner + detail.project.id + card.slug} owner={owner} project={detail.project.id}
+      {...(writing === "edit" ? {original:detail} : {})} cancel={done} saved={(data,before) => { onSave(data,before); done(); }} /> : <>
     <header className="cv-top" {...bar}>
       {open ? <KButton variant="ghost" label={phone ? "Done" : "Close"} iconOnly="x" onClick={close} />
         : <KLinkButton variant="ghost" lead="back" label="Back to Library" href={back} />}
       <strong title={card.title}>{card.title}</strong>
       {open && !phone && <KButton variant="ghost" label={focus ? "Exit focus" : "Focus"} onClick={() => setFocus(!focus)} />}
+      {owner && !error && <KButton className="cv-edit" variant="ghost" label="Edit" disabled={busy || (changes && !detail?.base)}
+        onClick={() => { setChanges(false); write("edit"); }} />}
       {detail && !error && <KButton variant="ghost" label="More" iconOnly="more" disabled={painting}
         onClick={e => setMenu({trigger:e.currentTarget,more:true})} />}
     </header>
@@ -413,7 +438,9 @@ function Reader({open,detail,card,text,option,unlock,controls,changes,setChanges
         {!detail ? <div className="cv-loading" role="status">Opening Canvas…</div> :
           <div className="cv-paper">
             <div ref={preview} hidden={changes}><Preview text={text} project={detail.project.id} /></div>
-            {changes && <Changes current={text} option={option} base={detail.base} />}
+            {changes && (detail.base?.state === "edit"
+              ? <Changes current={savedText(detail.page)} option="" base={detail.base} />
+              : <Changes current={text} option={option} base={detail.base} />)}
             {!open && returns.length > 0 && <nav className="cv-returns">{returns.map(r =>
               <a className="k-link" key={r.kind+r.id} href={r.href}>Open {r.kind}{r.title && " · " + r.title}</a>)}</nav>}
           </div>}
@@ -421,11 +448,13 @@ function Reader({open,detail,card,text,option,unlock,controls,changes,setChanges
     </>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>
       {menu.more ? <>
+        {owner && <button type="button" disabled={busy} onClick={() => { setMenu(null); write("new"); }}>New page</button>}
         <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>Only people who can sign in</small></button>
         <button type="button" onClick={() => void image(false)}>Save image</button>
         {attach && <button type="button" onClick={() => void image(true)}>Send image to chat</button>}
       </> : returns.map(r => <button type="button" key={r.kind+r.id} onClick={() => { setMenu(null); void apply(r); }}>
         {r.kind === "thread" ? "Thread" : "Task"} · {r.title ?? r.id}</button>)}
     </KOverlay>}
+    </>}
   </section>;
 }

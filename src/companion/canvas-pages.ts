@@ -18,7 +18,8 @@ function read(repo: string, slug: string) {
   return refuse("unavailable", "Couldn’t read this page.");
 }
 
-export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageBase = pages.pageBase, mutated?: () => void) {
+export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageBase = pages.pageBase, mutated?: () => void,
+  canvasRepo?: (phone: Phone, id: unknown) => string) {
   const { store, clock } = runtime;
   const gate = deviceActors(runtime, { sameWorkspace: true });
   const writes = new ActLimits(WORK_LIMITS);
@@ -33,6 +34,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const person = phone.accountName;
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
     const canEdit = () => !store.isDemo() && store.accountOf(person)?.role === "approver";
+    const rights = () => canEdit() ? { canEdit: true, draftScope: pages.pageDraftScope(store, person) } : { canEdit: false };
     function attachedRepo(kind: "thread" | "task", id: string) {
       if (kind === "thread") {
         const row = store.handle.prepare("SELECT repo FROM direct_chat_thread WHERE id=? AND owner=? AND archived_at IS NULL").get(id, person);
@@ -43,6 +45,10 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       return family && family.problem === null && family.root.repo === family.current.repo ? family.current.repo : null;
     }
     function attachment() {
+      if (params["canvas"] !== undefined && canvasRepo) {
+        onlyKeys(params, ["canvas"]);
+        return { repo: canvasRepo(phone, params["canvas"]), filter: {} };
+      }
       onlyKeys(params, ["thread", "task"]);
       const threadId = stringOf(params, "thread", false), taskId = stringOf(params, "task", false);
       if (Object.keys(params).length !== 1) return refuse("invalid_params", "Name one thread or task.");
@@ -63,11 +69,16 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const listing = pages.listPages(repo, filter);
       gate.admit(phone);
       if (!gate.canSee(phone, repo) || attachment().repo !== repo || libraryIdentity(repo) !== id) return missing();
-      return { ...listing, ok: true, project: { id, name: record.name }, canEdit: canEdit() };
+      return { ...listing, ok: true, project: { id, name: record.name }, ...rights() };
     }
 
-    const choose = method === "canvas.page.choose";
-    onlyKeys(params, choose ? ["project", "slug", "option", "expectedDigest", "idempotencyKey"] : ["project", "slug", "base"]);
+    // Keep the existing paired Page mutation, including its durable receipts and rate limit.
+    const write = method === "canvas.page.choose", operation = params["operation"];
+    const creating = operation === "create", editing = creating || operation === "update";
+    const keys = ["project", "slug", "idempotencyKey"];
+    onlyKeys(params, !write ? ["project", "slug", "base"] : editing
+      ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
+      : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
     if (pages.pageSlugProblem(slug) || (params["base"] !== undefined && params["base"] !== "head")) {
       return refuse("invalid_params", "Check the page address.");
@@ -79,8 +90,9 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const check = () => {
       gate.admit(phone);
       if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || libraryIdentity(repo) !== id) return missing();
-      if (choose) {
-        gate.approver(phone, "Only approvers can choose an option.");
+      if (write) {
+        gate.approver(phone, "Only approvers can change pages.");
+        if (editing && params["draftScope"] !== pages.pageDraftScope(store, person)) return missing();
         if (store.isDemo()) refuse("refused", "Pages can’t be changed in the demo.");
       }
     };
@@ -90,10 +102,10 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
         if (!link.visible || attachedRepo(link.kind, link.id) === repo) return link;
         return { ...link, visible: false, title: null };
       });
-      return { ok: true, project, canEdit: canEdit(), page, options: pages.pageOptions(page.body), returns };
+      return { ok: true, project, ...rights(), page, options: pages.pageOptions(page.body), returns };
     };
 
-    if (!choose) {
+    if (!write) {
       let base: PageBase | undefined;
       if (params["base"] === "head") {
         read(repo, slug);
@@ -109,35 +121,40 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     }
 
     const key = idempotencyKeyOf(params);
-    const option = stringOf(params, "option", true)!, expectedDigest = stringOf(params, "expectedDigest", true)!;
-    if (!/^[a-f0-9]{64}$/.test(expectedDigest)) return refuse("invalid_params", "Reopen the page before choosing.");
-    const hash = sha256(JSON.stringify([id, slug, option, expectedDigest]));
+    const expectedDigest = creating ? null : stringOf(params, "expectedDigest", true)!;
+    if (!creating && !/^[a-f0-9]{64}$/.test(expectedDigest!)) return refuse("invalid_params", "Reopen the page before saving.");
+    const option = editing ? null : stringOf(params, "option", true)!;
+    const change = editing ? { title: stringOf(params, "title", true)!, body: stringOf(params, "body", true)!,
+      rationale: creating ? "Created in Canvas." : "Edited in Canvas." }
+      : { chosenOption: option, status: "decided", rationale: "Chose option " + option + " in Canvas." };
+    const hash = sha256(JSON.stringify(editing ? [id, slug, operation, change.title, change.body, expectedDigest]
+      : [id, slug, option, expectedDigest]));
     const prior = receipts.replay(phone, key, method, hash);
-    const page = read(repo, slug);
-    if (prior) {
-      if (prior["pending"]) return refuse("outcome_unknown", "Check this page before applying again.");
-      if (prior["digest"] !== page.digest) return stale();
-      return detail(page);
+    if (prior?.["pending"]) return refuse("outcome_unknown", "Check this page before saving again.");
+    if (prior || !creating) {
+      const page = read(repo, slug);
+      if (prior) return prior["digest"] === page.digest ? detail(page) : stale();
+      if (expectedDigest !== page.digest) return stale();
+      if (!editing && !pages.pageOptions(page.body).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
     }
-    if (expectedDigest !== page.digest) return stale();
-    if (!pages.pageOptions(page.body).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
     const limit = writes.take(phone.deviceId, person, clock().getTime());
     if (limit !== "ok") refuse("rate_limited", "Wait before applying another choice.");
     // Reserve the tap before the external write. A crash leaves an uncertain receipt, never a second edit.
     const intent = receipts.claim(phone, key, method, hash, () => {
-      gate.approver(phone, "Only approvers can choose an option.");
+      gate.approver(phone, "Only approvers can change pages.");
       if (store.isDemo() || !gate.canSee(phone, repo)) return missing();
       return { pending: true };
     });
     if (intent["replayed"]) return refuse("outcome_unknown", "Check this page before applying again.");
     check();
     const now = clock();
-    const saved = pages.updatePage(repo, slug, { actor: person, now, chosenOption: option, status: "decided",
-      expectedDigest, rationale: "Chose option " + option + " in Canvas." });
+    const input = { actor: person, now, ...change };
+    const saved = expectedDigest === null ? pages.createPage(repo, slug, input)
+      : pages.updatePage(repo, slug, { ...input, expectedDigest });
     if (!saved.ok) {
-      if (saved.error === "stale") return stale();
+      if (saved.error === "stale" || saved.error === "exists") return stale();
       if (saved.status === 404) return missing();
-      return refuse("unavailable", "Couldn’t save the choice.");
+      return refuse("unavailable", "Couldn’t save this page.");
     }
     settleDeviceIdempotency(store.handle, phone.deviceId, key, "completed",
       JSON.stringify({ kind: "ok", value: { digest: saved.page.digest } }), now);

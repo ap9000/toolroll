@@ -76,6 +76,34 @@ test("Page selectors follow current thread ownership, project membership and wri
     }
     const changes = await serverRequest(server, root + "/layout?task=plan&base=head", alex);
     expect(JSON.parse(changes.body).base).toMatchObject({ state: "ok", body: made.page.body });
+    const write = (headers: typeof alex, fields: object, path = "") => serverRequest(server, root + path, headers, {
+      method: "POST", body: JSON.stringify({ project, title: "Notes", body: "First", rationale: "Write in Canvas", ...fields }),
+    });
+    const draftScope = JSON.parse(changes.body).draftScope;
+    expect(draftScope).toMatch(/^[a-f0-9]{64}$/);
+    const directory = JSON.parse((await serverRequest(server, "/library?format=workspace", alex)).body).view;
+    expect(directory.draftScope).toBe(draftScope);
+    const open = "/library?format=workspace&page=layout&project=" + project;
+    expect(JSON.parse((await serverRequest(server, open, alex)).body).view.detail.draftScope).toBe(draftScope);
+    expect(JSON.parse((await serverRequest(server, open, viewer)).body).view.detail).not.toHaveProperty("draftScope");
+    expect((await write(viewer, { slug: "notes", draftScope })).status).toBe(403);
+    expect((await write(alex, { slug: "notes", project: "0".repeat(64) })).status).toBe(404);
+    const created = await write(alex, { slug: "notes", draftScope });
+    expect(created.status).toBe(201);
+    const expectedDigest = JSON.parse(created.body).page.digest;
+    const edit = (fields: object) => write(alex, { expectedDigest, draftScope, ...fields }, "/notes");
+    expect((await edit({ expectedDigest: undefined })).status).toBe(400);
+    expect((await edit({ draftScope: "0".repeat(64) })).status).toBe(403);
+    expect((await edit({ project: libraryIdentity(other) })).status).toBe(404);
+    expect((await write(viewer, { expectedDigest }, "/notes")).status).toBe(403);
+    expect((await edit({ body: null })).status).toBe(400);
+    expect((await edit({ project: undefined, task: "plan" })).status).toBe(400);
+    const edited = await edit({ body: "Second", actor: "guest" });
+    expect(edited.status).toBe(200);
+    expect((await edit({ body: "Lost race" })).status).toBe(409);
+    expect(readPage(w.repo, "notes")).toMatchObject({ page: { body: "Second", frontmatter: {
+      updated_by: made.page.frontmatter.updated_by, chosen_option: null,
+    } } });
     const choose = (headers: typeof alex, fields: object) => serverRequest(server, root + "/layout", headers, {
       method: "POST", body: JSON.stringify({ status: "decided", rationale: "Prefer more room", chosenOption: "B",
         expectedDigest: made.page.digest, ...fields }),
@@ -94,7 +122,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);
     expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
   } finally {
-    server.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();
     dropCanvasWorld(w);
   }

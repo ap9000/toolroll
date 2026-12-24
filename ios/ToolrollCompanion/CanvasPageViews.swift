@@ -222,7 +222,7 @@ private struct CanvasPageCard: View {
         NavigationStack {
             PageDocument(app: app, project: project, slug: summary.slug, title: summary.title,
                          selection: selection, detail: $detail, message: $message, reload: reload,
-                         close: { presented = false }, sendImage: sendImage) {
+                         close: { presented = false }, sendImage: sendImage, editable: editable, refresh: refresh) {
                 if canEdit, detail != nil {
                     VStack(spacing: 8) {
                         if app.isOffline { Text("Offline").font(.footnote) }
@@ -351,6 +351,9 @@ private struct PageDocument<Footer: View>: View {
     let reload: Int
     let close: () -> Void
     let sendImage: ((PreparedAttachment) -> Void)?
+    var editable = true
+    var refresh: () -> Void = {}
+    @State private var writing = false
     @ViewBuilder let footer: () -> Footer
     @State private var changes = false
     @State private var loading = true
@@ -373,6 +376,20 @@ private struct PageDocument<Footer: View>: View {
     }
 
     var body: some View {
+        if writing, let current = detail, let owner = current.draftScope, current.canEdit == true, editable {
+            PhonePageWriting(app: app, project: project.id, owner: owner, original: current, cancel: { writing = false }) { value in
+                detail = value
+                message = nil
+                changes = false
+                writing = false
+                refresh()
+            }
+        } else {
+            reader
+        }
+    }
+
+    private var reader: some View {
         VStack(spacing: 12) {
             if let detail {
                 PageOptions(options: detail.options, key: $selection)
@@ -435,6 +452,11 @@ private struct PageDocument<Footer: View>: View {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
             }
             if let detail, failure == nil, !loading {
+                if editable, detail.canEdit == true, detail.draftScope != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Edit") { changes = false; writing = true }
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("More", systemImage: "ellipsis") {
                         if let url {
@@ -470,7 +492,7 @@ private struct PageDocument<Footer: View>: View {
                     openRoute(.task(id))
                 })
             } else {
-                LinkedPage(app: app, project: project, slug: target, close: close)
+                LinkedPage(app: app, project: project, slug: target, close: close, editable: editable)
             }
         }
         .task(id: "\(reload)-\(retry)-\(changes)") { await load() }
@@ -481,7 +503,7 @@ private struct PageDocument<Footer: View>: View {
     }
 
     private func load() async {
-        if detail != nil && (app.isOffline || (!loading && (!changes || detail?.base != nil))) && failure == nil {
+        if detail != nil && (detail?.base?.state == "edit" || app.isOffline || (!loading && (!changes || detail?.base != nil))) && failure == nil {
             loading = false
             return
         }
@@ -508,18 +530,119 @@ private struct PageDocument<Footer: View>: View {
     }
 }
 
+private struct PhonePageWriting: View {
+    let app: CompanionAppState
+    let project: String
+    let owner: String
+    let original: CanvasPageDetail?
+    let cancel: () -> Void
+    let saved: (CanvasPageDetail) -> Void
+
+    var body: some View {
+        let session = app.canvasSession
+        CanvasPageWritingSurface(project: project, owner: owner, original: original, save: { edit in
+            guard session == app.canvasSession, app.canRunActions else { throw CancellationError() }
+            let result = try await app.canvasFetch { try await $0.savePage(edit) }
+            guard session == app.canvasSession else { throw CancellationError() }
+            return result
+        }, latest: { slug in
+            try await app.canvasFetch { [project] in try await $0.page(project: project, slug: slug, head: false) }
+        }, cancel: cancel, saved: saved, preview: { PagePreview(markdown: $0) },
+           changes: { PageChanges(detail: $0, option: nil) })
+        .id(owner + project + (original?.page.slug ?? ""))
+        .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+struct CanvasProjectPages: View {
+    let app: CompanionAppState
+    let canvas: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var list: CanvasPageList?
+    @State private var failed = false
+    @State private var creating = false
+    @State private var selected: String?
+    @State private var detail: CanvasPageDetail?
+    @State private var selection = ""
+    @State private var message: String?
+    @State private var revision = 0
+
+    private func back() {
+        selected = nil
+        detail = nil
+        selection = ""
+        message = nil
+        revision += 1
+    }
+
+    var body: some View {
+        NavigationStack {
+            if let list, creating, list.canEdit, let owner = list.draftScope {
+                PhonePageWriting(app: app, project: list.project.id, owner: owner, original: nil,
+                                 cancel: { creating = false }) { saved in
+                    detail = saved
+                    selected = saved.page.slug
+                    creating = false
+                }
+            } else if let list, let selected {
+                PageDocument(app: app, project: list.project, slug: selected, title: "Canvas", selection: $selection,
+                             detail: $detail, message: $message, reload: 0, close: back, sendImage: nil,
+                             editable: list.canEdit) { EmptyView() }
+            } else {
+                directory.navigationTitle("Pages").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                        if list?.canEdit == true && list?.draftScope != nil {
+                            ToolbarItem(placement: .primaryAction) { Button("New page") { creating = true } }
+                        }
+                    }
+            }
+        }
+        .presentationDetents([.large])
+        .task(id: revision) {
+            let session = app.canvasSession
+            failed = false
+            do {
+                let value = try await app.canvasFetch { [canvas] in try await $0.pages(canvas: canvas) }
+                guard !Task.isCancelled, session == app.canvasSession else { return }
+                list = value
+            } catch {
+                if !Task.isCancelled { list = nil; failed = true }
+            }
+        }
+    }
+
+    @ViewBuilder private var directory: some View {
+        if let list {
+            if list.pages.isEmpty {
+                ContentUnavailableView(list.draftScope == nil ? "No pages yet." : "Create your first page in Canvas.", systemImage: "doc")
+            } else {
+                List(list.pages) { page in
+                    Button { selected = page.slug } label: {
+                        Text(verbatim: page.title).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
+            }
+        } else if failed {
+            Text("Couldn’t load pages.")
+            Button("Try again") { revision += 1 }
+        } else { ProgressView("Loading pages") }
+    }
+}
+
 private struct LinkedPage: View {
     let app: CompanionAppState
     let project: CanvasPageProject
     let slug: String
     let close: () -> Void
+    var editable = true
     @State private var selection = ""
     @State private var detail: CanvasPageDetail?
     @State private var message: String?
 
     var body: some View {
         PageDocument(app: app, project: project, slug: slug, title: "Canvas", selection: $selection,
-                     detail: $detail, message: $message, reload: 0, close: close, sendImage: nil) { EmptyView() }
+                     detail: $detail, message: $message, reload: 0, close: close, sendImage: nil, editable: editable) { EmptyView() }
     }
 }
 
@@ -529,12 +652,13 @@ private struct PageChanges: View {
     @State private var lines: [CanvasPageDiff.Line]?
 
     var body: some View {
-        if let base = detail.base, base.state == "none" || (base.state == "ok" && base.body != nil) {
+        if let base = detail.base, base.state == "none" || (["ok", "edit"].contains(base.state) && base.body != nil) {
             if base.state == "none" {
                 Text("Nothing saved in git yet, so everything here is new.").foregroundStyle(.secondary)
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let lines {
+                    if lines.isEmpty && base.state == "edit" { Text("The title and text are the same.") }
                     if lines.isEmpty && base.state == "ok" { Text("No changes since the last commit.") }
                     ForEach(lines.indices, id: \.self) { index in
                         switch lines[index] {
@@ -548,7 +672,9 @@ private struct PageChanges: View {
                 } else { ProgressView() }
             }
             .task(id: detail.page.digest) {
-                let result = await Task.detached(priority: .userInitiated) { [option, body = detail.page.body] in
+                let result = await Task.detached(priority: .userInitiated) { [option, detail] in
+                    if base.state == "edit" { return CanvasPageDiff.lines(old: base.body ?? "", new: detail.fullText) }
+                    let body = detail.page.body
                     let old = CanvasPageParts.split(base.body ?? "").body(for: option, earlier: true)
                     return CanvasPageDiff.lines(old: old, new: CanvasPageParts.split(body).body(for: option))
                 }.value

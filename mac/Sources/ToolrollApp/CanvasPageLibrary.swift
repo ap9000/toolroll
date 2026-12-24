@@ -25,13 +25,16 @@ struct CanvasPageLibrary: View {
                         Text("Pages").foregroundStyle(.secondary)
                         if let list = pages.list { Text(verbatim: list.project.name).lineLimit(1) }
                         Spacer()
+                        if pages.source == source, pages.list?.canEdit == true, pages.list?.draftScope != nil {
+                            Button("New page") { pages.startPage() }.buttonStyle(.borderless)
+                        }
                     }.padding(16).background(.bar)
                     if let list = pages.list, pages.source == source {
                         if !list.invalid.isEmpty {
                             Text("Some pages couldn’t be read.").foregroundStyle(.secondary).padding()
                         }
                         if list.pages.isEmpty {
-                            ContentUnavailableView("No pages", systemImage: "doc")
+                            ContentUnavailableView(list.draftScope == nil ? "No pages yet." : "Create your first page in Canvas.", systemImage: "doc")
                         } else {
                             List(list.pages) { page in
                                 Button { pages.show(page.slug) } label: {
@@ -61,6 +64,6 @@ struct CanvasPageLibrary: View {
         .task(id: source) { await pages.connect(source) }
         .onChange(of: pages.leftLibrary) { _, left in if left { dismiss() } }
         .onChange(of: active) { _, now in if now == .key { Task { await pages.refresh() } } }
-        .onExitCommand { if pages.open { pages.close() } else { dismiss() } }
+        .onExitCommand { if pages.writing { return }; if pages.open { pages.close() } else { dismiss() } }
     }
 }

@@ -53,7 +53,7 @@ struct CanvasPageSplit: ViewModifier {
             if now == .key { Task { await pages.refresh() } }
         }
         .onKeyPress(.escape) {
-            guard visible, !pages.showLibrary,
+            guard visible, !pages.writing, !pages.showLibrary,
                   (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
                   pages.presentation.escape(menuOpen: NSApp.mainMenu?.highlightedItem != nil) else { return .ignored }
             if !pages.open { pages.close() }
@@ -135,7 +135,7 @@ struct CanvasPageCards: View {
                 }
             }
             .lineLimit(1)
-            .disabled(pages.applying)
+            .disabled(pages.applying || pages.writing)
             if let message = pages.message, pages.receipt == card.slug, pages.name != card.slug {
                 Text(message).font(.callout)
             }

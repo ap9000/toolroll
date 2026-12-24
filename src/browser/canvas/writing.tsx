@@ -1,0 +1,194 @@
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import type { PageRead, PageRecord } from "../../contracts/canvas-page.js";
+import { FormToken } from "../ui/index.js";
+import { KButton } from "../ui/kit/index.js";
+import { keyed } from "../mutation-key.js";
+import { loadDocument } from "../navigate.js";
+import { Changes } from "./changes.js";
+import { pageLink, Preview } from "./markdown.js";
+
+export const api = "/engine/canvas/pages";
+
+export async function read(slug: string, project: string, base = false): Promise<PageRead> {
+  const query = new URLSearchParams({project});
+  if (base) query.set("base","head");
+  const response = await fetch(api + "/" + encodeURIComponent(slug) + "?" + query, {cache:"no-store", redirect:"error"});
+  if (!response.ok) throw new Error("Page unavailable", { cause: response.status });
+  return response.json();
+}
+const limit = 256 * 1024;
+type Text = { title: string; body: string };
+type Draft = Text & { slug: string; digest: string | null; mine?: Text };
+const documentText = ({title,body}:Text) => title + "\n" + body;
+const fromPage = (p: PageRecord) => ({title:p.frontmatter.title, body:p.body});
+export const savedText = (p: PageRecord) => documentText(fromPage(p));
+const fits = (t:Text) => typeof t.title === "string" && t.title.length <= 200 &&
+  typeof t.body === "string" && new TextEncoder().encode(t.body).length <= limit;
+
+export function draftKey(owner:string, project:string, slug = "") {
+  return ["toolroll.page",owner,project,slug].join(".");
+}
+
+export function recover(key:string, slug?:string): Draft | null {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (data && typeof data.slug === "string" && fits(data) && (!data.mine || fits(data.mine)) &&
+        (slug ? typeof data.digest === "string" && data.slug === slug && /^[a-f0-9]{64}$/.test(data.digest) :
+          /^page-[a-f0-9]{32}$/.test(data.slug) && data.digest === null)) return data;
+  } catch { /* Editing still works when local storage is unavailable. */ }
+  return null;
+}
+
+export function Writing({owner,project,original,cancel,saved}: {
+  owner:string; project:string; original?:PageRead; cancel:() => void; saved?:(detail:PageRead, before:string) => void;
+}) {
+  const csrf = useContext(FormToken);
+  const storage = draftKey(owner,project,original?.page.slug);
+  const [base,setBase] = useState(original);
+  const [draft,setDraft] = useState<Draft>(() => recover(storage,original?.page.slug) ?? (original ?
+    {...fromPage(original.page), slug:original.page.slug, digest:original.page.digest} :
+    {slug:"page-" + crypto.randomUUID().replaceAll("-",""),digest:null,title:"",body:""}));
+  const [preview,show] = useState(false);
+  const [message,say] = useState("");
+  const [copyText,setCopyText] = useState("");
+  const [warning,warn] = useState("");
+  const [busy,setBusy] = useState(false);
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  const current = base?.page;
+  const conflict = current && draft.digest !== current.digest ? current : null;
+  const dirty = !!draft.mine || !!conflict || (current ? draft.title !== current.frontmatter.title || draft.body !== current.body : !!(draft.title || draft.body));
+  const title = draft.title.trim();
+  const valid = !busy && !conflict && title && (!current || title !== current.frontmatter.title || draft.body !== current.body);
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    const leave = (event:BeforeUnloadEvent) => {
+      if (mounted.current) { event.preventDefault(); event.returnValue = true; }
+    };
+    window.addEventListener("beforeunload",leave);
+    return () => window.removeEventListener("beforeunload",leave);
+  },[dirty]);
+
+  function change(next:Draft, latest = current) {
+    if (!fits(next)) { say("Use up to 200 characters for the title and keep the page under 256 KB."); return; }
+    setCopyText("");
+    setDraft(next);
+    say("");
+    try {
+      if (!next.mine && next.digest === (latest?.digest ?? null) && next.title === (latest?.frontmatter.title ?? "") &&
+          next.body === (latest?.body ?? "")) localStorage.removeItem(storage);
+      else localStorage.setItem(storage,JSON.stringify(next));
+      warn("");
+    } catch { warn("Can’t keep a draft on this device. Copy your text before leaving."); }
+  }
+  async function copy() {
+    const text = documentText(conflict ? draft : draft.mine ?? draft);
+    try { await navigator.clipboard.writeText(text); say("Copied."); }
+    catch { setCopyText(text); say("Select your text and copy it."); }
+  }
+  function discard() {
+    if (pending.current || (dirty && !confirm("Discard your unsaved changes?"))) return;
+    try { localStorage.removeItem(storage); } catch { /* Storage disabled. */ }
+    cancel();
+  }
+  async function save() {
+    if (!valid || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    say("");
+    try {
+      const path = current ? api + "/" + encodeURIComponent(draft.slug) : api;
+      const response = await fetch(path, {
+        method:"POST", redirect:"error", headers:keyed({"content-type":"application/json","x-csrf-token":csrf}),
+        body:JSON.stringify({project, draftScope:owner, title, body:draft.body,
+          ...(current ? {expectedDigest:draft.digest,rationale:"Edited in Canvas."} : {slug:draft.slug,rationale:"Created in Canvas."})}),
+      });
+      if (!mounted.current) return;
+      if (response.status === 409) {
+        const detail = await read(draft.slug,project);
+        if (!detail.canEdit || detail.draftScope !== owner || detail.project.id !== project || detail.page.slug !== draft.slug) throw Error();
+        setBase(detail);
+        show(false);
+        return;
+      }
+      if (!response.ok) {
+        say(response.status === 403 ? "You can’t save this page. Copy your text before leaving." :
+          response.status === 413 || response.status === 400 ? "Check the title and shorten the page, then save again." :
+          "Couldn’t save. Check your connection and try again.");
+        return;
+      }
+      const result = await response.json();
+      if (!mounted.current) return;
+      if (!result.ok || result.project.id !== project || result.page.slug !== draft.slug || result.draftScope !== owner ||
+          result.page.frontmatter.title !== title || result.page.body !== draft.body) throw Error();
+      try {
+        const stored = recover(storage,original?.page.slug);
+        if (stored?.slug === draft.slug && stored.title === draft.title && stored.body === draft.body) localStorage.removeItem(storage);
+      } catch { /* Storage disabled. */ }
+      mounted.current = false;
+      if (saved && current && original) saved({...result, links:[], backlinks:[]}, savedText(current));
+      else {
+        if (!current) {
+          try { sessionStorage.setItem("toolroll.createdPage",owner + project + result.page.digest); } catch { /* Optional comparison. */ }
+        }
+        loadDocument(pageLink(project,draft.slug));
+      }
+    } catch { say("Couldn’t confirm the save. Check your connection and try again."); }
+    finally { pending.current = false; setBusy(false); }
+  }
+  useLayoutEffect(() => {
+    const keys = (event:KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
+      const saving = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
+      if (!saving && event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (saving) void save(); else discard();
+    };
+    window.addEventListener("keydown",keys,true);
+    return () => window.removeEventListener("keydown",keys,true);
+  });
+
+  const meta = conflict?.frontmatter;
+  const time = meta?.updated_at && Date.parse(meta.updated_at);
+  return <div className="cv-writing" data-page-dirty={dirty || undefined}>
+    <header className="cv-top">
+      <KButton variant="ghost" label="Cancel" disabled={busy} onClick={discard} />
+      {(conflict || draft.mine || warning || message) && <KButton label={draft.mine && !conflict ? "Copy earlier draft" : "Copy mine"}
+        onClick={() => void copy()} />}
+      {conflict ? <KButton variant="primary" label="Edit latest" onClick={() => {
+        change({...fromPage(conflict), slug:draft.slug, digest:conflict.digest, mine:{title:draft.title, body:draft.body}},conflict);
+      }} /> : <>
+        <KButton variant="ghost" label={preview ? "Write" : "Preview"} onClick={() => show(!preview)} />
+        <KButton variant="primary" label="Save" disabled={!valid} busy={busy && "Saving…"} onClick={() => void save()} />
+      </>}
+    </header>
+    <div role="status" className="cv-info">{[warning,message].filter(Boolean).join(" ")}</div>
+    {copyText && <textarea className="cv-copy-text" readOnly aria-label="Your draft" autoFocus onFocus={e => e.target.select()} value={copyText} />}
+    <div className="cv-body"><div className="cv-paper">
+      {conflict && meta ? <>
+        <p role="alert">{meta.updated_by || "Someone"} saved a new version{time && Number.isFinite(time) ? " on " + new Date(time).toLocaleString() : ""}.</p>
+        <p>Changes from their version to yours</p>
+        <Changes base={{state:"edit",body:savedText(conflict)}} current={documentText(draft)} option="" />
+      </> : preview ? <>
+        <h1 className="cv-title">{draft.title}</h1>
+        <Preview text={draft.body} project={project} />
+      </> : <>
+        <input className="cv-title" aria-label="Title" placeholder="Title" autoFocus={!current} maxLength={200}
+          disabled={busy} value={draft.title} onChange={e => change({...draft,title:e.target.value})}
+          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) ref.current?.focus(); }} />
+        <textarea ref={ref} aria-label="Markdown" placeholder="Write in Markdown" autoFocus={!!current}
+          disabled={busy} value={draft.body} onChange={e => change({...draft,body:e.target.value})} />
+      </>}
+    </div></div>
+  </div>;
+}
+
+export function NewPage({project,owner,cancel}: {project:string;owner:string;cancel:() => void}) {
+  return <section className="cv-pane" data-library data-canvas-pane="" aria-label="Canvas">
+    <Writing {...{project,owner,cancel}} />
+  </section>;
+}
