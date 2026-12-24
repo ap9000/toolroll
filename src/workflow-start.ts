@@ -13,7 +13,7 @@ import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js"
 import { EVIDENCE_WORDS } from "./approval-summary.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, prepareFlowButton, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { FLOW_TEMPLATES } from "./flows.js";
+import { FLOW_TEMPLATES, flowReviewLabel } from "./flows.js";
 import { historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
@@ -182,7 +182,8 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
   const zone = config?.zone ?? definition.start;
   const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: config, first: zone, pressed: button?.id });
   return { repo, revision, title: flow.name, button: "Start", operation: button ? "button" : "manual",
-    lines: [config ? config.questions[0] + "\n" + text.title : text.title, ...(description ? [description] : []), ...steps.lines],
+    lines: [config ? flowReviewLabel(config.questions[0]!) + "\n" + flowReviewLabel(text.title) : flowReviewLabel(text.title),
+      ...(description ? [flowReviewLabel(description)] : []), ...steps.lines],
     exact: { flow: flow.id, steps: steps.exact, button: button && [button.id, button.updatedAt, config], text },
     run: () => {
       const added = prepared ? prepared.press()
@@ -197,12 +198,12 @@ function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, ph
   if (phone && "answers" in target && target.answers.some(unsafe)) throw Error(onMac);
   const draft = build(store, who, target, now, phone);
   const { repo, title, lines, button, operation, revision, proposal = 0, stamp = "", exact } = draft;
-  const display = { title, project: projectName(repo), lines, button };
+  const display = { title: proposal ? title : flowReviewLabel(title), project: projectName(repo), lines, button };
   const words = JSON.stringify({ display, exact });
   if (!proposal) checkWorkflowText([title, display.project, ...lines], phone);
   if (phone && (unsafe(words) || lines.length > 40 || Buffer.byteLength(JSON.stringify(display)) > 22 * 1024)) throw Error(onMac);
   const digest = hash({ target, operation, revision, repo, exact, display, actor: who.name, generation: who.generation, ceiling: who.ceilingDigest });
-  const binding: WorkflowBinding = { verb: "flow", action: "workflow", stamp, operation, revision, proposal, project: hash(repo), sawDigest: digest, title: button + " · " + title };
+  const binding: WorkflowBinding = { verb: "flow", action: "workflow", stamp, operation, revision, proposal, project: hash(repo), sawDigest: digest, title: button + " · " + display.title };
   return { draft, binding, display: { ...display, digest } };
 }
 

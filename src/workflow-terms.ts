@@ -3,7 +3,7 @@ import { hasDisguisedText } from "./decision.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { describeStandingOrder } from "./flow-schedule.js";
 import { describeTrigger, readTriggerConfig, takesDeliveries, triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
-import { flowTerms, type FlowDefinition } from "./flows.js";
+import { flowReviewLabel, flowTerms, type FlowDefinition } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
@@ -30,7 +30,7 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   const step = (id: string) => {
     const stage = definition.stages.find(s => s.id === id);
     if (!stage) throw Error(changed);
-    return stage.title;
+    return flowReviewLabel(stage.title);
   };
   if (!flow && !trigger) lines.push("Starts when you add a run.");
   for (const { id, state, config } of starts) {
@@ -39,13 +39,13 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     if (config.kind === "flow") {
       const source = store.getFlow(config.flow);
       if (!source || !who.repos.includes(source.repo) || !store.accountCanAccess(who.name, source.repo)) throw Error("A start needs another project.");
-      project = " in " + projectName(source.repo);
+      project = " in " + flowReviewLabel(projectName(source.repo));
     }
     const label = state === "paused" ? "Paused" : id === pressed ? "Using" : flow ? "Also starts from" : "Starts from";
     const source = id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store);
-    lines.push(label + " · " + source + project + (flow && id !== pressed ? " → " + step(config.zone ?? definition.start) : ""));
+    lines.push(label + " · " + flowReviewLabel(source) + project + (flow && id !== pressed ? " → " + step(config.zone ?? definition.start) : ""));
     if (config.kind === "schedule") {
-      if (config.description) lines.push(config.description);
+      if (config.description) lines.push(flowReviewLabel(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
       if (config.secrets?.length) lines.push("Uses saved secrets · " + config.secrets.join(", "));
       if (config.order) lines.push(...describeStandingOrder(config.order, repo, config.schedule));
@@ -82,5 +82,5 @@ export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: 
   if (!create) steps.lines.unshift(action.terms[0]!);
   const title = create ? String(action.request["name"]) : flow!.name;
   checkWorkflowText([title, projectName(action.repo), ...steps.lines], phone);
-  return { ...steps, title, button: create ? "Create workflow" : "Start" };
+  return { ...steps, title: flowReviewLabel(title), button: create ? "Create workflow" : "Start" };
 }

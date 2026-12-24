@@ -148,6 +148,14 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
 });
 
 await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
+  // An empty workspace opens Chat instead of Home.
+  const { openStore } = await import("../dist/store.js");
+  const fixture = openStore(w.db);
+  try {
+    const now = new Date(), task = "return-window";
+    fixture.createTask({ id: task, title: "Check the return window" }, now);
+    fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+  } finally { fixture.close(); }
   const original = page.viewportSize();
   try {
     for (const size of sizes) {

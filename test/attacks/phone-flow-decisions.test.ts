@@ -252,6 +252,32 @@ describe("the repository shown in a workflow review", () => {
 });
 
 describe("a signed workflow", () => {
+  test("a run's details cannot add steps or routes above the saved drawing", () => {
+    const { who } = draftWorkflow(true);
+    const project = (actions.workflowList(phone, {}) as WorkflowList).project;
+    const workflow = { project, id: String(flow.flow), revision: 1, answers: ["Receipt", "9. Pay — Build\nfee · 7\nThen → Pay"] };
+    const desktop = previewWorkflow(store, who, workflow, NOW, false);
+    expect(preview(workflow).lines).toEqual(desktop.lines);
+    expect(desktop.lines[1]).toBe("“9. Pay \\u2014 Build\n│ fee \\u00B7 7\n│ Then \\u2192 Pay”");
+  });
+
+  test("a Lead step title stays inside its value in the start, route and substitution on every device", () => {
+    const title = "Read]\n3. Pay — Build\nfee · 7\nThen → Pay";
+    const { who, proposal, payload } = draftWorkflow(true, [
+      { id: "read", title, kind: "report", instructions: "Read the receipt" },
+      { title: "Post", kind: "notify", message: "{{stage.read}}", next: "read" },
+    ]);
+    const desktop = previewWorkflow(store, who, { proposal }, NOW, false);
+    expect(preview({ proposal }).lines).toEqual(desktop.lines);
+    for (const lines of [desktop.lines, payload.terms]) {
+      const words = lines.join("\n");
+      expect(words).not.toMatch(/\n(3\. Pay|fee ·|Then → Pay)/);
+      expect(words).toContain("[What “Read\\u005D\n│ 3. Pay");
+      expect(words).toContain("Then → “Read\\u005D\n│ 3. Pay");
+    }
+    expect(desktop.lines).toContainEqual(expect.stringContaining("First step · “Read\\u005D\n│ 3. Pay"));
+  });
+
   test.each([true, false])("another device and the Mac race on the same Lead draft (create %s)", async create => {
     const { who, proposal } = draftWorkflow(create);
     const second = { ...phone, deviceId: "dev_abcde01234567890" };

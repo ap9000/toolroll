@@ -92,7 +92,7 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { getDecision, recordDecision, retireDecision } from "./project-memory.js";
 import { resumeTaskStop, taskControlOf } from "./task-control.js";
 import { addToolTo, catalogTool, projectToolsOf, removeToolFrom, toolCommandLine, validateToolSpec, type ToolSpec } from "./project-tools.js";
-import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewLabel, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { saveScript, scriptDigest, validateScript } from "./flow-scripts.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
@@ -894,9 +894,9 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         if (takesDeliveries(config)) throw Error("Webhook addresses are secrets, so they are set up on the flow's Triggers panel.");
         if (config.kind === "github") state["projectRemote"] = githubRepoOf(store, repo);
         request["trigger"] = config;
-        terms.push(`Starts cards from: ${describeTrigger(config, store)}. Only what happens from now on counts.`);
+        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store))}. Only what happens from now on counts.`);
       }
-      return { state, title: `Create the ${name} workflow in ${project}`, terms };
+      return { state, title: `Create the ${flowReviewLabel(name)} workflow in ${flowReviewLabel(project)}`, terms };
     },
     run: ({ store, payload, req, actor, now }) => {
       const id = store.transact(() => {
@@ -937,8 +937,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       Object.assign(request, { name, definition });
       return {
         state: { flow: flow.id, revision: flow.revision },
-        title: `Change the ${flow.name} flow`,
-        terms: [...(name !== flow.name ? [`Renames it to ${name}.`] : []), ...(redrawn ? flowTerms(definition, before) : [])],
+        title: `Change the ${flowReviewLabel(flow.name)} flow`,
+        terms: [...(name !== flow.name ? [`Renames it to ${flowReviewLabel(name)}.`] : []), ...(redrawn ? flowTerms(definition, before) : [])],
       };
     },
     run: ({ store, payload, req, actor, options, now }) => {
@@ -962,8 +962,9 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       return {
         state: { flow: flow.id, revision: flow.revision, drawing: flowDigest(definition), scripts: scriptVersions(store, flow.repo, definition),
           starts: hash(store.flowTriggers(flow.id).map(row => [row.id, row.state, row.configJson])) },
-        title: `Add ${quoted(words.title)} to ${flow.name}`,
-        terms: [words.description === null ? words.title : `${words.title}\n${words.description}`, `Starts in ${stage.title}: ${FLOW_KIND_WORDS[stage.kind].about}`],
+        title: `Add ${flowReviewLabel(words.title)} to ${flowReviewLabel(flow.name)}`,
+        terms: [[words.title, ...(words.description ? [words.description] : [])].map(flowReviewLabel).join("\n"),
+          `Starts in ${flowReviewLabel(stage.title)}: ${FLOW_KIND_WORDS[stage.kind].about}`],
       };
     },
     run: ({ store, req, actor, options, now, payload }) => {

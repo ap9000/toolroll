@@ -8,6 +8,7 @@ the older format.
 ## Unreleased
 
 - **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.
+- Workflow reviews now distinguish quoted text from steps, fields, routes and values filled in at run time.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 - The main button on a task, such as Define the task, is readable again in chat and Work.
 
