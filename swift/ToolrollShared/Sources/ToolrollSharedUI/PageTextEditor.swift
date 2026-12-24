@@ -209,7 +209,8 @@ private enum Format: String, CaseIterable {
                 result += new + line.dropFirst(old.count)
                 here += count
                 if here < end {
-                    let size = source.character(at: here) == 13 && here + 1 < end && source.character(at: here + 1) == 10 ? 2 : 1
+                    let ending = source.character(at: here), next = here + 1 < end ? source.character(at: here + 1) : 0
+                    let size = ending == 13 && next == 10 ? 2 : 1
                     result += source.substring(with: NSRange(location: here, length: size))
                     here += size
                 }
