@@ -7,6 +7,7 @@ import { register } from "./runner.js";
 import { afterEach, expect, test, vi } from "vitest";
 import { makeFixture, OK, T0 } from "../test/build-checkout.js";
 import { childHosts, insertRepair } from "../test/child-host.js";
+import { fakePid } from "../test/fake-pid.js";
 import * as builders from "./builder.js";
 import * as reviews from "./build-review.js";
 import * as engine from "./engine-launch.js";
@@ -61,7 +62,7 @@ test.each([false, true])("startup cleanup needs a watch that still holds custody
     now = new Date(+T0 + 1);
     const successor = active ? null : take();
     const lookup = vi.spyOn(store, "getRunner");
-    census.resolve({ status: "ok", records: [{ pid: 123, started: "fixture" }], liveRuntimes: [], livePids: [], liveCount: 0 });
+    census.resolve({ status: "ok", records: [{ pid: fakePid(1), started: "fixture" }], liveRuntimes: [], livePids: [], liveCount: 0 });
     await Promise.all(starts);
     expect(currentClaim(store, ref, now)).toEqual(successor);
     expect(verify).toHaveBeenCalledTimes(active ? 1 : 0);
