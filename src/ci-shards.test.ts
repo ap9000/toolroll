@@ -109,6 +109,12 @@ describe("pipeline-speed A: the shards' join", () => {
     write(scratch, "outside/e.test.ts", "");
     symlinkSync(join(scratch, "outside"), join(tree, "src", "linked"));
     expect(inventory(tree)).toEqual(["src/a.test.ts", "src/deep/b.test.ts", "test/attacks/c.test.ts"]);
+    // An existing manifest, including a link, must never redirect the trusted planner's write.
+    const target = join(scratch, "outside/e.test.ts");
+    symlinkSync(target, join(tree, ".macos-pr.json"));
+    const plan = spawnSync(process.execPath, [join(REPO, "scripts/ci-timings.mjs"), "plan-macos-pr", tree, base], { encoding: "utf8" });
+    expect(plan.status).toBe(1);
+    expect(readFileSync(target, "utf8")).toBe("");
   });
 
   test("the reports' folder holds exactly one report per shard folder of this Node version, nothing else", () => {
@@ -166,6 +172,88 @@ describe("ci-speed item 3: the macOS lane", () => {
     // It is a lane, not the suite: the release policy's own attacks run on Linux only.
     expect(lane).not.toContain("test/attacks/auto-approve-green.test.ts");
     expect(lane.length).toBeLessThan(all.length / 2);
+  });
+
+  test("macos-pr follows host decisions and capabilities, independent of names and fixtures", () => {
+    const tree = join(scratch, "pr-policy");
+    const inside = [
+      "process.platform /* host */ === 'darwin'", '"linux" !== os.platform()', "platform() == 'linux'", "`uses ${process.platform === 'darwin' ? a : b}`",
+      "if (macosFenceAvailable()) {}", "if (INSIDE_FENCE) {}", "if (cameraAvailable()) {}",
+      "test.skipIf(process.platform === 'win32' || !native)", "describe.runIf(hasKey)", "ctx.skip(reason)", "test(name, { skip: !supported }, run)",
+      "needs(t, osFence())", "needs (testContext, seatbelt())", "needs(context(), osFence())",
+      "needs(ctx, seatbelt())", "needs(ctx, osFence())", "needs(ctx, codexSandbox())",
+    ];
+    const outside = [
+      "// process.platform === 'darwin'", "/* macosFenceAvailable() */", "run({ platform: 'darwin' })",
+      "test.skipIf(process.platform === 'win32')", "test.runIf(process.platform !== 'win32')", "test.skipIf(SOCKETS_TOO_DEEP)", "test.skipIf(lan === undefined)",
+      "const fixture = \"process.platform === 'linux'\"",
+    ];
+    [...inside, ...outside].forEach((source, i) => write(tree, `src/checkout-${i}.test.ts`, source));
+    const expected = inside.map((_, i) => `src/checkout-${i}.test.ts`);
+    symlinkSync("absent", join(tree, "src/link-out.test.ts"));
+    expect(laneFiles(tree, "macos-pr")).toEqual([...expected, "src/link-out.test.ts"].sort());
+    expect(laneFiles(tree, "macos-pr", ["src/gone.test.ts"])).toEqual(["src/gone.test.ts"]);
+  });
+
+  test("macos-pr covers every native probe and every removal still runs in both complete inventories", () => {
+    const all = inventory(REPO);
+    const kept = new Set(laneFiles(REPO, "macos-pr"));
+    for (const suite of ["shared-deps-cow", "stop-proof", "isolated-env", "folder-look", "shutdown-proof", "pipes-after-exit",
+      "ci-candidate", "deploy-stop", "agent-thread/session", "agent-thread/session.slow", "agent-thread/providers",
+      "agent-thread/coding-compat.slow", "protected-storage-spawn", "subscription-chat", "shell-path", "test-home-guard",
+      "evidence", "grant", "evals.slow", "release-check-report.slow", "e2e-scripts.slow", "orphan-sweep", "run-closeout", "run-host", "server/console-folder-hang"]) {
+      expect(kept, suite).toContain(`src/${suite}.test.ts`);
+    }
+    for (const file of LANES["macos-pr"].smoke) expect(kept.has(file), file).toBe(true);
+    for (const probe of Object.values(NATIVE_PROBES)) {
+      const native = new RegExp(probe.source);
+      expect(all.filter(file => native.test(readFileSync(join(REPO, file), "utf8")) && !kept.has(file))).toEqual([]);
+    }
+    const removed = laneFiles(REPO, "macos").filter(file => !kept.has(file));
+    expect(removed.length).toBeGreaterThan(0);
+    // Linux leaves the lane unset and nightly sets all. Check Vitest's actual include expression for both.
+    const config = readFileSync(join(REPO, "vitest.config.ts"), "utf8");
+    expect(config).toContain('include: lane === undefined || lane === "" || lane === "all" ? ' + JSON.stringify(INCLUDE).replace('","', '", "'));
+    for (const file of removed) expect(all, file).toContain(file);
+    const missing = new Map([[1, report([file(removed[0]!, 1, 1)])]]);
+    expect(linuxSkipsProblem(missing, kept, { shards: 1, root })).toMatch(/ran in no macOS shard/);
+    expect(linuxSkipsProblem(new Map(), kept, { shards: 1, root })).toMatch(/no readable report/);
+  });
+
+  test.each([
+    ["needs(ctx, osFence())", "useFence(t)"],
+    ["needs(ctx, seatbelt())", "useSeatbelt(t)"],
+    ["needs(ctx, osFence())", "needs(t, osFence())"],
+    ["liveUse(store)", "useComputer(store)"],
+    ["process.platform === 'darwin'", "isMac()"],
+    ["process.platform === 'darwin'", "switch (process.platform) { case 'darwin': break }"],
+    ["process.platform === 'darwin'", "const os = process.platform; if (os === 'darwin') {}"],
+    ["process.platform === 'darwin'", "const re = /[`]/; process.platform === 'darwin'; const end = /[`]/"],
+    ["process.platform === 'darwin'", 'const re = /["]/; process.platform === "darwin"; const end = /["]/'],
+  ])("macos-pr still requires the file after %s becomes %s", (before, after) => {
+    const tree = mkdtempSync(join(scratch, "union-")), trusted = join(tree, "base");
+    const script = join(REPO, "scripts/ci-shards.mjs");
+    write(trusted, "src/kept.test.ts", before);
+    write(trusted, "src/deleted.test.ts", before);
+    write(tree, "src/kept.test.ts", after);
+    write(tree, "src/added.test.ts", "needs(ctx, seatbelt())");
+    write(tree, "src/plain.test.ts", "ordinary()");
+    const rows = ["added", "kept"].map(id => ({ ...file(id), name: join(tree, `src/${id}.test.ts`) }));
+    const verify = (files: FileResult[]) => {
+      write(tree, "mac/shard-24-1/shard-report.json", JSON.stringify(report(files)));
+      write(tree, "linux/shard-24-1/shard-report.json", JSON.stringify(report(rows)));
+      return spawnSync(process.execPath, [script, "verify", join(tree, "mac"), "--root", tree, "--base", trusted,
+        "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", "macos-pr", "--linux-reports", join(tree, "linux"), "--linux-shards", "1"], { encoding: "utf8" });
+    };
+    const missing = verify(rows.slice(0, 1));
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("ran in no shard (src/kept.test.ts)");
+    const plan = spawnSync(process.execPath, [join(REPO, "scripts/ci-timings.mjs"), "plan-macos-pr", tree, trusted], { encoding: "utf8" });
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(tree, ".macos-pr.json"), "utf8"))).toEqual(["src/added.test.ts", "src/kept.test.ts"]);
+    write(tree, ".macos-pr.json", "[]");
+    expect(verify(rows).status).toBe(0);
+    expect(verify(rows.slice(0, 1)).status).toBe(1);
   });
 
   test("the join judges the lane: the shards must run exactly its files, once", () => {
@@ -288,13 +376,13 @@ describe("Codex review round 1, P1: what Linux skips, the macOS lane runs", () =
     expect(linuxSkipsProblem(linux, new Set(), { shards: 0, root: tree })).toMatch(/no Linux shard count/);
   });
 
-  test("the command line refuses a lane without the Linux reports, and fails a lane that misses a Linux skip", () => {
+  test.each(["macos", "macos-pr"])("the command line refuses %s without Linux reports or with a missed skip", lane => {
     const tree = join(scratch, "linux-skips-cli");
     write(tree, "src/mac.test.ts", "test('m', () => { if (process.platform === 'darwin') {} });\n");
     write(tree, "src/plain.test.ts", "test('p', () => {});\n");
     const mac = join(scratch, "mac-reports"), lin = join(scratch, "linux-reports");
     write(mac, "shard-24-1/shard-report.json", JSON.stringify(report([{ name: join(tree, "src/mac.test.ts"), status: "passed", assertionResults: [{ status: "passed" }] }])));
-    const cli = (extra: string[]) => spawnSync(process.execPath, [join(REPO, "scripts/ci-shards.mjs"), "verify", mac, "--root", tree, "--base", tree, "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", "macos", ...extra], { encoding: "utf8" });
+    const cli = (extra: string[]) => spawnSync(process.execPath, [join(REPO, "scripts/ci-shards.mjs"), "verify", mac, "--root", tree, "--base", tree, "--sha", "a".repeat(40), "--node", "24", "--shards", "1", "--lane", lane, ...extra], { encoding: "utf8" });
     expect(cli([]).stderr).toMatch(/a lane needs --linux-reports/);
     // Linux skipped part of plain.test.ts, which the lane doesn't hold: the join fails.
     write(lin, "shard-24-1/shard-report.json", JSON.stringify(report([{ name: join(tree, "src/plain.test.ts"), status: "passed", assertionResults: [{ status: "passed" }, { status: "skipped" }] }])));

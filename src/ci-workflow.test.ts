@@ -336,7 +336,11 @@ describe("the CI workflows", () => {
     const candidate = { ...changeOnly, macProven: true };
     const releaseFilesSkipped = ["engine · darwin-arm64", skippedMacosShardsName];
     const jobs = workflow("ci.yml").jobs;
-    expect(RELEASE_FILE_SKIPS).toEqual([jobs["engine-macos"]!.name, jobs["macos-shard"]!.name]);
+    expect(RELEASE_FILE_SKIPS).toEqual([jobs["engine-macos"]!.name,
+      "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5",
+      "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}"]);
+    expect(jobs["macos-shard"]!.name).toBe(skippedMacosShardsName);
+    expect(RELEASE_FILE_SKIPS).toContain(skippedMacosShardsName);
     expect(RELEASE_FILE_SKIPS.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);
     const releaseFilesNotRun = [...releaseFilesSkipped, ...macosShardNames("24")];
     expect(executed(candidate)).toEqual([...all.filter(name => !name.startsWith("node 22")), ...INSTALL_SMOKE, ...TUI_BUNDLE].filter(name => !RELEASE_PR_SKIPS.includes(name) && !releaseFilesNotRun.includes(name)).sort());

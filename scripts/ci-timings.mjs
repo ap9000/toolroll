@@ -8,7 +8,8 @@
  * they ran every file once (scripts/ci-shards.mjs), so a plan that went wrong fails, it never drops a file.
  *
  *   node scripts/ci-timings.mjs refresh [--run <ci.yml run id>]... [--from <downloaded artifacts folder>] [--repo <owner/name>]
- *   node scripts/ci-timings.mjs plan [--platform linux|darwin] [--shards <K>] [--lane all|macos]
+ *   node <trusted copy>/scripts/ci-timings.mjs plan-macos-pr <candidate checkout> <base checkout>
+ *   node scripts/ci-timings.mjs plan [--platform linux|darwin] [--shards <K>] [--lane all|macos|macos-pr]
  *
  * `refresh` reads the shard reports a CI run uploaded (Vitest's JSON, one per shard, Linux and macOS) and writes
  * test/timings.json: each file's own time in seconds, per platform. Run it on recent green runs of main or pull
@@ -24,10 +25,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TIMINGS_FILE = join(ROOT, "test", "timings.json");
-/** Workers a shard runs at once when planning (vitest.config.ts leaves one core free on both local machines and CI
- * runners: 3 on 4-core ubuntu-24.04, 2 on 3-core macos-latest): fixed, so every shard job of a run plans the same split
- * whatever its machine says. */
-const PLAN_WORKERS = { linux: 3, darwin: 2 };
+/** Keep the plan independent of the runner's reported core count. Only the short Mac lane uses all three cores. */
+export function planWorkers(lane = "all") {
+  return { linux: 3, darwin: lane === "macos-pr" ? 3 : 2 };
+}
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;
 /** Untimed .slow.test.ts files weigh more than a typical unit file so new slow tests don't pile onto one shard. */
@@ -63,7 +64,7 @@ export function weightOf(file, timings, platform) {
  * FILE_OVERHEAD_SECONDS. Files of equal weight are ordered by path, so the plan is the same for the same inputs
  * everywhere.
  */
-export function planShards(files, timings, count, { platform = "linux", workers = PLAN_WORKERS[platform === "darwin" ? "darwin" : "linux"] } = {}) {
+export function planShards(files, timings, count, { platform = "linux", workers = planWorkers()[platform === "darwin" ? "darwin" : "linux"] } = {}) {
   if (!Number.isSafeInteger(count) || count < 1) throw new Error("no shard count");
   const slots = Math.max(1, Number.isSafeInteger(workers) ? workers : 1);
   const shards = Array.from({ length: count }, () => ({ total: 0, longest: 0, load: Array(slots).fill(0) }));
@@ -169,11 +170,17 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       writeFileSync(TIMINGS_FILE, JSON.stringify({ source, linux: sorted(linux), darwin: sorted(darwin) }, null, 2) + "\n");
       console.log(`test/timings.json: ${Object.keys(linux).length} Linux and ${Object.keys(darwin).length} macOS files`);
     } finally { if (given === undefined) rmSync(folder, { recursive: true, force: true }); }
+  } else if (command === "plan-macos-pr") {
+    // The runner copies this manifest into the isolated checkout. Never overwrite a candidate path or follow a link.
+    const { macPrFiles } = await import("./ci-shards.mjs");
+    const [root, base] = args;
+    writeFileSync(join(root, ".macos-pr.json"), JSON.stringify(macPrFiles(root, base)), { flag: "wx" });
   } else if (command === "plan") {
     const platform = flag(args, "platform") ?? "linux", count = Number(flag(args, "shards") ?? 4), lane = flag(args, "lane") ?? "all";
     const { inventory, laneFiles } = await import("./ci-shards.mjs");
     const files = lane === "all" ? inventory(ROOT) : laneFiles(ROOT, lane);
-    const { shards } = planShards(files, readTimings(), count, { platform });
+    const PLAN_WORKERS = planWorkers(lane);
+    const { shards } = planShards(files, readTimings(), count, { platform, workers: PLAN_WORKERS[platform] });
     shards.forEach((one, at) => console.log(`shard ${at + 1}/${count}: ${one.total.toFixed(0)} s of files, about ${one.estimate.toFixed(0)} s on ${PLAN_WORKERS[platform]} workers (longest file ${one.longest.toFixed(0)} s)`));
-  } else { console.error("usage: ci-timings.mjs refresh --run <id> [--run <id>]... | plan [--platform linux|darwin] [--shards <K>] [--lane all|macos]"); process.exit(2); }
+  } else { console.error("usage: ci-timings.mjs refresh --run <id> [--run <id>]... | plan [--platform linux|darwin] [--shards <K>] [--lane all|macos|macos-pr]"); process.exit(2); }
 }
