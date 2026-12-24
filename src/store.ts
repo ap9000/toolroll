@@ -145,7 +145,7 @@ import { hasDisguisedText, hasForbiddenControls, validateNote } from "./decision
 import { ACTIVITY_ONLY_KINDS } from "./needs-you.js";
 import { parseReviewContext, reviewContextCustodyProblem } from "./review-context.js";
 import { foldReview, manualReviewOnly, type CriterionMatrixRow, type CriterionJudgement, type CriterionJudgementWord } from "./proof.js";
-import { hashPassword, liveReleaseOf } from "./scope.js";
+import { checksOnlyRelease, hashPassword, liveReleaseOf } from "./scope.js";
 import { declareNewInstallSolo } from "./install-mode.js";
 import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn, localOwnerInFlight, localOwnerStandsNow, type Authority, type LocalMode } from "./local-owner.js";
 import { nightlyDebtHold } from "./nightly-github.js";
@@ -9469,6 +9469,8 @@ export class Store {
     // THE REPAIR PARENT (atomic authority closure): exactly one live
     // same-task builder attempt, mended under its own runner and lease.
     if (road.road === "repair") {
+      // A machine-only claim cannot authorise an agent, even to correct a malformed handoff.
+      if (checksOnlyRelease(scope, ref.repo)) refuse("This release check runs no agent. A repair needs its own task.");
       if (parent === null) refuse("a repair turn mends exactly one live builder attempt — none was named");
       if (parent.role !== "builder") refuse(`run #${parent.id} is a ${parent.role} run — a repair turn mends a builder attempt`);
       if (parent.outcome !== null) refuse(`run #${parent.id} ended as ${parent.outcome} — a repair turn mends a live attempt only`);

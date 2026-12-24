@@ -28,6 +28,7 @@ import { readVerifiedCommit } from "./commit-extract.js";
 import { cleanTerminalLine } from "./terminal-text.js";
 import { routeFromJson } from "./phase-routing.js";
 import { projectName } from "./project.js";
+import { releaseCiOf } from "./release-refusal.js";
 import { RELEASE_CI_RUNNING_WORDS, releaseCiRunningOf } from "./release-ci-hold.js";
 import { RELEASE_PATH, releaseConfigProblem, releaseGitEnv, releaseRemote, releaseTools } from "./release-git.js";
 import type { Scope } from "./scope.js";
@@ -443,6 +444,7 @@ export function releaseCardOf(store: Store, scope: Scope, formDigest: string, wo
     : releaseChangeList(store, identity, read);
   const version = identity?.packageVersion ?? null;
   const fileName = `release-${version ?? scope.taskId.replace(/[^A-Za-z0-9._-]/g, "-")}-terms.txt`;
+  const history = identity === null ? undefined : releaseCiOf(store, scope.taskId, identity.approvedSha)?.history;
   const short = [
     version === null ? `Deploy gate: ${value("title")}` : `Release ${version}: ${value("title")}`,
     identity === null ? `Candidate ${said(scope.candidate).slice(0, 12)} · ${value("project")}` : `${projectName(identity.repo)} · ${identity.branch} · pull request #${identity.pr} · commit ${identity.approvedSha.slice(0, 7)}`,
@@ -454,6 +456,7 @@ export function releaseCardOf(store: Store, scope: Scope, formDigest: string, wo
     ...lastCheckWords(store, identity?.repo ?? null, scope.taskId),
     // Option A's disclosure, on the card as on the approval sheet: never approved from chat without it.
     ...(terms !== null && terms.policy.carry && terms.access !== "sandboxed" ? ["This project's checks don't run in the sandbox: later test-only commits will run outside the sandbox without being shown to you first."] : []),
+    ...(history === undefined ? [] : [history]),
     // Filed while CI runs (Alex, 2026-10-29): a person may approve now, and is told plainly what still waits.
     ...(releaseCiRunningOf(store, scope.taskId) === null ? [] : [RELEASE_CI_RUNNING_WORDS]),
     // GitHub's nightly (nightly-github.ts): what holds this release, or why it can't be read. Not a signed term.
@@ -464,5 +467,6 @@ export function releaseCardOf(store: Store, scope: Scope, formDigest: string, wo
     `Every term is in ${fileName}.`,
   ].join("\n");
   const full = [`${version === null ? "Deploy gate" : `Release ${version}`}: every term`, "", termsText(lines), "", ...changeWords(changes, identity, 200)].join("\n");
-  return { digest: cardDigestOf(scope.digest, formDigest, changes), short, full, fileName, changes };
+  const digest = cardDigestOf(scope.digest, formDigest, changes);
+  return { digest: history === undefined ? digest : sha256(JSON.stringify([digest, history])), short, full, fileName, changes };
 }

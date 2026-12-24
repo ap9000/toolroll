@@ -27,6 +27,12 @@ import { AUTH_TRIAL_MS, authPauseOf, pauseForAuth } from "./provider-auth.js";
 import { workIndexPage } from "./work-index.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { approveReleaseWithPasskey } from "../test/release-fixture.js";
+import { releaseCheckPurposeFor, releaseTermsFor } from "./release-carry.js";
+import { propose } from "./scope.js";
+import { describeScope } from "./approval-summary.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { acquireIfReady, release } from "./claim.js";
 
 describe("tick, against real git", () => {
   let base: string;
@@ -690,6 +696,51 @@ describe("tick, against real git", () => {
       setAuthMode("claude", "subscription");
       vi.unstubAllEnvs();
     }
+  });
+
+  test.each(["main", "terms"])("only the exact release check claims without Claude (%s)", async kind => {
+    const { runnerToken, approverToken } = await credentials();
+    await queueApproved("ordinary", approverToken);
+    const store = openStore(db);
+    try {
+      const ordinary = store.getScope("ordinary")!;
+      const owner = ordinary.approvedBy!;
+      const candidate = (await git(["rev-parse", "HEAD"])).stdout.trim();
+      store.setVerifyCommand({ repo, command: "node --version", timeoutMs: 60_000, approvedBy: owner }, T0);
+      const input = { repo, candidate, version: "1.0.0", branch: "release-1.0.0", pr: 5 };
+      const seal = kind === "main" ? releaseCheckPurposeFor(store, { ...input, main: { check: "deploy" } }) : releaseTermsFor(store, { ...input, now: T0 });
+      if (!seal.ok) throw new Error(seal.why);
+      const taskId = "release-check";
+      store.createTask({ id: taskId, title: "Verify release" }, T0);
+      const ref = store.refFor("built-in", taskId).id;
+      store.placeTask(ref, repo, {}, T0);
+      const scope = propose(store, { taskId, goal: "Verify release", candidate, now: T0,
+        acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }],
+        ...("purpose" in seal ? { releaseCheck: seal.purpose } : { releaseTerms: seal.terms }) });
+      expect(approveReleaseWithPasskey(store, taskId, owner, T0, scope.digest)).toMatchObject({ ok: true });
+      const runner = "builder-1";
+      store.recordProviderReadiness(runner, [{ provider: "claude", state: "unavailable", reason: "not logged in", probe: "login" }], T0);
+      const readiness = store.readinessLookupFor(repo, runner, T0);
+      expect(describeScope(ordinary, readiness).join("\n")).toContain("reported unavailable");
+      expect(describeScope(scope, readiness).join("\n")).not.toContain("reported unavailable");
+      const claim = (id: number) => acquireIfReady(store, id, runner, { token: runnerToken, provider: "claude", model: "sonnet", now: T0 });
+      const other = store.refFor("built-in", "ordinary").id;
+      expect(claim(other)).toMatchObject({ ok: false, reason: "provider-unavailable", message: expect.stringContaining("not logged in") });
+      const taken = claim(ref);
+      if (!taken.ok) throw new Error(taken.reason);
+      expect(release(store, taken.claim.leaseId, T0).ok).toBe(true);
+      if (kind === "terms") {
+        store.stampQuota({ runner, provider: "claude", scope: "sonnet", reason: "usage limit reached" }, T0);
+        expect(claim(other)).toMatchObject({ ok: false, reason: "quota" });
+        pauseForAuth(store, { provider: "claude", authMode: "subscription", runId: 0, taskRef: other, now: T0 });
+        expect(diagnoseTaskDispatch(store, taskId, T0)?.code).toBe("ready");
+      }
+      await tick(runnerToken);
+      expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "ordinary", reason: kind === "main" ? "provider-unavailable" : "provider-quota", detail: expect.stringMatching(kind === "main" ? /not logged in/ : /quota/) }));
+      expect(store.runsFor(ref).map(run => run.role), lines.join("\n")).toEqual(["builder"]);
+      expect(claim(other)).toMatchObject({ ok: false, reason: kind === "main" ? "provider-unavailable" : "quota" });
+      expect(agentRan).toEqual([]);
+    } finally { store.close(); }
   });
 
   test("a sign-in trial whose task is skipped before its claim is given back, so the next pass still has it", async () => {

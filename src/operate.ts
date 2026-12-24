@@ -430,7 +430,7 @@ import {
 import { plan as planTask } from "./planner.js";
 import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
-import { profileDigestOf } from "./scope.js";
+import { checksOnlyRelease, profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
@@ -3167,7 +3167,8 @@ async function tickCommand(
     }
     const planLeg = route === null ? null : legOf(route.route, "plan");
     // A task whose agent ran out runs as the next approved entry: every gate below is keyed to that entry (fallback.ts).
-    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout ? dispatchEntryOf(store, ref.id, id, clock(), [runner]) : null;
+    const checksOnly = !wantsPlan && !wantsScout && checksOnlyRelease(store.getScope(id), ref.repo);
+    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout && !checksOnly ? dispatchEntryOf(store, ref.id, id, clock(), [runner]) : null;
     if (fallback !== null && "problem" in fallback) {
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: `${id}: ${fallback.problem}` });
       continue;
@@ -3242,7 +3243,7 @@ async function tickCommand(
     const effectiveAuthMode: AuthMode = fallback?.entry.authMode ?? baseAuthMode;
     // OUT OF QUOTA with nothing to move to (fallback.ts outOfQuota): held before any claim, so no run and no strike.
     // A chain with an entry that has quota was already chosen above; the build goes ahead once the reset passes.
-    if (fallback === null) {
+    if (!checksOnly && fallback === null) {
       const out = outOfQuota(store, { ...spec, authMode: baseAuthMode }, clock(), { runners: [runner] });
       if (out !== null && spec.model !== null) {
         // Only a build's status reads the limit for itself; planning and research say it through their hold. One worker's
@@ -3259,7 +3260,8 @@ async function tickCommand(
     // One task every AUTH_TRIAL_MS goes ahead as the trial: a sign-in check
     // can say "logged in" for a session that cannot refresh, so a real run
     // decides — it lifts the pause, or fails into the same incident.
-    const gate = signInGate(store, [spec.provider], clock(), ref.id);
+    // A release check cannot test an agent login or spend its trial.
+    const gate = signInGate(store, checksOnly ? [] : [spec.provider], clock(), ref.id);
     if (gate.waiting !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "signed-out", detail: signInWords(gate.waiting) });
       continue;
@@ -3323,7 +3325,7 @@ async function tickCommand(
     // unavailable never claims and never spends — no substitution, no
     // second-best; the skip names the observation and the ways out.
     // Unknown readiness passes (every existing gate still applies).
-    {
+    if (!checksOnly) {
       // Keyed to the credential this run spends under: a fallback entry's pinned mode, else the base entry's or provider's own.
       const unavailable = store.runnerReadinessOf(runner, spec.provider);
       if (unavailable !== null && readinessRefuses(unavailable, effectiveAuthMode)) {

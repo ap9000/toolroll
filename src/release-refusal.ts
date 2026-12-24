@@ -15,7 +15,7 @@ export const RELEASE_CI_SEEN_ACTION = "release CI observed";
 
 /** One check's newest attempt, as the coordinator's own gh read it. A re-run is a new check run id. */
 export type ReleaseCiRun = { id: number | null; name: string; status: string; conclusion: string | null };
-export type ReleaseCiSnapshot = { candidate: string; at: string; state: "passed" | "running" | "failed"; failed: string[]; runs: ReleaseCiRun[] };
+export type ReleaseCiSnapshot = { candidate: string; history?: string; at: string; state: "passed" | "running" | "failed"; failed: string[]; runs: ReleaseCiRun[] };
 
 export const ciName = (value: unknown): string => cleanTerminalLine(String(value ?? "")).trim().slice(0, 120);
 
@@ -25,9 +25,9 @@ export function releaseCiOf(store: Store, taskId: string, candidate: string): Re
   if (row === undefined) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(String(row["detail"])); } catch { return null; }
-  const one = parsed as { v?: unknown; candidate?: unknown; state?: unknown; failed?: unknown; runs?: unknown };
+  const one = parsed as { v?: unknown; candidate?: unknown; history?: unknown; state?: unknown; failed?: unknown; runs?: unknown };
   if (one.v !== 1 || one.candidate !== candidate || !["passed", "running", "failed"].includes(String(one.state)) || !Array.isArray(one.failed) || !Array.isArray(one.runs)) return null;
-  return { candidate, at: String(row["at"]), state: one.state as ReleaseCiSnapshot["state"], failed: one.failed.map(ciName),
+  return { candidate, ...(typeof one.history === "string" ? { history: cleanTerminalLine(one.history) } : {}), at: String(row["at"]), state: one.state as ReleaseCiSnapshot["state"], failed: one.failed.map(ciName),
     runs: one.runs.map(run => { const r = run as Record<string, unknown>; return { id: typeof r["id"] === "number" ? r["id"] : null, name: ciName(r["name"]), status: ciName(r["status"]), conclusion: r["conclusion"] == null ? null : ciName(r["conclusion"]) }; }) };
 }
 
@@ -35,7 +35,7 @@ export function releaseCiOf(store: Store, taskId: string, candidate: string): Re
 export function ciWords(ci: ReleaseCiSnapshot | null, candidate: string): string {
   const short = candidate.slice(0, 7);
   if (ci === null) return `GitHub CI on ${short} hasn't been read yet.`;
-  if (ci.state === "passed") return `GitHub CI passed on ${short}.`;
+  if (ci.state === "passed") return ci.history ?? `GitHub CI passed on ${short}.`;
   if (ci.state === "failed") return `GitHub CI failed on ${short}: ${ci.failed.join(", ") || "a check"}.`;
   const finished = ci.runs.filter(run => run.status === "completed").length;
   return `GitHub CI is running on ${short}: ${finished} of ${ci.runs.length} checks finished.`;

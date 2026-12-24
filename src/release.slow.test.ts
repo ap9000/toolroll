@@ -730,10 +730,13 @@ describe("toolroll release", () => {
     expect(s.calls).not.toContain("merge");
     // Work that started after the quiet step: waited out (deploy-busy) only when the plane proves nothing changed.
     const refused = world();
-    refused.adapters.toolroll.deploy = async () => ({ ok: false, message: "Current work must finish first." });
+    const busy = async () => ({ ok: false as const, message: "Current work must finish first." });
+    refused.adapters.toolroll.deploy = busy;
     expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy-busy", message: expect.stringContaining("Nothing was changed") });
-    refused.adapters.toolroll.deploymentIdle = async () => false;
-    expect(await runRelease(options(stateDir()), refused.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy", message: expect.stringContaining("Current work must finish first") });
+    const uncertain = world();
+    uncertain.adapters.toolroll.deploy = busy;
+    uncertain.adapters.toolroll.deploymentIdle = async () => false;
+    expect(await runRelease(options(stateDir()), uncertain.adapters)).toMatchObject({ ok: false, step: "deploy", reason: "deploy", message: expect.stringContaining("Current work must finish first") });
     // The runtime comes from the deployer's JSON and must be a dist folder.
     const odd = world();
     odd.adapters.toolroll.deploy = async () => ({ ok: true, runtime: "/state/staged-upgrades/browser-new/runtime" });

@@ -57,7 +57,7 @@ import {
   taskStateForClaim,
 } from "./store.js";
 import type { ParsedDecision, Problem } from "./decision.js";
-import { digestOf } from "./scope.js";
+import { checksOnlyRelease, digestOf } from "./scope.js";
 import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
 import { taskLinkOf } from "./task-link.js";
@@ -463,8 +463,8 @@ export function acquireIfReady(
     // the live mode (belt to the demotion sweep — R-REVOKE's next gate
     // holds even in the window before an expired mode is durably closed).
     const approvedScope = scopeApprovedForDispatch(store, taskRef, options.now);
+    const ref = store.refForId(taskRef);
     if (role === "planner") {
-      const ref = store.refForId(taskRef);
       if (ref?.plan !== "requested") {
         return { ok: false as const, reason: "not-ready" as const, message: "no plan was requested" };
       }
@@ -476,7 +476,7 @@ export function acquireIfReady(
     // a report task with an approved scope, and a builder never on one —
     // the caller's survey chose the role, the row proves it.
     if (role === "scout" || role === "builder") {
-      const deliverable = store.refForId(taskRef)?.deliverable ?? "branch";
+      const deliverable = ref?.deliverable ?? "branch";
       if (role === "scout" && deliverable !== "report") {
         return { ok: false as const, reason: "not-ready" as const, message: "this task delivers a branch — a scout has nothing to report on it" };
       }
@@ -521,7 +521,9 @@ export function acquireIfReady(
     // Quota is keyed to the credential that actually exhausts: the RESOLVED
     // provider, never a fixed binary name — codex quota must not collide
     // with claude's, nor bypass it (Codex provider review, high finding 5).
-    const quota = store.quotaState(runner, options.provider ?? "claude", scope, options.now, options.authMode ?? "subscription");
+    // Re-read inside this claim. A machine check neither needs nor consumes a provider probe.
+    const checksOnly = role === "builder" && ref !== null && checksOnlyRelease(store.getScope(ref.externalId), ref.repo);
+    const quota = checksOnly ? null : store.quotaState(runner, options.provider ?? "claude", scope, options.now, options.authMode ?? "subscription");
     if (quota !== null && quota.state === "exhausted") {
       return {
         ok: false as const,
@@ -535,7 +537,7 @@ export function acquireIfReady(
     // recorded unavailable refuses, and it says what was observed.
     // A subscription login's observation speaks for that credential only: an API-key spend (a pinned fallback entry)
     // is not stopped by it (phase-routing.ts readinessRefuses).
-    const readiness = store.runnerReadinessOf(runner, options.provider ?? "claude");
+    const readiness = checksOnly ? null : store.runnerReadinessOf(runner, options.provider ?? "claude");
     if (readiness !== null && readinessRefuses(readiness, options.authMode ?? "subscription")) {
       return {
         ok: false as const,

@@ -2195,6 +2195,15 @@ export function releaseCheckScope(scope: Pick<Scope, "releaseTerms" | "releaseCh
   return scope !== null && ((scope.releaseTerms ?? null) !== null || (scope.releaseCheck ?? null) !== null);
 }
 
+/** Only a builder checking the exact commit named by the release can run without a provider.
+ * The approval preview has no placement yet. Dispatch and admission also match the stored project. */
+export function checksOnlyRelease(scope: Scope | null, repo?: string | null): boolean {
+  if (scope?.candidate == null) return false;
+  const release = scope.releaseCheck ?? scope.releaseTerms;
+  return release != null && release.approvedSha === scope.candidate && (repo === undefined || repo === release.repo)
+    && scopeAuthorityOf(scope).ok;
+}
+
 /**
  * The plane's own automatic approval of a release task (docs/plans/auto-approve-green.md), read the way the dispatch
  * belts read it (release-authority.ts autoSealSql): sealed `kind` on the current digest, its evidence row naming exactly

@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Release checks** run without an agent sign-in, show earlier GitHub failures and stop publication if approval lapses.
+
 ## 0.9.217 — 2026-12-24
 
 Let Claude handle routine steps, and write Pages right in Canvas.
