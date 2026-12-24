@@ -6,7 +6,7 @@ import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js"
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
 import type { PasskeyAssertionProof } from "./companion/passkey-gate.js";
-import { changed, checkWorkflowText, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
+import { changed, checkWorkflowText, manualStart, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
 import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js";
@@ -76,7 +76,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
       const doc = item.document, inputs = doc.version === 2 ? doc.inputs : [];
       const questions = item.id === "small-feature" ? [featureQuestion] : inputs.map(q => q.label);
       rows.push({ id: "w-" + item.id, revision: item.revision, name: doc.name, template: !item.repo, state: item.repo ? "Ready" : "Template",
-        summary: doc.schedule ? "Starts paused · " + scheduleWords(doc.schedule) : "When you start it",
+        summary: doc.schedule ? "Starts paused · " + scheduleWords(doc.schedule) : manualStart,
         detail: doc.description, questions, defaults: inputs.map(q => q.defaultValue ?? "") });
       continue;
     }
@@ -88,7 +88,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
     const run = store.handle.prepare("SELECT waiting FROM flow_card WHERE flow=? AND state='active' ORDER BY id DESC LIMIT 1").get(flow.id);
     const state = run ? run["waiting"] ? "Waiting" : "In progress" : trigger && trigger.failures ? "Needs attention" : trigger && trigger.state === "paused" ? "Starts paused" : "Ready";
     const questions = start?.questions ?? ["What needs doing?", "Details (optional)"];
-    const summary = config && !start ? (trigger?.state === "paused" ? "Paused · " : "") + triggerHeadline(config, store).name : "When you start it";
+    const summary = config && !start ? (trigger?.state === "paused" ? "Paused · " : "") + triggerHeadline(config, store).name : manualStart;
     rows.push({ id: String(flow.id) + (start ? "-" + row["button"] : ""), revision: flow.revision, href: "/flows/" + flow.id,
       name: flow.name + (start && start.label !== flow.name ? " · " + start.label : ""),
       detail: flowDefinitionOf(flow)?.stages.map(s => s.title).join(" → ").slice(0, 500) ?? summary,
@@ -98,7 +98,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
     for (const item of FLOW_TEMPLATES.filter(t => t.id !== "blank")) {
       const name = item.label.replace(/\bflow$/i, "workflow");
       rows.push({ id: "t-" + item.id, revision: 1, name, template: true, detail: item.about.replace(/\bflow\b/g, "workflow"),
-        summary: item.trigger ? "Starts with labelled issues" : "When you start it", state: "Template", questions: ["Workflow name"], defaults: [name] });
+        summary: item.trigger ? "Starts with labelled issues" : manualStart, state: "Template", questions: ["Workflow name"], defaults: [name] });
     }
   }
   return { projects, project: hash(repo), rows: rows.filter(row => !unsafe(JSON.stringify(row))), offset: offset + pageSize, more: saved.length > pageSize };
@@ -137,14 +137,16 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     if (feature && !answers[0]) throw new WorkflowFieldError(0, "Describe the feature to build.");
     const doc = resolveRecipe(feature ? { ...source.document, goal: answers[0]! } : source.document, new Map(inputs.map((q, i) => [q.key, answers[i]!])));
     if (phone && (doc.schedule || doc.costCeilingUsd !== null)) throw Error(onMac);
+    const start = doc.schedule ? "Paused · " + scheduleWords(doc.schedule) : manualStart;
     const lines = [
-      doc.schedule ? "Creates a paused schedule · " + scheduleWords(doc.schedule) : "Runs once under the usual project approvals.",
-      doc.goal, ...(doc.outOfScope ? ["Outside this work · " + doc.outOfScope] : []), ...doc.touches.map(t => "May change · " + t),
+      "Starts · " + start, doc.goal,
+      ...(doc.schedule ? [] : ["Runs once under the usual project approvals."]),
+      ...(doc.outOfScope ? ["Outside this work · " + doc.outOfScope] : []), ...doc.touches.map(t => "May change · " + t),
       ...doc.acceptance.map(a => ["Check · " + a.statement, a.how, a.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")].filter(Boolean).join("\n")), doc.planning === "required" ? "Plans first." : doc.planning === "skip" ? "Starts without a plan." : "Plans if needed.",
       doc.deliverable === "report" ? "Writes a report." : "Makes changes on a new branch.",
       ...(doc.costCeilingUsd ? ["Cost limit · $" + doc.costCeilingUsd] : []),
     ];
-    rows?.push({ kind: "fact", label: "Starts", text: lines[0]! }, { kind: "fact", label: "Your request", text: doc.goal },
+    rows?.push({ kind: "fact", label: "Starts", text: start }, { kind: "fact", label: "Your request", text: doc.goal },
       { kind: "fact", label: "Details", text: lines.slice(2).join("\n") });
     return { repo, revision, operation: "launch", title: doc.name, button: doc.schedule ? "Create paused" : "Start", exact: { source, doc }, lines,
       run: () => {

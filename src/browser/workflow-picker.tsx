@@ -121,13 +121,14 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
       {...(act ? { onClick: act } : { type: "submit", form } as const)} />;
   const footer = done ? <>
     {!close && <KButton label="Workflows" onClick={() => { back(); void load(list?.project); }} />}
-    {done.href && <KLinkButton variant="primary" label="Open" href={done.href} />}
+    {done.href && <KLinkButton variant={proposal ? "ghost" : "primary"} label="Open" href={done.href} />}
+    {proposal && primary("Done", close)}
   </> : review || row ? <>
     {proposal ? <KButton variant="ghost" label="Dismiss draft" aria-label="Dismiss draft" disabled={busy} busy={dismissing && "Dismiss draft"} onClick={() => void dismiss()} />
       : <KButton variant="ghost" label="Back" disabled={busy} onClick={() => {
         if (review && row?.questions.length) { present(undefined); fail(""); } else back();
       }} />}
-    {review ? primary(review.button, start, !review.nonce) : list?.canAct && primary("Review")}
+    {review ? primary(review.button, () => void start(), !review.nonce) : list?.canAct && primary("Review")}
   </> : !list && (error || retrying) ? primary(proposal ? "Review again" : "Try again", () => {
     retry(true);
     if (proposal) void preview(); else void load();

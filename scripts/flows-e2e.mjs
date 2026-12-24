@@ -80,6 +80,8 @@ async function confirmCard(reply, label) {
     await review.getByRole("button", { name: "Create workflow", exact: true }).click();
     const card = reply.locator('[data-card-state="confirmed"]');
     await card.waitFor();
+    await review.getByText("Workflow created.", { exact: true }).waitFor();
+    await review.getByRole("button", { name: "Done", exact: true }).click();
     const link = card.locator('a[href^="/flows/"]').first();
     return { card, href: await link.getAttribute("href") };
   }
@@ -110,6 +112,7 @@ async function workflowShots(name, size) {
   try {
     for (const colorScheme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.waitForFunction(scheme => getComputedStyle(document.documentElement).colorScheme === scheme, colorScheme);
       await shot("workflow-" + name + "-" + size.width + "-" + colorScheme);
     }
     const problem = await panel.evaluate(el => {
@@ -142,6 +145,9 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
         const review = page.locator("[data-workflow-picker]");
         await review.getByText(terms, { exact: false }).first().waitFor();
         if (await review.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw Error("The review overflows");
+        await review.getByText("When you start it", { exact: true }).waitFor();
+        if (await review.getByText("First step", { exact: true }).count()) throw Error("Repeated the only step");
+        await review.getByText("Waits until someone moves it on", { exact: false }).waitFor();
         await workflowShots(args.operation, size);
         await review.getByText("Then done", { exact: false }).waitFor();
         if (await review.getByRole("listitem").count() !== 1) throw Error("Expected one step");
@@ -157,6 +163,9 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
         await review.getByText(terms, { exact: false }).first().waitFor();
         await confirm.click();
         await reply.locator('[data-card-state="confirmed"]').waitFor();
+        await review.getByText(args.operation === "create" ? "Workflow created." : "Workflow started.", { exact: true }).waitFor();
+        await review.getByRole("button", { name: "Done", exact: true }).click();
+        await review.waitFor({ state: "hidden" });
       };
       await propose("Draft " + name, { operation: "create", repo: "r1", name, steps: [
         { title: "Check the receipt", kind: "inbox" },

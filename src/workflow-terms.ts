@@ -13,6 +13,7 @@ import type { FlowRow, Store } from "./store.js";
 export type WorkflowReviewRow = { kind: "fact" | "step" | "note"; label: string; text: string }
   | { kind: "branch"; label: string; text: string; routes: FlowReviewRoute[]; after: string };
 
+export const manualStart = "When you start it";
 export const changed = "This workflow changed.";
 export const onMac = "This workflow needs a full review on your Mac.";
 
@@ -38,14 +39,9 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     return flowReviewLabel(stage.title);
   }
   const scripts = definition.stages.flatMap(stage => stage.script ? [store.flowScript(repo, stage.script)] : []);
-  const manual = "when you add a run.";
-  const start: string[] = [];
-  if (!flow && !trigger) {
-    lines.push("Starts " + manual);
-    start.push(manual);
-  }
+  let start = manualStart;
+  const notes: string[] = [];
   for (const { id, state, config } of starts) {
-    const from = lines.length;
     if (phone && (takesDeliveries(config) || config.kind === "schedule" && (config.order || config.script))) throw Error(onMac);
     let project = "";
     if (config.kind === "flow") {
@@ -53,42 +49,54 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
       if (!source || !who.repos.includes(source.repo) || !store.accountCanAccess(who.name, source.repo)) throw Error("A start needs another project.");
       project = " in " + flowReviewLabel(projectName(source.repo));
     }
-    const label = state === "paused" ? "Paused" : id === pressed ? "Using" : flow ? "Also starts from" : "Starts from";
-    const source = id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store);
-    lines.push(label + " · " + flowReviewLabel(source) + project + (flow && id !== pressed ? " → " + stepTitle(config.zone ?? definition.start) : ""));
+    const source = flowReviewLabel(id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store)) + project;
+    const details = !flow || id === pressed ? notes : watches;
+    if (!flow && config.kind !== "button") start = source;
+    else if (!flow || id === pressed) details.push("Using · " + source);
+    else details.push((state === "paused" ? "Paused" : "Also starts from") + " · " + source + " → " + stepTitle(config.zone ?? definition.start));
     if (config.kind === "schedule") {
-      if (config.description) lines.push(flowReviewDetails(config.description));
+      if (config.description) details.push(flowReviewDetails(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
-      if (config.secrets?.length) lines.push("Uses saved secrets · " + config.secrets.join(", "));
-      if (config.order) lines.push(...describeStandingOrder(config.order, repo, config.schedule));
+      if (config.secrets?.length) details.push("Uses saved secrets · " + config.secrets.join(", "));
+      if (config.order) details.push(...describeStandingOrder(config.order, repo, config.schedule));
     }
-    (id === pressed ? start : watches).push(...lines.slice(from));
   }
-  const startsIn = stepTitle(first);
-  start.push(start.length ? "First step · " + startsIn : startsIn);
-  rows?.push({ kind: "fact", label: "Starts", text: start.join("\n") });
-  if (watches.length) rows?.push({ kind: "fact", label: "Watches", text: watches.join("\n") });
-  lines.push((flow ? "This run starts in " : "First step · ") + startsIn);
-  const beforeGrants = lines.length;
   const grants = flow ? store.handle.prepare(`SELECT 'browser' AS kind, id, digest FROM flow_browser_grant WHERE flow=? AND revoked_at IS NULL
     UNION ALL SELECT 'scheduled', id, digest FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL`).all(flow.id, flow.id) : [];
   if (phone && (grants.length || definition.stages.some(stage => stage.browser || stage.secrets?.length || stage.request && Object.keys(stage.request.headers).length > 0)
     || scripts.some(s => !s || s.held || s.file))) throw Error(onMac);
-  for (const grant of grants) lines.push(grant["kind"] === "browser"
-    ? "This workflow has a saved approval for browser use." : "Approval for scheduled runs doesn’t cover starting a run here.");
   for (const step of definition.stages) {
     if (step.repo && (!who.repos.includes(step.repo) || !store.accountCanAccess(who.name, step.repo))) throw Error("A step needs another project.");
   }
+  const steps: WorkflowReviewRow[] = [];
+  const terms = flowTerms(definition, null, true, (label, text, routes, after) => steps.push(
+    routes.length ? { kind: "branch", label, text, routes, after } : { kind: "step", label, text }));
+  const startsIn = stepTitle(first);
+  rows?.push({ kind: "fact", label: "Starts", text: start });
+  lines.push("Starts · " + start);
+  // Count visible steps, including branches. Keep explicit button destinations in the plain review.
+  if (steps.length > 1) {
+    rows?.push({ kind: "fact", label: "First step", text: startsIn });
+    lines.push(pressed && trigger?.zone ? "This run starts in " + startsIn : "First step · " + startsIn);
+  } else if (first !== definition.stages[0]?.id) {
+    // A run sent straight to the hidden end skips the only visible step.
+    notes.push("This run starts in " + startsIn);
+  }
+  if (watches.length) rows?.push({ kind: "fact", label: "Watches", text: watches.join("\n") });
+  lines.push(...watches);
+  const beforeNotes = lines.length;
+  lines.push(...notes);
+  for (const grant of grants) lines.push(grant["kind"] === "browser"
+    ? "This workflow has a saved approval for browser use." : "Approval for scheduled runs doesn’t cover starting a run here.");
   const beforeSteps = lines.length;
-  const terms = flowTerms(definition, null, true, rows && ((label, text, routes, after) => rows.push(
-    routes.length ? { kind: "branch", label, text, routes, after } : { kind: "step", label, text })));
+  rows?.push(...steps);
   lines.push(...terms);
   for (const script of scripts) {
     if (!script) lines.push("A script is missing. Add it before this step can run.");
     else lines.push("Script · " + script.name + " · version " + script.version + (script.held ? " · Awaiting approval" : ""));
   }
   // One legacy term per stage, followed by warnings. Preserve every grant, warning and script version.
-  for (const text of [...lines.slice(beforeGrants, beforeSteps), ...lines.slice(beforeSteps + definition.stages.length)]) {
+  for (const text of [...lines.slice(beforeNotes, beforeSteps), ...lines.slice(beforeSteps + definition.stages.length)]) {
     rows?.push({ kind: "note", label: "", text });
   }
   return { lines, exact: { definition, first, starts, grants, scripts: scripts.map(s => s && [s.digest, s.version, s.held]) } };

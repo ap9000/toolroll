@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
@@ -422,10 +423,27 @@ final class CompanionJourneyUITests: JourneyCase {
         let device = XCUIDevice.shared
         let saved = device.appearance
         defer { device.appearance = saved }
-        device.appearance = .light
-        shot(name + "-light")
-        device.appearance = .dark
-        shot(name + "-dark")
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            // The device setting changes before the sheet finishes its crossfade.
+            // Read the grouped background in the list margin, above the keyboard.
+            let deadline = ContinuousClock.now + .seconds(5)
+            let dark = appearance == .dark
+            var previous: UInt8?
+            repeat {
+                guard let image = app.screenshot().image.cgImage,
+                      let margin = image.cropping(to: CGRect(x: image.width / 50, y: image.height / 3, width: 4, height: 4)),
+                      let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                      let pixel = sample.data else { XCTFail("Couldn’t read the sheet background"); return }
+                sample.draw(margin, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let brightness = pixel.load(as: UInt8.self)
+                if brightness == previous && (dark ? brightness < 40 : brightness > 230) { break }
+                previous = brightness
+            } while ContinuousClock.now < deadline
+            guard ContinuousClock.now < deadline else { XCTFail("Workflow appearance didn’t settle"); return }
+            shot(name + (dark ? "-dark" : "-light"))
+        }
     }
 
     func test11gWorkflowPicker() throws {

@@ -68,7 +68,7 @@
 .wf-search .k-filter { width: 100%; height: 36px; border: 0; padding-inline: 12px 44px; }
 .wf-search .k-filter input, .wf-search .k-filter input:focus-visible { background: transparent; border: 0; outline: none; box-shadow: none; padding: 0; }
 .wf-search .k-btn { position: absolute; inset-inline-end: 0; top: 0; height: 100%; }
-[data-workflow-picker] .wf-row {
+[data-workflow-picker] button.wf-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -76,7 +76,8 @@
   box-sizing: border-box;
   width: 100%;
   height: auto;
-  min-height: 52px;
+  /* The drawer scales from 96% on entry. Keep the hit area above 52px throughout. */
+  min-height: 56px;
   margin: 0;
   padding: 8px 0;
   text-align: start;

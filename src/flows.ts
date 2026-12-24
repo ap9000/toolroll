@@ -863,6 +863,28 @@ const HEADER_FILLS = new RegExp(FILLED.source + "|\\{\\{\\s*secret\\.([A-Z][A-Z0
 
 export type FlowReviewRoute = { answer: string; meaning?: string; destination: string };
 
+// The canvas names tools. A review says what each step will do.
+const REVIEW_JOBS: Record<FlowStageKind, string> = {
+  inbox: "Waits until someone moves it on",
+  task: "Makes changes",
+  report: "Writes a report",
+  approval: "Waits for approval",
+  check: "Runs a script",
+  "pull-request": "Opens a pull request",
+  update: "Replies where the request came from",
+  notify: "Posts a message in project chat",
+  request: "Sends a web request",
+  email: "Sends an email",
+  tool: "Uses a project tool",
+  draft: "Writes a draft",
+  sort: "Chooses the next step based on the answer",
+  wait: "Pauses the run",
+  subagent: "Asks an agent to handle the request",
+  send: "Sends the result to the owner",
+  choose: "Asks the owner to choose",
+  done: "Ends the run",
+};
+
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
   collectStep?: (label: string, text: string, routes: FlowReviewRoute[], after: string) => void): string[] {
@@ -915,7 +937,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     return id === terminal?.id ? { line, compact: prefix + "Then done" } : line;
   };
   const describe = (stage: FlowStage, index: number, mark: string): string => {
-    const label = flowReviewLabel(stage.title), job = FLOW_KIND_WORDS[stage.kind].label + mark;
+    const label = flowReviewLabel(stage.title), job = (exact ? REVIEW_JOBS[stage.kind] : FLOW_KIND_WORDS[stage.kind].label) + mark;
     const lines: (string | { line: string; compact: string } | FlowReviewRoute)[] = [];
     const route = (answer: string, destination: string, means?: string): FlowReviewRoute => ({
       answer: routeLabel(answer), destination,

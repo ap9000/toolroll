@@ -76,20 +76,24 @@ public struct WorkflowSheet: View {
             .navigationTitle(row == nil && proposal == nil ? "Workflows" : Vocabulary.Verbs.workflow)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if hasActions {
+                    HStack(spacing: 12) {
+                        Spacer(minLength: 0)
+                        secondary.buttonStyle(.bordered).controlSize(.large)
+                        primary.buttonStyle(.borderedProminent)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(hasActions ? "Close" : "Done") { finish() }.disabled(busy)
                 }
-                #if os(iOS)
-                if hasActions {
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        Spacer()
-                        secondary
-                        primary.buttonStyle(.borderedProminent)
-                    }
-                }
-                #endif
             }
         }
         .task(id: offline) {
@@ -112,13 +116,18 @@ public struct WorkflowSheet: View {
         .frame(maxWidth: 480)
         .frame(width: close == nil ? 460 : nil, height: close == nil ? 560 : nil)
         #else
-        .presentationDetents(review == nil ? [.medium, .large] : [.large])
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
         #endif
     }
 
     private func grouped<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         #if os(iOS)
         List { content() }.listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .scrollDismissesKeyboard(.interactively)
         #else
         Form { content() }.formStyle(.grouped)
         #endif
@@ -258,6 +267,9 @@ public struct WorkflowSheet: View {
                             Text(verbatim: row.questions[i]).font(.footnote).foregroundStyle(.secondary)
                             TextField("Answer", text: $answers[i], axis: .vertical)
                                 .textFieldStyle(.plain)
+                                #if os(iOS)
+                                .lineLimit(1...4)
+                                #endif
                                 .padding(8).frame(minHeight: 44)
                                 .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 8))
                                 .focused($focused, equals: i).accessibilityFocused($spoken, equals: i)
@@ -278,6 +290,11 @@ public struct WorkflowSheet: View {
                 feedback
             }
             .disabled(busy || offline)
+            #if os(iOS)
+            .onChange(of: focused) { _, field in
+                if let field { proxy.scrollTo(field, anchor: .center) }
+            }
+            #endif
             .onChange(of: issue?.field) { _, i in
                 if let i { proxy.scrollTo(i, anchor: .center); focused = i; spoken = i }
             }
@@ -324,7 +341,13 @@ public struct WorkflowSheet: View {
                 Button("More workflows") { Task { await perform { self.list = list.appending(try await load(list.project, offset)) } } }
             }
             feedback
-        }.searchable(text: $search, prompt: "Search workflows").disabled(busy)
+        }
+        #if os(iOS)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search workflows")
+        #else
+        .searchable(text: $search, prompt: "Search workflows")
+        #endif
+        .disabled(busy)
     }
 
     private func choose(_ item: WorkflowList.Row) {

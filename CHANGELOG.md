@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- Workflow reviews show when runs start, keep Review above the iPhone keyboard and stay open for confirmation.
 - Workflow reviews keep labels distinct from routes and open in Toolroll when chat would change the wording.
 - Workflow reviews group your request and steps, keep actions in reach and show errors beside each answer.
 - **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.

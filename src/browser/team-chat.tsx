@@ -7,6 +7,7 @@ import { Button } from './ui/button.js';
 import { Badge } from './ui/badge.js';
 import { Input, Label, Textarea } from './ui/form-controls.js';
 import { Alert, Disclosure } from './ui/index.js';
+import { WorkflowReviews } from './workflow-button.js';
 import { ActionCards } from './chat-cards.js';
 import { leaveFor } from './first-run.js';
 import { keyed } from './mutation-key.js';
@@ -198,6 +199,7 @@ export function TeamChat({ initial, user, csrf, onSnapshot, canConfigure }: { ca
       {disconnected && !revoked && <Alert>Live updates disconnected. <Button className="h-11 min-h-11" variant="ghost" onClick={() => { void refresh().catch(() => setProblem('Updates are still unavailable. Your draft is saved.')); }}>Check messages</Button></Alert>}
       {!conversation && snapshot.leads.length > 0 && <>{snapshot.conversations.length > 0 && <nav className="so-team-room-list" aria-label="Threads">{snapshot.conversations.map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}><strong>{room.title}</strong><span>{room.visibility === 'team' ? 'Shared' : 'Private'}</span></a>)}</nav>}{createConversation}</>}
       {!conversation && snapshot.leads.length === 0 && <>{!canCreateLead && <p>Ask someone who manages a thread to invite you.</p>}{canCreateLead && <form className="so-team-form" onSubmit={event => { void create(event, 'create-lead'); }}><label>Lead name<Input name="name" defaultValue="Lead" required maxLength={100} /></label><Projects projects={snapshot.projects} /><Disclosure summary="Working instructions"><Textarea name="instructions" rows={4} placeholder="What should this lead focus on?" /></Disclosure><Button className="h-11 min-h-11" type="submit" disabled={busy || !snapshot.projects.length}>Create lead</Button></form>}</>}
+      <WorkflowReviews key={revoked ? "revoked" : conversation?.id}>
       {conversation && <>{snapshot.messages.length === 0 && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
       <ThreadView className="so-team-messages" items={threadItems} readMark={readMark} renderMessage={item => {
         const message = item.key.startsWith('lm:') ? byId.get(Number(item.key.slice(3))) : undefined;
@@ -212,6 +214,7 @@ export function TeamChat({ initial, user, csrf, onSnapshot, canConfigure }: { ca
       </article>;
       }} />{snapshot.truncated && <p className="so-team-small">Showing the most recent messages.</p>}</>}
       {proposalsAt(null)}
+      </WorkflowReviews>
       <div ref={end} />
       <Disclosure summary="Threads" className="so-team-settings">{conversation && <><nav className="so-team-room-list" aria-label="Other threads">{snapshot.conversations.filter(room => room.id !== conversation.id).map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}>{room.title}</a>)}</nav><h3>New thread</h3>{createConversation}</>}<a href="/chat?private=1">Private chat</a>{snapshot.canManage && lead && <Disclosure summary="Lead settings"><form className="so-team-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void execute('update-lead', { leadId: lead.id, expectedRevision: lead.revision, name: form.get('name'), instructions: form.get('instructions'), status: form.get('status') }); }}><label>Lead name<Input name="name" defaultValue={lead.name} required maxLength={100} /></label><label>Working instructions<Textarea name="instructions" defaultValue={lead.instructions} rows={4} /></label><label>Status<select name="status" defaultValue={lead.status}><option value="active">Active</option><option value="paused">Paused</option></select></label><p className="so-team-small">Projects: {lead.projects.map(project => project.split('/').pop()).join(', ')}</p><Button className="h-11 min-h-11" type="submit" disabled={busy}>Save lead</Button></form></Disclosure>}</Disclosure>
     </div>

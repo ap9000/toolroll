@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { bindFlowClock, FLOW_CLOCK_MARKER, flowClockSpeedup, scaledMs } from "./flow-clock.js";
-import { firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
+import { describeSchedule, firstFireAt, instanceId, nextFireAt, parseSchedule, standingApproval, standingDigestOf, type StandingOrder } from "./flow-schedule.js";
 import { parseAcceptanceCriteria, type ExecutionProfile } from "./scope.js";
 import type { PhaseRoute } from "./phase-routing.js";
 
@@ -18,6 +18,10 @@ const later = (ms: number) => new Date(T0.getTime() + ms);
 
 describe("the schedule algebra", () => {
   test("parses the readable shapes and refuses everything else", () => {
+    for (const [minutes, words] of [[5, "every 5 minutes"], [60, "every hour"], [120, "every 2 hours"],
+      [1440, "every day"], [10080, "every 7 days"]] as const) {
+      expect.soft(describeSchedule(parseSchedule("every:" + minutes)!)).toBe(words);
+    }
     expect(parseSchedule("every:60")).toEqual({ kind: "every", minutes: 60 });
     expect(parseSchedule("daily:03:30")).toEqual({ kind: "daily", hhmm: "03:30" });
     expect(parseSchedule("weekdays:09:00@Europe/London")).toEqual({ kind: "weekdays", hhmm: "09:00", timezone: "Europe/London" });

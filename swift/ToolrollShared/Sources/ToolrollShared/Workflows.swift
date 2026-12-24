@@ -82,6 +82,8 @@ public struct WorkflowReview: Codable, Sendable {
         let steps = tour ? ["Write a report on entry points and tests."] :
             ["1. Check the receipt", "2. Draft a reply", "3. Ask for approval before sending"]
         var rows = [Row(kind: "fact", label: "Starts", text: "When you start it")]
+        if !tour { rows.append(Row(kind: "fact", label: "First step", text: "Check the receipt")) }
+        let starts = rows.map { $0.label + " · " + $0.text }
         if let answer = input.answers?.first {
             rows.append(Row(kind: "fact", label: "Your request", text: answer))
         }
@@ -92,7 +94,7 @@ public struct WorkflowReview: Codable, Sendable {
         ]
         return Self(rows: rows, title: tour ? "Understand this project" : "Review returns", project: "Shop",
                     button: create ? "Create workflow" : "Start", digest: "demo", nonce: "demo",
-                    lines: (input.answers ?? []) + steps)
+                    lines: starts + (input.answers ?? []) + steps)
     }
 }
 

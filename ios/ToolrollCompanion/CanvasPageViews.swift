@@ -950,7 +950,6 @@ struct PhoneReplyPage: View {
     let page: LeadPage
     let editable: Bool
     let refresh: () -> Void
-    var workflow: PhoneWorkflowSheet? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var transition
     @AccessibilityFocusState private var focused: Bool
@@ -960,7 +959,7 @@ struct PhoneReplyPage: View {
         let card = Button { presented = true } label: { LeadPageLabel(page) }
             .buttonStyle(.plain)
             .accessibilityFocused($focused)
-            .accessibilityIdentifier(workflow == nil ? "lead.page.\(page.id)" : "lead.workflow.\(page.id)")
+            .accessibilityIdentifier("lead.page.\(page.id)")
         if #available(iOS 18.0, *), !reduceMotion {
             card.matchedTransitionSource(id: page.id, in: transition)
                 .sheet(isPresented: $presented, onDismiss: restore) {
@@ -971,11 +970,7 @@ struct PhoneReplyPage: View {
         }
     }
 
-    @ViewBuilder private var reader: some View {
-        if let workflow { workflow } else { pageReader }
-    }
-
-    private var pageReader: some View {
+    private var reader: some View {
         NavigationStack {
             if let project = page.project, let slug = page.slug {
                 LinkedPage(app: app, project: .init(id: project, name: ""), slug: slug,

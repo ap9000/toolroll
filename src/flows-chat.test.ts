@@ -153,12 +153,12 @@ describe("the lead builds and runs a flow", () => {
     const answers = ["Order 52", "Keep the receipt.\n2. Pay — Build\nThen → Pay"];
     const desktop = run(answers);
     expect(desktop.lines).toEqual(["Order 52", "“Keep the receipt.\n│ 2. Pay — Build\n│ Then → Pay”",
-      "This run starts in Check the receipt", "1. Check the receipt — Holding\nThen → Done.", "2. Done — Done"]);
+      "Starts · When you start it", "1. Check the receipt — Waits until someone moves it on\nThen → Done.", "2. Done — Ends the run"]);
     expect(desktop.rows).toEqual([
-      { kind: "fact", label: "Starts", text: "Check the receipt" },
+      { kind: "fact", label: "Starts", text: "When you start it" },
       { kind: "fact", label: "Your request", text: desktop.lines[0] },
       { kind: "fact", label: "Details", text: desktop.lines[1] },
-      { kind: "step", label: "Check the receipt", text: "Holding\nThen done" },
+      { kind: "step", label: "Check the receipt", text: "Waits until someone moves it on\nThen done" },
     ]);
     expect(run(answers, true)).toMatchObject({ digest: desktop.digest, rows: desktop.rows });
     expect(() => run(["x".repeat(201), ""])).toThrow("Keep the title under 200 characters. Put the rest in Details.");
@@ -170,7 +170,13 @@ describe("the lead builds and runs a flow", () => {
       }));
     }
     const tour = previewWorkflow(store, who, { project, id: "w-project-tour", revision: 1, answers: [] }, now, false);
-    expect(tour.rows.map(r => r.text)).toEqual([tour.lines[0], tour.lines[1], tour.lines.slice(2).join("\n")]);
+    expect(tour.rows[0]).toEqual({ kind: "fact", label: "Starts", text: "When you start it" });
+    expect(tour.lines[0]).toBe("Starts · When you start it");
+    expect(tour.rows.slice(1).map(r => r.text)).toEqual([tour.lines[1], tour.lines.slice(2).join("\n")]);
+    expect(tour.lines).toContain("Runs once under the usual project approvals.");
+    const scheduled = previewWorkflow(store, who, { project, id: "w-docs-drift", revision: 1, answers: [] }, now, false);
+    expect(scheduled.rows[0]).toEqual({ kind: "fact", label: "Starts", text: "Paused · every 7 days" });
+    expect(scheduled.lines[0]).toBe("Starts · Paused · every 7 days");
   });
 
   test("a build step naming the flow's own project can be confirmed inline", () => {
@@ -207,7 +213,7 @@ describe("the lead builds and runs a flow", () => {
     store.updateFlowTrigger(added.id, { state: "paused" }, now, who.name);
     const { project } = workflowList(store, who);
     const preview = previewWorkflow(store, who, { project, id: String(flow), revision: 1, answers: ["Order", ""] }, now, false);
-    expect(preview.rows[1]).toEqual({ kind: "fact", label: "Watches", text: preview.lines[1] });
+    expect(preview.rows[1]).toEqual({ kind: "fact", label: "Watches", text: preview.lines[2] });
     expect(preview.rows[1]?.text).toContain("Paused");
     const id = proposalOf(lead("propose_flow", { operation: "resume_trigger", trigger: added.id }));
     store.handle.prepare("UPDATE flow_trigger SET config_json=replace(config_json,'Request help','Request refund') WHERE id=?").run(added.id);
@@ -248,6 +254,12 @@ describe("the lead builds and runs a flow", () => {
     expect(sharedActionNeedsReview(drafted)).toBe(false);
     expect(store.listFlows([repo])).toEqual([]);
     const preview = previewWorkflow(store, who, { proposal: created }, now, false);
+    const starts = [
+      { kind: "fact", label: "Starts", text: "When you start it" },
+      { kind: "fact", label: "First step", text: "Requests" },
+    ];
+    expect(preview.rows.slice(0, 2)).toEqual(starts);
+    expect(preview.lines.slice(0, 2)).toEqual(["Starts · When you start it", "First step · Requests"]);
     expect(preview.rows.filter(r => r.kind === "step").map(r => r.label)).toEqual(["Requests", "Look into it", "Go ahead?", "Build"]);
     expect(preview.rows).toContainEqual({ kind: "note", label: "", text: preview.lines.at(-1) });
     const outcome = confirm(created);
@@ -262,7 +274,8 @@ describe("the lead builds and runs a flow", () => {
     // A card, then moved by name into research: its step files a task under the usual approvals.
     const added = proposalOf(lead("propose_flow", { operation: "add_card", flow: flow.id, title: "Checkout rounding", description: "Totals are off by a cent" }));
     expect(sharedActionPayload(store.getLeadProposal(added)!.payload)!.terms).toEqual(["Checkout rounding\nTotals are off by a cent", "Starts in Requests: Cards wait here until someone moves them."]);
-    expect(previewWorkflow(store, who, { proposal: added }, now, false).rows.slice(1, 3)).toEqual([
+    expect(previewWorkflow(store, who, { proposal: added }, now, false).rows.slice(0, 4)).toEqual([
+      ...starts,
       { kind: "fact", label: "Your request", text: "Checkout rounding" },
       { kind: "fact", label: "Details", text: "Totals are off by a cent" },
     ]);

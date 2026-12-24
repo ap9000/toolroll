@@ -30,7 +30,7 @@ struct ChatMessageRow: View {
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
     var offline = false
-    var workflowApp: CompanionAppState? = nil
+    var onWorkflow: ((PhoneChatCard) -> Void)? = nil
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -213,11 +213,10 @@ struct ChatMessageRow: View {
     }
 
     @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
-        if card.workflow, let app = workflowApp {
-            PhoneReplyPage(app: app, page: .workflow(card.id, title: card.label), editable: false,
-                           refresh: { Task { await app.leadChat.refresh() } },
-                           workflow: PhoneWorkflowSheet(app: app, proposal: card.id, onMac: { onOpenOnMac(nil) },
-                                                        dismissDraft: { onDismissCard(card.id) }))
+        if card.workflow, let onWorkflow {
+            Button { onWorkflow(card) } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lead.workflow.\(card.id)")
                 .disabled(!canActOnCards)
         } else if let direct = card.direct, let id = direct.threadId, let onDirect,
            !direct.reply || direct.message != nil,
