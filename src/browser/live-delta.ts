@@ -114,6 +114,8 @@ export function applyLiveDelta(
     const chat = workspace.conversation;
     if (chat === null || chat.past != null) return ok(workspace, false);
     if (chat.sessionId <= 0 || chat.sessionId !== delta.sessionId || delta.messageIds === undefined) return fail;
+    // A new conversation needs its own timeline address and history, even within the same scope.
+    if (chat.threadKey === null || (chat.threadId !== undefined && chat.threadId !== delta.threadId)) return fail;
     const byId = new Map(chat.messages.map(one => [one.id, one] as const));
     for (const one of delta.messages) byId.set(one.id, one);
     const ordered = [];
@@ -141,7 +143,7 @@ export function applyLiveDelta(
     // The stored page still equals a fresh read; the next drawn change carries the mark.
     const chat = workspace.conversation;
     if (chat === null || chat.past != null) return ok(workspace, false);
-    if (chat.threadKey !== `lead:${delta.threadId}`) return fail;
+    if (chat.threadId !== delta.threadId && chat.threadKey !== `lead:${delta.threadId}`) return fail;
     const same = chat.readMark?.key === delta.readMark?.key && chat.readMark?.at === delta.readMark?.at;
     return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, false);
   }

@@ -8,6 +8,7 @@ the older format.
 ## Unreleased
 
 - **Clearer task status** — Work shows Checking and Reviewing, and a passing rerun keeps personal checks and unresolved requirements visible.
+- Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 
 ## 0.9.219 — 2026-12-24
 
@@ -30,6 +31,8 @@ Pages you can reach, write and watch from anywhere, including the Lead chat.
 - **Chat on a computer** no longer jumps as it opens on a busy machine.
 - **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
 - **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
+- **Task buttons** such as Define the task are readable again in chat and Work.
+- **After a crash**, the helper that checks protected folders stops too.
 
 ## 0.9.218 — 2026-12-24
 
