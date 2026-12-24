@@ -1,20 +1,80 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.WhatsNew
+import struct ToolrollShared.WhatsNewFeed
+import ToolrollSharedUI
+
+private struct WhatsNewWindow: View {
+    let feed: WhatsNewFeed
+    let load: @MainActor (String?) async throws -> WhatsNew?
+
+    var body: some View {
+        WhatsNewView(feed: feed, load: load)
+            .foregroundStyle(ToolrollPalette.ink)
+            .tint(ToolrollPalette.signal)
+            .workspaceBackground()
+            .workspaceTheme()
+            .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+    }
+}
 
 @MainActor
-final class ToolrollWindowCoordinator {
+final class ToolrollWindowCoordinator: NSObject, NSWindowDelegate {
     static let shared = ToolrollWindowCoordinator()
     var openMainWindow: (() -> Void)?
     var openSettingsWindow: (() -> Void)?
 
+    private var whatsNewWindow: NSWindow?
+    private var openingWhatsNew = false
+
+    func showWhatsNew(store: WorkbenchStore) async {
+        guard let client = store.client, !openingWhatsNew else { return }
+        openingWhatsNew = true
+        defer { openingWhatsNew = false }
+        let feed = await WhatsNewFeed().loaded { try await client.fetchWhatsNew(before: $0) }
+        guard store.client === client else { return }
+        if feed.phase == .unsupported {
+            NSWorkspace.shared.open(WhatsNewView.releases)
+            return
+        }
+
+        let binding = store.connectionBinding
+        let view = WhatsNewWindow(feed: feed) { before in
+            guard let current = store.client, store.connectionBinding == binding else {
+                throw ToolrollClientError.unauthenticated
+            }
+            return try await current.fetchWhatsNew(before: before)
+        }
+
+        let window = whatsNewWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 768, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.delegate = self
+        window.title = "What's New"
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.contentMinSize = NSSize(width: 520, height: 360)
+        let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = []
+        window.contentView = hosting
+        if whatsNewWindow == nil { window.center() }
+        whatsNewWindow = window
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        whatsNewWindow = nil
+    }
+
+    var workbench: NSWindow? {
+        NSApp.windows.first { window in
+            window.identifier?.rawValue == ToolrollMacApp.mainWindowId || window.title == "Toolroll"
+        }
+    }
+
     func showMainWindow() {
         NSApp.setActivationPolicy(.regular)
-        let isWorkbench: (NSWindow) -> Bool = { window in
-            window.identifier?.rawValue == ToolrollMacApp.mainWindowId
-                || window.title == "Toolroll"
-        }
-        if let existing = NSApp.windows.first(where: isWorkbench) {
+        if let existing = workbench {
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
             }
@@ -24,7 +84,7 @@ final class ToolrollWindowCoordinator {
         }
         openMainWindow?()
         DispatchQueue.main.async {
-            if let created = NSApp.windows.first(where: isWorkbench) {
+            if let created = self.workbench {
                 created.makeKeyAndOrderFront(nil)
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -44,7 +104,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainActor.assumeIsolated {
-            if !flag {
+            if !flag || ToolrollWindowCoordinator.shared.workbench?.isVisible != true {
                 ToolrollWindowCoordinator.shared.showMainWindow()
             } else {
                 sender.activate(ignoringOtherApps: true)
@@ -159,6 +219,12 @@ struct ToolrollMacApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1380, height: 860)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("What's New") {
+                    Task { await ToolrollWindowCoordinator.shared.showWhatsNew(store: store) }
+                }
+                .disabled(store.client == nil || !store.sseConnected || store.activeProfile.isDemo)
+            }
             CommandGroup(after: .newItem) {
                 Button("New Conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()

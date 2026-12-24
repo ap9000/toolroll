@@ -203,6 +203,11 @@ const PATH_TYPE_NAMES = {
   "responses.linkRedemption.cookie": { rust: "SessionCookie", swift: "SessionCookie" },
   "requests.linkRedemption": { rust: "LinkRedemptionRequest", swift: "LinkRedemptionRequest" },
   "responses.refusal": { rust: "Refusal", swift: "EngineRefusal" },
+  "responses.whatsNew": { rust: "WhatsNew", swift: "WhatsNew" },
+  "responses.whatsNew.versions[]": { rust: "UpdateVersion", swift: "UpdateVersion" },
+  "responses.whatsNew.versions[].actions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].additions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].improvements[]": { rust: "NoteItem", swift: "NoteItem" },
   "responses.hello": { rust: "Hello", swift: "EngineHello" },
 
   // Agents & Models
@@ -654,6 +659,11 @@ function collectModelIR(schemas) {
     const { schema, nullable } = unwrapNullable(rawSchema);
     if (!schema) throw new Error(`Missing schema at ${fieldPath}`);
 
+    // The recursive, untagged NoteText union has a custom decoder in WhatsNew.swift.
+    if (rustParentName === "NoteItem" && schema.$ref && /\.(title|sentence)$/.test(fieldPath)) {
+      return { rust: "Vec<NotePart>", swift: "[NotePart]", nullable };
+    }
+
     if (schema.enum) {
       const rEnum = registerRustEnum(fieldPath, schema.enum);
       const sEnum = registerSwiftEnum(fieldPath, schema.enum);
@@ -910,6 +920,11 @@ function generateRust(contract, schemas, ir) {
   lines.push("}");
   lines.push("");
 
+  lines.push("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]");
+  lines.push("#[serde(untagged)]");
+  lines.push("pub enum NotePart { Plain(String), Code { code: String }, Strong { strong: Vec<NotePart> } }");
+  lines.push("");
+
   // Emit closed Rust enums
   for (const e of ir.rustEnums.values()) {
     const derives = e.spec.copyEq
@@ -1130,6 +1145,7 @@ const SWIFT_COMPANION_ENRICHMENTS = {
 
 // Fields kept optional in Swift for older companion RPC compatibility (per existing ios EngineAPIModels.swift)
 const SWIFT_COMPAT_OPTIONAL_FIELDS = new Set([
+  "WhatsNew.currentYear",
   "StepCards.latestRun",
   "StepCards.models",
   "StepCards.scopeDigest",
@@ -1505,6 +1521,17 @@ function generateSwift(contract, schemas, ir) {
       lines.push(`${indent}        self.${escapeSwiftIdent(propName)} = ${escapeSwiftIdent(f.name)}`);
     }
     lines.push(`${indent}    }`);
+
+    // A partial changelog can omit a section, an item's sentence or a page of versions.
+    if (["WhatsNew", "UpdateVersion", "NoteItem"].includes(fullName)) {
+      lines.push("", "    public init(from decoder: Decoder) throws {", "        let c = try decoder.container(keyedBy: CodingKeys.self)");
+      for (const f of allFields) {
+        const empty = f.defaultExpr === "[]";
+        const decode = f.optional || empty ? "decodeIfPresent" : "decode";
+        lines.push(`        ${f.name} = try c.${decode}(${f.swiftType}.self, forKey: .${f.name})${empty ? " ?? []" : ""}`);
+      }
+      lines.push("    }");
+    }
 
     if (fullName === "StepCards") {
       lines.push("");

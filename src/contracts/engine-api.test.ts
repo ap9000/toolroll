@@ -31,6 +31,7 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "link-redemption.json": "linkRedemption",
   "refusal.json": "refusal",
   "hello.json": "hello",
+  "whats-new.json": "whatsNew",
   "agents.json": "agents",
   "agents-none-signed-in.json": "agents",
   "models.json": "models",
@@ -102,6 +103,10 @@ describe("the engine API's fixtures", () => {
     }
     expect(lines).toHaveLength(3);
     expect(lines.join("\n")).not.toContain("Fix t-done");
+    const updates = fixture("whats-new.json") as Record<string, unknown>;
+    for (const field of ["before", "earlier"]) {
+      expect(ENGINE_RESPONSES.whatsNew.schema.safeParse({ ...updates, [field]: "2026-12-23" }).success).toBe(false);
+    }
     const redemption = fixture("link-redemption.json") as Record<string, unknown>;
     expect(ENGINE_RESPONSES.linkRedemption.schema.safeParse({ ...redemption, key: "short" }).success).toBe(false);
   });

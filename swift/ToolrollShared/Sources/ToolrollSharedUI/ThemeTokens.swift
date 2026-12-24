@@ -142,11 +142,11 @@ public extension View {
 
 public extension EnvironmentValues {
     @Entry var toolrollThemedSurfaces = false
-    @Entry var toolrollSecondary: Color = DesignTokens.textSecondary
 }
 #endif
 
 public extension EnvironmentValues {
+    @Entry var toolrollSecondary: Color = DesignTokens.textSecondary
     @Entry var toolrollLineColor: Color = DesignTokens.separator
     @Entry var toolrollThemeColors: ThemeColors = Theme.system.colors
 }

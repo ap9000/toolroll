@@ -7,14 +7,21 @@ the older format.
 
 ## Unreleased
 
-- **Turbo mode** pages through long commands, shows paused permissions on iPhone and adds a safe releases switch in project settings.
+- **Turbo mode** lets Claude's routine steps in a chat run on their own. Choose which in project settings.
+
+## 0.9.215 — 2026-12-23
+
+See what changed in each version, on every device.
+
+### New
+- **What's new on iPhone and Mac.** Each version has its own card. Open it in Settings on iPhone or the Toolroll menu on Mac.
 
 ## 0.9.214 — 2026-12-23
 
-See what's new in Toolroll, day by day.
+See what's new in Toolroll.
 
 ### New
-- **Follow Toolroll updates.** Open What's new from your account menu to see new features and improvements by day.
+- **Follow Toolroll updates.** Open What's new from your account menu to see new features and improvements.
 
 ## 0.9.213 — 2026-12-23
 

@@ -672,7 +672,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return areaScreen(ctx, "Monitoring", { group: "system", lead: "Send the audit stream and traces to your own systems.", sections: buildMonitoringSections(m, statusList, head, origin) });
   }
   async function whatsNew(ctx: HandlerContext): Promise<void> {
-    const view = whatsNewPage(packagedChangelog().days, ctx.url.searchParams.get("before"), ctx.now.getUTCFullYear());
+    const view = whatsNewPage(packagedChangelog().versions, ctx.url.searchParams.get("before"), ctx.now.getUTCFullYear());
     return sendScreen(ctx.response, 200, viewScreen("What's new", { kind: "whats-new", view },
       { chrome: chromeFor(ctx.project, "settings") }));
   }

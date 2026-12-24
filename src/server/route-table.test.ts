@@ -16,6 +16,7 @@ const isWriteMethod = (method: RouteDeclaration["method"]): boolean => method ==
 // Hand-kept access decisions, independent of ROUTES. Equality catches additions and policy changes as well as removals;
 // a deny row must not disappear from the HTTP refusal matrix by silently becoming unscoped/collection/resource.
 const LIMITED_ACCESS = {
+  'engine.whats-new': 'unscoped',
   'library.page': 'unscoped',
   'canvas.alias': 'unscoped',
   'canvas.item': 'unscoped',
@@ -106,6 +107,9 @@ describe("the route table", () => {
   test('project-limited access matches the independent per-route decisions exactly', () => {
     expect(Object.fromEntries(ROUTES.filter(row => row.limited !== 'deny').map(row => [row.id, row.limited])))
       .toEqual(LIMITED_ACCESS);
+    for (const id of ["settings.whats-new", "engine.whats-new"]) {
+      expect(ROUTES.find(row => row.id === id), id).toMatchObject({ project: "none", needsProject: false });
+    }
   });
 
   test("is well formed: unique ids and rows, each row wins its own sample", () => {

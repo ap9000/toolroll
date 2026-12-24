@@ -4,6 +4,7 @@ import Network
 import Observation
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WhatsNew
 import UIKit
 
 /// Where one screen's data stands. `value` survives a failed refresh, so cached data stays visible (dimmed).
@@ -478,6 +479,23 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         if change.role == "lead" { leadChat.leadSettingChanged() }
         return result
+    }
+
+    var whatsNewAvailability: WhatsNewAvailability {
+        usesDemoData || !isPaired || isTerminal ? .unsupported : WhatsNewAvailability(features: macFeatures)
+    }
+
+    func whatsNew(before: String?) async throws -> WhatsNew? {
+        switch whatsNewAvailability {
+        case .connecting: throw OfflineError()
+        case .unsupported: return nil
+        case .available: break
+        }
+        do {
+            return try await fetch { try await $0.whatsNew(before: before) }
+        } catch let error as CompanionRPCError where error.code == CompanionRPCError.routeNotAllowed || error.code == CompanionRPCError.unsupported {
+            return nil
+        }
     }
 
     /// True when this paired Mac advertises `update.v1` (standing instance operators only).
