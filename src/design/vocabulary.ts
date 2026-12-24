@@ -41,6 +41,22 @@ export const VOCABULARY = {
       "role": "status.working",
       "filled": true
     },
+    "checking": {
+      "word": "Checking",
+      "sf": "ellipsis",
+      "web": "status-working",
+      "tui": "◐◓◑◒",
+      "role": "status.working",
+      "filled": true
+    },
+    "reviewing": {
+      "word": "Reviewing",
+      "sf": "ellipsis",
+      "web": "status-working",
+      "tui": "◐◓◑◒",
+      "role": "status.working",
+      "filled": true
+    },
     "ready": {
       "word": "Ready",
       "sf": "checkmark",
