@@ -94,10 +94,10 @@ test("Page selectors follow current thread ownership, project membership and wri
     const file = (name: string, ...lines: string[]) => [`diff --git a/${name} b/${name}`, "--- a/" + name, "+++ b/" + name, "@@ -1,9 +1,9 @@", ...lines, ""].join("\n");
     // As the build saved it: the block's first line already replaced, its body still there, inside code.
     const savedKey = file("signing.ts", " const key = [", "[redacted: private-key detected on this line]", `+  "${keyBody}",`, `+  "short tail",`, " ];");
-    const removedKey = file("old-key.asc", "-----" + "-BEGIN PGP PRIVATE KEY BLOCK-----", "-" + keyBody.toLowerCase(), "-short tail");
+    const removedKey = file("old-key.asc", edge("-BEGIN PGP") + " BLOCK", "-" + keyBody.toLowerCase(), "-short tail");
     const patch = [`diff --git a/${name} b/${name}`, "index 111..222", "--- a/" + name, "+++ b/" + name,
       "@@ -0,0 +1,3004 @@ " + credential, "+" + credential,
-      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
+      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
     const command = "npm\u202e test";
     const own = citationRun(store, w.repo, w.base, now, "plan", storeEvidence, sealVerificationReceipt, { extraPatch: patch, command });
     store.createTask({ id: "lint", title: "Check\u202e formatting" }, now);
@@ -117,7 +117,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     const foreign = citationRun(store, other, w.base, now, "private", storeEvidence, sealVerificationReceipt);
     const cited = createPage(w.repo, "proofs", { actor: "owner", rationale: "Trace changes", now,
       body: `[[run:${own}|forged]] [[check:${own}|failed]] [[file:${own}/0|unrelated]] [[pr:${own}|https://evil.invalid/]]
-[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/9|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
+[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/9|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
     if (!cited.ok) throw Error(cited.message);
     const evidence = root + "/proofs?project=" + project + "&digest=" + cited.page.digest + "&evidence=";
     const bearer = { authorization: "Bearer " + token.token };
@@ -158,18 +158,18 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(Buffer.byteLength(JSON.stringify(long))).toBeLessThanOrEqual(4096);
     expect((await fetchItems("7:1")).items[0].lines).toContainEqual({ kind: "added", text: "last receipt" });
     expect(await fetchItems("7:2")).toEqual(missing);
-    for (const n of ["12", "13", "14"]) {
+    for (const n of ["12", "13", "14", "15"]) {
       for (const key of [n, n + ":0"]) {
         const wire = JSON.stringify(await fetchItems(key));
         expect(wire).toContain("may hold a private key");
         for (const secret of [keyBody, keyBody.toLowerCase(), "short tail", "BEGIN"]) expect(wire.includes(secret)).toBe(false);
       }
     }
-    const last = (await fetchItems("15:0")).items[0];
+    const last = (await fetchItems("16:0")).items[0];
     expect(last).toMatchObject({ title: "tail.txt", shortened: true });
     expect(last.lines).toContainEqual({ kind: "added", text: "kept" });
-    for (const n of ["15", "15:0", "16", "16:0"]) expect(JSON.stringify(await fetchItems(n)).includes("ghp_")).toBe(false);
-    for (const n of ["4", "5", "6", "17"]) expect(await fetchItems(n)).toEqual(missing);
+    for (const n of ["16", "16:0", "17", "17:0"]) expect(JSON.stringify(await fetchItems(n)).includes("ghp_")).toBe(false);
+    for (const n of ["4", "5", "6", "18", "12:1"]) expect(await fetchItems(n)).toEqual(missing);
     expect(JSON.parse((await query(scope + ".4", alex)).body)).toEqual(missing);
     const operatorScope = JSON.parse((await query("capabilities", alex)).body).scope;
     expect(JSON.parse((await query(operatorScope + ".4", alex)).body)).toEqual(missing);
