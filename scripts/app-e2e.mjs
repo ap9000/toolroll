@@ -2264,6 +2264,59 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
       liveMessage = { threadGets: liveThreadGets.length, replyMessageId: Number(newReplyId), readMarkKey: expectedReadKey };
     } finally { await liveMsg.close(); }
 
+    // Task and project timelines have their own addresses, including for pagination and read receipts.
+    const task = "check-totals";
+    const fixture = openStore(w.db);
+    const scopes = [{ kind: "project", key: repo }, { kind: "task", key: task }];
+    try {
+      const session = fixture.activeLeadSession("alex"), now = new Date(session.mintedAt);
+      fixture.createTask({ id: task, title: "Check the receipt totals" }, now);
+      fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+      for (const scope of scopes) {
+        const prior = fixture.openLeadThread("alex", session.ceilingDigest, now, scope).thread.id;
+        fixture.appendLeadMessage({ thread: prior, turn: null, role: "operator", text: "Check last week’s receipts." }, now);
+        fixture.startNewLeadThread("alex", scope, now);
+        const thread = fixture.openLeadThread("alex", session.ceilingDigest, now, scope).thread.id;
+        const at = now.toISOString();
+        fixture.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, text, revision, created_at, refreshed_at) VALUES (?, 'status', ?, 1, ?, ?)")
+          .run(`lead:${thread}`, `Checking ${scope.kind} totals`, at, at);
+        for (let i = 1; i <= 30; i++) fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text: `Checked ${scope.kind} receipt #${i}.` }, now);
+      }
+      for (const [label, on] of [["desktop", page], ["phone", phone]]) {
+        for (const { kind, key } of scopes) {
+          // Give each viewport an unread message even if the other has marked the thread read.
+          const thread = fixture.liveLeadThreadFor("alex", { kind, key }).id;
+          const latest = fixture.appendLeadMessage({ thread, turn: null, role: "assistant", text: `Ready to review the ${label} totals.` }, new Date());
+          const path = `/engine/chat/thread/${encodeURIComponent(`${kind}:${key}`)}`;
+          await watchHydration(on);
+          const [receipt] = await Promise.all([
+            on.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/read")),
+            on.goto(`${base}/chat?${kind}=${encodeURIComponent(key)}`),
+          ]);
+          await untilHydrated(on);
+          if (receipt.status() !== 200 || !receipt.url().endsWith(path + "/read")) throw new Error(`${label} ${kind} receipt: ${receipt.status()} ${receipt.url()}`);
+          const mark = fixture.handle.prepare("SELECT last_read_key FROM thread_read WHERE thread_key = ? AND account = 'alex'").get(`lead:${thread}`);
+          if (mark?.last_read_key !== `lm:${latest}`) throw new Error(`${label} ${kind} receipt missed the current conversation`);
+          await waitFor(on.locator(".tv-pin", { hasText: `Checking ${kind} totals` }), `${label} ${kind} pin`);
+          await on.locator("[data-show-earlier]").click();
+          await waitFor(on.locator("article", { hasText: `Checked ${kind} receipt #1.` }), `${label} ${kind} first message`);
+          if (await on.locator("[data-show-earlier]").count()) throw new Error(`${label} ${kind} still has an earlier page`);
+        }
+        // In the task chat, a saved live reply shifts the 20-message window. With the cursor exhausted, every loaded row must remain.
+        const keys = () => on.locator("#chat-thread [data-item]").evaluateAll(nodes => nodes.map(node => node.dataset.item));
+        const before = await keys();
+        const prompt = `Summarize the receipts for ${label}`;
+        const answer = `The totals match the ${label} report.`;
+        script({ role: "lead", when: [new RegExp(prompt)], answer: { text: answer } });
+        await on.locator("[data-workspace-composer] textarea").fill(prompt);
+        await on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])').click();
+        await waitFor(on.locator("article.lc-lead[data-message-id]", { hasText: answer }), `${label} task saved reply`);
+        const after = await keys();
+        if (before.length < 31 || before.some((id, i) => after[i] !== id) || new Set(after).size !== after.length)
+          throw new Error(`${label} task history changed on reply: ${before} → ${after}`);
+        await on.goto("about:blank");
+      }
+    } finally { fixture.close(); }
     return { desktop: desk, phone: small, liveMessage };
   } finally {
     const store = openStore(w.db);
