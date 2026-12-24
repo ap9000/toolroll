@@ -29,7 +29,7 @@
     "typescript(prefer-promise-reject-errors)": 10,
     "typescript(require-array-sort-compare)": 75,
     "typescript(switch-exhaustiveness-check)": 30,
-    "typescript(unbound-method)": 191,
+    "typescript(unbound-method)": 190,
     "unicorn(no-new-array)": 2,
     "unicorn(no-useless-fallback-in-spread)": 1,
     "unicorn(prefer-array-flat-map)": 4,

@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TIMINGS_FILE = join(ROOT, "test", "timings.json");
 /** Keep the plan independent of the runner's reported core count. Only the short Mac lane uses all three cores. */
-export function planWorkers(lane = "all") {
+function planWorkers(lane = "all") {
   return { linux: 3, darwin: lane === "macos-pr" ? 3 : 2 };
 }
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
