@@ -7,17 +7,26 @@ the older format.
 
 ## Unreleased
 
-- Workflow reviews show when runs start, keep Review above the iPhone keyboard and stay open for confirmation.
-- Workflow reviews keep labels distinct from routes and open in Toolroll when chat would change the wording.
-- Workflow reviews group your request and steps, keep actions in reach and show errors beside each answer.
-- **Workflows.** Start one, or review the Lead's draft, on web, Mac and iPhone, and see what starts it and what it runs.
-- **Workflow reviews.** Emails and instructions keep their punctuation, with each extra line marked so it can’t look like a new step.
-- Checks that fail because the machine was busy run once more by themselves, and builds check against the latest main.
-- **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
-- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
-- **Clearer task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+### New
+- **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
+  The review shows what starts it and every step before you say yes.
+
+## 0.9.220 — 2026-12-24
+
+Calmer reviews, clearer task status and a steadier chat.
+
+### New
+- **Busy machine.** When a builder's quick check fails because the computer was busy, it runs once more by itself.
+
+### Changed
+- **Task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
 - **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
-- Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
+- **Builds** check against the latest main.
+
+### Fixed
+- **Chat keeps your place** as new replies arrive, and Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Task and project chats** show pins and earlier messages again.
 
 ## 0.9.219 — 2026-12-24
 

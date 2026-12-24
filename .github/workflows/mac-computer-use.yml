@@ -17,7 +17,15 @@ permissions:
   contents: read
 
 jobs:
+  priority:
+    name: mac-computer-use scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
+
   signed:
+    needs: priority
+    if: ${{ !cancelled() }}
     name: Signed Mac bridge
     runs-on: macos-15
     env:

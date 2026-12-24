@@ -1254,7 +1254,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     text: (() => { const goal = data.family?.root.goal ?? scope?.goal ?? null; return goal === null ? null : oneLineOf(goal, 280); })(), link: null, more: null });
   const newestBuilt = familyRuns.filter(run => run.outcome === "built" && run.role !== "planner" && run.role !== "reviewer").sort((a, b) => b.id - a.id)[0];
   const statusCard = data.assignment != null && assignmentOptions !== null ? assignmentCardOf(data.assignment, assignmentOptions) : null;
-  const building = statusCard?.status.headline === "Building" && liveRun !== undefined && liveRun.role !== "planner" && liveRun.role !== "reviewer";
+  // Checking and Reviewing are later parts of the same live build: it keeps Stop and its record, and can't be archived.
+  const building = (statusCard?.status.headline === "Building" || statusCard?.status.headline === "Checking" || statusCard?.status.headline === "Reviewing") && liveRun !== undefined && liveRun.role !== "planner" && liveRun.role !== "reviewer";
   const earlierStopped = !building ? []
     : familyRuns.filter(run => run.id < liveRun.id && (run.role === "builder" || run.role === "scout") && run.outcome !== "built" && run.outcome !== "no-change" && run.id !== liveHistoryRunId);
   const foldedAttempts = new Set(earlierStopped.map(run => run.id));

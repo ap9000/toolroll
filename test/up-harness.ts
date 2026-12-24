@@ -1,8 +1,10 @@
 /** Shared fixture harness for the `toolroll up` integration suites (`src/up*.slow.test.ts`). */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect } from "vitest";
+import type { SignInOpener } from "../src/sign-in-page.js";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runOperate } from "../src/operate.js";
 import { freePort } from "./free-port.js";
 
@@ -51,4 +53,24 @@ export async function createUpFixture(forMs = 1200): Promise<UpFixture> {
     cleanup: () => rmSync(base, { recursive: true, force: true }),
   };
   return fixture;
+}
+
+/**
+ * The opener `up` hands its sign-in page to (eight k1), standing in for the platform's own: what it was started with is
+ * kept, checked to carry nothing but the page's path, and the link that page carries is read from it, as a browser would.
+ */
+export function signInOpener(opened: string[], onLink: (link: string) => void = () => {}): SignInOpener {
+  return (command, args) => {
+    expect(command).toBe(process.platform === "darwin" ? "open" : "xdg-open");
+    expect(args).toHaveLength(1);
+    expect(args[0]).toMatch(/\/\.toolroll-run\/sign-in-[A-Za-z0-9]{6}\/open\.html$/);
+    expect(args.join(" ")).not.toMatch(/login|once|[A-Za-z0-9_-]{43}/);
+    expect(statSync(args[0]!).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(args[0]!)).mode & 0o777).toBe(0o700);
+    const link = /location\.replace\("([^"]+)"\)/.exec(readFileSync(args[0]!, "utf8"))![1]!;
+    opened.push(link);
+    onLink(link);
+    // A real program that exits at once, successfully: the opener's channel waits on its exit.
+    return spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  };
 }
