@@ -127,7 +127,7 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         waitFor("Added Discount totals")
         waitFor("Added Show savings beside each item.")
         shot("canvas-history-\(mode)")
-        app.buttons["Back to page"].firstMatch.tap()
+        app.navigationBars["History"].buttons.firstMatch.tap()
         waitFor("Added Add the discounts first")
         let bar = app.navigationBars["How should we round discounts?"].firstMatch
         XCTAssertTrue(bar.exists)

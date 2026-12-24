@@ -1,7 +1,7 @@
 import SwiftUI
 import ToolrollShared
 
-/// The original reader stays mounted under the sheet. Only the existing plain line comparison
+/// The original reader stays mounted under this view: a sheet on Mac, the next screen on iPhone. Only the existing plain line comparison
 /// sees historical text. No preview, links, option filtering or actions apply to it.
 public struct CanvasPageHistoryView<Changes: View>: View {
     let detail: CanvasPageDetail
@@ -32,12 +32,14 @@ public struct CanvasPageHistoryView<Changes: View>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
             HStack {
                 Button("Back to page") { dismiss() }.keyboardShortcut(.cancelAction)
                     .frame(minHeight: 44)
                 Spacer()
                 Text("History").font(.headline)
             }.padding(.horizontal)
+            #endif
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if !from.isEmpty {
@@ -69,6 +71,9 @@ public struct CanvasPageHistoryView<Changes: View>: View {
         }
         #if os(macOS)
         .frame(minWidth: 440, idealWidth: 620, minHeight: 360, idealHeight: 580)
+        #else
+        .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: request) { await load(request) }
     }

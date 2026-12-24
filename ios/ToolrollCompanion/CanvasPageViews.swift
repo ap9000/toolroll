@@ -497,7 +497,7 @@ private struct PageDocument<Footer: View>: View {
                 }
             }
         }
-        .sheet(isPresented: $history) {
+        .navigationDestination(isPresented: $history) {
             if let current = detail {
                 let session = app.canvasSession
                 CanvasPageHistoryView(detail: current, read: { reference in
