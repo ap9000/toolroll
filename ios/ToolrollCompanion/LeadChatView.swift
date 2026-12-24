@@ -970,6 +970,7 @@ struct LeadChatView: View {
                 userScrolling: userScrolling,
                 rowOpened: rowOpened,
                 coordinateSpaceName: "leadChatScroll",
+                onResize: { proxy.scrollTo(Self.bottomID, anchor: .bottom) },
                 onCatchUp: {
                     scrollThrottler.request(throttled: chat.isStreaming) {
                         guard scrollFollow.followingBottom, !userScrolling else { return }
@@ -1630,6 +1631,7 @@ struct BottomTracker: ViewModifier {
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
     let coordinateSpaceName: String
+    let onResize: () -> Void
     let onCatchUp: () -> Void
     @State private var viewport17 = Viewport17()
 
@@ -1637,6 +1639,7 @@ struct BottomTracker: ViewModifier {
         var height: CGFloat = 0
         var topInset: CGFloat = 0
         var bottomInset: CGFloat = 0
+        var visibleHeight: CGFloat { max(0, height - topInset - bottomInset) }
     }
 
     func body(content: Content) -> some View {
@@ -1664,16 +1667,21 @@ struct BottomTracker: ViewModifier {
                         )
                         Color.clear
                             .onAppear { viewport17 = next }
-                            .onChange(of: next) { _, updated in viewport17 = updated }
+                            .onChange(of: next) { old, updated in
+                                viewport17 = updated
+                                // Use the keyboard's layout transaction, with no spring or did-show scroll.
+                                if !userScrolling, !rowOpened(), follow.needsEndAnchor(from: old.visibleHeight, to: updated.visibleHeight) {
+                                    onResize()
+                                }
+                            }
                     }
                 )
                 .onPreferenceChange(ChatScrollContentFrameKey.self) { frame in
                     guard frame != .zero, viewport17.height > 0 else { return }
-                    let visibleHeight = max(0, viewport17.height - viewport17.topInset - viewport17.bottomInset)
                     let metrics = ChatScrollMetrics(
                         contentOffsetY: Double(viewport17.topInset - frame.minY),
                         contentHeight: Double(frame.height),
-                        viewportHeight: Double(visibleHeight)
+                        viewportHeight: Double(viewport17.visibleHeight)
                     ).quantized
                     apply(metrics)
                 }

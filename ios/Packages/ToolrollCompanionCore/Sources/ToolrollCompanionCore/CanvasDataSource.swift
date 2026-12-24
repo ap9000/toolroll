@@ -21,7 +21,28 @@ public enum CanvasPagePlace: Hashable, Sendable {
     }
 }
 
+/// Claim the document synchronously before presenting the editor or starting a save.
+public enum PageActivity: Sendable {
+    case reading, ticking, writing
+
+    public mutating func begin(_ next: Self) -> Bool {
+        guard self == .reading else { return false }
+        self = next
+        return true
+    }
+}
+
 public struct RecentPages: Decodable, Sendable {
+    public static func available(terminal: Bool, offline: Bool, features: [String]?) -> Bool {
+        !terminal && (offline || features == nil || CanvasFeature.supportsPages(features))
+    }
+
+    public static func lostAccess(_ error: Error) -> Bool {
+        let code = (error as? CompanionRPCError)?.code
+        return code == CompanionRPCError.notFound || code == CompanionRPCError.routeNotAllowed ||
+            CompanionConnectionPolicy.verdict(for: error).dropsSnapshot
+    }
+
     public struct Project: Decodable, Sendable, Identifiable {
         public let id, name: String
         public let chat, draftScope: String?

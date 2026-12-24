@@ -3,6 +3,54 @@ import Testing
 import SwiftUI
 import ToolrollSharedUI
 @testable import ToolrollShared
+@testable import ToolrollSharedUI
+
+@Test func pagePrefixKeepsCaretInText() {
+    for (offset, expected) in [(3, 3), (4, 10), (5, 10), (6, 10), (8, 12)] {
+        #expect(offset + prefixShift(at: offset, line: 4, old: 2, new: 6) == expected)
+    }
+    #expect(prefixShift(at: 1, line: 0, old: 6, new: 2) == 1)
+    #expect(prefixShift(at: 1, line: 0, old: 6, new: 0) == -1)
+}
+
+#if os(iOS)
+import SwiftUI
+import UIKit
+
+private final class DraftTextView: UITextView {
+    var dismissed = false
+    override func resignFirstResponder() -> Bool { dismissed = true; return true }
+}
+
+@MainActor @Test func pageMarkedDraft() throws {
+    var saved = ""
+    var requested = true
+    let editor = PageTextEditor(text: Binding(get: { saved }, set: { saved = $0 }),
+                                selection: .constant(NSRange(location: 0, length: 0)),
+                                focusRequested: Binding(get: { requested }, set: { requested = $0 }))
+    let coordinator = editor.makeCoordinator()
+    let view = DraftTextView()
+    coordinator.focusIfRequested(view)
+    #expect(!requested)
+    let bar = coordinator.bar(for: view)
+    func button(_ label: String, in root: UIView) -> UIButton? {
+        if let item = root as? UIButton, item.accessibilityLabel == label { return item }
+        return root.subviews.compactMap { button(label, in: $0) }.first
+    }
+    for label in ["Undo", "Redo"] {
+        let item = try #require(button(label, in: bar))
+        #expect(!item.isEnabled)
+    }
+    view.setMarkedText("日本語", selectedRange: NSRange(location: 3, length: 0))
+    try #require(view.markedTextRange != nil)
+    coordinator.textViewDidChange(view)
+    #expect(saved == "日本語")
+    #expect(view.markedTextRange != nil)
+    let hide = try #require(button("Hide keyboard", in: bar))
+    hide.sendActions(for: .primaryActionTriggered)
+    #expect(view.dismissed)
+}
+#endif
 
 @Test func pageWireAndChoice() throws {
     let json = #"""

@@ -70,11 +70,20 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (method === "canvas.pages.list") {
       if (params["recent"] === true) {
         onlyKeys(params, ["recent"]);
-        const chats = new Map(phoneProjects(runtime, phone).map(p => [p.repo, p]));
-        const allowed = visible();
+        // Materialize a bounded set before any project or file checks. A live SQLite
+        // iterator here would hold a read lock throughout the directory scan.
+        const access = store.accountOf(person)?.projects;
+        if (access === undefined) return missing();
+        const limit = pages.MAX_RECENT_PROJECTS;
+        const rows = store.handle.prepare(`SELECT path, name FROM project
+          ${access === null ? "" : "WHERE path IN (SELECT value FROM json_each(?))"}
+          ORDER BY last_opened_at DESC LIMIT ?`).all(...(access === null ? [] : [JSON.stringify(access)]), limit + 1);
+        const allowed = rows.slice(0, limit).map(row => ({ path: String(row["path"]), name: String(row["name"]) }))
+          .filter(p => gate.canSee(phone, p.path));
+        const chats = new Map(phoneProjects(runtime, phone, new Set(allowed.map(p => p.path))).map(p => [p.repo, p]));
         const draftScope = canEdit() ? pages.pageDraftScope(store, person) : undefined;
         // Same project bound as task.projects. Keep the two identifiers distinct even for duplicate names.
-        const sources = allowed.slice(0, 200).flatMap(({ path, name }) => {
+        const sources = allowed.flatMap(({ path, name }) => {
           const id = pages.pageProjectId(path);
           if (!id) return [];
           const chat = chats.get(path);
@@ -87,7 +96,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
           if (!gate.canSee(phone, path) || !projectRowKnown(store, path) || pages.pageProjectId(path) !== project.id) return missing();
           return project;
         });
-        return { projects, pages: listing.pages, truncated: listing.truncated || projects.length !== allowed.length };
+        return { projects, pages: listing.pages, truncated: listing.truncated || rows.length > limit || projects.length !== allowed.length };
       }
       if (params["replies"] !== undefined) {
         onlyKeys(params, ["replies"]);

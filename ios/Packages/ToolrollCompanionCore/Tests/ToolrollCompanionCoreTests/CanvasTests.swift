@@ -67,6 +67,34 @@ func decodesPins() throws {
     #expect(!pins[1].shows(on: .light) && !pins[1].shows(on: .dark))
 }
 
+@Test func pageActivityKeepsTheFirstWriter() {
+    for (first, second) in [(PageActivity.ticking, PageActivity.writing), (.writing, .ticking)] {
+        var activity = PageActivity.reading
+        #expect(activity.begin(first) == true)
+        #expect(activity.begin(second) == false)
+        #expect(activity.begin(first) == false)
+        #expect(activity == first)
+        activity = .reading
+        #expect(activity.begin(second) == true)
+    }
+}
+
+@Test func recentPageAccess() {
+    for error: Error in [CompanionConnectionError.closed, CompanionConnectionError.unreachable(.generic),
+                         CompanionRPCError(code: "unavailable", message: ""), URLError(.timedOut)] {
+        #expect(!RecentPages.lostAccess(error))
+    }
+    for code in ["standing_revoked", "route_not_allowed", "not_found"] {
+        #expect(RecentPages.lostAccess(CompanionRPCError(code: code, message: "")))
+    }
+    #expect(RecentPages.lostAccess(CompanionConnectionError.damaged("pairing")))
+    #expect(RecentPages.lostAccess(CompanionConnectionError.refused("removed")))
+    #expect(!RecentPages.available(terminal: true, offline: false, features: nil))
+    #expect(!RecentPages.available(terminal: true, offline: true, features: ["canvas.v4"]))
+    #expect(RecentPages.available(terminal: false, offline: true, features: nil))
+    #expect(!RecentPages.available(terminal: false, offline: false, features: ["canvas.v1"]))
+}
+
 @Test("device.hello: features decode; an older Mac's hello has none and the Canvas says to update")
 func helloFeatures() throws {
     let newer = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":["canvas.v1","chat.v1"]}"#.utf8))
