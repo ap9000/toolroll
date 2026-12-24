@@ -220,6 +220,8 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
+            if http.statusCode == 409, type == WorkflowReview.self,
+               let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["words"] as? String)
                 ?? (obj?["message"] as? String)

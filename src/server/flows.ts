@@ -18,7 +18,7 @@ import type {
   FlowsListRow,
 } from "../browser/views/extra-types.js";
 import { resolveAgentAuthority } from "../agentconfig.js";
-import { confirmWorkflow, previewWorkflow, workflowList } from "../workflow-start.js";
+import { confirmWorkflow, previewWorkflow, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { stageReferenceProblems } from "../contracts/stage-output.js";
 import { LIMITS } from "../decision.js";
@@ -211,6 +211,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       });
       return sendJson(response, 200, done);
     } catch (error) {
+      if (error instanceof WorkflowFieldError) return sendJson(response, 409, error.feedback);
       return sendJson(response, 409, { said: error instanceof Error && error.name === "Error" ? error.message : "Couldn’t open this workflow. Review it again." });
     }
   }

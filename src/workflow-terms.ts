@@ -8,6 +8,9 @@ import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
 
+// Preview-only output. Chat also hashes the complete return value of workflowDraftTerms.
+export type WorkflowReviewRow = { kind: "fact" | "step" | "note"; label: string; text: string };
+
 export const changed = "This workflow changed.";
 export const onMac = "This workflow needs a full review on your Mac.";
 
@@ -19,21 +22,28 @@ export function checkWorkflowText(words: string[], phone: boolean) {
 export function workflowDrawing(store: Store, who: VerifiedApprover, repo: string, definition: FlowDefinition, phone: boolean,
   { flow, trigger, first = trigger?.zone ?? definition.start, pressed }: {
     flow?: FlowRow | undefined; trigger?: TriggerConfig | undefined; first?: string | undefined; pressed?: number | undefined;
-  }) {
+  }, rows?: WorkflowReviewRow[]) {
   const starts = flow ? store.flowTriggers(flow.id).map(row => {
     const config = row.id === pressed ? trigger : triggerConfigOf(row);
     if (!config) throw Error("A saved start can’t be read. Check the workflow settings.");
     return { id: row.id, state: row.state, config };
   }) : trigger ? [{ id: 0, state: "active", config: trigger }] : [];
   const lines: string[] = [];
-  const scripts = definition.stages.flatMap(stage => stage.script ? [store.flowScript(repo, stage.script)] : []);
-  const step = (id: string) => {
+  const watches: string[] = [];
+  function stepTitle(id: string) {
     const stage = definition.stages.find(s => s.id === id);
     if (!stage) throw Error(changed);
     return flowReviewLabel(stage.title);
-  };
-  if (!flow && !trigger) lines.push("Starts when you add a run.");
+  }
+  const scripts = definition.stages.flatMap(stage => stage.script ? [store.flowScript(repo, stage.script)] : []);
+  const manual = "when you add a run.";
+  const start: string[] = [];
+  if (!flow && !trigger) {
+    lines.push("Starts " + manual);
+    start.push(manual);
+  }
   for (const { id, state, config } of starts) {
+    const from = lines.length;
     if (phone && (takesDeliveries(config) || config.kind === "schedule" && (config.order || config.script))) throw Error(onMac);
     let project = "";
     if (config.kind === "flow") {
@@ -43,15 +53,21 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     }
     const label = state === "paused" ? "Paused" : id === pressed ? "Using" : flow ? "Also starts from" : "Starts from";
     const source = id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store);
-    lines.push(label + " · " + flowReviewLabel(source) + project + (flow && id !== pressed ? " → " + step(config.zone ?? definition.start) : ""));
+    lines.push(label + " · " + flowReviewLabel(source) + project + (flow && id !== pressed ? " → " + stepTitle(config.zone ?? definition.start) : ""));
     if (config.kind === "schedule") {
       if (config.description) lines.push(flowReviewLabel(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
       if (config.secrets?.length) lines.push("Uses saved secrets · " + config.secrets.join(", "));
       if (config.order) lines.push(...describeStandingOrder(config.order, repo, config.schedule));
     }
+    (id === pressed ? start : watches).push(...lines.slice(from));
   }
-  lines.push((flow ? "This run starts in " : "First step · ") + step(first));
+  const startsIn = stepTitle(first);
+  start.push(start.length ? "First step · " + startsIn : startsIn);
+  rows?.push({ kind: "fact", label: "Starts", text: start.join("\n") });
+  if (watches.length) rows?.push({ kind: "fact", label: "Watches", text: watches.join("\n") });
+  lines.push((flow ? "This run starts in " : "First step · ") + startsIn);
+  const beforeGrants = lines.length;
   const grants = flow ? store.handle.prepare(`SELECT 'browser' AS kind, id, digest FROM flow_browser_grant WHERE flow=? AND revoked_at IS NULL
     UNION ALL SELECT 'scheduled', id, digest FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL`).all(flow.id, flow.id) : [];
   if (phone && (grants.length || definition.stages.some(stage => stage.browser || stage.secrets?.length || stage.request && Object.keys(stage.request.headers).length > 0)
@@ -61,16 +77,22 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   for (const step of definition.stages) {
     if (step.repo && (!who.repos.includes(step.repo) || !store.accountCanAccess(who.name, step.repo))) throw Error("A step needs another project.");
   }
-  lines.push(...flowTerms(definition, null, true));
+  const beforeSteps = lines.length;
+  const terms = flowTerms(definition, null, true, rows && ((label, text) => rows.push({ kind: "step", label, text })));
+  lines.push(...terms);
   for (const script of scripts) {
     if (!script) lines.push("A script is missing. Add it before this step can run.");
     else lines.push("Script · " + script.name + " · version " + script.version + (script.held ? " · Awaiting approval" : ""));
+  }
+  // One legacy term per stage, followed by warnings. Preserve every grant, warning and script version.
+  for (const text of [...lines.slice(beforeGrants, beforeSteps), ...lines.slice(beforeSteps + definition.stages.length)]) {
+    rows?.push({ kind: "note", label: "", text });
   }
   return { lines, exact: { definition, first, starts, grants, scripts: scripts.map(s => s && [s.digest, s.version, s.held]) } };
 }
 
 /** Team reviews use the same complete terms through the shared chat confirmation door. */
-export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: SharedAction, phone: boolean) {
+export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: SharedAction, phone: boolean, rows?: WorkflowReviewRow[]) {
   const create = action.operation === "flow_create";
   const flow = create ? undefined : store.getFlow(Number(action.request["flow"]))!;
   const definition = flow ? flowDefinitionOf(flow) : action.request["definition"] as FlowDefinition;
@@ -78,8 +100,12 @@ export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: 
   const trigger = action.request["trigger"] === undefined ? undefined : readTriggerConfig(action.request["trigger"]);
   if (trigger && !trigger.ok) throw Error(changed);
   const steps = workflowDrawing(store, who, action.repo, definition, phone,
-    { flow, trigger: trigger?.value, first: create ? undefined : String(action.request["zone"]) });
-  if (!create) steps.lines.unshift(action.terms[0]!);
+    { flow, trigger: trigger?.value, first: create ? undefined : String(action.request["zone"]) }, rows);
+  if (!create) {
+    steps.lines.unshift(action.terms[0]!);
+    rows?.push({ kind: "fact", label: "Your request", text: flowReviewLabel(String(action.request["title"])) });
+    if (action.request["description"]) rows?.push({ kind: "fact", label: "Details", text: flowReviewLabel(String(action.request["description"])) });
+  }
   const title = create ? String(action.request["name"]) : flow!.name;
   checkWorkflowText([title, projectName(action.repo), ...steps.lines], phone);
   return { ...steps, title: flowReviewLabel(title), button: create ? "Create workflow" : "Start" };

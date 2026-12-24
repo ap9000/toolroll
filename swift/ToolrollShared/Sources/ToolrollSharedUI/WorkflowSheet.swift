@@ -26,13 +26,17 @@ public struct WorkflowSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var list: WorkflowList?
     @State private var row: WorkflowList.Row?
-    @State private var details = false
+    @State private var issue: WorkflowFieldError?
+    @FocusState private var focused: Int?
+    @AccessibilityFocusState private var spoken: Int?
+    @Environment(\.toolrollThemeColors) private var colors
     @State private var answers: [String] = []
     @State private var review: WorkflowReview?
     @State private var target: WorkflowInput?
     @State private var result: WorkflowResult?
     @State private var search = ""
     @State private var busy = false
+    @State private var retrying = false
     @State private var problem: String?
     @State private var needsMac = false
 
@@ -57,83 +61,35 @@ public struct WorkflowSheet: View {
 
     public var body: some View {
         NavigationStack {
-            Group {
-                if let result {
-                    Text(verbatim: result.said).font(.headline).padding().accessibilityIdentifier("workflow.success")
-                } else if needsMac {
-                    VStack {
-                        Text("This workflow needs a full review.")
-                        Button("Open on your Mac") { finish(); onMac?() }.frame(minHeight: 44)
-                    }
-                } else if let review, let target {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text(verbatim: review.title).font(.title2.bold())
-                            Text(verbatim: review.project).foregroundStyle(.secondary)
-                            ForEach(review.lines.indices, id: \.self) { i in
-                                Text(verbatim: review.lines[i]).fixedSize(horizontal: false, vertical: true)
-                            }
-                            feedback
-                            Button(review.button) {
-                                Task {
-                                    await perform {
-                                        do { result = try await confirm(target, review) }
-                                        catch { self.review = nil; throw error }
-                                    }
-                                }
-                            }
-                                .buttonStyle(.borderedProminent).controlSize(.large)
-                                .disabled(busy || offline || review.nonce.isEmpty)
-                                .accessibilityIdentifier("workflow.confirm")
-                            if let dismissDraft {
-                                Button("Dismiss draft") { finish(); dismissDraft() }.disabled(busy || offline)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding()
-                    }
-                } else if let row {
-                    Form {
-                        Text(verbatim: row.name).font(.headline)
-                        if details {
-                            Text(verbatim: row.detail ?? row.summary)
-                            ForEach(row.questions.indices, id: \.self) { i in Text(verbatim: row.questions[i]) }
-                            Button("Use workflow") { choose(row) }.disabled(!canChoose)
-                        } else {
-                            ForEach(row.questions.indices, id: \.self) { i in
-                                Section { TextField("Answer", text: $answers[i], axis: .vertical)
-                                    .accessibilityIdentifier("workflow.answer.\(i)") } header: { Text(verbatim: row.questions[i]) }
-                            }
-                            Button("Review") { reviewRow(row) }.buttonStyle(.borderedProminent)
-                                .disabled(answers.first?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
-                        }
-                        feedback
-                    }.formStyle(.grouped).disabled(busy || offline)
-                } else if let list {
-                    catalog(list)
-                } else {
-                    VStack {
-                        feedback
-                        if problem != nil {
-                            Button(proposal == nil ? "Try again" : "Review again") { Task { await open() } }
-                                .disabled(busy || offline)
-                        }
-                    }
+            VStack(spacing: 0) {
+                content
+                #if os(macOS)
+                if hasActions {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        secondary
+                        primary.buttonStyle(ThemeButtonStyle(compact: false, expand: false, busy: busy))
+                    }.padding(16)
                 }
+                #endif
             }
             .navigationTitle(row == nil && proposal == nil ? "Workflows" : Vocabulary.Verbs.workflow)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                if row != nil && result == nil {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Back") {
-                            if review != nil && row?.questions.isEmpty == false { review = nil } else { row = nil; review = nil }
-                            needsMac = false
-                            problem = nil
-                        }.disabled(busy)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(hasActions ? "Close" : "Done") { finish() }.disabled(busy)
+                }
+                #if os(iOS)
+                if hasActions {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Spacer()
+                        secondary
+                        primary.buttonStyle(.borderedProminent)
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { finish() }.disabled(busy) }
+                #endif
             }
         }
         .task(id: offline) {
@@ -153,21 +109,174 @@ public struct WorkflowSheet: View {
         }
         .interactiveDismissDisabled(busy || signingIn)
         #if os(macOS)
-        .frame(width: close == nil ? 520 : nil, height: close == nil ? 560 : nil)
+        .frame(maxWidth: 480)
+        .frame(width: close == nil ? 460 : nil, height: close == nil ? 560 : nil)
         #else
         .presentationDetents(review == nil ? [.medium, .large] : [.large])
         #endif
     }
 
+    private func grouped<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        #if os(iOS)
+        List { content() }.listStyle(.insetGrouped)
+        #else
+        Form { content() }.formStyle(.grouped)
+        #endif
+    }
+
+    @ViewBuilder private var content: some View {
+        if let result {
+            Text(verbatim: result.said).font(.headline).padding().accessibilityIdentifier("workflow.success")
+        } else if needsMac {
+            VStack {
+                Text("This workflow needs a full review.")
+                if row == nil { Button("Open on your Mac") { finish(); onMac?() }.frame(minHeight: 44) }
+            }
+        } else if let review {
+            grouped {
+                reviewContent(review)
+                feedback
+            }
+        } else if let row {
+            questions(row)
+        } else if let list {
+            catalog(list)
+        } else {
+            VStack {
+                feedback
+                if busy && !retrying { ProgressView().accessibilityLabel("Loading workflows") }
+            }
+        }
+    }
+
+    private var hasActions: Bool {
+        result == nil && (row != nil || !needsMac && (review != nil || retrying || (list == nil && problem != nil)))
+    }
+
+    @ViewBuilder private var secondary: some View {
+        if row != nil {
+            Button("Back") {
+                if review == nil || row?.questions.isEmpty == true { row = nil }
+                review = nil
+                needsMac = false
+                issue = nil
+                problem = nil
+            }.disabled(busy)
+        } else if review != nil, let dismissDraft {
+            Button("Dismiss draft") { finish(); dismissDraft() }.disabled(busy || offline)
+        }
+    }
+
+    private var primary: some View {
+        let label = needsMac ? "Open on your Mac" : review?.button ?? (row != nil ? "Review" : proposal == nil ? "Try again" : "Review again")
+        return Button {
+            if needsMac { finish(); onMac?() }
+            else if let review, let target {
+                Task {
+                    await perform {
+                        do { result = try await confirm(target, review) }
+                        catch { self.review = nil; throw error }
+                    }
+                }
+            } else if let row { reviewRow(row) }
+            else { Task { retrying = true; await open(); retrying = false } }
+        } label: {
+            Text(verbatim: label)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView().controlSize(.small) } }
+                #endif
+        }
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier(review == nil ? "workflow.review" : "workflow.confirm")
+        .disabled(busy || offline || review?.nonce.isEmpty == true || (row != nil && !canChoose))
+    }
+
+    @ViewBuilder private func reviewContent(_ review: WorkflowReview) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: review.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(verbatim: review.project).font(.footnote).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+        if let rows = review.rows, !rows.isEmpty, rows.allSatisfy({ ["fact", "note", "step"].contains($0.kind) }) {
+            let facts = rows.filter { $0.kind != "step" }
+            let steps = rows.filter { $0.kind == "step" }
+            Section {
+                ForEach(facts.indices, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !facts[i].label.isEmpty { Text(verbatim: facts[i].label).font(.footnote).foregroundStyle(.secondary) }
+                        Text(verbatim: facts[i].text).font(.body)
+                    }.fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !steps.isEmpty {
+                Section("Steps") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(steps.indices, id: \.self) { i in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: steps[i].label).font(.body.weight(.medium))
+                                    Text(verbatim: steps[i].text).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }.fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        } else {
+            ForEach(review.lines.indices, id: \.self) { i in
+                Text(verbatim: review.lines[i]).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func questions(_ row: WorkflowList.Row) -> some View {
+        ScrollViewReader { proxy in
+            grouped {
+                Section {
+                    Text(verbatim: row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    ForEach(row.questions.indices, id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: row.questions[i]).font(.footnote).foregroundStyle(.secondary)
+                            TextField("Answer", text: $answers[i], axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .padding(8).frame(minHeight: 44)
+                                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 8))
+                                .focused($focused, equals: i).accessibilityFocused($spoken, equals: i)
+                                .accessibilityLabel(Text(verbatim: row.questions[i]))
+                                .accessibilityHint(Text(verbatim: issue?.field == i ? issue?.said ?? "" : ""))
+                                .accessibilityIdentifier("workflow.answer.\(i)")
+                                .onChange(of: answers[i]) { if issue?.field == i { issue = nil } }
+                            if let issue, issue.field == i {
+                                Text(verbatim: issue.said).foregroundStyle(.red).font(.footnote)
+                            }
+                        }.id(i)
+                    }
+                    DisclosureGroup("About this workflow") {
+                        Text(verbatim: row.detail ?? row.summary).fixedSize(horizontal: false, vertical: true)
+                        if !row.template { Text(verbatim: row.state).foregroundStyle(.secondary) }
+                    }
+                }
+                feedback
+            }
+            .disabled(busy || offline)
+            .onChange(of: issue?.field) { _, i in
+                if let i { proxy.scrollTo(i, anchor: .center); focused = i; spoken = i }
+            }
+        }
+    }
+
     @ViewBuilder private var feedback: some View {
         if offline { Text("Reconnect to continue.").foregroundStyle(.secondary) }
         else if let problem { Text(verbatim: problem).foregroundStyle(.red) }
-        else if busy { ProgressView() }
     }
 
     private func catalog(_ list: WorkflowList) -> some View {
-        let rows = list.rows.filter { search.isEmpty || ($0.name + " " + $0.summary).localizedCaseInsensitiveContains(search) }
-        return List {
+        let rows = list.rows.filter { search.isEmpty || ([$0.name, $0.summary] + $0.questions).joined(separator: " ").localizedCaseInsensitiveContains(search) }
+        return grouped {
             if list.projects.count > 1 {
                 Picker("Project", selection: Binding(get: { list.project }, set: { project in
                     Task { await perform { self.list = try await load(project, 0) } }
@@ -179,22 +288,21 @@ public struct WorkflowSheet: View {
             ForEach([false, true], id: \.self) { template in
                 let group = rows.filter { $0.template == template }
                 if !group.isEmpty {
-                    Section(template ? "Templates" : "Saved") {
+                    Section {
                         ForEach(group) { item in
-                            HStack {
-                                Button { choose(item) } label: {
+                            Button { choose(item) } label: {
+                                HStack {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(verbatim: item.name).fontWeight(.medium)
+                                        Text(verbatim: item.name).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                                         Text(verbatim: item.summary).foregroundStyle(.secondary).font(.footnote).lineLimit(1)
-                                        Text(verbatim: item.state).font(.footnote)
-                                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).disabled(offline || !canChoose)
-                                Button { row = item; details = true } label: {
-                                    Text("Details").frame(minWidth: 56, minHeight: 44).contentShape(Rectangle())
-                                }.buttonStyle(.borderless).accessibilityLabel("Details for " + item.name)
-                            }
+                                    }
+                                    Spacer()
+                                    Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
+                                }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(offline || !canChoose)
+                                .accessibilityLabel(Text(verbatim: item.name + ", " + item.summary))
                         }
-                    }
+                    } header: { if template { Text("Templates") } }
                 }
             }
             if list.more, let offset = list.offset {
@@ -206,7 +314,7 @@ public struct WorkflowSheet: View {
 
     private func choose(_ item: WorkflowList.Row) {
         answers = item.answers
-        details = false
+        issue = nil
         problem = nil
         row = item
         if item.questions.isEmpty { reviewRow(item) }
@@ -236,9 +344,11 @@ public struct WorkflowSheet: View {
     private func perform(_ work: @MainActor () async throws -> Void) async {
         guard !busy, !offline else { return }
         busy = true
+        issue = nil
         problem = nil
         defer { busy = false }
         do { try await work() }
+        catch let error as WorkflowFieldError where answers.indices.contains(error.field) { issue = error }
         catch WorkflowProblem.mac { needsMac = true }
         catch WorkflowProblem.hiddenText { problem = "Remove hidden characters before reviewing this workflow." }
         catch { problem = proposal == nil ? "Couldn’t verify this workflow. Check your answers and connection." : "Couldn’t verify this draft." }

@@ -27,7 +27,7 @@ public struct WorkflowList: Codable, Sendable {
     }
 
     public static let example = WorkflowList(projects: [.init(id: "shop", name: "Shop")], project: "shop", rows: [
-        Row(id: "returns", name: "Review returns", summary: "Asks · Which order?", state: "Ready", revision: 1,
+        Row(id: "returns", name: "Review returns", summary: "When you start it", state: "Ready", revision: 1,
             template: false, questions: ["Which order?"], defaults: [], detail: "Check the receipt → Draft a reply → Ask for approval"),
         Row(id: "tour", name: "Understand this project", summary: "When you start it", state: "Template", revision: 1,
             template: true, questions: [], defaults: [], detail: "Read the project and write a report.")
@@ -58,7 +58,16 @@ public struct WorkflowInput: Codable, Sendable, Equatable {
     }
 }
 
+public struct WorkflowFieldError: Error, Decodable, Sendable {
+    public let field: Int
+    public let said: String
+}
+
 public struct WorkflowReview: Codable, Sendable {
+    public struct Row: Codable, Sendable {
+        public let kind, label, text: String
+    }
+    public let rows: [Row]?
     public let title, project, button, digest, nonce: String
     public let lines: [String]
     public static func example(_ input: WorkflowInput) -> Self {
@@ -66,7 +75,16 @@ public struct WorkflowReview: Codable, Sendable {
         let tour = input.id == "tour"
         let steps = tour ? ["Write a report on entry points and tests."] :
             ["1. Check the receipt", "2. Draft a reply", "3. Ask for approval before sending"]
-        return Self(title: tour ? "Understand this project" : "Review returns", project: "Shop",
+        var rows = [Row(kind: "fact", label: "Starts", text: "When you start it")]
+        if let answer = input.answers?.first {
+            rows.append(Row(kind: "fact", label: "Your request", text: answer))
+        }
+        rows += tour ? [Row(kind: "step", label: steps[0], text: "Then done")] : [
+            Row(kind: "step", label: "Check the receipt", text: "Then → Draft a reply."),
+            Row(kind: "step", label: "Draft a reply", text: "Then → Ask for approval before sending."),
+            Row(kind: "step", label: "Ask for approval before sending", text: "Then done"),
+        ]
+        return Self(rows: rows, title: tour ? "Understand this project" : "Review returns", project: "Shop",
                     button: create ? "Create workflow" : "Start", digest: "demo", nonce: "demo",
                     lines: (input.answers ?? []) + steps)
     }

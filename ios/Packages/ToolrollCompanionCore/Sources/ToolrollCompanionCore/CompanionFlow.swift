@@ -341,7 +341,11 @@ extension LiveCompanionSource {
         try await client.call("workflow.list", params: WorkflowQuery(project: project, offset: offset))
     }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
-        try await client.call("workflow.preview", params: WorkflowParams(workflow: input))
+        do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
+        catch let error as CompanionRPCError where error.code == "invalid_params" {
+            if let issue = try? JSONDecoder().decode(WorkflowFieldError.self, from: Data(error.message.utf8)) { throw issue }
+            throw error
+        }
     }
     public func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse {
         try await client.call("approval.challenge", params: WorkflowParams(workflow: input, verb: "flow", action: "workflow",

@@ -850,7 +850,8 @@ export function flowReviewLabel(text: string): string {
 const HEADER_FILLS = new RegExp(FILLED.source + "|\\{\\{\\s*secret\\.([A-Z][A-Z0-9_]*)\\s*\\}\\}", "g");
 
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
-export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false): string[] {
+export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
+  collectStep?: (label: string, text: string) => void): string[] {
   const titleOf = (id: string | null) => flowReviewLabel(definition.stages.find(one => one.id === id)?.title ?? "nowhere");
   // "Then → Go ahead?" ends a sentence already.
   const to = (id: string | null) => { const title = titleOf(id); return /[.?!]$/.test(title) ? title : `${title}.`; };
@@ -892,8 +893,16 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     return (label ? label + "\n" : "") + show(value, "");
   };
   const same = (a: FlowStage, b: FlowStage) => JSON.stringify({ ...a, zone: null }) === JSON.stringify({ ...b, zone: null });
+  const last = definition.stages.at(-1);
+  const terminal = last?.kind === "done" && last.title === "Done" && !last.instructions && !last.message && !last.limit && !last.next ? last : null;
+  // Only typed routes to the terminal can shorten. Instructions and labels are opaque, even if they look like routes.
+  const then = (id: string | null, prefix = "") => {
+    const line = prefix + "Then → " + to(id);
+    return id === terminal?.id ? { line, compact: prefix + "Then done" } : line;
+  };
   const describe = (stage: FlowStage, index: number, mark: string): string => {
-    const lines = [`${index + 1}. ${flowReviewLabel(stage.title)} — ${FLOW_KIND_WORDS[stage.kind].label}${mark}`];
+    const label = flowReviewLabel(stage.title), job = FLOW_KIND_WORDS[stage.kind].label + mark;
+    const lines: (string | { line: string; compact: string })[] = [];
     if (stage.kind === "task" || stage.kind === "report") {
       // Instructions the steps left to us are said in words; the operator's own are shown as written.
       const earlier = definition.stages.slice(0, index);
@@ -905,30 +914,30 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     }
     if (stage.kind === "task" && stage.planning !== "auto") lines.push(stage.planning === "required" ? "Plans first." : "Builds without a plan.");
     if (stage.kind === "task" && stage.repo !== undefined) lines.push(`Builds in project: ${flowReviewLabel(projectName(stage.repo))}`);
-    if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, `Then → ${to(stage.next)}`);
+    if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, then(stage.next));
     else if (stage.kind === "request" && stage.request !== undefined) {
       const headers = Object.entries(stage.request.headers).map(([key, value]) => `${fieldName(key)}: ${plain(value, "header")}`);
       lines.push(`Calls ${stage.request.method} ${plain(stage.request.url)}`);
       if (headers.length) lines.push("Headers:", ...headers);
       if (stage.request.body !== null) lines.push(fields(stage.request.body, "Request body:"));
-      lines.push(`Then → ${to(stage.next)}`, `If it fails → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
+      lines.push(then(stage.next), `If it fails → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
     }
     else if (stage.kind === "email" && stage.email !== undefined) lines.push(`To: ${plain(stage.email.to)}`,
       `Subject: ${plain(stage.email.subject, "quoted")}`, `Body: ${plain(stage.email.body, "quoted")}`,
-      `Then → ${to(stage.next)}`, `If it can't be sent → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
+      then(stage.next), `If it can't be sent → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
     else if (stage.kind === "tool" && stage.tool !== undefined) lines.push(`Uses ${flowReviewLabel(stage.tool.server)} → ${flowReviewLabel(stage.tool.name)} with\n${fields(stage.tool.args)}`,
-      `Then → ${to(stage.next)}`, `If it fails → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
+      then(stage.next), `If it fails → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
     else if (stage.kind === "approval") lines.push(`Decides: ${stage.subagent !== undefined ? `the subagent ${stage.subagent}, within its rules, handing hard ones to ${stage.toOwner === true ? "the workflow's owner" : stage.approver ? flowReviewLabel(stage.approver) : "anyone who approves"}` : stage.toOwner === true ? "the workflow's owner, in their chat app" : stage.approver ? flowReviewLabel(stage.approver) : "anyone who approves on this project"}.`,
       `Approve → ${to(stage.next)}`, `Send back → ${stage.onFail === null ? "not possible." : to(stage.onFail)}`);
     else if (stage.kind === "subagent") lines.push(`The subagent ${stage.subagent ?? "(none)"} handles it${stage.instructions === null ? "" : `: ${plain(stage.instructions)}`}`,
-      ...(stage.routes === undefined || stage.routes.length === 0 ? [`Then → ${to(stage.next)}`] : stage.routes.map(one => `${routeLabel(one.answer)} → ${to(one.to)}`)),
+      ...(stage.routes === undefined || stage.routes.length === 0 ? [then(stage.next)] : stage.routes.map(one => `${routeLabel(one.answer)} → ${to(one.to)}`)),
       `It asks the workflow's owner when its rules say to.${stage.reply === true ? " It sends what it writes back to whoever asked." : ""}${stage.onFail === null ? "" : `\nIf it can't → ${to(stage.onFail)}`}`);
-    else if (stage.kind === "notify") lines.push(`Posts: ${plain(stage.message ?? "")}`, `Then → ${to(stage.next)}`);
-    else if (stage.kind === "send") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced: its summary, links and any screenshots, in each chat app they use.`, `Then → ${to(stage.next)}`);
+    else if (stage.kind === "notify") lines.push(`Posts: ${plain(stage.message ?? "")}`, then(stage.next));
+    else if (stage.kind === "send") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced: its summary, links and any screenshots, in each chat app they use.`, then(stage.next));
     else if (stage.kind === "choose") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced, and asks them to choose:`,
       ...(stage.options ?? []).map(one => `${routeLabel(one.label)} → ${one.to === FLOW_END ? "ignores the card." : to(one.to)}`),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
-    else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, `Then → ${to(stage.next)}${stage.onFail === null ? "" : `\nIf it can't → ${to(stage.onFail)}`}`);
+    else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, then(stage.next), ...(stage.onFail === null ? [] : [`If it can't → ${to(stage.onFail)}`]));
     else if (stage.kind === "sort" && stage.sort !== null) {
       const percent = stage.sort.sureAt * 100;
       lines.push(`Jev asks: ${flowReviewLabel(stage.sort.question)}`, ...stage.sort.answers.map(one => `${routeLabel(one.answer)}${one.means === one.answer ? "" : " · " + flowReviewLabel(one.means)} → ${to(one.to)}`),
@@ -938,14 +947,15 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     else if (stage.kind === "pull-request") {
       const approval = definition.stages.slice(0, index).reverse().find(one => one.kind === "approval");
       lines.push("Opens a pull request for the card's built result, then waits for CI.",
-        `Checks pass → ${stage.merge === undefined ? to(stage.next) : `merges it (${stage.merge}) and deletes its branch, only when a person approved it${approval === undefined ? "" : ` at ${flowReviewLabel(approval.title)}`} since it was built.\nThen → ${to(stage.next)}`}`,
+        stage.merge === undefined ? `Checks pass → ${to(stage.next)}`
+          : then(stage.next, `Checks pass → merges it (${stage.merge}) and deletes its branch, only when a person approved it${approval === undefined ? "" : ` at ${flowReviewLabel(approval.title)}`} since it was built.\n`),
         `Checks fail → ${stage.onFail === null ? "waits there, naming the failing check." : `${to(stage.onFail)} The failing check is named on the card.`}`);
     }
     else if (stage.kind === "check") lines.push(`Runs the project's script “${stage.script}” with no AI.`, ...(stage.browser === true ? ["Starts a browser (Playwright's Chromium): it runs only once a person approves browser use for this workflow."] : []), `Passes → ${to(stage.next)}`, `Fails → ${stage.onFail === null ? "waits there." : to(stage.onFail)}`);
-    else if (stage.kind === "wait" && stage.wait !== undefined) lines.push(stage.wait.for === "hours" ? `Waits until it's between ${stage.wait.from} and ${stage.wait.to}${stage.wait.timeZone === undefined ? "" : ` (${stage.wait.timeZone})`}; cards that arrive then go straight on.\nThen → ${to(stage.next)}`
-      : stage.wait.for === "time" ? `Waits ${durationWords(stage.wait.minutes)}.\nThen → ${to(stage.next)}`
+    else if (stage.kind === "wait" && stage.wait !== undefined) lines.push(stage.wait.for === "hours" ? then(stage.next, `Waits until it's between ${stage.wait.from} and ${stage.wait.to}${stage.wait.timeZone === undefined ? "" : ` (${stage.wait.timeZone})`}; cards that arrive then go straight on.\n`)
+      : stage.wait.for === "time" ? then(stage.next, `Waits ${durationWords(stage.wait.minutes)}.\n`)
       : `Waits up to ${durationWords(stage.wait.minutes)} for a reply to the card's email, from someone it was sent to.\nReply → ${to(stage.next)}\nNo reply → ${stage.onFail === null ? "stays there for a person." : to(stage.onFail)}`);
-    else if (stage.next !== null) lines.push(`Then → ${to(stage.next)}${stage.onFail === null ? "" : `\nIf it fails → ${to(stage.onFail)}`}`);
+    else if (stage.next !== null) lines.push(then(stage.next), ...(stage.onFail === null ? [] : [`If it fails → ${to(stage.onFail)}`]));
     if (stage.kind === "check") {
       lines.push(stage.runIn === "folder" ? "Runs in an empty folder." : "Runs in a copy of the work.");
       if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
@@ -954,7 +964,8 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("Instructions: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
-    return lines.join("\n");
+    if (collectStep && stage !== terminal) collectStep(label, [job, ...lines.map(line => typeof line === "string" ? line : line.compact)].join("\n"));
+    return [`${index + 1}. ${label} — ${job}`, ...lines.map(line => typeof line === "string" ? line : line.line)].join("\n");
   };
   const terms: string[] = [];
   if (previous === null) terms.push(...definition.stages.map((stage, index) => describe(stage, index, "")));

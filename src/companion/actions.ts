@@ -32,7 +32,7 @@ import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../relea
 import { requestContext } from "../server/request-context.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
-import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList } from "../workflow-start.js";
+import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowList, WorkflowFieldError } from "../workflow-start.js";
 import { decideFlowCard } from "../flow-engine.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
@@ -449,6 +449,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     try { return work(); }
     catch (error) {
       if (error instanceof CompanionActionError) throw error;
+      if (error instanceof WorkflowFieldError) throw new CompanionActionError("invalid_params", JSON.stringify(error.feedback));
       if (error instanceof Error && error.message === onMac) throw new CompanionActionError("refused", onMac);
       throw new CompanionActionError("changed", "Couldn’t verify this workflow. Review it again.");
     }

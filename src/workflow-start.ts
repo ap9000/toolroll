@@ -6,7 +6,7 @@ import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js"
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
 import type { PasskeyAssertionProof } from "./companion/passkey-gate.js";
-import { changed, checkWorkflowText, onMac, workflowDraftTerms, workflowDrawing } from "./workflow-terms.js";
+import { changed, checkWorkflowText, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
 import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js";
@@ -22,6 +22,12 @@ import { withWorkflowTap, type WorkflowBinding, type WorkflowTap } from "./workf
 
 export { onMac };
 
+/** Only fixed guidance and the answer index cross the error boundary. Never echo an answer. */
+export class WorkflowFieldError extends Error {
+  constructor(readonly field: number, message: string) { super(message); }
+  get feedback() { return { field: this.field, said: this.message }; }
+}
+
 const hash = (data: unknown) => sha256(canonicalJson(data)).toString("hex");
 const unsafe = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 || /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*["']?\s*[:=]/i.test(words);
 const selection = z.union([
@@ -31,7 +37,7 @@ const selection = z.union([
 export type WorkflowSelection = z.infer<typeof selection>;
 export type WorkflowRow = { id: string; revision: number; name: string; summary: string; state: string; template: boolean;
   questions: string[]; defaults: string[]; detail?: string; href?: string };
-export type WorkflowReview = { title: string; project: string; lines: string[]; button: string; digest: string; nonce: string };
+export type WorkflowReview = { title: string; project: string; lines: string[]; rows: WorkflowReviewRow[]; button: string; digest: string; nonce: string };
 export type WorkflowResult = { said: string; href?: string };
 export type WorkflowList = { projects: { id: string; name: string }[]; project: string; rows: WorkflowRow[]; offset?: number; more: boolean };
 
@@ -40,6 +46,7 @@ function projectsFor(store: Store, who: VerifiedApprover) {
   return who.repos.filter(repo => store.accountCanAccess(who.name, repo));
 }
 
+const titleHint = "Keep the title under 200 characters. Put the rest in Details.";
 const featureQuestion = "What feature should we build?";
 const pageSize = 20;
 const scheduleWords = (value: string) => describeSchedule(parseSchedule(value)!);
@@ -54,10 +61,13 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
   if (!repo) return { projects, project: "", rows: [], more: false };
   const rows: WorkflowRow[] = [];
   const saved = store.handle.prepare(`SELECT * FROM (
-      SELECT 0 AS kind, f.id AS id, b.id AS button FROM flow f LEFT JOIN flow_trigger b
+      SELECT 0 AS kind, f.id AS id, b.id AS button,
+        max(f.updated_at, coalesce((SELECT max(created_at) FROM flow_card WHERE flow=f.id), '')) AS recent FROM flow f LEFT JOIN flow_trigger b
         ON b.flow=f.id AND b.kind='button' AND b.state='active' WHERE f.repo=? AND f.state='active'
-      UNION ALL SELECT 1, id, NULL FROM workflow_recipe WHERE repo=? GROUP BY id
-    ) ORDER BY kind, id DESC, button LIMIT ? OFFSET ?`).all(repo, repo, pageSize + 1, offset);
+      UNION ALL SELECT 1, r.id, NULL, max(max(r.created_at), coalesce((SELECT max(p.created_at) FROM workflow_preview p
+        WHERE p.repo=r.repo AND p.source=r.id AND (p.task_id IS NOT NULL OR p.routine_id IS NOT NULL OR p.flow_id IS NOT NULL)), ''))
+        FROM workflow_recipe r WHERE r.repo=? GROUP BY r.id
+    ) ORDER BY recent DESC, kind, id DESC, button LIMIT ? OFFSET ?`).all(repo, repo, pageSize + 1, offset);
   const templates = saved.length <= pageSize ? starterRecipes().map(item => ({ kind: 1, id: item.id, button: null })) : [];
   for (const row of [...saved.slice(0, pageSize), ...templates]) {
     if (row["kind"] === 1) {
@@ -66,7 +76,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
       const doc = item.document, inputs = doc.version === 2 ? doc.inputs : [];
       const questions = item.id === "small-feature" ? [featureQuestion] : inputs.map(q => q.label);
       rows.push({ id: "w-" + item.id, revision: item.revision, name: doc.name, template: !item.repo, state: item.repo ? "Ready" : "Template",
-        summary: questions.length ? "Asks · " + questions[0] : doc.schedule ? "Starts paused · " + scheduleWords(doc.schedule) : "When you start it",
+        summary: doc.schedule ? "Starts paused · " + scheduleWords(doc.schedule) : "When you start it",
         detail: doc.description, questions, defaults: inputs.map(q => q.defaultValue ?? "") });
       continue;
     }
@@ -78,7 +88,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
     const run = store.handle.prepare("SELECT waiting FROM flow_card WHERE flow=? AND state='active' ORDER BY id DESC LIMIT 1").get(flow.id);
     const state = run ? run["waiting"] ? "Waiting" : "In progress" : trigger && trigger.failures ? "Needs attention" : trigger && trigger.state === "paused" ? "Starts paused" : "Ready";
     const questions = start?.questions ?? ["What needs doing?", "Details (optional)"];
-    const summary = start ? "Asks · " + questions[0] : config ? "Starts · " + triggerHeadline(config, store).name : "When you start it";
+    const summary = config && !start ? (trigger?.state === "paused" ? "Paused · " : "") + triggerHeadline(config, store).name : "When you start it";
     rows.push({ id: String(flow.id) + (start ? "-" + row["button"] : ""), revision: flow.revision, href: "/flows/" + flow.id,
       name: flow.name + (start && start.label !== flow.name ? " · " + start.label : ""),
       detail: flowDefinitionOf(flow)?.stages.map(s => s.title).join(" → ").slice(0, 500) ?? summary,
@@ -97,7 +107,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
 type Draft = { repo: string; operation: string; revision: number; title: string; lines: string[]; button: string; exact: unknown;
   proposal?: number; stamp?: string; run?: () => WorkflowResult };
 
-function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, now: Date, phone: boolean): Draft {
+function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, now: Date, phone: boolean, rows?: WorkflowReviewRow[]): Draft {
   const repos = projectsFor(store, who);
   if ("proposal" in target) {
     const action = currentWorkflowDraft(store, who, target.proposal, now);
@@ -109,7 +119,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
       || thread.scope.kind === "task" && store.lookupRef(thread.scope.key)?.repo !== action.repo
       || !historyIncludesProject(thread.ceilingDigest, account, action.repo)
       || !repos.includes(action.repo)) throw Error("This draft is unavailable.");
-    const { title, button, lines, exact } = workflowDraftTerms(store, who, action, phone);
+    const { title, button, lines, exact } = workflowDraftTerms(store, who, action, phone, rows);
     return { repo: action.repo, operation: action.operation, revision: Number(action.state["revision"]), stamp: action.stamp,
       title, button, proposal: target.proposal, lines, exact: { action, steps: exact } };
   }
@@ -123,15 +133,20 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     if (!source || source.revision !== revision) throw Error(changed);
     const inputs = source.document.version === 2 ? source.document.inputs : [];
     const feature = source.id === "small-feature";
-    if (answers.length !== (feature ? 1 : inputs.length) || feature && !answers[0]) throw Error(changed);
+    if (answers.length !== (feature ? 1 : inputs.length)) throw Error(changed);
+    if (feature && !answers[0]) throw new WorkflowFieldError(0, "Describe the feature to build.");
     const doc = resolveRecipe(feature ? { ...source.document, goal: answers[0]! } : source.document, new Map(inputs.map((q, i) => [q.key, answers[i]!])));
     if (phone && (doc.schedule || doc.costCeilingUsd !== null)) throw Error(onMac);
-    return { repo, revision, operation: "launch", title: doc.name, button: doc.schedule ? "Create paused" : "Start", exact: { source, doc },
-      lines: [doc.schedule ? "Creates a paused schedule · " + scheduleWords(doc.schedule) : "Runs once under the usual project approvals.",
-        doc.goal, ...(doc.outOfScope ? ["Outside this work · " + doc.outOfScope] : []), ...doc.touches.map(t => "May change · " + t),
-        ...doc.acceptance.map(a => ["Check · " + a.statement, a.how, a.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")].filter(Boolean).join("\n")), doc.planning === "required" ? "Plans first." : doc.planning === "skip" ? "Starts without a plan." : "Plans if needed.",
-        doc.deliverable === "report" ? "Writes a report." : "Makes changes on a new branch.",
-        ...(doc.costCeilingUsd ? ["Cost limit · $" + doc.costCeilingUsd] : [])],
+    const lines = [
+      doc.schedule ? "Creates a paused schedule · " + scheduleWords(doc.schedule) : "Runs once under the usual project approvals.",
+      doc.goal, ...(doc.outOfScope ? ["Outside this work · " + doc.outOfScope] : []), ...doc.touches.map(t => "May change · " + t),
+      ...doc.acceptance.map(a => ["Check · " + a.statement, a.how, a.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")].filter(Boolean).join("\n")), doc.planning === "required" ? "Plans first." : doc.planning === "skip" ? "Starts without a plan." : "Plans if needed.",
+      doc.deliverable === "report" ? "Writes a report." : "Makes changes on a new branch.",
+      ...(doc.costCeilingUsd ? ["Cost limit · $" + doc.costCeilingUsd] : []),
+    ];
+    rows?.push({ kind: "fact", label: "Starts", text: lines[0]! }, { kind: "fact", label: "Your request", text: doc.goal },
+      { kind: "fact", label: "Details", text: lines.slice(2).join("\n") });
+    return { repo, revision, operation: "launch", title: doc.name, button: doc.schedule ? "Create paused" : "Start", exact: { source, doc }, lines,
       run: () => {
         const preview = createWorkflowPreview(store, who.name, repo, doc, source.id, now);
         const made = launchWorkflow(store, who.name, repo, preview.token, now, false);
@@ -143,7 +158,9 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     const item = FLOW_TEMPLATES.find(t => t.id === id.slice(2) && t.id !== "blank");
     if (!item || revision !== 1) throw Error(changed);
     const title = answers[0];
-    if (!title || title.length > 80 || answers.length !== 1) throw Error("Give the workflow a name up to 80 characters.");
+    if (answers.length !== 1) throw Error(changed);
+    if (!title) throw new WorkflowFieldError(0, "Give the workflow a name.");
+    if (title.length > 80) throw new WorkflowFieldError(0, "Keep the name under 80 characters.");
     let trigger: TriggerConfig | undefined;
     if (item.trigger) {
       try { trigger = validateTriggerConfig(item.trigger, { store, flow: { id: 0, repo }, definition: item.definition, actor: who.name }); }
@@ -152,7 +169,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
         throw Error("Choose a project with a saved GitHub repository.");
       }
     }
-    const steps = workflowDrawing(store, who, repo, item.definition, phone, { trigger });
+    const steps = workflowDrawing(store, who, repo, item.definition, phone, { trigger }, rows);
     return { repo, revision, title, operation: "template", button: "Create workflow", exact: steps.exact, lines: steps.lines,
       run: () => {
         const flow = store.createFlow({ repo, name: title, definitionJson: JSON.stringify(item.definition), by: who.name }, now);
@@ -178,12 +195,23 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
   if (answers.length !== (config?.questions.length ?? 2) || !answers[0]) throw Error("Answer the first question.");
   const description = prepared?.description ?? answers[1]!;
   const text = flowCardText(prepared?.title ?? answers[0], description);
-  if ("problem" in text || text.title !== answers[0] || (text.description ?? "") !== description) throw Error("Use a short title and plain text without secrets.");
+  if ("problem" in text || text.title !== answers[0] || (text.description ?? "") !== description) {
+    if (answers[0].length > 200) throw new WorkflowFieldError(0, config ? "Keep this answer under 200 characters." : titleHint);
+    if (/[\r\n\t]/.test(answers[0])) throw new WorkflowFieldError(0, "Keep the title on one line.");
+    if (description.length > 4000) {
+      const longest = answers.slice(1).reduce((a, b) => b.length > a.length ? b : a, "");
+      throw new WorkflowFieldError(answers.indexOf(longest, 1), "Shorten this answer. Details can hold 4,000 characters including the questions.");
+    }
+    throw Error("Check the saved questions for sensitive text.");
+  }
   const zone = config?.zone ?? definition.start;
-  const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: config, first: zone, pressed: button?.id });
+  const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: config, first: zone, pressed: button?.id }, rows);
+  const request = config ? flowReviewLabel(config.questions[0]!) + "\n" + flowReviewLabel(text.title) : flowReviewLabel(text.title);
+  const details = description ? [flowReviewLabel(description)] : [];
+  rows?.push({ kind: "fact", label: "Your request", text: request });
+  if (details.length) rows?.push({ kind: "fact", label: "Details", text: details[0]! });
   return { repo, revision, title: flow.name, button: "Start", operation: button ? "button" : "manual",
-    lines: [config ? flowReviewLabel(config.questions[0]!) + "\n" + flowReviewLabel(text.title) : flowReviewLabel(text.title),
-      ...(description ? [flowReviewLabel(description)] : []), ...steps.lines],
+    lines: [request, ...details, ...steps.lines],
     exact: { flow: flow.id, steps: steps.exact, button: button && [button.id, button.updatedAt, config], text },
     run: () => {
       const added = prepared ? prepared.press()
@@ -193,10 +221,10 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
     } };
 }
 
-function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, phone: boolean) {
+function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, phone: boolean, rows?: WorkflowReviewRow[]) {
   const target = selection.parse(raw);
   if (phone && "answers" in target && target.answers.some(unsafe)) throw Error(onMac);
-  const draft = build(store, who, target, now, phone);
+  const draft = build(store, who, target, now, phone, rows);
   const { repo, title, lines, button, operation, revision, proposal = 0, stamp = "", exact } = draft;
   const display = { title: proposal ? title : flowReviewLabel(title), project: projectName(repo), lines, button };
   const words = JSON.stringify({ display, exact });
@@ -207,13 +235,38 @@ function review(store: Store, who: VerifiedApprover, raw: unknown, now: Date, ph
   return { draft, binding, display: { ...display, digest } };
 }
 
+// Explain an already refused preview. Neither the selection nor the confirmation path uses these hints.
+function explainRefusal(raw: unknown, phone: boolean, error: unknown): never {
+  if (error instanceof WorkflowFieldError || !(error instanceof Error) || error.message === changed) throw error;
+  if (raw && typeof raw === "object" && "answers" in raw && Array.isArray(raw.answers) && "id" in raw && typeof raw.id === "string") {
+    const input = raw.id.startsWith("w-") && raw.id !== "w-small-feature";
+    for (const [i, value] of raw.answers.entries()) {
+      if (typeof value !== "string") throw error;
+      const answer = value.trim();
+      if (value.length > 4000) throw new WorkflowFieldError(i, !i && /^[1-9]\d*$/.test(raw.id) ? titleHint : "Keep this answer under 4,000 characters.");
+      if ((!i || input) && !answer) throw new WorkflowFieldError(i, "Answer this question.");
+      if (hasDisguisedText(phone ? value : answer)) throw new WorkflowFieldError(i, "Remove hidden characters from this answer.");
+      if (phone ? unsafe(answer) : scanForSecrets(answer).length > 0) throw new WorkflowFieldError(i, "Remove the secret from this answer.");
+      if (input && answer.length > 500) throw new WorkflowFieldError(i, "Keep this answer under 500 characters.");
+      if (input && /\{\{|\}\}/.test(answer)) throw new WorkflowFieldError(i, "Remove input placeholders from this answer.");
+    }
+  }
+  throw error;
+}
+
 export function previewWorkflow(store: Store, who: VerifiedApprover, target: unknown, now: Date, phone: boolean): WorkflowReview {
-  const { draft, display } = review(store, who, target, now, phone);
-  if (store.isDemo()) return { ...display, nonce: "" };
+  const rows: WorkflowReviewRow[] = [];
+  let reviewed;
+  try { reviewed = review(store, who, target, now, phone, rows); }
+  catch (error) { return explainRefusal(target, phone, error); }
+  const { draft, display } = reviewed;
+  const order = { fact: 0, note: 1, step: 2 };
+  rows.sort((a, b) => order[a.kind] - order[b.kind]);
+  if (store.isDemo()) return { ...display, rows, nonce: "" };
   const nonce = randomBytes(24).toString("hex");
   if (!store.mintCeremonyNonce({ hash: hash(nonce), approver: who.name, subject: phone ? "workflow-phone" : "workflow",
     subjectId: draft.proposal ?? 0, digest: display.digest, ttlMs: 600_000 }, now).ok) throw Error("Too many reviews are open. Try again later.");
-  return { ...display, nonce };
+  return { ...display, rows, nonce };
 }
 
 export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date) {

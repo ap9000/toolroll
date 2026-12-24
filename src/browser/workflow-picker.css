@@ -1,0 +1,103 @@
+/* The drawer owns the header and actions. Only the content between them scrolls. */
+#workflow-review { overflow: hidden; }
+#workflow-review .k-drawer-h { flex: none; }
+#workflow-review .k-drawer-b, [data-workflow-picker] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+}
+@media (min-width: 761px) {
+  #workflow-review { width: 460px; }
+}
+@media (max-width: 760px) {
+  #workflow-review {
+    bottom: calc(8px + env(safe-area-inset-bottom) + var(--kb, 0px));
+    max-height: calc(100dvh - 16px - env(safe-area-inset-bottom) - var(--kb, 0px));
+  }
+  [data-workflow-picker] :is(.k-btn, summary), #workflow-review .k-btn { min-height: 44px; }
+  #workflow-review .k-btn-icon { min-width: 44px; }
+}
+[data-workflow-picker] {
+  overflow-wrap: anywhere;
+  font: var(--tr-type-body);
+  line-height: 1.4;
+  color: var(--tr-text-primary);
+}
+[data-workflow-picker] :is(.wf-content, form) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-content: start;
+  margin: 0;
+}
+#workflow-review .wf-content { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 16px; }
+[data-workflow-picker] footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 16px;
+  background: var(--so-paper);
+}
+.fl-page [data-workflow-picker] footer { position: sticky; bottom: 0; }
+[data-workflow-picker] .busy .k-face { visibility: hidden; }
+[data-workflow-picker] .busy .k-spin { visibility: visible; position: absolute; inset: 0; margin: auto; }
+[data-workflow-picker] h3:focus { outline: none; }
+[data-workflow-picker] h3 { font: var(--tr-type-headline); margin: 0; white-space: pre-wrap; color: inherit; }
+[data-workflow-picker] :is(.wf-secondary, dt, h4) {
+  display: block;
+  font: var(--tr-type-footnote);
+  line-height: 1.45;
+  color: var(--tr-text-secondary);
+  margin: 0;
+}
+[data-workflow-picker] :is(.wf-secondary, dd, .wf-content > div, li) { white-space: pre-wrap; }
+[data-workflow-picker] dl, [data-workflow-picker] dd { margin: 0; }
+[data-workflow-picker] dl > div { padding: 8px 0; }
+[data-workflow-picker] dl > div + div { border-top: 1px solid var(--tr-separator); }
+[data-workflow-picker] ol { list-style: decimal; padding-inline-start: 1.6em; margin: 8px 0 0; }
+[data-workflow-picker] li { font-weight: 500; }
+[data-workflow-picker] li + li { margin-top: 12px; }
+[data-workflow-picker] .k-textarea { border: 0; }
+.wf-search { position: relative; }
+.wf-search .k-filter { width: 100%; height: 36px; border: 0; padding-inline: 12px 44px; }
+.wf-search .k-filter input, .wf-search .k-filter input:focus-visible { background: transparent; border: 0; outline: none; box-shadow: none; padding: 0; }
+.wf-search .k-btn { position: absolute; inset-inline-end: 0; top: 0; height: 100%; }
+[data-workflow-picker] .wf-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  min-height: 52px;
+  margin: 0;
+  padding: 8px 0;
+  text-align: start;
+  font: var(--tr-type-body);
+  font-weight: 500;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: pointer;
+  white-space: normal;
+}
+[data-workflow-picker] .wf-row + .wf-row { border-top: 1px solid var(--tr-separator); }
+[data-workflow-picker] .wf-row:hover { background: var(--tr-selection); }
+[data-workflow-picker] .wf-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
+.wf-row > span { min-width: 0; overflow-wrap: anywhere; }
+.wf-row .wf-secondary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-row .k-i { transform: rotate(-90deg); color: var(--tr-text-secondary); flex: none; }
+@media (max-width: 760px) {
+  .wf-search .k-filter { height: 44px; }
+  .wf-search .k-btn { width: 44px; }
+  .wf-search .k-filter input { font-size: 1rem; }
+}

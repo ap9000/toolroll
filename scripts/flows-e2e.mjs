@@ -105,6 +105,26 @@ await journey(EVERY, SCRIPTED, "Sign in and turn the lead chat on (first-run set
 const draftJourney = "Review the Lead’s workflow draft and a run from the same conversation";
 const pickerJourney = "Start a workflow from Home without losing an unsent draft";
 const sizes = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
+async function workflowShots(name, size) {
+  const panel = page.locator("#workflow-review");
+  try {
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await shot("workflow-" + name + "-" + size.width + "-" + colorScheme);
+    }
+    const problem = await panel.evaluate(el => {
+      const box = el.getBoundingClientRect(), footer = el.querySelector("footer");
+      if (innerWidth > 760 && (box.width < 420 || box.width > 480)) return "Wrong desktop width";
+      if ([el, ...el.querySelectorAll("[data-workflow-picker], .wf-content")].some(n => n.scrollWidth > n.clientWidth + 1)) return "Sheet overflows";
+      if (footer) {
+        const action = footer.querySelector(".k-btn-primary")?.getBoundingClientRect();
+        if (!action || Math.abs(box.bottom - action.bottom - 16) > 2 || Math.abs(box.right - action.right - 16) > 2
+          || innerWidth <= 760 && action.height < 44) return "Action outside the footer";
+      }
+    });
+    if (problem) throw Error(problem);
+  } finally { await page.emulateMedia({ colorScheme: null, reducedMotion: null }); }
+}
 await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat on (first-run setup)"], async () => {
   const original = page.viewportSize();
   try {
@@ -122,7 +142,9 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
         const review = page.locator("[data-workflow-picker]");
         await review.getByText(terms, { exact: false }).first().waitFor();
         if (await review.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw Error("The review overflows");
-        await shot("workflow-" + args.operation + "-" + size.width);
+        await workflowShots(args.operation, size);
+        await review.getByText("Then done", { exact: false }).waitFor();
+        if (await review.getByRole("listitem").count() !== 1) throw Error("Expected one step");
         const confirm = review.getByRole("button", { name: button, exact: true });
         // Send a stale confirmation through the real server. A fresh review must precede the next attempt.
         await page.route("**/engine/workflows", route => {
@@ -169,20 +191,51 @@ await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
       const search = sheet.getByRole("searchbox");
       await search.fill("No matching example");
       await sheet.getByText("No matching workflows.").waitFor();
+      await workflowShots("empty", size);
+      await sheet.getByRole("button", { name: "Clear search" }).click();
+      await sheet.getByText("Templates", { exact: true }).waitFor();
+      await workflowShots("catalog", size);
       await search.fill("Review returns " + size.width);
-      await shot("workflow-list-" + size.width);
-      await sheet.getByRole("button", { name: /Review returns/ }).click();
+      await workflowShots("list", size);
+      const item = sheet.getByRole("button", { name: /Review returns/ });
+      if ((await item.boundingBox()).height < 52 || await sheet.getByText("Details", { exact: true }).count()) throw Error("Expected one full row");
+      await item.click();
       const long = "Please review order 52 and confirm the delivery date. ".repeat(5);
       await sheet.locator("textarea").first().fill(long);
-      await sheet.getByRole("button", { name: "Review" }).click();
-      await sheet.getByText(/Use a short title/).waitFor();
+      const button = sheet.getByRole("button", { name: "Review", exact: true });
+      const width = (await button.boundingBox()).width;
+      const pending = Promise.withResolvers();
+      await page.route("**/engine/workflows", async route => {
+        await pending.promise;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await button.click();
+        await sheet.locator('button[aria-busy="true"]').waitFor();
+        if ((await button.boundingBox()).width !== width || await sheet.getByText("Loading…").count()) throw Error("Review moved while waiting");
+        await workflowShots("busy", size);
+      } finally { pending.resolve(); }
+      await sheet.getByText("Keep the title under 200 characters. Put the rest in Details.").waitFor();
+      await sheet.locator('textarea[aria-invalid="true"]:focus').waitFor();
       if (await sheet.locator("textarea").first().inputValue() !== long) throw Error("The answer was lost");
-      await shot("workflow-error-" + size.width);
+      await workflowShots("error", size);
       await sheet.locator("textarea").first().fill("Order " + size.width);
-      await sheet.locator("textarea").last().fill("Check the original delivery date and the return window. ".repeat(10) + "Keep the receipt.");
+      await sheet.locator("textarea").last().fill("Check the original delivery date and the return window. ".repeat(10) + "\nKeep the receipt.");
       await sheet.getByRole("button", { name: "Review" }).click();
       await sheet.getByText(/Keep the receipt/).waitFor();
-      await shot("workflow-review-" + size.width);
+      await sheet.getByText("Your request", { exact: true }).waitFor();
+      await sheet.getByText("Details", { exact: true }).waitFor();
+      await workflowShots("review", size);
+      await sheet.getByRole("button", { name: "Start", exact: true }).waitFor();
+      const fontSize = await page.evaluate(() => {
+        const style = document.documentElement.style, previous = style.fontSize;
+        style.fontSize = "150%";
+        return previous;
+      });
+      try {
+        await sheet.getByRole("listitem").last().scrollIntoViewIfNeeded();
+        await workflowShots("large", size);
+      } finally { await page.evaluate(previous => { document.documentElement.style.fontSize = previous; }, fontSize); }
       await sheet.getByRole("button", { name: "Start", exact: true }).click();
       await sheet.getByText("Workflow started.").waitFor();
       await page.keyboard.press("Escape");

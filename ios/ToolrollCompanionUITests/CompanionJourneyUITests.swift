@@ -418,6 +418,16 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
     }
 
+    private func workflowShots(_ name: String) {
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+        device.appearance = .light
+        shot(name + "-light")
+        device.appearance = .dark
+        shot(name + "-dark")
+    }
+
     func test11gWorkflowPicker() throws {
         launchLocked()
         let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
@@ -427,7 +437,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.open")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Customer replies")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
-        shot("workflow-picker")
+        workflowShots("workflow-picker")
         let search = app.searchFields.firstMatch
         if !search.exists { app.swipeDown() }
         XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -439,11 +449,15 @@ final class CompanionJourneyUITests: JourneyCase {
         row.tap()
         let answer = app.descendants(matching: .any)["workflow.answer.0"].firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        tap("workflow.review")
+        waitFor("Answer this question.")
+        workflowShots("workflow-error")
         answer.tap()
         answer.typeText("Review order 52")
-        tap("Review")
+        tap("workflow.review")
+        waitFor("Your request")
         waitFor("Review order 52")
-        shot("workflow-start")
+        workflowShots("workflow-start")
         tap("workflow.confirm")
         waitFor("Workflow started.")
         tap("Done")
@@ -467,7 +481,7 @@ final class CompanionJourneyUITests: JourneyCase {
             XCTAssertTrue(card.waitForExistence(timeout: 30))
             card.tap()
             waitFor(terms)
-            shot("workflow-" + terms)
+            workflowShots("workflow-" + terms)
             tap("workflow.confirm")
             waitFor(outcome, timeout: 30)
             tap("Done")
