@@ -66,6 +66,7 @@ public struct CanvasPageList: Codable, Sendable, Hashable {
     public var repo: String?
     public var project: CanvasPageProject
     public var canEdit: Bool
+    public var draftScope: String?
     public var pages: [CanvasPageSummary]
     public var total: Int
     public struct Invalid: Codable, Sendable, Hashable {
@@ -177,6 +178,8 @@ public struct CanvasPageDetail: Codable, Sendable, Hashable {
     public var project: CanvasPageProject
     public var page: Page
     public var canEdit: Bool?
+    public var draftScope: String?
+    public var fullText: String { page.frontmatter.title + "\n" + page.body }
     public var options: [CanvasPageOption]
     public var returns: [CanvasPageReturn]
     public var base: CanvasPageBase?
@@ -191,6 +194,35 @@ public struct CanvasPageDetail: Codable, Sendable, Hashable {
         self.options = options
         self.returns = returns
         self.base = base
+    }
+}
+
+public struct CanvasPageConflict: Error {
+    public init() {}
+}
+
+public struct CanvasPageEdit: Codable, Sendable, Equatable {
+    public let project: String
+    public let owner: String
+    public let slug: String
+    public var title: String
+    public var body: String
+    public let expectedDigest: String?
+    public var idempotencyKey = UUID().uuidString
+
+    public init(project: String, owner: String, slug: String, title: String, body: String, expectedDigest: String?) {
+        self.project = project
+        self.owner = owner
+        self.slug = slug
+        self.title = title
+        self.body = body
+        self.expectedDigest = expectedDigest
+    }
+
+    public var fields: [String: String] {
+        var fields = ["project": project, "draftScope": owner, "title": title, "body": body]
+        fields["expectedDigest"] = expectedDigest
+        return fields
     }
 }
 

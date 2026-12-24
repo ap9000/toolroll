@@ -4,8 +4,9 @@
  * ([[page-slug]], [[rm-N]]) and live roadmap embeds ([[roadmap:board=<id> view=<view>]]), and computes backlinks.
  * Nothing here is copied into the database: the files are the only store.
  */
+import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
 import { checkoutGitEnv, HARDENED_GIT_ARGS } from "./agent-fence.js";
@@ -73,10 +74,15 @@ function renderPage(frontmatter: PageFrontmatter, body: string): string {
   if (frontmatter.task_ids.length > 0) lines.push("task_ids: [" + frontmatter.task_ids.map(quote).join(", ") + "]");
   if (frontmatter.chosen_option !== null) lines.push("chosen_option: " + quote(frontmatter.chosen_option));
   lines.push("---", "");
-  return lines.join("\n") + body.replace(/^\n+/, "");
+  return lines.join("\n") + body;
 }
 
 const digestOf = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A local draft survives a new session but never follows a different workspace or account. */
+export function pageDraftScope(store: Store, person: string): string {
+  return digestOf(JSON.stringify([store.workspaceIdentity().id, person, store.accountOf(person)?.generation]));
+}
 
 /** Splits and validates a page file. */
 function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
@@ -164,6 +170,7 @@ function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): C
       offset += n;
     }
     if (!sameFile(stat, lstatSync(path, { bigint: true })) || realpathSync(path) !== path) return null;
+    if (!isUtf8(data)) return null;
     const entry = { stat, parsed: parsePage(slug, data.toString("utf8")) };
     if (cache) {
       cache.delete(path);
@@ -317,10 +324,33 @@ function checkWrite(input: PageWrite): PageFailure | null {
   return null;
 }
 
-function writeAtomic(dir: string, slug: string, text: string): void {
+function writeAtomic(dir: string, slug: string, text: string, previous?: string): ParsedPage {
+  if (Buffer.byteLength(text) > MAX_PAGE_BYTES || Buffer.from(text).toString() !== text) {
+    return fail(400, "bad-body", "Check the text and keep the whole page under 256 KB.");
+  }
+  const parsed = parsePage(slug, text);
+  if (!parsed.ok) return parsed;
+  const path = join(dir, slug + ".md");
   const tmp = join(dir, "." + slug + "." + process.pid + "." + randomBytes(6).toString("hex") + ".tmp");
   writeFileSync(tmp, text, { flag: "wx", mode: 0o644 });
-  renameSync(tmp, join(dir, slug + ".md"));
+  try {
+    if (realpathSync(dir) !== dir) return fail(409, "pages-folder", "The Pages folder moved.");
+    if (previous === undefined) {
+      // Publish only if absent, including when two clients create at once.
+      try { linkSync(tmp, path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        return fail(409, "exists", "This page already exists.");
+      }
+    } else {
+      const current = pageFile(dir, slug)?.parsed;
+      if (!current?.ok || current.page.digest !== previous) return fail(409, "stale", "The page changed. Read it again.");
+      renameSync(tmp, path);
+    }
+    return parsed;
+  } finally {
+    if (lstatSync(tmp, { throwIfNoEntry: false })) unlinkSync(tmp);
+  }
 }
 
 export function createPage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
@@ -335,10 +365,9 @@ export function createPage(project: string, slug: unknown, input: PageWrite): Re
   const genre = (input.genre ?? "note") as PageGenre;
   const title = (input.title ?? name).trim();
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
-  writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
+  return writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
     thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body));
-  return readPage(project, name);
 }
 
 export function updatePage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
@@ -353,15 +382,14 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
   const f = current.page.frontmatter;
-  writeAtomic(dir, slug as string, renderPage({
+  return writeAtomic(dir, slug as string, renderPage({
     title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
     updated_at: input.now.toISOString(), updated_by: input.actor.trim(), rationale: input.rationale.trim(),
     links: input.links !== undefined ? [...new Set(input.links)] : f.links,
     thread_ids: input.threadIds !== undefined ? [...new Set(input.threadIds)] : f.thread_ids,
     task_ids: input.taskIds !== undefined ? [...new Set(input.taskIds)] : f.task_ids,
     chosen_option: input.chosenOption !== undefined ? input.chosenOption : f.chosen_option,
-  }, input.body ?? current.page.body));
-  return readPage(project, slug);
+  }, input.body ?? current.page.body), current.page.digest);
 }
 
 /** Adds target to the page's frontmatter links (idempotent). The body is untouched. */

@@ -28,6 +28,7 @@ export interface LibraryView {
   kind: "library";
   indexState?: "starting" | "delayed";
   query: LibraryQuery;
+  draftScope?: string;
   projects: [string,string][];
   items: LibraryRow[];
   count: number;

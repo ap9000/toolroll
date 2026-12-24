@@ -78,7 +78,7 @@ export function linkToFollow(event: MouseEvent): URL | null {
 /** Leaving this page now would lose something the browser would have asked about (a settings section changed and not
  * saved asks through beforeunload, which an in-place change never fires). */
 function leavingAsks(): boolean {
-  return document.querySelector("form[data-k-gate][data-dirty]") !== null;
+  return document.querySelector("form[data-k-gate][data-dirty], [data-page-dirty]") !== null;
 }
 
 /** The history state key on every entry an in-place change made or left. */

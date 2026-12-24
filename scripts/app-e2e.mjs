@@ -41,7 +41,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
   console: { journeys: 20, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
-  pages: { journeys: 12, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
+  pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
@@ -334,6 +334,160 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   const locked = await stranger.request.get(`${base}/flows`, { maxRedirects: 0 });
   if (locked.status() !== 303 && locked.status() !== 302 && locked.status() !== 401) throw new Error(`a signed-out visitor got ${locked.status()} for /flows`);
   await wrong.close();
+});
+
+await journey("pages", SCRIPTED, "Canvas page editing, draft recovery and concurrent changes", [], async () => {
+  const folder = w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out));
+  mkdirSync(folder, { recursive: true });
+  await watchHydration(page);
+  await page.goto(base + "/projects");
+  await untilHydrated(page);
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw Error("Opening the Canvas project returned " + opened.status);
+  const { project } = await json("/engine/canvas/pages?repo=" + encodeURIComponent(repo));
+  const pane = page.locator("[data-canvas-pane]");
+  const button = name => pane.getByRole("button", { name, exact: true });
+  const body = pane.getByLabel("Markdown", { exact: true });
+  const title = pane.getByLabel("Title", { exact: true });
+  const positions = () => pane.evaluate(node => [".cv-title, .cv-top strong", "textarea[aria-label=Markdown], .cv-document p"].map(selector => {
+    const element = node.querySelector(selector);
+    const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+    return [rect.left + element.clientLeft + parseFloat(style.paddingLeft), rect.top + element.clientTop + parseFloat(style.paddingTop)];
+  }));
+  let path;
+  const created = [];
+  try {
+    for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      const capture = async state => {
+        await settle(page);
+        if (await pane.evaluate(node => node.scrollWidth > node.clientWidth + 1 ||
+          [...node.querySelectorAll("button")].some(b => b.scrollWidth > b.clientWidth + 1))) throw Error("Canvas overflow");
+        await page.screenshot({ path: join(folder, ["canvas-write", state, width, colorScheme].join("-") + ".png") });
+      };
+      await page.goto(base + "/library?kind=page&project=" + project.id);
+      await untilHydrated(page);
+      await page.getByRole("button", { name: "New page", exact: true }).click();
+      await title.waitFor();
+      await capture("empty");
+      await title.fill("Payment notes");
+      await body.fill("Offer a receipt.");
+      await button("Save").click();
+      await button("Edit").waitFor();
+      const slug = await pane.getAttribute("data-canvas-pane");
+      if (!/^page-[0-9a-f]{32}$/.test(slug) || !realpathSync(repo).startsWith(realpathSync(w.root) + "/")) {
+        throw Error("Expected a new page in the isolated project");
+      }
+      created.push(join(repo, "docs", "pages", slug + ".md"));
+      path = "/canvas/" + slug + "?project=" + project.id;
+      await page.goto(base + path);
+      await untilHydrated(page);
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("reading");
+      const reading = await positions();
+      await button("Edit").click();
+      await body.waitFor();
+      const writing = await positions();
+      await button("Preview").click();
+      await pane.getByText("Offer a receipt.", { exact: true }).waitFor();
+      await capture("preview");
+      const preview = await positions();
+      await button("Write").click();
+      await title.fill("Receipts");
+      const mine = "Email the receipt.\n\n" + "Include the order number and total.\n".repeat(32);
+      await body.fill(mine);
+      const innerScroll = await body.evaluate(node => node.scrollHeight - node.clientHeight);
+      if ([writing, preview].some(mode => mode.some(([x,y], i) => x !== reading[i][0] || Math.abs(y - reading[i][1]) > 2)))
+        throw Error("Canvas text moved " + JSON.stringify({ reading, writing, preview, innerScroll }));
+      if (innerScroll > 1) throw Error(`Markdown scrolls internally by ${innerScroll}px`);
+      const prompts = [];
+      const leave = dialog => { prompts.push(dialog.type()); return dialog.accept(); };
+      page.on("dialog", leave);
+      try { await page.reload(); } finally { page.off("dialog", leave); }
+      if (prompts.join() !== "beforeunload") throw Error("Expected one leave prompt, got " + prompts.join());
+      await body.waitFor();
+      if (await body.inputValue() !== mine || await title.inputValue() !== "Receipts") throw Error("Lost page draft");
+      await capture("editing");
+      await page.route("**/engine/canvas/pages/" + slug, route => route.abort("internetdisconnected"), { times: 1 });
+      await button("Save").click();
+      await pane.getByText(/Couldn’t confirm the save/).waitFor();
+      if (await body.inputValue() !== mine) throw Error("Lost changes after disconnect");
+      await capture("offline");
+      await button("Preview").click();
+      await pane.getByText(/Email the receipt/).first().waitFor();
+      await page.keyboard.press("Meta+s");
+      await button("Edit").waitFor();
+      await button("Changes").click();
+      await pane.locator(".cv-removed", { hasText: "Offer a receipt." }).waitFor();
+      await pane.locator(".cv-added", { hasText: "Receipts" }).waitFor();
+      await capture("changes");
+      await button("Edit").click();
+      await body.fill("Print the receipt.");
+      const discard = page.waitForEvent("dialog");
+      const escape = page.keyboard.press("Escape");
+      const prompt = await discard;
+      await prompt.dismiss();
+      await escape;
+      if (prompt.type() !== "confirm" || prompt.message() !== "Discard your unsaved changes?") throw Error("Missing discard prompt");
+      if (await body.inputValue() !== "Print the receipt.") throw Error("Cancel dropped the draft");
+      const file = join(repo, "docs", "pages", slug + ".md");
+      const theirs = readFileSync(file, "utf8").replace("Email the receipt.", "Send a link.").replace(/^updated_by:.*$/m, "updated_by: Assistant");
+      writeFileSync(file, theirs);
+      await button("Save").click();
+      await pane.locator(".cv-removed", { hasText: "Send a link." }).waitFor();
+      await pane.locator(".cv-added", { hasText: "Print the receipt." }).waitFor();
+      if (readFileSync(file, "utf8") !== theirs) throw Error("Overwrote concurrent edit");
+      await pane.getByRole("alert").filter({ hasText: "Assistant" }).waitFor();
+      await capture("conflict");
+      await button("Edit latest").click();
+      if (!(await body.inputValue()).includes("Send a link.")) throw Error("Missing latest revision");
+      await body.fill("Send a link or print the receipt.");
+      await button("Save").click();
+      await button("Edit").waitFor();
+    }
+    const shared = await signIn("sam");
+    try {
+      await watchHydration(shared);
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      const view = shared.locator("[data-canvas-pane]");
+      const edit = view.getByRole("button", { name: "Edit", exact: true });
+      const markdown = view.getByLabel("Markdown", { exact: true });
+      await edit.click();
+      await markdown.fill("Check the refund amount privately.");
+      const stores = () => shared.evaluate(() => [sessionStorage, localStorage].map(store =>
+        Object.keys(store).filter(key => key.startsWith("toolroll.page.")).length).join());
+      if (await stores() !== "1,0") throw Error("Expected one draft in this tab only");
+      await shared.getByRole("button", { name: "Account", exact: true }).click();
+      const prompts = [];
+      shared.on("dialog", dialog => { prompts.push(dialog.type()); return dialog.accept(); });
+      await shared.locator(".k-menu").getByRole("button", { name: "Sign out", exact: true }).click();
+      await shared.waitForURL(base + "/login");
+      if (prompts.join() !== "confirm" || await stores() !== "0,0") throw Error("Sign out must ask once and remove all page drafts");
+      await shared.fill('input[name="name"]', "alex");
+      await shared.fill('input[name="token"]', w.passwords.alex);
+      await shared.press('input[name="token"]', "Enter");
+      await shared.waitForURL(url => !url.pathname.startsWith("/login"));
+      await shared.goto(base + path);
+      await untilHydrated(shared);
+      await edit.click();
+      if (await markdown.inputValue() !== "Send a link or print the receipt.") throw Error("Another account inherited the draft");
+    } finally { await shared.context().close(); }
+    sql("UPDATE approver SET role='viewer' WHERE name='sam'");
+    const reader = await signIn("sam");
+    try {
+      await reader.goto(base + path);
+      const view = reader.locator("[data-canvas-pane]");
+      await view.getByText("Send a link or print the receipt.").waitFor();
+      if (await view.getByRole("button", { name: "Edit", exact: true }).count()) throw Error("Reader offered Edit");
+    } finally { await reader.context().close(); }
+  } finally {
+    sql("UPDATE approver SET role='approver' WHERE name='sam'");
+    for (const file of created) rmSync(file, { force: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light" });
+  }
 });
 
 await journey("pages", SCRIPTED, "What's new from the account menu on desktop and phone", [], async () => {

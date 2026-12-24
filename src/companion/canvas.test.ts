@@ -84,6 +84,39 @@ function ownerPhone(): PairedDevicePrincipal {
 describe("the Canvas reads, as the phone's account", () => {
   const call = (method: string, params: Record<string, unknown> = {}) => reads.canvas!.call(principal, method, params);
 
+  test("Phone page writes bind the draft, project, role and exact version", async () => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.upsertProject(hidden.repo, "Other", T0);
+    const slug = "receipt", project = libraryIdentity(mine.repo)!;
+    const list = await call("canvas.pages.list", { canvas: idOf(mine.repo) });
+    expect(list).toMatchObject({ project: { id: project }, total: 0 });
+    const { draftScope } = list as { draftScope: string };
+    expect(draftScope).toMatch(/^[a-f0-9]{64}$/);
+    const save = (fields: object) => call("canvas.page.choose", { project, slug, draftScope,
+      title: "Receipt", body: "First", idempotencyKey: "b7946e74-b07a-49b8-8664-aae0faf83f26", ...fields });
+    const create = { operation: "create" };
+    await expect(save({ ...create, project: libraryIdentity(hidden.repo) })).rejects.toMatchObject({ code: "not_found" });
+    await expect(call("canvas.pages.list", { canvas: idOf(hidden.repo) })).rejects.toMatchObject({ code: "not_found" });
+    const made = await save(create);
+    expect(await save(create)).toEqual(made);
+    const { s } = await phoneFor(reads);
+    // Another paired device cannot replay the first device's receipt.
+    const wire = { ...create, project, slug, draftScope, title: "Receipt", body: "First",
+      idempotencyKey: "b7946e74-b07a-49b8-8664-aae0faf83f26" };
+    expect(await s.call("canvas.page.choose", wire)).toEqual({ ok: false, code: "stale" });
+    const another = { ...wire, slug: "print", idempotencyKey: "53eff272-4e4e-43b2-a32e-06347fc0f7e9" };
+    const printed = await s.call("canvas.page.choose", another);
+    expect(printed).toMatchObject({ ok: true, result: { page: { slug: "print", body: "First" } } });
+    expect(await s.call("canvas.page.choose", another)).toEqual(printed);
+    const update = { operation: "update", expectedDigest: (made as { page: { digest: string } }).page.digest,
+      body: "Second", idempotencyKey: "6fd89741-bfd9-4775-94f2-c0b84c678ebe" };
+    expect(await save(update)).toMatchObject({ page: { body: "Second", frontmatter: { updated_by: principal.accountName } } });
+    await expect(save({ ...update, idempotencyKey: "8b1855a0-06ce-4ac6-b8d0-723111341137" })).rejects.toMatchObject({ code: "stale" });
+    store.handle.prepare("UPDATE approver SET role='viewer' WHERE name=?").run(principal.accountName);
+    await expect(save(update)).rejects.toMatchObject({ code: "not_approver" });
+    expect(await call("canvas.page.read", { project, slug })).not.toHaveProperty("draftScope");
+  });
+
   test("Pages use the owned thread or visible task and recheck access before replaying a choice", async () => {
     const thread = "a".repeat(32), task = "t-layout", slug = "layout";
     store.upsertProject(mine.repo, "Shop", T0);

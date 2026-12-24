@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import struct ToolrollShared.CanvasPageDraft
 @testable import ToolrollCompanionCore
 
 // Every async operation takes its Mac's session (a ticket) when it starts. These races hold an operation at a
@@ -266,14 +267,25 @@ func lateSnapshotSaveIsDropped() async throws {
 }
 
 @Test("A chat book flushed after its Mac was removed (drafts) never comes back")
-func lateChatBookSaveIsDropped() throws {
+@MainActor func lateChatBookSaveIsDropped() throws {
     let store = CompanionChatBookStore(directory: tempDir(), tombstones: CompanionPairingTombstones())
     var book = CompanionChatBook(machineId: "m-a", deviceId: "d-a")
+    let pages = store.pageDrafts(scope: "m-a\u{0}d-a")
+    let other = store.pageDrafts(scope: "m-b\u{0}d-b")
+    let draft = CanvasPageDraft(edit: .init(project: "shop", owner: "one", slug: "notes",
+                                             title: "Summary", body: "Private", expectedDigest: "base"))
+    try pages.save(draft)
+    #expect(other.load(owner: "one", project: "shop", slug: "notes") == nil)
+    try other.save(draft)
     book.setDraft("a draft for A", for: "lead")
     try store.save(book)
     store.delete(machineId: "m-a", deviceId: "d-a")
     try store.save(book)
     #expect(store.load(machineId: "m-a", deviceId: "d-a").drafts.isEmpty)
+    #expect(throws: Error.self) { try pages.save(draft) }
+    let restarted = CompanionChatBookStore(directory: store.directory, tombstones: CompanionPairingTombstones())
+    #expect(restarted.pageDrafts(scope: "m-a\u{0}d-a").load(owner: "one", project: "shop", slug: "notes") == nil)
+    #expect(other.load(owner: "one", project: "shop", slug: "notes") == draft)
 }
 
 @Test("Canvas images an older build kept at the top of the cache are deleted before any pairing's folder is used")

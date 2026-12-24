@@ -10,6 +10,7 @@ struct CanvasPagePane: View {
     @Bindable var pages: CanvasPageSession
     let hasComposer: Bool
     var canFocus = true
+    @Environment(\.toolrollThemeColors) private var colors
     @FocusState private var closeFocused: Bool
 
     private var targets: [CanvasPageReturn] {
@@ -21,25 +22,46 @@ struct CanvasPagePane: View {
     }
 
     var body: some View {
+        if pages.writing, let list = pages.list, let owner = list.draftScope, list.canEdit,
+           let client = pages.source?.client, client === store.client, !store.activeProfile.isDemo, let drafts = store.pageDrafts {
+            CanvasPageWritingSurface(project: list.project.id, owner: owner, original: pages.detail, storage: drafts,
+                save: { edit in
+                    guard client === store.client, store.pageDrafts === drafts, pages.writing else { throw CancellationError() }
+                    let result: CanvasPageDetail
+                    do { result = try await client.saveCanvasPage(edit) }
+                    catch ToolrollClientError.unauthenticated {
+                        guard store.pageDrafts === drafts else { throw CancellationError() }
+                        store.resetPageDrafts()
+                        pages.close()
+                        throw CancellationError()
+                    }
+                    guard client === store.client, store.pageDrafts === drafts, pages.writing else { throw CancellationError() }
+                    return result
+                }, latest: { slug in
+                    try await client.canvasPage(slug, in: .project(list.project.id))
+                }, cancel: {
+                    if pages.detail == nil { pages.close() } else { pages.writing = false }
+                }, saved: pages.didSave, preview: { text in
+                    NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: false)
+                }, changes: { CanvasPageChanges(detail: $0, key: nil) })
+                .id(owner + list.project.id + (pages.name ?? ""))
+                .id(ObjectIdentifier(drafts))
+        } else {
+            reader
+        }
+    }
+
+    private var reader: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                toolbar
-                if let detail = pages.detail {
-                    controls(detail)
-                    if pages.library && !targets.isEmpty { returnLinks }
-                } else if pages.failure == nil {
-                    Text("Preview     Changes").redacted(reason: .placeholder).frame(height: 24)
-                }
-                if let message = pages.paneMessage { Text(message).font(.callout) }
-            }
-            .padding(12)
-            .background(.bar)
+            toolbar.frame(minHeight: 24).padding(12).background(.bar)
+            if let message = pages.paneMessage { Text(message).font(.callout) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let failure = pages.failure, pages.changes || pages.detail == nil {
                         Text(failure)
                         Button("Try again") { Task { await pages.load() } }
                     } else if let detail = pages.detail {
+                        documentTitle
                         if pages.changes {
                             CanvasPageChanges(detail: detail, key: pages.selected?.key)
                         } else {
@@ -60,8 +82,12 @@ struct CanvasPagePane: View {
                 .frame(maxWidth: .infinity)
             }
             .id(pages.name)
+            if let detail = pages.detail {
+                if pages.library && !targets.isEmpty { returnLinks }
+                controls(detail)
+            }
         }
-        .background(DesignTokens.surfaceContent)
+        .background(colors.surfaceContent)
         .task(id: pages.name) { closeFocused = true; await pages.load() }
         .onChange(of: pages.changes) { _, changes in
             if changes { Task { await pages.load() } }
@@ -80,19 +106,19 @@ struct CanvasPagePane: View {
             }
             .focused($closeFocused)
             .help(pages.library ? "Back to Library" : "Close")
-            Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
-                .onDrag {
-                    guard let detail = pages.detail,
-                          let data = try? CanvasPageDocument(detail: detail, option: pages.selected).png()
-                    else { return NSItemProvider() }
-                    let provider = NSItemProvider(item: data as NSData, typeIdentifier: UTType.png.identifier)
-                    provider.suggestedName = detail.page.slug + ".png"
-                    return provider
-                }
+            Picker("View", selection: $pages.changes) {
+                Text("Preview").tag(false)
+                Text("Changes").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(pages.applying || pages.detail == nil)
             if pages.detail?.page.frontmatter.status == "archived" {
                 Text("Archived").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if let detail = pages.detail, detail.canEdit == true, pages.list?.canEdit == true,
+               let owner = detail.draftScope, owner == pages.list?.draftScope, !store.activeProfile.isDemo, store.pageDrafts != nil {
+                Button("Edit") { pages.changes = false; pages.writing = true }
+                    .disabled(pages.applying || (pages.changes && detail.base == nil))
+            }
             if !pages.library && (canFocus || pages.presentation == .focus) {
                 let focus = pages.presentation == .focus
                 Button { pages.presentation = focus ? .split : .focus } label: {
@@ -123,26 +149,28 @@ struct CanvasPagePane: View {
         .buttonStyle(.borderless)
     }
 
+    private var documentTitle: some View {
+        Text(verbatim: title).font(DesignTokens.typeTitle2)
+            .onDrag {
+                guard let detail = pages.detail,
+                      let data = try? CanvasPageDocument(detail: detail, option: pages.selected).png()
+                else { return NSItemProvider() }
+                let provider = NSItemProvider(item: data as NSData, typeIdentifier: UTType.png.identifier)
+                provider.suggestedName = detail.page.slug + ".png"
+                return provider
+            }
+    }
+
     private func controls(_ detail: CanvasPageDetail) -> some View {
         let options = CanvasPageOptions(pages: pages, name: detail.page.slug,
                                         options: detail.options, chosen: detail.page.frontmatter.chosenOption)
-        let tabs = Picker("View", selection: $pages.changes) {
-            Text("Preview").tag(false)
-            Text("Changes").tag(true)
-        }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(pages.applying)
         return ViewThatFits(in: .horizontal) {
-            HStack {
-                options
-                Spacer(minLength: 0)
-                tabs
-                action(detail)
-            }.fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 8) {
-                options
-                HStack { tabs; Spacer(); action(detail) }
-            }
+            HStack { options; Spacer(minLength: 0); action(detail) }
+            VStack(alignment: .leading, spacing: 8) { options; action(detail) }
         }
-        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
     }
 
     @ViewBuilder private func action(_ detail: CanvasPageDetail) -> some View {

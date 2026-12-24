@@ -65,6 +65,7 @@ struct CanvasPageChanges: View {
             guard detail.base != nil else { return }
             let result = await Task.detached(priority: .userInitiated) { [detail, key] in
                 let base = (detail.base?.body ?? "").replacingOccurrences(of: "\r\n", with: "\n")
+                if detail.base?.state == "edit" { return CanvasPageDiff.lines(old: base, new: detail.fullText) }
                 return CanvasPageDiff.lines(old: CanvasPageParts.split(base).body(for: key, earlier: true), new: detail.preview(key))
             }.value
             if !Task.isCancelled { rows = result }
@@ -75,6 +76,9 @@ struct CanvasPageChanges: View {
         switch detail.base?.state {
         case "ok" where detail.base?.body != nil:
             if rows?.isEmpty == true { Text("No changes since the last commit.") }
+            else { changed }
+        case "edit":
+            if rows?.isEmpty == true { Text("The title and text are the same.") }
             else { changed }
         case "none":
             Text("Nothing saved in git yet, so everything here is new.")

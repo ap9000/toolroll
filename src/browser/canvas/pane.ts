@@ -64,7 +64,7 @@ export function usePane(trigger: HTMLElement | null, close: () => void) {
   useLayoutEffect(() => {
     if (!trigger) return;
     const escape = (event: KeyboardEvent) => {
-      if (!bareEscape(event) || event.target instanceof HTMLSelectElement) return;
+      if (panel.current?.querySelector(".cv-writing") || !bareEscape(event) || event.target instanceof HTMLSelectElement) return;
       if (document.querySelector('[role=dialog]:not([data-canvas-pane]):not([hidden]),dialog[open],[role=menu]:not([hidden]),[aria-expanded=true][aria-haspopup]')) return;
       event.preventDefault();
       event.stopPropagation();

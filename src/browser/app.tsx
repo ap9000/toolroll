@@ -4,6 +4,7 @@ import { lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayo
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
+import { clearPageDrafts, startPageDrafts } from "./canvas/page-drafts.js";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, type DisplayState } from "../agent-state-words.js";
@@ -11,7 +12,7 @@ import {
   Alert, Artifact, ArtifactContent, Disclosure, FastOwnerActsContext, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
+  draftSession, parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
 import { undoKey } from "./draft-history.js";
 import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
@@ -121,6 +122,11 @@ export type AcceptHow = "refresh" | "navigate" | "confirm";
  * navigation, and nothing of `next` is rendered either way.
  */
 export function acceptWorkspace(next: BrowserWorkspace, how: AcceptHow, href: string = next.path, replace = false): boolean {
+  if (documentStart && (documentStart.csrf !== next.csrf || documentStart.user !== next.user)) {
+    clearPageDrafts();
+    loadDocument(href, replace);
+    return false;
+  }
   const startedAsThis = documentStart !== null && documentStart.sensitive && documentStart.path === next.path;
   if (next.sensitive && !startedAsThis) { loadDocument(href, replace); return false; }
   if (how !== "refresh" && (onScreen?.inPlace !== true || next.inPlace !== true)) { loadDocument(href, replace); return false; }
@@ -1139,6 +1145,7 @@ function start(): void {
   try {
     const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
+    startPageDrafts(draftSession(initial.csrf));
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);
     // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.

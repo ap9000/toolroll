@@ -68,6 +68,21 @@ struct CanvasPageTests {
         #expect(fields["repo"] == nil && fields["rationale"]?.isEmpty == false)
     }
 
+    @Test func editingUsesTheDisplayedVersion() async throws {
+        let server = StubServer { _, _ in .json(409, #"{"error":"stale"}"#) }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let edit = CanvasPageEdit(project: "p1", owner: "reader", slug: "receipt", title: "Receipt",
+                                  body: "Show the total.", expectedDigest: "seen")
+        await #expect(throws: CanvasPageConflict.self) { try await client.saveCanvasPage(edit) }
+        let post = try #require(server.requests.first)
+        #expect(post.path == "/engine/canvas/pages/receipt" && post.header("x-toolroll-key") == "key-1")
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(post.body.utf8))
+        #expect(fields["expectedDigest"] == "seen" && fields["project"] == "p1" && fields["csrf"] == "csrf-1")
+        #expect(fields["body"] == edit.body && fields["draftScope"] == edit.owner)
+    }
+
     @Test func decisionBoundaries() {
         let context = "# Welcome\n~~~\n## C: Example\n~~~\n"
         let b = "## B: Split\n### Why\nKeep both\n"

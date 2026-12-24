@@ -28,6 +28,26 @@ function world() {
 }
 afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const who = { actor: "alex", rationale: "test", now: T0 };
+
+test.each(["invalid encoding", "metadata overflow", "leading blank lines"])("Page edits preserve file bytes across %s", scenario => {
+  const { repo, store } = world();
+  try {
+    const made = createPage(repo, "notes", { ...who, body: "Original" });
+    if (!made.ok) throw Error(made.message);
+    const path = join(repo, made.page.path);
+    const input = { ...who, expectedDigest: made.page.digest };
+    if (scenario === "invalid encoding") {
+      writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from([255])]));
+      expect(readPage(repo, "notes").ok).toBe(false);
+    } else if (scenario === "metadata overflow") {
+      expect(updatePage(repo, "notes", { ...input, body: "a".repeat(256 * 1024) }).ok).toBe(false);
+      expect(readPage(repo, "notes")).toEqual(made);
+    } else {
+      const body = "\n\nStart here.\n";
+      expect(updatePage(repo, "notes", { ...input, body })).toMatchObject({ page: { body } });
+    }
+  } finally { store.close(); }
+});
 const access = { person: "alex", repos: null, includeUnscoped: true, canEdit: false };
 const personCtx = () => ({ actor: { person: "alex", agent: null }, createdVia: "console" as const, provenance: "person" as const,
   repos: null, includeUnscoped: true, role: "approver" as const, now: T0 });

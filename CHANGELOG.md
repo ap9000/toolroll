@@ -5,7 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.217 — 2026-12-24
+
+Write and edit Pages right in Canvas.
+
+### New
+- **Write in Canvas.** Open a Page and select Edit, or start a new one from Library, on web, Mac and iPhone.
+  See what changed before you save. If someone else saved first, compare both versions.
 
 ### Fixed
 - **Reviews and Roadmap updates** keep moving while the database is busy.

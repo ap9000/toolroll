@@ -35,11 +35,12 @@ export type ResolvedLink =
 export type PageProject = { id: string; name: string };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
+  | { state: "edit"; body: string }
   | { state: "none" }
   | { state: "unreadable" };
 export type PageFailure = { ok: false; status: number; error: string; message: string };
 /** `signIn`: this person may change Pages, once they sign in with their password. */
-export type PageRights = { canEdit: boolean; signIn?: true };
+export type PageRights = { canEdit: boolean; draftScope?: string; signIn?: true };
 type PageResponse = PageRights & { ok: true; repo: string; project: PageProject };
 export type PageList = PageResponse & {
   pages: PageSummary[];

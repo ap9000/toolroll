@@ -19,6 +19,8 @@ public enum CanvasPagePlace: Hashable, Sendable {
 
 /// Where the Canvas comes from: the Mac (RPCs, src/companion/canvas.ts) or the built-in demo.
 public protocol CanvasDataSource: Sendable {
+    func pages(canvas: String) async throws -> CanvasPageList
+    func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail
     func choose(project: String, slug: String, option: String, expectedDigest: String, idempotencyKey: String) async throws -> CanvasPageDetail
@@ -97,6 +99,20 @@ public struct LiveCanvasSource: CanvasDataSource {
         let offset: Int
         let length: Int
         let key: String?
+    }
+
+    public func pages(canvas: String) async throws -> CanvasPageList {
+        try await client.call("canvas.pages.list", params: ["canvas": canvas])
+    }
+
+    public func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail {
+        var fields = edit.fields
+        fields["operation"] = edit.expectedDigest == nil ? "create" : "update"
+        fields["slug"] = edit.slug
+        fields["idempotencyKey"] = edit.idempotencyKey
+        do {
+            return try await client.call("canvas.page.choose", params: fields)
+        } catch let error as CompanionRPCError where error.code == "stale" { throw CanvasPageConflict() }
     }
 
     public func pages(at place: CanvasPagePlace) async throws -> CanvasPageList {

@@ -34,6 +34,9 @@
 .library-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--tr-space-md); }
 .library-pin { background: var(--tr-surface-cell); padding: 8px 16px; margin: 8px 0; border-radius: var(--tr-radius-card); }
 @media (max-width: 760px) {
+  .library-create { display: flex; justify-content: flex-end; padding-top: 8px; }
+  .library-create :is(.k-btn,.k-sel) { min-height: var(--tr-target-touch); }
+  .library-create .k-selw { min-width: 0; max-width: 100%; }
   .so-library { padding: 0 var(--tr-phone-gutter) 48px; }
   .library-search .k-btn, .so-library summary, .library-search .k-input, .library-search .k-sel { min-height: var(--tr-target-touch); }
   .library-list .k-row { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "kind time" "title title" "desc desc"; padding: 12px; }

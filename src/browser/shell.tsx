@@ -1,3 +1,4 @@
+import { clearPageDrafts } from "./canvas/page-drafts.js";
 /**
  * The app shell (UI revamp wave B; prototype app.js `rail`, `phoneHeader`, `dock`): the slim rail at a desk, the
  * phone header and bottom tabs. A page’s own action sits above the tabs.
@@ -198,7 +199,10 @@ export function Account({ workspace }: { workspace: BrowserWorkspace }) {
     <div data-live data-sidebar-slot="chips">{remembered !== null ? <PostForm action={remembered.forget} ref={forget} hidden data-fresh-chip>
       <input type="hidden" name="return" value={workspace.path} />
     </PostForm> : workspace.passwordless ? <p className="so-acct-note">Approvals need no password</p> : null}</div>
-    <PostForm action="/logout" ref={signOut} hidden />
+    <PostForm action="/logout" ref={signOut} hidden onSubmit={event => {
+      if (document.querySelector("[data-page-dirty]") && !confirm("Sign out and discard your page drafts?")) event.preventDefault();
+      else clearPageDrafts(true);
+    }} />
   </div>;
 }
 

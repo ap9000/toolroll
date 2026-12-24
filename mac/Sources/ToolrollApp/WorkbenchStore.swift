@@ -6,6 +6,7 @@ import Observation
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.CanvasNote
+import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
@@ -798,12 +799,24 @@ public final class WorkbenchStore {
 
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
+    private(set) var pageDrafts: CanvasPageDraftStore?
+
+    func resetPageDrafts(session: String? = nil) {
+        pageDrafts?.endSession()
+        pageDrafts = session.flatMap { key in
+            guard !key.isEmpty else { return nil }
+            return CanvasPageDraftStore(directory: URL.applicationSupportDirectory.appending(path: "Toolroll/CanvasPageDrafts"),
+                                        session: key)
+        }
+    }
+
     private(set) var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
                 if oldValue != nil { savedLogin.clear() }
                 turboSending.removeAll()
                 detailVersions.removeAll()
+                resetPageDrafts(session: client == nil ? nil : activeProfile.token)
                 computerUse.reset()
                 cancelQueuedReplies()
             }
@@ -837,6 +850,7 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
+        if client != nil { resetPageDrafts(session: activeProfile.token) }
         self.terminalStore.bindClient(self.client)
         computerUse.view.present = { [weak self] in
             guard let self else { return }
@@ -4395,6 +4409,7 @@ public final class WorkbenchStore {
         guard let eq = creds.cookieHeader.firstIndex(of: "=") else { return }
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
+        if pageDrafts == nil || localSessionCookie?.value != value { resetPageDrafts(session: value) }
         localSessionCookie = (name, value, creds.origin)
     }
 
@@ -4426,6 +4441,7 @@ public final class WorkbenchStore {
         savedLogin.onRefusal = { [weak self, weak fresh] in
             guard let self, let fresh, self.client === fresh else { return }
             self.refreshTouchIDState()
+            self.resetPageDrafts()
             self.signInProblem = SavedLogin.refusal
             self.isSignInSheetOpen = true
         }
@@ -4442,11 +4458,7 @@ public final class WorkbenchStore {
         refreshTouchIDState()
         refreshAgentRequests(notifyNew: false)
         startAgentRequestPolling()
-        if let eq = creds.cookieHeader.firstIndex(of: "=") {
-            let cname = String(creds.cookieHeader[..<eq])
-            let cval = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
-            self.localSessionCookie = (cname, cval, creds.origin)
-        }
+        adoptRenewedSession(creds)
         self.resetTerminalWorkspaceState(for: fresh)
         self.selectedTaskId = nil
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
@@ -4690,6 +4702,7 @@ public final class WorkbenchStore {
         guard let client else { return }
         let order = needsOrder
         let terminalGen = terminalStore.sessionGeneration
+        let drafts = pageDrafts
         do {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
@@ -4729,6 +4742,7 @@ public final class WorkbenchStore {
             restartSSE()
             maybeAutoRefreshSubscriptionUsage()
         } catch {
+            if self.client === client, pageDrafts === drafts, error as? ToolrollClientError == .unauthenticated { resetPageDrafts() }
             guard order == needsOrder else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
