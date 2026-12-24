@@ -27,7 +27,7 @@ import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
 import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
+import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { captureReviewContext, sealedReviewContext } from "./review-context.js";
@@ -320,6 +320,67 @@ describe("one review per finished build (c1)", () => {
           { pass_kind: "final", pass_mode: "full", state: "reviewed" },
         ]);
       }
+    }
+  });
+
+  test("closing a family finding without a candidate waiver invalidates reuse once", async () => {
+    fileTask("repeat");
+    const calls: { args: string[] }[] = [];
+    const review = async () => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      expect((await pass(reviewer([], calls)))[0]).toMatchObject({ run, outcome: "reviewed" });
+    };
+    const sent = sendFinding(store, { taskId: "repeat", source: "person", by: "operator", summary: "Confirm the payout units." }, now());
+    if (!sent.ok) throw new Error(sent.message);
+    await review();
+    expect(closeFinding(store, {
+      id: sent.id, expectedRound: sent.round, runId: null, head: null, scopeDigest: null, by: "operator", note: "Confirmed cents.",
+    }, now())).toEqual({ ok: true });
+    await review();
+    expect(calls).toHaveLength(2);
+    await review();
+    expect(calls).toHaveLength(2);
+  });
+
+  test.each(["primary", "final"] as const)("a person's decision invalidates the previous %s review", async kind => {
+    fileTask("repeat");
+    if (kind === "final") {
+      store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "operator", now());
+      store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "operator", now());
+    }
+    const issue: BuildFinding = { severity: kind === "final" ? "HIGH" : "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit is applied in cents instead of dollars." };
+    const review = async (findings: BuildFinding[]) => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      if (kind === "final") await pass(reviewer([]));
+      const prompts: string[] = [];
+      const agent = reviewer(findings);
+      const reports = await pass((file, args, options) => {
+        prompts.push(options?.stdin ?? args.join(" "));
+        return agent(file, args, options);
+      });
+      expect(reports[0]).toMatchObject({ run, outcome: "reviewed" });
+      return { run, prompts };
+    };
+    const first = await review([issue]);
+    const finding = findingsOfTask(store, "repeat")[0]!;
+    const note = "The input is already in cents.";
+    expect(closeFinding(store, {
+      id: finding.id, expectedRound: finding.rounds, runId: first.run, head: HEAD,
+      scopeDigest: store.getScope("repeat")!.digest, by: "operator", note,
+    }, now())).toEqual({ ok: true });
+
+    const next = await review(kind === "final" ? [issue] : []);
+    expect(next.prompts).toHaveLength(1);
+    if (kind === "final") {
+      expect(next.prompts[0]).not.toContain(note);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "open", waivedRun: null }]);
+      expect(candidateReviewStanding(store, next.run, HEAD, store.getScope("repeat")!.digest).passed).toBe(false);
+    } else {
+      expect(next.prompts[0]).toContain(note);
+      expect((await review([])).prompts).toHaveLength(0);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "closed" }]);
     }
   });
 

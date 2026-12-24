@@ -1546,9 +1546,15 @@ function reviewReusePolicyDigest(args: {
   approvalRules: unknown;
   reviewChecks: readonly { commandId: string; digest: string }[];
   sandboxReadDeny: readonly string[];
+  familyFindings: readonly Finding[];
   handoffAudit?: ReviewHandoffAudit | null;
   isBugFix?: boolean;
 }): string {
+  // Bind decisions, excluding the reviewer's own output. A waiver is a candidate-bound closure.
+  const decisions = args.familyFindings
+    .filter(f => f.state === "closed" && f.closedBy !== "automatic review")
+    .map(f => ({ id: f.id, state: f.waivedRun === null ? "closed" : "waived", note: f.closedNote }))
+    .sort((a, b) => a.id - b.id);
   return createHash("sha256").update(JSON.stringify({
     version: 2,
     contextDigest: args.contextDigest,
@@ -1566,6 +1572,7 @@ function reviewReusePolicyDigest(args: {
     sandboxReadDeny: [...args.sandboxReadDeny].sort(),
     handoffAudit: args.handoffAudit ?? null,
     isBugFix: args.isBugFix === true,
+    ...(decisions.length === 0 ? {} : { decisions }),
   })).digest("hex");
 }
 
@@ -1782,7 +1789,9 @@ async function runReviewer(store: Store, options: {
   const isBugFix = isBugFixFiling(title, scope?.goal);
   const readContext = () => sealedReviewContext(store, options.root, options.sourceRunId, sourceHead);
   const sealed = readContext();
+  const familyFindings = findingsOfTask(store, options.taskId);
   const policyDigest = reviewReusePolicyDigest({
+    familyFindings,
     contextDigest: sealed?.contentDigest ?? null,
     passKind,
     provider: options.provider,
@@ -2019,8 +2028,8 @@ async function runReviewer(store: Store, options: {
         })()
       : null;
 
-    // Round history guides a fresh review. A pass's own findings must not invalidate its reuse.
-    const priorFindings = passKind === "final" ? [] : findingsOfTask(store, options.taskId).filter(f => f.source === "build-review");
+    // Final reviews share the reuse policy but see no prior findings.
+    const priorFindings = passKind === "final" ? [] : familyFindings.filter(f => f.source === "build-review");
     const sharedContext: ReviewBriefContext = {
       ...(own.base === undefined ? {} : { base: own.base }),
       invariants: derivedInvariants,
