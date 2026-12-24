@@ -13,6 +13,9 @@ import { canonicalJson, derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID }
 import { activatePendingDevice, insertAccountPasskey, savePasskeyChallenge, savePendingDevice } from "../src/companion/store.js";
 import { archiveTaskFamily, openStore, releaseAuthorityOfTask, type ReleaseAuthority, type Store } from "../src/store.js";
 import { recordReleaseCi } from "../src/release-approval.js";
+import { acquire } from "../src/claim.js";
+import { disposeBuildOutcome } from "../src/dispose.js";
+import { register } from "../src/runner.js";
 import { addApprover, approve, propose, type ApproveResult } from "../src/scope.js";
 import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId } from "../src/release-carry.js";
 
@@ -234,7 +237,7 @@ export function keepFixture(made: ReleaseFixture): { use(): ReleaseFixture; disp
   };
 }
 
-/** A finished build of a release task (no check sealed): enough for the deploy gates to reach the release rules. */
+/** A branch release with a commit of its own. A release already at main's head uses startNoChangeRun. */
 export function builtRun(store: Store, taskId: string, head: string, base = "1".repeat(40)): number {
   const ref = store.refFor("built-in", taskId).id;
   const authority = store.routeAuthorityFor(ref, "builder");
@@ -259,7 +262,7 @@ export function countingRunner(): { runner: import("../src/release-carry.js").Bu
 
 // ------------------------------------------------------------------ release checks, sealed as the builder seals them
 
-import { storeEvidence } from "../src/evidence.js";
+import { storeEvidence, storeHandoffArtifact } from "../src/evidence.js";
 import { prepareCheckAttempt, sealCheckOutcome } from "../src/check-report.js";
 import { planTargetedRecheck, settleCoverage } from "../src/release-recheck.js";
 import { effectiveCheckFacts, sealVerificationReceipt, verificationEvidence } from "../src/verification-evidence.js";
@@ -270,6 +273,33 @@ import { recordCheckStamp } from "../src/store.js";
 import { CHECK_INVENTORY_CAPTURE, CHECK_REPORT_CAPTURE } from "../src/check-report.js";
 import type { CheckReport } from "../src/contracts/release-check.js";
 export const EVIDENCE = (f: ReleaseFixture) => join(f.dir, "evidence");
+
+/** Main already holds the candidate. Seal the check between the handoff and the worker's normal settlement. */
+export function startNoChangeRun(f: Pick<ReleaseFixture, "store" | "taskId" | "repo" | "approved">, root: string, head = f.approved, base = head) {
+  const { store, repo, taskId } = f;
+  const taskRef = store.refFor("built-in", taskId).id;
+  const runner = "release-runner", branch = "main", now = RELEASE_NOW;
+  const { token } = register(store, { name: runner, host: "test", repos: [repo], now });
+  const claimed = acquire(store, taskRef, runner, { token, now });
+  if (!claimed.ok) throw new Error(claimed.reason);
+  const { leaseId } = claimed.claim;
+  const authority = store.routeAuthorityFor(taskRef, "builder");
+  if (!authority?.ok) throw new Error("no builder route");
+  const runId = store.startRun({ taskRef, leaseId, runner, branch, worktree: repo, route: authority.stamp, now });
+  store.stampRun(runId, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: base });
+  const summary = "The candidate is already on main.";
+  store.recordOutcomeFacts(runId, { headRevision: head, handoff: summary });
+  storeEvidence(store, root, runId, "terminal-diff", "diff.patch", Buffer.alloc(0), "git diff (exit 0)", now, { captureStatus: "ok" });
+  storeHandoffArtifact(store, root, { taskId, runId, provider: "claude", sessionId: null, branch, worktree: repo,
+    base, head, outcome: "no-change", committed: false, decisionsIncorporated: [], conclusion: summary,
+    freshness: { stampedAt: now.toISOString(), currentAsOf: head } }, now);
+  return { runId, finish() {
+    const done = disposeBuildOutcome({ store, policy: "tick", leaseId, runId, taskId, taskRef, runner, repo, branch,
+      origin: "ours", provider: "claude", model: "sonnet", worktreePath: repo, evidenceRoot: root, clock: () => now },
+    { ok: true, committed: false, noChange: true, branch, summary });
+    if (done.kind !== "built" || !done.noChange) throw new Error(done.kind);
+  } };
+}
 
 /** One unit file's outcome in a report. */
 export type UnitOutcome = { file: string; state?: "passed" | "failed" | "skipped"; failed?: string[]; skipped?: string[]; passed?: string[]; flaky?: boolean };

@@ -1,3 +1,5 @@
+import { ledgerPageEnd } from "./follow-up-beat.js";
+import { projectTurn } from "./loop-yield.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { wholeChangeBaseOf } from "./task-base.js";
@@ -218,17 +220,18 @@ const requestIndexes = new WeakMap<object, RequestIndex>();
  * The ledger is append-only (triggers refuse UPDATE and DELETE) and has no index by action, so scanning only rows
  * added since `through` keeps every 5 s follow-up beat O(new rows) instead of scanning the whole ledger. Inside an
  * open transaction (rows that may yet roll back) it reads afresh and keeps nothing. */
-function readRequestIndex(store: Store): RequestIndex {
+function readRequestIndex(store: Store, pageTop?: number): RequestIndex {
   const db = store.handle as { isTransaction?: boolean };
   const open = db.isTransaction !== false;
   const kept = open ? undefined : requestIndexes.get(store);
   const index: RequestIndex = kept ?? { through: 0, unstarted: new Map(), runRepo: new Map(), hasRecoveryHeld: false };
-  const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
+  const top = pageTop ?? Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
   // A ledger that went back (a restored database under the same connection): read it whole again.
   if (top < index.through) { index.through = 0; index.unstarted.clear(); index.runRepo.clear(); index.hasRecoveryHeld = false; }
   if (top > index.through) {
+    const end = pageTop !== undefined && !open ? ledgerPageEnd(store, index.through, top) : top;
     for (const row of store.handle.prepare("SELECT id, action, run_id, outcome FROM action_ledger WHERE id > ? AND id <= ? AND action IN (?, ?, ?) ORDER BY id")
-      .all(index.through, top, CHECKS_REQUESTED, CHECKS_STARTED, CHECK_RECOVERY_HELD)) {
+      .all(index.through, end, CHECKS_REQUESTED, CHECKS_STARTED, CHECK_RECOVERY_HELD)) {
       const action = String(row["action"]);
       if (action === CHECK_RECOVERY_HELD) { index.hasRecoveryHeld = true; continue; }
       if (row["run_id"] === null || row["run_id"] === undefined) continue;
@@ -240,10 +243,21 @@ function readRequestIndex(store: Store): RequestIndex {
         index.unstarted.delete(`${run}:${String(row["outcome"])}`);
       }
     }
-    index.through = top;
+    index.through = end;
   }
   if (!open) requestIndexes.set(store, index);
   return index;
+}
+
+/** Warm the shared cursor a page at a time before the watch asks for waiting checks.
+ * Synchronous readers still always catch up through the latest row before answering. */
+export async function warmCheckRequests(store: Store): Promise<void> {
+  if ((store.handle as { isTransaction?: boolean }).isTransaction !== false) return;
+  const top = Number(store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS top FROM action_ledger").get()?.["top"] ?? 0);
+  while ((requestIndexes.get(store)?.through ?? 0) < top) {
+    if (readRequestIndex(store, top).through >= top) break;
+    await projectTurn();
+  }
 }
 
 /** Whether any CHECK_RECOVERY_HELD row exists in action_ledger (tracked incrementally by id). */

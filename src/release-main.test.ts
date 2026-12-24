@@ -9,7 +9,8 @@ import type { MainProof } from "./release-main.js";
 import { DatabaseSync } from "node:sqlite";
 import { purposeCheckMode, readReleaseCheckPurpose } from "./contracts/release-terms.js";
 import { liveSchemaProblem } from "./release-cli.js";
-import { githubJson, mainReads, type Exec } from "./release-adapters.js";
+import { githubJson, mainReads, prepareRelease, type Exec } from "./release-adapters.js";
+import { world as branchWorld } from "../test/release-world.js";
 import { openStore, SCHEMA_VERSION } from "./store.js";
 import { bumpVersion, changelogWith, firstParentAfter, harnessChanges, mainJournalFile, sameRelease } from "./release-main.js";
 
@@ -464,13 +465,58 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
     }
   });
 
-  test("the release pull request: this repository's own branch into main, the newest merged one; a fork's never counts", async () => {
-    const pulls = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent("ap9000:release-0.9.119")}&per_page=100`;
-    const reads = mainReads(ghWith({ [pulls]: [pr(9, { merged_at: "2026-11-25T10:00:00Z", merge_commit_sha: OTHER }, false), pr(520, { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M })] }), "/usr/bin/gh");
+  const history = `repos/${REPO}/pulls?state=all&head=${encodeURIComponent(REPO.split("/")[0] + ":" + PROOF.branch)}&per_page=100`;
+  const used = /release-0\.9\.119 already had a pull request.*next version number/i;
+
+  test.each(["closed", "open"])("prepare refuses an already used branch (%s) before writing anything", async state => {
+    const calls: string[] = [];
+    const run = ghWith({ [history]: [pr(519, { state })] }, calls);
+    const answer = await prepareRelease(run, "/usr/bin/gh", { repo: REPO, version: "0.9.119", notes: null, date: "2026-11-25" });
+    expect(answer).toMatchObject({ ok: false, why: expect.stringMatching(used) });
+    expect(calls).toEqual([history]);
+  });
+
+  test.each(["open", "merged", "closed"])("release preflight stops on a used branch before recommending a merge or filing (%s)", async state => {
+    const { s, adapters } = world();
+    const rows = [pr(519, {})];
+    if (state !== "closed") rows.push(pr(520, state === "open" ? { state } : { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M }));
+    adapters.github.main = mainReads(ghWith({ [history]: rows }), "/usr/bin/gh");
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: false, reason: "version", message: expect.stringMatching(used) });
+    expect(s.calls).toEqual([]);
+  });
+
+  test("a branch release also stops before acting on the second pull request", async () => {
+    const { adapters } = world();
+    adapters.github.main = mainReads(ghWith({ [history]: [pr(519, {}), pr(520, { state: "open" })] }), "/usr/bin/gh");
+    adapters.repo.remoteHead = async () => HEAD;
+    adapters.github.pullRequest = async () => ({ number: 520, state: "open", head: HEAD, base: "main", mergeCommit: null });
+    expect(await runRelease({ branch: PROOF.branch, checkout: "/rv", stateDir: stateDir() }, adapters))
+      .toMatchObject({ ok: false, step: "preflight", reason: "version", message: expect.stringMatching(used) });
+  });
+
+  test("a branch release rechecks the branch history before merging", async () => {
+    const { s, adapters } = branchWorld();
+    const rows = [pr(s.pr.number, { state: "open" })];
+    adapters.github.main = mainReads(ghWith({ [history]: rows }), "/usr/bin/gh");
+    const { toolroll } = adapters;
+    adapters.toolroll = { ...toolroll, deploy: async input => {
+      rows.push(pr(521, {}));
+      return toolroll.deploy(input);
+    } };
+    expect(await runRelease({ branch: PROOF.branch, checkout: "/rv", stateDir: stateDir() }, adapters))
+      .toMatchObject({ ok: false, step: "merge", reason: "version", message: expect.stringMatching(used) });
+    expect(s.calls).not.toContain("merge");
+  });
+
+  test("the release pull request: this repository's sole branch PR into main, ignoring forks", async () => {
+    const reads = mainReads(ghWith({ [history]: [pr(9, { merged_at: "2026-11-25T10:00:00Z", merge_commit_sha: OTHER }, false), pr(520, { merged_at: "2026-11-25T09:00:00Z", merge_commit_sha: M })] }), "/usr/bin/gh");
     expect(await reads.pull(REPO, "0.9.119")).toEqual({ kind: "merged", pr: 520, sha: M });
-    const open = mainReads(ghWith({ [pulls]: [pr(521, { state: "open" })] }), "/usr/bin/gh");
+    const open = mainReads(ghWith({ [history]: [pr(521, { state: "open" })] }), "/usr/bin/gh");
     expect(await open.pull(REPO, "0.9.119")).toEqual({ kind: "open", pr: 521, head: HEAD });
-    expect(await mainReads(ghWith({ [pulls]: [] }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "none" });
+    expect(await mainReads(ghWith({ [history]: [] }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "none" });
+    for (const rows of [[pr(522, { state: "open", base: { ref: "other", repo: { full_name: REPO } } })], Array(100).fill(pr(9, {}, false))]) {
+      expect(await mainReads(ghWith({ [history]: rows }), "/usr/bin/gh").pull(REPO, "0.9.119")).toEqual({ kind: "used" });
+    }
   });
 
   test("first-parent membership from main's head as GitHub has it; a commit only a second parent reaches, or none, isn't on main", async () => {

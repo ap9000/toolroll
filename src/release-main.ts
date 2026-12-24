@@ -24,7 +24,10 @@ export const mainResumeCommand = (version: string, checkout: string): string => 
 export type MainProof = { sha: string; tree: string; pr: number; head: string; branch: string };
 
 /** What the coordinator reads about a version's release pull request. */
-export type MainPull = { kind: "merged"; pr: number; sha: string } | { kind: "open"; pr: number; head: string } | { kind: "none" };
+export type MainPull = { kind: "merged"; pr: number; sha: string } | { kind: "open"; pr: number; head: string } | { kind: "none" } | { kind: "used" };
+
+export const usedReleaseBranch = (version: string): string =>
+  `${releaseBranchFor(version)} already had a pull request. Use the next version number so Toolroll can verify which pull request passed the checks.`;
 
 /** Whether a newly read proof is the same release the journal holds: the same commit, tree, pull request, head and branch. */
 export function sameRelease(held: MainProof, read: MainProof): string | null {

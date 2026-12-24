@@ -2434,11 +2434,13 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
   const staleRunIds: { reviewerRun: number; repo: string }[] = [];
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
-  store.transact(() => {
-    const stale = store.handle.prepare(`SELECT b.run, b.repo, b.request, b.reviewer_run, rr.pass_kind FROM build_review b JOIN review_request rr ON rr.id = b.request
+  // Usually there is nothing to settle. Avoid taking a write lock per empty watch,
+  // but always re-read the candidates inside the transaction before settling.
+  const candidates = store.handle.prepare(`SELECT b.run, b.repo, b.request, b.reviewer_run, rr.pass_kind FROM build_review b JOIN review_request rr ON rr.id = b.request
       LEFT JOIN run r ON r.id = b.reviewer_run
-      WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`).all();
-    for (const row of stale) {
+      WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`);
+  if (candidates.get() !== undefined) store.transact(() => {
+    for (const row of candidates.all()) {
       const repo = String(row["repo"]);
       if (mine(repo)) {
         if (row["reviewer_run"] !== null) staleRunIds.push({ reviewerRun: Number(row["reviewer_run"]), repo });

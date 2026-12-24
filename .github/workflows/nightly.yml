@@ -1,9 +1,7 @@
 name: Nightly
 
-# Everything, every night, on main (docs/plans/test-matrix.md): ci.yml whole (Node 24 on Linux and macOS, every area
-# lane) and the release candidate workflow (Node 22 on Linux and macOS). Its checks carry this workflow's job name in
-# front ("nightly / …"), so none stands in for a pull request's required check. A red nightly is seen here; carrying
-# its failures into the plane's release debt is a follow-up, not built yet.
+# Both Node versions, all area lanes and a rehearsal of releasing this commit from main.
+# Failed lanes hold releases for projects tracking GitHub Nightly (src/nightly-github.ts).
 
 on:
   schedule:
@@ -43,3 +41,31 @@ jobs:
     uses: ./.github/workflows/release-candidate.yml
     with:
       macos_lane: all
+
+  release-rehearsal:
+    name: nightly · release rehearsal
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22"
+      - name: Prepare the offline build
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci
+          cd tui
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
+          # The coordinator needs the engine for Git reads before it can seal an attempt.
+          # The fenced build starts over in a fresh CARGO_TARGET_DIR with offline Cargo.
+          cargo build --locked -p toolroll-engine --profile ci
+      - name: Rehearse release from main
+        run: node --import tsx test/nightly-release.ts
