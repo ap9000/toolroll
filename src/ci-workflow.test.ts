@@ -84,6 +84,8 @@ const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && ne
 /** verify-install.yml: runs on manual dispatch or automatically after Publish succeeds on a v* tag push. */
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
+const IOS_BUILD = "${{ !cancelled() && github.event_name != 'schedule' }}";
+const IOS_SHOTS = "${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   "${{ !cancelled() }}": () => true,
@@ -100,6 +102,8 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
+  [IOS_BUILD]: event => event.kind !== "schedule",
+  [IOS_SHOTS]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   // GitHub's startsWith ignores case.
   [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
@@ -543,7 +547,8 @@ describe("the CI workflows", () => {
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
-      ...["ios.yml: core-tests", "ios.yml: app-build", "mac-screenshots.yml: screenshots"].map(job => job + " ${{ !cancelled() }}"),
+      `ios.yml: core-tests ${IOS_BUILD}`, `ios.yml: app-build ${IOS_BUILD}`, `ios.yml: screenshots ${IOS_SHOTS}`,
+      "mac-screenshots.yml: screenshots ${{ !cancelled() }}",
       ...RELEASE_PR_SKIP_JOBS.map(job => `${job} ${NOT_RELEASE_PR}`),
     ].sort());
     for (const one of conditional) expect(Object.keys(CONDITIONS), one).toContain(one.slice(one.indexOf("${{")));
@@ -927,13 +932,13 @@ describe("the CI workflows", () => {
     const ciRequired = REQUIRED_PR_CHECKS.filter(name => REQUIRED_PR_CHECKS_WORKFLOW[name] === CI);
     expect(ciRequired).toEqual(REQUIRED_PR_CHECKS.filter(name => !JOURNEY_CHECKS.includes(name)));
     for (const name of [...ciRequired, ...shardNames("24", 5), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
-    // Beside it, only the advisory workflows a release-* pull request trims run every night, in full (RELEASE_PR_SKIPS).
-    expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
-    for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
+    // The advisory workflows and the separate iPhone screenshot run.
+    expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE, "ios scheduling / Wait for Mac unit runners", "iOS Simulator screenshots"].sort());
+    for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml", "ios.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     expect(reported({ kind: "schedule" }).filter(one => one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name.replace(/^.* \/ /, "")).sort())
       .toEqual(["nightly · release rehearsal", "engine · darwin-arm64", "node 22 · engine · darwin-arm64", ...macosShardNames("24", 5), ...macosShardNames("22")].sort());
     expect(reported({ kind: "schedule" }).filter(one => !one.name.startsWith("nightly") && /macos/.test(one.runner)).map(one => one.name).sort())
-      .toEqual(RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)).sort());
+      .toEqual([...RELEASE_PR_SKIPS.filter(name => !/linux|assemble/.test(name)), "App build (Simulator, unsigned)", "Core tests (swift test)", "iOS Simulator screenshots"].sort());
     expect(workflows.map(one => one.file)).not.toContain("macos.yml");
   });
 
@@ -1240,9 +1245,9 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     for (const file of ["ios.yml", "mac-screenshots.yml"]) {
       const jobs = workflow(file).jobs;
       expect(jobs["priority"]).toMatchObject({ uses: "./.github/workflows/mac-priority.yml", permissions: { actions: "read" } });
-      for (const job of Object.values(jobs).filter(job => job["runs-on"]?.startsWith("macos"))) {
+      for (const [id, job] of Object.entries(jobs).filter(([, job]) => job["runs-on"]?.startsWith("macos"))) {
         expect(job.needs).toBe("priority");
-        expect(job.if).toBe("${{ !cancelled() }}");
+        expect(job.if).toBe(file === "ios.yml" ? (id === "screenshots" ? IOS_SHOTS : IOS_BUILD) : "${{ !cancelled() }}");
       }
     }
     const wait = workflow("mac-priority.yml").jobs["wait"]!;
@@ -1268,23 +1273,33 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(wait.steps?.[0]?.if).toBe("${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}");
   });
 
-  test("iOS builds the simulator tests once and checks both unsigned products and the full screenshot set", () => {
+  test("iOS builds all three products on pull requests and requires screenshots nightly and by hand", () => {
     const ios = workflow("ios.yml").jobs;
+    const app = ios["app-build"]!, shots = ios["screenshots"]!;
+    for (const path of ["ios/App.swift", "swift/Shared.swift", "test/fixtures/companion-a/x.json", ".github/workflows/ios.yml"]) {
+      const ran = executed(pr([path]));
+      expect(ran).toContain("App build (Simulator, unsigned)");
+      expect(ran).not.toContain("iOS Simulator screenshots");
+    }
     expect(runsOf(ios["core-tests"]!)).toContain("swift test");
-    const app = runsOf(ios["app-build"]!).join("\n");
-    expect(app.match(/build-for-testing/g)).toHaveLength(1);
-    expect(app).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=YES/);
-    expect(app).toContain("ONLY_ACTIVE_ARCH=NO");
-    expect(app).toContain("xcodebuild build -jobs 1");
-    expect(app).toContain('build Release "iOS Simulator"');
-    expect(app).toContain("build Debug iOS");
-    expect(app).toContain('wait "$shots" || failed=1');
-    expect(app).toContain('wait "$products" || failed=1');
-    expect(app).toContain('exit "$failed"');
-    expect(app).toContain('check-release-hooks.sh "$app"');
-    expect(app).toContain("check-release-hooks.sh --device-debug");
-    expect(app).toContain("PrivacyInfo.xcprivacy");
-    expect(app).toContain("capture-ci-screenshots.sh");
+    expect(runsOf(app).filter(Boolean)).toEqual(["debug", "release", "device"].map(mode => `bash ios/scripts/build-ci.sh ${mode} "$RUNNER_TEMP/dd"`));
+    expect(app.steps?.every(step => !step.if && !step["continue-on-error"])).toBe(true);
+    expect(JSON.stringify(app)).not.toMatch(/screenshots|simctl/);
+    const build = readFileSync(join(folder, "../../ios/scripts/build-ci.sh"), "utf8");
+    expect(build.match(/build-for-testing/g)).toHaveLength(1);
+    expect(build).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=YES|-jobs 1/);
+    expect(build).toContain("ONLY_ACTIVE_ARCH=NO");
+    expect(build).toContain('build Release "iOS Simulator"');
+    expect(build).toContain("build Debug iOS");
+    expect(build).toContain('check-release-hooks.sh "$app"');
+    expect(build).toContain("check-release-hooks.sh --device-debug");
+    expect(build).toContain("PrivacyInfo.xcprivacy");
+    for (const kind of ["schedule", "workflow_dispatch"] as const) expect(executed({ kind })).toContain("iOS Simulator screenshots");
+    expect(JSON.stringify(shots)).not.toContain("continue-on-error");
+    expect(shots.steps?.every(step => !step.if)).toBe(true);
+    expect(runsOf(shots).join("\n")).toContain("bash ios/scripts/build-ci.sh debug");
+    expect(runsOf(shots).join("\n")).toContain("bash ios/scripts/capture-ci-screenshots.sh");
+    expect(shots.steps?.at(-1)?.with).toMatchObject({ name: "ios-screenshots", "if-no-files-found": "error" });
     const capture = readFileSync(join(folder, "../../ios/scripts/capture-ci-screenshots.sh"), "utf8");
     expect(capture).toContain("xcodebuild test-without-building");
     expect(capture).toContain("ToolrollCompanionUITests/TurboModeJourneyUITests");
