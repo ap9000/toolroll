@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  pageBase, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, resolvePageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
 import { historyReader, historyRequest } from "../page-history.js";
@@ -115,7 +115,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     }
     const parts = tailOf(ctx.url.pathname);
     const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
-    const browsing = !write && (fields.history !== undefined || fields.digest !== undefined);
+    const live = fields.blocks !== undefined ? pageBlocksRequest(fields, parts[0]) : null;
+    if (fields.blocks !== undefined && (!live || write || actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3)) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the page blocks request." });
+    }
+    const browsing = !write && !live && (fields.history !== undefined || fields.digest !== undefined);
     if (browsing && (actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3 ||
         typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !historyRequest(fields))) {
       return json(400, { ok: false, error: "bad-request", message: "Check the page history request." });
@@ -140,6 +144,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       return json(400, { ok: false, error: "repo-required", message: "Choose a project." });
     }
     const missing = () => json(404, { ok: false, error: "not-found", message: "No such project." });
+    if (live && ctx.who.via !== "cookie") return missing();
     const found = locate(who, fields, filter);
     if (!found) return missing();
     const project = found.repo;
@@ -212,8 +217,12 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       return made.ok ? json(201, { ok: true, page: made.page, ...detail(made.page) }) : json(made.status, made);
     }
     if (action === "data") {
+      const limits = ctx.url.searchParams.getAll("limit");
+      if (limits.length && (limits.length > 1 || !/^(?:[1-9][0-9]?|100)$/.test(limits[0]!))) {
+        return json(400, { ok: false, error: "bad-limit", message: "Choose a whole number from 1 to 100." });
+      }
       const binding: PageDataBinding = { source: (ctx.url.searchParams.get("source") ?? "") as PageDataSource, project,
-        ...(ctx.url.searchParams.get("limit") ? { limit: Number(ctx.url.searchParams.get("limit")) } : {}),
+        ...(limits.length ? { limit: Number(limits[0]) } : {}),
         ...(ctx.url.searchParams.get("board") ? { filter: { board: ctx.url.searchParams.get("board")! } } : {}) };
       const result = resolvePageDataBinding(store, binding, { repos: who.repos, includeUnscoped: who.includeUnscoped, person: who.person, now: ctx.now });
       return "ok" in result ? json(result.status, result) : json(200, { ok: true, repo: project, ...result });
@@ -233,6 +242,12 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
             throw Error("Page unavailable");
           }
         };
+        if (live) {
+          const { refreshPageBlocks } = await import("../page-blocks.js");
+          let result;
+          try { result = refreshPageBlocks(store, project, live, ctx.now, recheck); } catch { return missing(); }
+          return result ? json(200, result) : missing();
+        }
         if (browsing && historyRequest(fields)) {
           const principal = ctx.who;
           const scope = JSON.stringify([who.person, principal.via, principal.via === "cookie" ? runtime.sessions.hashOf(principal.session) :

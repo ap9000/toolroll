@@ -33,7 +33,7 @@ export type Backlink = { slug: string; title: string; genre: PageGenre };
 export type ResolvedLink =
   | { kind: "page"; target: string; label: string | null; exists: boolean; title: string | null }
   | { kind: "roadmap-item"; target: string; label: string | null; exists: boolean; title: string | null; column: string | null; href: string }
-  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null;
+  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null; truncated?: true;
       columns: { id: string; name: string; total: number; items: { id: string; title: string; priority: number }[] }[] };
 
 export type PageProject = { id: string; name: string };
@@ -44,6 +44,23 @@ export type PageHistory =
   | { state: "version"; ref: string; title: string; body: string }
   | { state: "supported" | "no-git" | "unborn" | "expired" | "moved" | "invalid" | "oversized" | "unreadable" };
 export type PageHistoryRequest = { history: string; digest: string };
+/** Optional Page read. Send blocks=capabilities first, then comma-separated zero-based
+ * block indexes in document order. Match the reply to the same reader and request.
+ * GET /engine/canvas/pages/<slug>?project=<id>&digest=<digest>&blocks=0,1
+ * canvas.page.read takes the same strings with slug in the parameters.
+ * Line numbers are zero-based in the saved body, with CRLF counting as one break.
+ * Only standalone valid blocks count. Keep text for unsupported or excess blocks.
+ * An empty result has state "ok" and no rows. Check truncated before saying it is empty. */
+export type PageBlocksRequest = { project: string; slug: string; digest: string; blocks: string };
+export type PageBlockRow = { id: string; title: string; status: string };
+type PageBlockResult = {
+  index: number; line: number; source: "tasks" | "roadmap";
+  state: "ok" | "unavailable"; rows: PageBlockRow[]; truncated: boolean;
+};
+export type PageBlocks = Omit<PageBlocksRequest, "blocks"> & {
+  requested: string; readAt: string; truncated: boolean; blocks: PageBlockResult[];
+};
+export type PageBlockCapabilities = { state: "supported"; sources: ["tasks", "roadmap"] };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
   | { state: "edit"; body: string }
@@ -56,6 +73,7 @@ type PageResponse = PageRights & { ok: true; repo: string; project: PageProject 
 export type PageList = PageResponse & {
   pages: PageSummary[];
   total: number;
+  truncated?: true;
   invalid: { slug: string; message: string }[];
 };
 type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };

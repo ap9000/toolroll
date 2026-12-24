@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, parseWikiLinks, readPage, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
@@ -99,6 +99,66 @@ describe("git-file Pages store", () => {
   });
 });
 
+test("Page enumeration stops after 500 directory entries, including unrelated files", () => {
+  const { repo, store } = world();
+  try {
+    const dir = join(repo, "docs/pages");
+    mkdirSync(dir, { recursive: true });
+    for (let n = 0; n < 510; n++) writeFileSync(join(dir, n + ".txt"), "");
+    const reads = vi.spyOn(Dir.prototype, "readSync");
+    try {
+      expect(listPages(repo)).toMatchObject({ pages: [], invalid: [], truncated: true });
+      expect(reads).toHaveBeenCalledTimes(501);
+    } finally { reads.mockRestore(); }
+  } finally { store.close(); }
+});
+
+test("a list of long Page summaries reports the cut before overflowing the phone response", () => {
+  const { repo, store } = world();
+  try {
+    const body = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", key => "## Option " + key + ": Example\n" + "\u0001".repeat(280)).join("\n");
+    for (let n = 0; n < 26; n++) expect(createPage(repo, "plan-" + n, { ...who, body }).ok).toBe(true);
+    const result = listPages(repo);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(1024 * 1024);
+    expect(result).toMatchObject({ truncated: true });
+    expect(result.pages.length).toBeGreaterThan(0);
+  } finally { store.close(); }
+});
+
+test("Roadmap links and boards cannot cross a Page boundary even for an unrestricted reader", () => {
+  const { repo, store, base } = world();
+  try {
+    const other = join(base, "other");
+    mkdirSync(join(other, ".git"), { recursive: true });
+    store.upsertProject(other, "Other", T0);
+    for (const [title, project] of [["Own", repo], ["Foreign", other], ["Loose", null]] as const) {
+      const item = createRoadmapItem(store, personCtx(), { title, repo: project, idempotencyKey: title });
+      expect(item.ok, JSON.stringify(item)).toBe(true);
+    }
+    store.handle.prepare("INSERT INTO roadmap_board(id,repo,name,created_at,updated_at) VALUES(?,?,'Foreign board','t','t')")
+      .run("proj:0123456789abcdef", other);
+    const made = createPage(repo, "plan", { ...who, body: "[[rm-2]] [[rm-3]]\n[[roadmap:board=global view=list]]\n[[roadmap:board=proj:0123456789abcdef view=list]]" });
+    if (!made.ok) throw Error(made.message);
+    const links = resolvePageLinks(store, repo, made.page, access, T0);
+    expect.soft(links.map(l => l.exists)).toEqual([false, false, true, false]);
+    expect.soft(JSON.stringify(links)).not.toMatch(/Foreign|Loose/);
+    const board = links[2];
+    expect.soft(board?.kind === "roadmap-embed" && board.columns.reduce((n, c) => n + c.total, 0)).toBe(1);
+    const binding = (board: string) => resolvePageDataBinding(store, { project: repo, source: "roadmap_items", filter: { board } }, { ...access, now: T0 });
+    expect(binding("proj:0123456789abcdef")).toEqual(binding("missing"));
+  } finally { store.close(); }
+});
+
+test("bad binding limits never reach a source query", () => {
+  const { repo, store } = world();
+  try {
+    for (const limit of [NaN, Infinity, -1, 0, 1.5, 101]) {
+      expect(resolvePageDataBinding(store, { project: repo, source: "roadmap_items", limit }, { ...access, now: T0 }))
+        .toMatchObject({ ok: false, status: 400 });
+    }
+  } finally { store.close(); }
+});
+
 describe("wiki-links, backlinks and live roadmap links", () => {
   test("parses page links, [[rm-N]] and [[roadmap:...]] embeds", () => {
     expect(parseWikiLinks("See [[alpha]], [[beta|B]], [[rm-12]], [[roadmap:board=global view=list]] and [[../x]]")).toEqual([
@@ -156,6 +216,7 @@ describe("live data-binding contract", () => {
     }
     const roadmap = resolvePageDataBinding(store, { source: "roadmap_items" }, scope);
     expect("rows" in roadmap && roadmap.rows.map(r => r["title"])).toContain("Live idea");
+    store.placeTask(store.lookupRef("t1")!.id, repo, {}, T0);
     const tasks = resolvePageDataBinding(store, { source: "tasks_runs", project: repo }, scope);
     expect("rows" in tasks && tasks.rows.map(r => r["title"])).toEqual(["Adjust spacing"]);
     expect(resolvePageDataBinding(store, { source: "tasks_runs", project: "/elsewhere" }, { ...scope, repos: [repo] })).toMatchObject({ ok: false, status: 404 });
@@ -190,8 +251,9 @@ describe("live data-binding contract", () => {
     expect(seen({})).toEqual(mine);
     expect(seen({ includeUnscoped: false }, repo)).toEqual(mine);
     expect(seen({ repos: [] })).toEqual({ ci: [], tasks: [], spend: [] });
-    // Work with no project stays visible to someone who may see it, and other projects stay out of this project's page.
-    expect(seen({ repos: [repo, other], includeUnscoped: true }, repo)).toEqual({ ci: ["1", "3"], tasks: ["loose", "mine"], spend: [repo, "null"] });
+    // Only a projectless lookup can include work with no project.
+    expect(seen({ repos: [repo, other], includeUnscoped: true }, repo)).toEqual(mine);
+    expect(seen({ repos: [repo], includeUnscoped: true })).toEqual({ ci: ["1", "3"], tasks: ["loose", "mine"], spend: [repo, "null"] });
     expect(seen({ repos: null })).toEqual({ ci: ["1", "2", "3", "4"], tasks: ["loose", "mine", "theirs"], spend: [other, repo, "null"] });
   });
 });

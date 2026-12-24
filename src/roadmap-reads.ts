@@ -964,6 +964,36 @@ function buildEmptyGroupsForNonColumn(
   return [];
 }
 
+/** The Page needs neither board totals nor linked task details. Seek just this
+ * board/project pair, newest IDs first. A global board still requires an exact
+ * project on every item. The extra item detects truncation without a count. */
+export function readPageRoadmap(store: Store, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">, repo: string, boardId: string, limit: number) {
+  if (!repo || !boardId || boardId.length > 80 || !Number.isInteger(limit) || limit < 1 ||
+      limit > ROADMAP_LIMITS.maxBoardItems || !repoVisibleTo(access, repo)) return null;
+  const board = store.handle.prepare("SELECT repo, name FROM roadmap_board WHERE id = ?").get(boardId);
+  if (!board && boardId !== ROADMAP_GLOBAL_BOARD_ID) return null;
+  if (board && board.repo !== null && board.repo !== repo) return null;
+  const columns = board ? store.handle.prepare(`SELECT id, name FROM roadmap_column INDEXED BY roadmap_column_active
+    WHERE board_id = ? AND archived_at IS NULL ORDER BY position LIMIT ?`).all(boardId, ROADMAP_LIMITS.maxBoardItems + 1)
+    .map(c => ({ id: String(c.id), name: String(c.name) })) : ROADMAP_DEFAULT_COLUMNS.map(({ id, name }) => ({ id, name }));
+  let truncated = columns.length > ROADMAP_LIMITS.maxBoardItems;
+  if (truncated) columns.pop();
+  const names = new Map(columns.map(c => [c.id, c.name]));
+  const filter = repoFilterSql(access, "i.repo", repo);
+  const candidates = board ? store.handle.prepare(`SELECT i.id, i.title, i.column_id, i.priority, i.updated_at
+    FROM roadmap_item i INDEXED BY roadmap_item_board_repo
+    WHERE i.board_id = ? AND ${filter.clause} AND i.archived_at IS NULL ORDER BY i.id DESC LIMIT ?`)
+    .all(boardId, ...filter.params, limit + 1) : [];
+  if (candidates.length > limit) { candidates.pop(); truncated = true; }
+  const rows = candidates.flatMap(i => {
+    const column = String(i.column_id), columnName = names.get(column);
+    if (columnName === undefined) { truncated = true; return []; }
+    return [{ id: formatRoadmapItemId(Number(i.id)), title: String(i.title), column, columnName,
+      priority: Number(i.priority), repo, updatedAt: String(i.updated_at) }];
+  });
+  return { name: board ? String(board.name) : "Roadmap", columns, rows, truncated };
+}
+
 /** Bounded board read: filtered ROW_NUMBER() windowing (≤20/group, ≤100 total) + filtered GROUP BY counts over ALL matching items. */
 export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now: Date, opts: ReadRoadmapBoardOptions = {}): RoadmapBoardRead | null {
   const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;

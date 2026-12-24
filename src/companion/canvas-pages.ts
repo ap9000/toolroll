@@ -78,8 +78,10 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const write = method === "canvas.page.choose", operation = params["operation"];
     const creating = operation === "create", editing = creating || operation === "update";
     const keys = ["project", "slug", "idempotencyKey"];
-    const browsing = !write && (params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
+    const live = !write && params["blocks"] !== undefined ? pages.pageBlocksRequest(params, params.slug) : null;
+    if (params["blocks"] !== undefined && !live) return refuse("invalid_params", "Check the page blocks request.");
+    const browsing = !write && !live && (params["history"] !== undefined || params["digest"] !== undefined);
+    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
@@ -93,7 +95,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const repo = record.path, project: PageProject = { id, name: record.name };
     const check = () => {
       gate.admit(phone);
-      if (browsing || params["base"] === "head") {
+      if (live || browsing || params["base"] === "head") {
         const admitted = runtime.admissionList ? runtime.admissionList() : runtime.managedRepos();
         if (admitted !== null && !admitted.includes(repo)) return missing();
       }
@@ -114,6 +116,10 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     };
 
     if (!write) {
+      if (live) {
+        const { refreshPageBlocks } = await import("../page-blocks.js");
+        return refreshPageBlocks(store, repo, live, clock(), check) ?? missing();
+      }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
         const result = await history(repo, slug, id, JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]), params, check);

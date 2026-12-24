@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -145,6 +145,13 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
     expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
     expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
+    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]" });
+    if (!work.ok) throw Error(work.message);
+    const live = { project, slug: "work", blocks: "0", digest: work.page.digest };
+    const rows = await s.call("canvas.page.read", live);
+    expect(rows).toMatchObject({ ok: true, result: { blocks: [{ rows: [{ id: task, title: "Layout", status: "Queued" }] }] } });
+    expect(JSON.stringify(rows)).not.toContain(mine.repo);
+    expect(await refusal(() => call("canvas.page.read", { ...live, project: libraryIdentity(hidden.repo) }))).toEqual(absent);
     const browsing = { ...target, history: "list", digest: result.page.digest };
     expect(await s.call("canvas.page.read", browsing)).toMatchObject({ ok: true, result: { state: "unborn" } });
     await expect(call("canvas.page.read", { ...browsing, history: "HEAD" })).rejects.toMatchObject({ code: "invalid_params" });
@@ -164,6 +171,33 @@ describe("the Canvas reads, as the phone's account", () => {
     await expect(choose()).rejects.toMatchObject({ code: "not_approver" });
     expect(await call("canvas.page.read", target)).toMatchObject({ canEdit: false });
     expect(readPage(mine.repo, slug)).toMatchObject({ page: { frontmatter: { chosen_option: "B" } } });
+  });
+
+  test.each(["device", "project", "admission", "account"])("live Page rows are discarded if the %s changes during a read", async change => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    const slug = "work", project = libraryIdentity(mine.repo)!;
+    const made = createPage(mine.repo, slug, { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=8]]" });
+    if (!made.ok) throw Error(made.message);
+    const params = { project, slug, blocks: "0", digest: made.page.digest };
+    let admitted = true;
+    const runtime = { store, visible: () => true, managedRepos: () => [mine.repo],
+      admissionList: () => admitted ? [mine.repo] : [], familyOf: () => null, clock: () => T0 };
+    const canvas = createCompanionCanvas({ runtime });
+    const live = (extra = {}) => canvas.call(principal, "canvas.page.read", { ...params, ...extra });
+    for (const bad of [{ blocks: [0] }, { blocks: "0,1,2,3,4,5,6" }, { base: "head" }, { limit: 8 }, { history: "list" }]) {
+      await expect(live(bad)).rejects.toMatchObject({ code: "invalid_params" });
+    }
+    expect(await live({ blocks: "capabilities" })).toMatchObject({ state: "supported" });
+    expect(await live()).toMatchObject({ readAt: T0.toISOString(), blocks: [{ state: "ok", rows: [] }] });
+    const pending = live();
+    if (change === "device") revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    if (change === "account") store.handle.prepare("UPDATE approver SET projects_json='[]' WHERE name='bea'").run();
+    if (change === "admission") admitted = false;
+    if (change === "project") {
+      renameSync(mine.repo, mine.repo + "-original");
+      cpSync(mine.repo + "-original", mine.repo, { recursive: true });
+    }
+    await expect(pending).rejects.toMatchObject({ code: change === "device" ? "standing_revoked" : "not_found" });
   });
 
   test.each(["device", "project"])("a paired history read discards the version after %s revocation", async change => {

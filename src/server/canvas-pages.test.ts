@@ -7,6 +7,7 @@ import { gitIn } from "../../test/warm-pool.js";
 import { mintApiToken } from "../api-tokens.js";
 import { libraryIdentity } from "../library/access.js";
 import { createPage, readPage } from "../pages.js";
+import { createRoadmapItem } from "../roadmap.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore } from "../store.js";
@@ -85,6 +86,49 @@ test("Page selectors follow current thread ownership, project membership and wri
       expect(JSON.parse(result.body).state).toBe("list");
       expect(use).toHaveBeenCalledTimes(1);
     } finally { use.mockRestore(); }
+    for (const limit of ["", "0", "1.5", "1e1", "-1", "101", "8&limit=5"]) {
+      const data = root + "/data?project=" + project + "&source=tasks_runs&limit=" + limit;
+      expect((await serverRequest(server, data, viewer)).status).toBe(400);
+    }
+    store.createTask({ id: "unplaced", title: "Unassigned" }, now);
+    for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
+      const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
+      expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
+    }
+    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
+      body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
+    if (!dashboard.ok) throw Error(dashboard.message);
+    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
+    for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
+      const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
+      expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
+      expect(denied.body).not.toContain("plan");
+    }
+    for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
+      expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
+    }
+    const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
+    const probe = await serverRequest(server, live + "capabilities", viewer);
+    expect(JSON.parse(probe.body)).toMatchObject({ state: "supported", sources: ["tasks", "roadmap"] });
+    expect(await refresh()).toMatchObject({ project, slug: "work", digest: dashboard.page.digest, blocks: [
+      { index: 0, source: "tasks", rows: [{ id: "plan", status: "Queued" }] },
+      { index: 1, source: "roadmap", rows: [], state: "ok" },
+    ] });
+    db.prepare("UPDATE task SET state='failed' WHERE id='plan'").run();
+    for (const [title, repo] of [["Delivery", w.repo], ["Private", other]] as const) {
+      const item = createRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person",
+        repos: null, includeUnscoped: true, role: "approver", now }, { title, repo, idempotencyKey: title });
+      expect(item.ok).toBe(true);
+    }
+    for (const headers of [alex, viewer]) {
+      expect(await refresh(headers)).toMatchObject({ blocks: [
+        { rows: [{ id: "plan", status: "Failed" }] }, { rows: [{ title: "Delivery", status: "Inbox" }] },
+      ] });
+    }
+    expect(readPage(w.repo, "work")).toEqual(dashboard);
+    const absent = await serverRequest(server, live.replace("/work?", "/absent?") + "0", viewer);
+    expect(absent.status).toBe(404);
+    expect((await serverRequest(server, live.replace(dashboard.page.digest, "0".repeat(64)) + "0", viewer)).body).toBe(absent.body);
     const history = async (ref: string, headers = viewer) => serverRequest(server, address + ref, headers);
     const listing = JSON.parse((await history("list")).body);
     expect(listing).toMatchObject({ state: "list", entries: [{ commit: gitIn(w.repo, "rev-parse", "HEAD") }] });
@@ -98,6 +142,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     const revoked = history(ref);
     db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([other]));
     expect((await revoked).status).toBe(404);
+    expect((await serverRequest(server, live + "0", viewer)).body).toBe(absent.body);
     db.prepare("UPDATE approver SET projects_json=? WHERE name='guest'").run(JSON.stringify([w.repo]));
     const changes = await serverRequest(server, root + "/layout?task=plan&base=head", alex);
     expect(JSON.parse(changes.body).base).toMatchObject({ state: "ok", body: made.page.body });
@@ -166,6 +211,17 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(readPage(w.repo, "layout")).toMatchObject({ page: { digest: JSON.parse(saved.body).page.digest } });
     const current = JSON.parse(saved.body).page.digest;
     const list = () => serverRequest(server, address.replace(made.page.digest, current) + "list", alex);
+    // Revoke after authentication, exactly when the live task read starts.
+    const prepare = db.prepare.bind(db);
+    const revoke = vi.spyOn(db, "prepare").mockImplementation(sql => {
+      if (sql.includes("task_ref_repo")) prepare("DELETE FROM web_session WHERE account='guest'").run();
+      return prepare(sql);
+    });
+    try {
+      const denied = await serverRequest(server, live + "0", viewer);
+      expect([denied.status, denied.body]).toEqual([absent.status, absent.body]);
+      expect(store.webSessions("guest")).toEqual([]);
+    } finally { revoke.mockRestore(); }
     const pending = list();
     renameSync(join(w.repo, ".git"), join(w.base, "previous.git"));
     gitIn(w.repo, "init", "-q");

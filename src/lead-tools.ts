@@ -3205,7 +3205,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit.",
+    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit. For this project’s recent tasks or Roadmap, put [[live:tasks limit=8]] (1–20) or [[roadmap:board=global view=list]] on its own line. Use up to six blocks. Include a short description for readers who see plain Markdown.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
