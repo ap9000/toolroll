@@ -17,6 +17,7 @@
     "test:perf:wire": "TZ=UTC vitest run --config test/perf/vitest.config.ts",
     "test:perf:speed": "npm run build && node scripts/speed-budget.mjs",
     "test:git": "vitest run test/attacks/checkout-git- test/attacks/fence-git-views test/attacks/repository-context-git test/attacks/discover-dirty src/teardown-git.test.ts src/worktree.slow.test.ts",
+    "check:push": "node --import tsx scripts/check-push.mjs",
     "check:quick": "node scripts/quick-check.mjs",
     "gate:premerge": "node scripts/gate-premerge.mjs",
     "check:clean": "node scripts/clean-gates.mjs && node scripts/lint-comments.mjs mac/Sources mac/Tests",
