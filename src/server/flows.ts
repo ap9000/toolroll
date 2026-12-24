@@ -642,7 +642,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     let file: ReturnType<typeof parseFlowFile>;
     try {
       if (document.trim() === "" && address !== "") document = await fetchFlowFile(address, options.flowFetch);
-      if (document.trim() === "") return back("Choose a flow file or give its address.");
+      if (document.trim() === "") return back("Choose a workflow file or give its address.");
       file = parseFlowFile(document);
     } catch (error) {
       if (error instanceof FlowFileError) return back(error.message);

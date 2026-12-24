@@ -73,7 +73,9 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
   const importFormRef = useRef<HTMLFormElement>(null);
 
   const making = view.canCreate && view.projects.length > 0;
-  const more = <KButton variant="ghost" sm iconOnly="more" label="More" onClick={e => setMenuTrigger(e.currentTarget)} />;
+  const importLabel = "Import a workflow file";
+  const more = <KButton variant="ghost" sm iconOnly="more" label="More" aria-haspopup="dialog"
+    aria-description={making ? importLabel + " or create a workflow with questions" : undefined} onClick={e => setMenuTrigger(e.currentTarget)} />;
   return (
     <div className="fl-page" data-kit-page="">
       <KPageHeader title="Workflows" right={<>{more}{making && <KLinkButton variant="primary" sm lead="plus" label="New workflow" href="/flows/new" />}</>} />
@@ -87,7 +89,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
         <KOverlay kind="menu" title="More" trigger={menuTrigger} onClose={() => setMenuTrigger(null)}>
           {making && (
             <button type="button" onClick={() => { const t = menuTrigger; setMenuTrigger(null); setImportTrigger(t); }}>
-              Import a workflow file…
+              {importLabel}…
             </button>
           )}
           {making && <a href="/recipes/new">New workflow with questions</a>}
@@ -95,7 +97,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
         </KOverlay>
       )}
       {making && importTrigger && (
-        <KOverlay kind="drawer" title="Import a workflow file" trigger={importTrigger} onClose={() => setImportTrigger(null)}>
+        <KOverlay kind="drawer" title={importLabel} trigger={importTrigger} onClose={() => setImportTrigger(null)}>
           <PostForm
             ref={importFormRef}
             action="/flows/import"

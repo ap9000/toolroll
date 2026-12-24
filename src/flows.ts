@@ -821,18 +821,21 @@ const REVIEW_LABELS: Record<string, string> = {
   "card.title": "card title", "card.description": "card details", "card.email": "the card's email address",
   "card.source": flowValueLabel("card.source"), note: "send-back note",
 };
-const REVIEW_FILL = new RegExp(String.raw`\[(${Object.values(REVIEW_LABELS).join("|")}|saved secret [A-Z][A-Z0-9_]*|What (?:“.{1,${TEXT_LIMITS.flowTitle}}?”|[\p{L}\p{N}_ -]+[?!]?) (?:found|listed|reported in full))\]`, "gsu");
+// Count each displayed escape as one title character, including an encoded closing quote.
+const REVIEW_ESCAPE = String.raw`\\u(?:[\dA-F]{4}|\{[\dA-F]{5,6}\})`;
+const REVIEW_TITLE_CHAR = `(?:${REVIEW_ESCAPE}|(?!${REVIEW_ESCAPE}).)`;
+const REVIEW_FILL = new RegExp(String.raw`\[(${Object.values(REVIEW_LABELS).join("|")}|saved secret [A-Z][A-Z0-9_]*|What (?:“${REVIEW_TITLE_CHAR}{1,${TEXT_LIMITS.flowTitle}}?”|[\p{L}\p{N}_ -]+[?!]?) (?:found|listed|reported in full))\]`, "gsu");
 
 // Match whole emoji before their joiners and variation selectors. Only double backslashes
 // beside a code, so a typed escape stays distinct from the character it describes.
-const REVIEW_CHARS = new RegExp(String.raw`\p{RGI_Emoji}|(\\*)([│⟦⟧\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Z}\u2800])|(\\+)(?=u(?:[\dA-F]{4}|\{[\dA-F]{5,6}\}))|\\+`, "gv");
+const REVIEW_CHARS = new RegExp(String.raw`\p{RGI_Emoji}|(\\*)(”(?= +[→·—] )|[│⟦⟧\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Z}\u2800])|(\\+)(?=u(?:[\dA-F]{4}|\{[\dA-F]{5,6}\}))|\\+`, "gv");
 
-function reviewLiteral(text: string): string {
+function reviewLiteral(text: string, label = false): string {
   // Split before encoding so the title limit applies to the input, and only we can add ⟦ ⟧.
   return text.split(REVIEW_FILL).map((part, index) => {
     const visible = part.replace(REVIEW_CHARS, (match, prefix, char, typed) => {
       if (typed) return typed + typed;
-      if (!char || char === " ") return match;
+      if (!char || char === " " || (char === "”" && !label)) return match;
       if (char === "\n") return prefix + "\n│ ";
       const code = char.codePointAt(0)!.toString(16).toUpperCase();
       return prefix + prefix + (code.length > 4 ? "\\u{" + code + "}" : "\\u" + code.padStart(4, "0"));
@@ -843,15 +846,26 @@ function reviewLiteral(text: string): string {
 
 /** A label in the drawing, including when repeated as a destination or the first step. */
 export function flowReviewLabel(text: string): string {
-  const literal = reviewLiteral(text);
+  return quotedReviewText(text, true);
+}
+
+/** Free text has no inline separators. Keep its punctuation even beside a closing quote. */
+export function flowReviewDetails(text: string): string {
+  return quotedReviewText(text, false);
+}
+
+function quotedReviewText(text: string, label: boolean): string {
+  const literal = reviewLiteral(text, label);
   return literal === text && /^[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*[?!]?$/u.test(text) ? text : "“" + literal + "”";
 }
 
 const HEADER_FILLS = new RegExp(FILLED.source + "|\\{\\{\\s*secret\\.([A-Z][A-Z0-9_]*)\\s*\\}\\}", "g");
 
+export type FlowReviewRoute = { answer: string; meaning?: string; destination: string };
+
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
-  collectStep?: (label: string, text: string) => void): string[] {
+  collectStep?: (label: string, text: string, routes: FlowReviewRoute[], after: string) => void): string[] {
   const titleOf = (id: string | null) => flowReviewLabel(definition.stages.find(one => one.id === id)?.title ?? "nowhere");
   // "Then → Go ahead?" ends a sentence already.
   const to = (id: string | null) => { const title = titleOf(id); return /[.?!]$/.test(title) ? title : `${title}.`; };
@@ -870,7 +884,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     result += reviewLiteral(text.slice(start));
     return mode === "quoted" || result.includes("\n") ? "“" + result + "”" : result;
   };
-  const fieldName = (key: string) => /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) ? key : "“" + reviewLiteral(key) + "”";
+  const fieldName = (key: string) => /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) ? key : "“" + reviewLiteral(key, true) + "”";
   // Preserve every field, including nested settings and the distinction between text, numbers and flags.
   const fields = (text: string, label = "") => {
     const raw = () => (label ? label + " " : "") + plain(text, "quoted");
@@ -902,7 +916,11 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
   };
   const describe = (stage: FlowStage, index: number, mark: string): string => {
     const label = flowReviewLabel(stage.title), job = FLOW_KIND_WORDS[stage.kind].label + mark;
-    const lines: (string | { line: string; compact: string })[] = [];
+    const lines: (string | { line: string; compact: string } | FlowReviewRoute)[] = [];
+    const route = (answer: string, destination: string, means?: string): FlowReviewRoute => ({
+      answer: routeLabel(answer), destination,
+      ...(means && means !== answer ? { meaning: flowReviewLabel(means) } : {}),
+    });
     if (stage.kind === "task" || stage.kind === "report") {
       // Instructions the steps left to us are said in words; the operator's own are shown as written.
       const earlier = definition.stages.slice(0, index);
@@ -930,17 +948,17 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     else if (stage.kind === "approval") lines.push(`Decides: ${stage.subagent !== undefined ? `the subagent ${stage.subagent}, within its rules, handing hard ones to ${stage.toOwner === true ? "the workflow's owner" : stage.approver ? flowReviewLabel(stage.approver) : "anyone who approves"}` : stage.toOwner === true ? "the workflow's owner, in their chat app" : stage.approver ? flowReviewLabel(stage.approver) : "anyone who approves on this project"}.`,
       `Approve → ${to(stage.next)}`, `Send back → ${stage.onFail === null ? "not possible." : to(stage.onFail)}`);
     else if (stage.kind === "subagent") lines.push(`The subagent ${stage.subagent ?? "(none)"} handles it${stage.instructions === null ? "" : `: ${plain(stage.instructions)}`}`,
-      ...(stage.routes === undefined || stage.routes.length === 0 ? [then(stage.next)] : stage.routes.map(one => `${routeLabel(one.answer)} → ${to(one.to)}`)),
+      ...(stage.routes === undefined || stage.routes.length === 0 ? [then(stage.next)] : stage.routes.map(one => route(one.answer, to(one.to)))),
       `It asks the workflow's owner when its rules say to.${stage.reply === true ? " It sends what it writes back to whoever asked." : ""}${stage.onFail === null ? "" : `\nIf it can't → ${to(stage.onFail)}`}`);
     else if (stage.kind === "notify") lines.push(`Posts: ${plain(stage.message ?? "")}`, then(stage.next));
     else if (stage.kind === "send") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced: its summary, links and any screenshots, in each chat app they use.`, then(stage.next));
     else if (stage.kind === "choose") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced, and asks them to choose:`,
-      ...(stage.options ?? []).map(one => `${routeLabel(one.label)} → ${one.to === FLOW_END ? "ignores the card." : to(one.to)}`),
+      ...(stage.options ?? []).map(one => route(one.label, one.to === FLOW_END ? "ignores the card." : to(one.to))),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
     else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "", "quoted")}${stage.close === true ? "\nThen closes it (Linear: moves it to done)." : ""}`, then(stage.next), ...(stage.onFail === null ? [] : [`If it can't → ${to(stage.onFail)}`]));
     else if (stage.kind === "sort" && stage.sort !== null) {
       const percent = stage.sort.sureAt * 100;
-      lines.push(`Jev asks: ${flowReviewLabel(stage.sort.question)}`, ...stage.sort.answers.map(one => `${routeLabel(one.answer)}${one.means === one.answer ? "" : " · " + flowReviewLabel(one.means)} → ${to(one.to)}`),
+      lines.push(`Jev asks: ${flowReviewLabel(stage.sort.question)}`, ...stage.sort.answers.map(one => route(one.answer, to(one.to), one.means)),
         `Less than ${percent}% sure → ${stage.onFail === null ? "waits here for a person." : to(stage.onFail)}`);
       if (stage.sort.notes.length > 0) lines.push(`Also notes: ${stage.sort.notes.map(one => one.kind === "score" ? `${flowReviewLabel(one.question)} (${one.levels?.map(flowReviewLabel).join(" / ")})` : `${flowReviewLabel(one.question)} (yes or no)`).join("; ")}`);
     }
@@ -959,13 +977,23 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     if (stage.kind === "check") {
       lines.push(stage.runIn === "folder" ? "Runs in an empty folder." : "Runs in a copy of the work.");
       if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
-      for (const route of stage.routes ?? []) lines.push(routeLabel(route.answer) + " → " + to(route.to));
+      for (const one of stage.routes ?? []) lines.push(route(one.answer, to(one.to)));
     }
     if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push("Instructions: " + plain(stage.instructions, "quoted"));
     if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push("Message: " + plain(stage.message, "quoted"));
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
-    if (collectStep && stage !== terminal) collectStep(label, [job, ...lines.map(line => typeof line === "string" ? line : line.compact)].join("\n"));
-    return [`${index + 1}. ${label} — ${job}`, ...lines.map(line => typeof line === "string" ? line : line.line)].join("\n");
+    // Answer routes form one group. Keep them typed until the legacy text is assembled.
+    const before = [job], routes: FlowReviewRoute[] = [], after: string[] = [];
+    const full = lines.map(line => {
+      if (typeof line !== "string" && "answer" in line) {
+        routes.push(line);
+        return line.answer + (line.meaning ? " · " + line.meaning : "") + " → " + line.destination;
+      }
+      (routes.length ? after : before).push(typeof line === "string" ? line : line.compact);
+      return typeof line === "string" ? line : line.line;
+    });
+    if (collectStep && stage !== terminal) collectStep(label, before.join("\n"), routes, after.join("\n"));
+    return [`${index + 1}. ${label} — ${job}`, ...full].join("\n");
   };
   const terms: string[] = [];
   if (previous === null) terms.push(...definition.stages.map((stage, index) => describe(stage, index, "")));

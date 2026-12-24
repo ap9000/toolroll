@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import {
   sharedActionPayload,
   sharedActionNeedsReview,
+  workflowCard,
   sharedActionReviewPath,
   APPROVAL_TERM_CHARS,
   sharedActionAllowsChallenge,
@@ -335,7 +336,7 @@ export function proposalLink(
     const action = sharedActionPayload(payload);
     return action &&
       repos.includes(action.repo) &&
-      sharedActionNeedsReview(action) &&
+      sharedActionNeedsReview(action, channel) &&
       !(channel !== null && sharedActionAllowsChallenge(action, channel))
       ? { label: action.operation === "task_start" ? "Review and start" : "Review action", path: sharedActionReviewPath(proposal.id) }
       : null;
@@ -499,10 +500,11 @@ export function proposalPreview(
           // A Start card on Telegram says what a typed yes does; no part of the lead's reply is ever inspected for it.
           action.operation === "task_start" && channel === "telegram" ? TYPED_START_LINE : null,
         );
-      return sharedActionNeedsReview(action)
+      return sharedActionNeedsReview(action, channel)
         ? handoff(phoneText(action.title, 200), [
             "Review the full details and confirm this exact action.",
           ])
+        : channel !== null && workflowCard(action.operation) ? card(action.title, action.terms)
         : card(
             phoneText(action.title, 200),
             action.terms.map((term) => phoneText(term, 1200)),

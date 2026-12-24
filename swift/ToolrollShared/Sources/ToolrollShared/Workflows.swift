@@ -64,8 +64,14 @@ public struct WorkflowFieldError: Error, Decodable, Sendable {
 }
 
 public struct WorkflowReview: Codable, Sendable {
+    public struct Route: Codable, Sendable {
+        public let answer, destination: String
+        public let meaning: String?
+    }
     public struct Row: Codable, Sendable {
         public let kind, label, text: String
+        public private(set) var routes: [Route]?
+        public private(set) var after: String?
     }
     public let rows: [Row]?
     public let title, project, button, digest, nonce: String

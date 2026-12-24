@@ -3,13 +3,15 @@ import { hasDisguisedText } from "./decision.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { describeStandingOrder } from "./flow-schedule.js";
 import { describeTrigger, readTriggerConfig, takesDeliveries, triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
-import { flowReviewLabel, flowTerms, type FlowDefinition } from "./flows.js";
+import { flowReviewDetails, flowReviewLabel, flowTerms, type FlowDefinition, type FlowReviewRoute } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
 
 // Preview-only output. Chat also hashes the complete return value of workflowDraftTerms.
-export type WorkflowReviewRow = { kind: "fact" | "step" | "note"; label: string; text: string };
+// Older readers fall back to complete lines on an unfamiliar row kind.
+export type WorkflowReviewRow = { kind: "fact" | "step" | "note"; label: string; text: string }
+  | { kind: "branch"; label: string; text: string; routes: FlowReviewRoute[]; after: string };
 
 export const changed = "This workflow changed.";
 export const onMac = "This workflow needs a full review on your Mac.";
@@ -55,7 +57,7 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     const source = id === pressed && config.kind === "button" ? config.label : describeTrigger(config, store);
     lines.push(label + " · " + flowReviewLabel(source) + project + (flow && id !== pressed ? " → " + stepTitle(config.zone ?? definition.start) : ""));
     if (config.kind === "schedule") {
-      if (config.description) lines.push(flowReviewLabel(config.description));
+      if (config.description) lines.push(flowReviewDetails(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
       if (config.secrets?.length) lines.push("Uses saved secrets · " + config.secrets.join(", "));
       if (config.order) lines.push(...describeStandingOrder(config.order, repo, config.schedule));
@@ -78,7 +80,8 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     if (step.repo && (!who.repos.includes(step.repo) || !store.accountCanAccess(who.name, step.repo))) throw Error("A step needs another project.");
   }
   const beforeSteps = lines.length;
-  const terms = flowTerms(definition, null, true, rows && ((label, text) => rows.push({ kind: "step", label, text })));
+  const terms = flowTerms(definition, null, true, rows && ((label, text, routes, after) => rows.push(
+    routes.length ? { kind: "branch", label, text, routes, after } : { kind: "step", label, text })));
   lines.push(...terms);
   for (const script of scripts) {
     if (!script) lines.push("A script is missing. Add it before this step can run.");
@@ -104,7 +107,7 @@ export function workflowDraftTerms(store: Store, who: VerifiedApprover, action: 
   if (!create) {
     steps.lines.unshift(action.terms[0]!);
     rows?.push({ kind: "fact", label: "Your request", text: flowReviewLabel(String(action.request["title"])) });
-    if (action.request["description"]) rows?.push({ kind: "fact", label: "Details", text: flowReviewLabel(String(action.request["description"])) });
+    if (action.request["description"]) rows?.push({ kind: "fact", label: "Details", text: flowReviewDetails(String(action.request["description"])) });
   }
   const title = create ? String(action.request["name"]) : flow!.name;
   checkWorkflowText([title, projectName(action.repo), ...steps.lines], phone);

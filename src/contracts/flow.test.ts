@@ -147,7 +147,7 @@ describe("steps", () => {
   });
 });
 
-describe("the flow file", () => {
+describe("the workflow file", () => {
   it("holds: every exported template and gallery flow parses, flowFileJsonSchema() is a valid JSON Schema for every zone and trigger kind, malformed files are refused by path", () => {
     expect(files.files.length).toBeGreaterThanOrEqual(30);
     const good = JSON.parse(files.files[0]!.json) as Record<string, unknown> & { zones: Record<string, unknown>[] };
@@ -169,7 +169,7 @@ describe("the flow file", () => {
     });
     const schema = flowFileJsonSchema();
     expect(schema["$schema"]).toBe("https://json-schema.org/draft/2020-12/schema");
-    expect(schema["title"]).toBe("Toolroll flow file");
+    expect(schema["title"]).toBe("Toolroll workflow file");
     expect(JSON.parse(JSON.stringify(schema))).toEqual(schema);
     const props = schema["properties"] as Record<string, { items?: { oneOf?: unknown[] } }>;
     expect(props["zones"]?.items?.oneOf).toHaveLength(FLOW_STAGE_KINDS.length);

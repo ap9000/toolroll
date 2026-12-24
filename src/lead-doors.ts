@@ -315,7 +315,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
         const typed = typedStartOpens(store, proposal.id, action, { via: options.via, ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }), authority: localDoor(options) ? "local-owner" : "full" });
         if (options.typedStart !== undefined && !typed) return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
         const challenged = options.via !== "web" && options.via !== "cli" && options.via !== "phone" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
-        if (sharedActionNeedsReview(action) && !challenged && !options.workflowTap && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
+        if (sharedActionNeedsReview(action, options.via) && !challenged && !options.workflowTap && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
       }
       // Easy-start C1, before the CAS: a local owner confirms only allowlisted kinds/operations.
       const local = localActFor(store, who, proposal, options);

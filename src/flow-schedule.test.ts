@@ -125,7 +125,7 @@ describe("a standing order's digest", () => {
 });
 
 describe("where a standing order can come from", () => {
-  test("no trigger a person, a flow file or the lead gives can carry one (only the v115 migration writes an approval)", async () => {
+  test("no trigger a person, a workflow file or the lead gives can carry an approval", async () => {
     const { readTriggerSettings } = await import("./flow-triggers.js");
     const { flowFileTriggerSchema, leadTriggerSchema } = await import("./contracts/flow.js");
     const given = { kind: "schedule", schedule: "every:60", title: "Deps", order: { ...ORDER, approval: { digest: "0".repeat(32), by: "sam", at: T0.toISOString(), profileJson: "{}", routeJson: "{}" } } };

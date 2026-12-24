@@ -200,9 +200,11 @@ public struct WorkflowSheet: View {
                 Text(verbatim: review.project).font(.footnote).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         }
-        if let rows = review.rows, !rows.isEmpty, rows.allSatisfy({ ["fact", "note", "step"].contains($0.kind) }) {
-            let facts = rows.filter { $0.kind != "step" }
-            let steps = rows.filter { $0.kind == "step" }
+        if let rows = review.rows, !rows.isEmpty, rows.allSatisfy({
+            ["fact", "note", "step"].contains($0.kind) || ($0.kind == "branch" && $0.routes != nil && $0.after != nil)
+        }) {
+            let facts = rows.filter { $0.kind == "fact" || $0.kind == "note" }
+            let steps = rows.filter { $0.kind == "step" || $0.kind == "branch" }
             Section {
                 ForEach(facts.indices, id: \.self) { i in
                     VStack(alignment: .leading, spacing: 4) {
@@ -220,6 +222,19 @@ public struct WorkflowSheet: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: steps[i].label).font(.body.weight(.medium))
                                     Text(verbatim: steps[i].text).font(.footnote).foregroundStyle(.secondary)
+                                    if let routes = steps[i].routes {
+                                        ForEach(routes.indices, id: \.self) { j in
+                                            let route = routes[j]
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(verbatim: route.answer).fontWeight(.medium)
+                                                if let meaning = route.meaning { Text(verbatim: meaning) }
+                                                Text(verbatim: "→ " + route.destination)
+                                            }.font(.footnote)
+                                        }
+                                    }
+                                    if let after = steps[i].after, !after.isEmpty {
+                                        Text(verbatim: after).font(.footnote).foregroundStyle(.secondary)
+                                    }
                                 }
                             }.fixedSize(horizontal: false, vertical: true)
                         }

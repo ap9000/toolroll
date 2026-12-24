@@ -20,7 +20,7 @@ import { cancelSweepRest, sweepOpen, sweepTable, VERDICT_RULE, type SweepOpenIte
 import { fullAccessProfile, isAcpProfile } from "./acp-agents.js";
 import { withActor } from "./actor.js";
 import { TEXT_LIMITS } from "./text-limits.js";
-import { publicChatText } from "./chat-display.js";
+import { publicChatBody, publicChatText } from "./chat-display.js";
 import { gateWords } from "./approval-policy.js";
 import { checkLeadIdentity } from "./lead-identity.js";
 import { hasForbiddenControls } from "./decision.js";
@@ -92,7 +92,7 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { getDecision, recordDecision, retireDecision } from "./project-memory.js";
 import { resumeTaskStop, taskControlOf } from "./task-control.js";
 import { addToolTo, catalogTool, projectToolsOf, removeToolFrom, toolCommandLine, validateToolSpec, type ToolSpec } from "./project-tools.js";
-import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewLabel, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { saveScript, scriptDigest, validateScript } from "./flow-scripts.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
@@ -963,7 +963,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         state: { flow: flow.id, revision: flow.revision, drawing: flowDigest(definition), scripts: scriptVersions(store, flow.repo, definition),
           starts: hash(store.flowTriggers(flow.id).map(row => [row.id, row.state, row.configJson])) },
         title: `Add ${flowReviewLabel(words.title)} to ${flowReviewLabel(flow.name)}`,
-        terms: [[words.title, ...(words.description ? [words.description] : [])].map(flowReviewLabel).join("\n"),
+        terms: [[flowReviewLabel(words.title), ...(words.description ? [flowReviewDetails(words.description)] : [])].join("\n"),
           `Starts in ${flowReviewLabel(stage.title)}: ${FLOW_KIND_WORDS[stage.kind].about}`],
       };
     },
@@ -1995,7 +1995,7 @@ export function prepareSharedAction(
   const finalize = (repo: string, request: Record<string, unknown>, prepared: PreparedActionData): SharedAction => {
     const finalRequest = prepared.request ?? request;
     const title = prepared.title ?? (CHAT_ACTIONS[operation].label as string);
-    if (APPROVAL_ACTIONS.has(operation) || workflowOperation(operation) || operation === "flow_edit" || operation === "flow_trigger_resume") prepared.state["shown"] = cardTermsDigest(prepared.terms.join("\n"));
+    if (APPROVAL_ACTIONS.has(operation) || workflowCard(operation) || operation === "flow_trigger_resume") prepared.state["shown"] = cardTermsDigest(prepared.terms.join("\n"));
     const stamp = actionStamp({ operation, request: finalRequest, repo, state: prepared.state, terms: prepared.terms }, who, who.ceilingDigest);
     return { version: SHARED_ACTION_VERSION, operation, request: finalRequest, repo, title, terms: prepared.terms, stamp, state: prepared.state };
   };
@@ -2044,10 +2044,19 @@ function sharedActionContentNeedsReview(action: SharedAction): boolean {
   const content = [action.title, ...action.terms];
   return (
     action.terms.join("\n").length > cap ||
+    (workflowCard(action.operation) && (action.title.length > 200 || content.some(value => publicChatBody(value) !== value || /[^\S \n]/u.test(value)))) ||
     content.some((value, index) => publicChatText(value, index === 0 ? 200 : cap) !== value.replace(/\s+/g, " ").trim())
   );
 }
-export function sharedActionNeedsReview(action: SharedAction): boolean {
+/** Workflow proposals use ordinary confirmation. Preserve spacing and check the channel even without a challenge. */
+export function workflowCard(operation: ChatAction): boolean {
+  return workflowOperation(operation) || operation === "flow_edit";
+}
+
+export function sharedActionNeedsReview(action: SharedAction, via: SharedActionOptions["via"] | null = null): boolean {
+  if (workflowCard(action.operation) && via !== null && via !== "web" && via !== "cli" && via !== "phone") {
+    if (!shownAsWritten([action.title, ...action.terms].join("\n"), via)) return true;
+  }
   return (
     CHAT_ACTIONS[action.operation].protected ||
     sharedActionContentNeedsReview(action)
@@ -2312,7 +2321,7 @@ export function executeSharedAction(
   // A credential act is never confirmed without the secure screen's credential proof, whatever road it came by.
   if (CREDENTIAL_ACTIONS.has(live.operation) && (challenged || options.via !== "web" || !options.review || options.confirm !== true))
     return refuse("needs-confirm", "Confirm with your password in the secure screen.");
-  if ((sharedActionNeedsReview(payload) || (workflowOperation(live.operation) && options.via === "web")) && !challenged && !workflowTap) {
+  if ((sharedActionNeedsReview(payload, options.via) || (workflowOperation(live.operation) && options.via === "web")) && !challenged && !workflowTap) {
     if (options.via !== "web" || !options.review || options.confirm !== true)
       return refuse(
         "needs-confirm",

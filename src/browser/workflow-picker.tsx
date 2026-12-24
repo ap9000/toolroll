@@ -9,16 +9,23 @@ import { move } from "./canvas/pane.js";
 export { move };
 type Props = { trigger?: HTMLElement; project?: string | null; proposal?: number; close?: () => void; changed?: () => void };
 function Review({ review }: { review: WorkflowReview }) {
-  const rows = review.rows?.every(r => ["fact", "note", "step"].includes(r.kind)) ? review.rows : [];
+  const rows = review.rows?.every(r => ["fact", "note", "step", "branch"].includes(r.kind)) ? review.rows : [];
   const facts = rows.filter(row => row.kind === "fact");
-  const steps = rows.filter(row => row.kind === "step");
+  const steps = rows.filter(row => row.kind === "step" || row.kind === "branch");
   return <>
     <div><h3 tabIndex={-1}>{review.title}</h3><div className="wf-secondary">{review.project}</div></div>
     {facts.length ? <>
       <dl>{facts.map(({ label, text }) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
       {rows.filter(row => row.kind === "note").map(({ text }, i) => <div key={i}>{text}</div>)}
       {steps.length > 0 && <section><h4>Steps</h4>
-        <ol>{steps.map(({ label, text }, i) => <li key={i}>{label}<div className="wf-secondary">{text}</div></li>)}</ol>
+        <ol>{steps.map((step, i) => <li key={i}>{step.label}<div className="wf-secondary">{step.text}
+          {step.kind === "branch" && <>
+            {step.routes.map(({ answer, meaning, destination }, j) => <div key={j}>
+              <bdi>{answer}</bdi>{meaning && <> · <bdi>{meaning}</bdi></>} → <bdi>{destination}</bdi>
+            </div>)}
+            {step.after}
+          </>}
+        </div></li>)}</ol>
       </section>}
     </> : review.lines.map((line, i) => <div key={i}>{line}</div>)}
     {!review.nonce && <KNote>Demo only</KNote>}

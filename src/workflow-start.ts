@@ -13,7 +13,7 @@ import { addCardToFlow, flowCardText, flowDefinitionOf } from "./flow-engine.js"
 import { EVIDENCE_WORDS } from "./approval-summary.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, prepareFlowButton, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { FLOW_TEMPLATES, flowReviewLabel } from "./flows.js";
+import { FLOW_TEMPLATES, flowReviewDetails, flowReviewLabel } from "./flows.js";
 import { historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { canonicalProject, projectName } from "./project.js";
 import { createWorkflowPreview, findRecipe, launchWorkflow, resolveRecipe, starterRecipes } from "./recipes.js";
@@ -207,7 +207,7 @@ function build(store: Store, who: VerifiedApprover, target: WorkflowSelection, n
   const zone = config?.zone ?? definition.start;
   const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: config, first: zone, pressed: button?.id }, rows);
   const request = config ? flowReviewLabel(config.questions[0]!) + "\n" + flowReviewLabel(text.title) : flowReviewLabel(text.title);
-  const details = description ? [flowReviewLabel(description)] : [];
+  const details = description ? [flowReviewDetails(description)] : [];
   rows?.push({ kind: "fact", label: "Your request", text: request });
   if (details.length) rows?.push({ kind: "fact", label: "Details", text: details[0]! });
   return { repo, revision, title: flow.name, button: "Start", operation: button ? "button" : "manual",
@@ -260,7 +260,7 @@ export function previewWorkflow(store: Store, who: VerifiedApprover, target: unk
   try { reviewed = review(store, who, target, now, phone, rows); }
   catch (error) { return explainRefusal(target, phone, error); }
   const { draft, display } = reviewed;
-  const order = { fact: 0, note: 1, step: 2 };
+  const order = { fact: 0, note: 1, step: 2, branch: 2 };
   rows.sort((a, b) => order[a.kind] - order[b.kind]);
   if (store.isDemo()) return { ...display, rows, nonce: "" };
   const nonce = randomBytes(24).toString("hex");
