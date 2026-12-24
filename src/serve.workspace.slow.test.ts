@@ -553,6 +553,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     for (const phase of ["agent-running", "verifying-proof"] as const) {
       store.setRunPhase(run, phase);
       await agree(id, "running", "Watch the build");
+      expect(await page(cookie, `/t/${id}`), `the build and what it offers stay during ${phase}`).toContain("data-build-record");
       // Build #1586: a native claim leaves the row queued, including final checks.
       expect(store.getTask(id)!.state).toBe("queued");
       expect(await page(cookie, "/projects")).toContain("1 running");

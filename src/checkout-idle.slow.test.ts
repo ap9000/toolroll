@@ -400,6 +400,7 @@ describe("after an idle folder is removed, every act still works", () => {
   test("toolroll storage says what idle cleanup would free, lists uncommitted work, and the setting takes an operator", async () => {
     const { approver } = await approvedAndTicked(building);
     const folder = folderOf("t-1");
+    await run(["storage", "scan"], day(15)); // the whole look, however busy the machine: the report alone stops after two seconds
     await run(["storage", "--json"], day(15));
     expect(payload().checkouts).toMatchObject({ idle: "14d", idleCount: 1 });
     expect(payload().checkouts.idleBytes).toBeGreaterThan(0);
@@ -407,6 +408,7 @@ describe("after an idle folder is removed, every act still works", () => {
     expect(lines.join("\n")).toContain("the next sweep frees about");
 
     writeFileSync(join(folder, "notes.txt"), "keep\n");
+    await run(["storage", "scan"], day(15));
     await run(["storage", "--json"], day(15));
     expect(payload().checkouts).toMatchObject({ idleCount: 0, uncommitted: [{ path: folder, taskId: "t-1" }] });
     await run(["storage"], day(15));
