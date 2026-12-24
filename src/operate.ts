@@ -20899,52 +20899,47 @@ const ROADMAP_PRUNE_INTERVAL_MS = 15 * 60_000;
  * green results finish on their own (auto-finish.ts), and bounded Roadmap follow-up capture + opt-in status sync run.
  * Returns the tasks it finished.
  */
-async function reviewBeatPass(
+export async function reviewBeatPass(
   store: Store,
   args: { runner: string; token: string; repos: readonly string[]; clock: () => Date; evidenceRoot: string; shouldStop?: () => boolean },
   startReviews: (repos: string[]) => void,
 ): Promise<string[]> {
-  await awaitWriter(store);
-  try {
-    store.expireOverdueDecisions(args.clock());
-    const auth = authenticate(store, args.runner, args.token);
-    if (!auth.ok) return [];
-    const reviewRepos = args.repos.filter(one => auth.runner.repos.includes(one));
-    startReviews(reviewRepos);
-    syncAssignmentHandoffs(store, args.clock(), auth.runner.repos, args.evidenceRoot);
-    const finished = finishGreenResults(store, args.clock(), reviewRepos, args.evidenceRoot).finished;
-    // Bounded, yielding Roadmap follow-up ingest, opt-in status sync, and periodic table pruning (never blocks or breaks the beat).
-    if (!args.shouldStop?.()) {
-      try {
-        const beatNow = args.clock();
-        await captureRoadmapFollowUps(store, {
-          repos: reviewRepos,
-          evidenceRoot: args.evidenceRoot,
-          now: beatNow,
-          maxBatch: 25,
-          ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop }),
-        });
-        if (!args.shouldStop?.()) {
-          await reconcileRoadmapSync(store, {
-            now: beatNow,
-            repos: reviewRepos,
-            maxBatch: 50,
-            ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop }),
-          });
-        }
-        if (!args.shouldStop?.() && beatNow.getTime() - lastRoadmapPruneMs >= ROADMAP_PRUNE_INTERVAL_MS) {
-          lastRoadmapPruneMs = beatNow.getTime();
-          pruneRoadmapTables(store, beatNow);
-        }
-      } catch (err) {
-        if (isDatabaseBusy(err)) markWriterBusy(store);
-      }
+  // Reviews resume on this same connection. Only the synchronous maintenance writes get a short wait.
+  const write = (body: () => void) => {
+    try { briefly(store, body, CONTROL_WRITER_WAIT_MS); }
+    catch (error) {
+      if (!isDatabaseBusy(error)) throw error;
+      markWriterBusy(store);
     }
-    return finished;
+  };
+  await awaitWriter(store);
+  write(() => store.expireOverdueDecisions(args.clock()));
+  const auth = authenticate(store, args.runner, args.token);
+  if (!auth.ok) return [];
+  const repos = args.repos.filter(one => auth.runner.repos.includes(one));
+  startReviews(repos);
+  write(() => syncAssignmentHandoffs(store, args.clock(), auth.runner.repos, args.evidenceRoot));
+  const finished: string[] = [];
+  write(() => finishGreenResults(store, args.clock(), repos, args.evidenceRoot, finished));
+
+  const beatNow = args.clock();
+  const options = { now: beatNow, repos, ...(args.shouldStop && { shouldStop: args.shouldStop }) };
+  try {
+    if (!args.shouldStop?.()) await captureRoadmapFollowUps(store, { ...options, evidenceRoot: args.evidenceRoot, maxBatch: 25 });
+    if (!args.shouldStop?.()) await reconcileRoadmapSync(store, { ...options, maxBatch: 50 });
   } catch (error) {
     if (isDatabaseBusy(error)) markWriterBusy(store);
-    throw error;
   }
+  // Prune independently of capture and sync. A missed prune stays due next beat.
+  if (!args.shouldStop?.() && beatNow.getTime() - lastRoadmapPruneMs >= ROADMAP_PRUNE_INTERVAL_MS) {
+    try {
+      briefly(store, () => pruneRoadmapTables(store, beatNow), CONTROL_WRITER_WAIT_MS);
+      lastRoadmapPruneMs = beatNow.getTime();
+    } catch (error) {
+      if (isDatabaseBusy(error)) markWriterBusy(store);
+    }
+  }
+  return finished;
 }
 
 /**

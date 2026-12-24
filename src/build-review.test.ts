@@ -23,7 +23,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
+import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
@@ -1014,6 +1015,72 @@ describe("reviewer diff hygiene (#9)", () => {
 });
 
 describe("review slot budget (startReviewSlots)", () => {
+  test("a writer arriving after the probe leaves admission queued for exactly one review next beat", async () => {
+    fileTask("waiting");
+    const run = finishedBuild("waiting");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const reports: BuildReviewReport[] = [];
+    const slots = startReviewSlots(store, { onReport: report => reports.push(report) });
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent: reviewer([]) };
+    const other = openStore(db);
+    try {
+      await awaitWriter(store);
+      other.handle.exec("BEGIN IMMEDIATE");
+      expect(slots.start(opts)).toBe(0);
+      expect(store.openReviewRequests().map(one => one.run)).toEqual([run]);
+      expect(reviewers("waiting")).toHaveLength(0);
+    } finally { other.close(); }
+    expect(slots.start(opts)).toBe(1);
+    await slots.drain();
+    expect(slots.start(opts)).toBe(0);
+    expect(reports.map(one => one.outcome)).toEqual(["reviewed"]);
+    expect(reviewers("waiting")).toHaveLength(1);
+  });
+
+  test("only the owning project tries to settle an interrupted review and retries after contention", async () => {
+    fileTask("old");
+    const run = finishedBuild("old");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    store.consumeReviewRequest(store.openReviewRequests()[0]!.id, "interrupted", now());
+    const slots = startReviewSlots(store);
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now };
+    const other = openStore(db);
+    try {
+      await awaitWriter(store);
+      other.handle.exec("BEGIN IMMEDIATE");
+      expect(slots.start({ ...opts, repos: [join(root, "other")] })).toBe(0);
+      expect(writerRecentlyBusy(store, Infinity)).toBe(false);
+      expect(slots.start(opts)).toBe(0);
+      expect(buildReviewOf(store, run)?.state).toBe("pending");
+    } finally { other.close(); }
+    expect(slots.start(opts)).toBe(0);
+    expect(buildReviewOf(store, run)?.state).toBe("not-reviewed");
+  });
+
+  test("a busy admission stops the queue and restores the shared connection's wait", async () => {
+    for (const id of ["first", "next"]) {
+      fileTask(id);
+      maybeRequestAutoReview(store, REPO, finishedBuild(id), true, false, now(), root);
+    }
+    const slots = startReviewSlots(store);
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent: reviewer([]) };
+    const timeout = () => Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+    const normal = timeout();
+    let during = normal;
+    vi.spyOn(store, "admitReview").mockImplementationOnce(() => {
+      during = timeout();
+      throw Object.assign(new Error("busy"), { errcode: 5 });
+    });
+    const started = slots.start(opts);
+    await slots.drain();
+    expect(started).toBe(0);
+    expect(during).toBeLessThanOrEqual(CONTROL_WRITER_WAIT_MS);
+    expect(timeout()).toBe(normal);
+    expect(store.openReviewRequests()).toHaveLength(2);
+    expect(slots.start(opts)).toBe(2);
+    await slots.drain();
+  });
+
   test("with 2 slots and 3 pending requests, 2 start at once, the third starts only after one finishes, and no request is admitted twice", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     const runs: number[] = [];

@@ -905,6 +905,16 @@ export function storeReleaseAdapter(open: () => Store, done: (store: Store) => v
     // A release from main's proof, kept by the plane for its deploy gates (release-main-proof.ts).
     async proved(input) { withStore(store => { recordMainReleaseProof(store, { ...input, now: now() }); }); },
     async proofFailed(input) { withStore(store => { recordMainReleaseProofFailure(store, { ...input, now: now() }); }); },
+    async settling(taskId, digest, shownRun) {
+      // Choose the newest attempt first. An older unsettled pass must never hide a failure or a settled check.
+      const row = withStore(store => store.handle.prepare(`SELECT a.settled_at, c.status FROM task_ref t
+        JOIN run r ON r.task_ref = t.id JOIN release_check_attempt a ON a.run = r.id
+        LEFT JOIN run_check c ON c.run = r.id
+        WHERE t.backend = 'built-in' AND t.external_id = ? AND r.role = 'builder'
+          AND r.scope_digest = ? AND r.id >= ? AND r.finished_at IS NOT NULL
+          AND r.outcome IN ('built', 'no-change') ORDER BY r.id DESC LIMIT 1`).get(taskId, digest, shownRun ?? 0));
+      return row?.["settled_at"] === null && (row["status"] === null || row["status"] === "passed");
+    },
     // After a failed release check, and before a pass is taken: the plane's own classification (check-failure.ts).
     ...(auto === undefined ? {} : {
       async recheck(taskId: string) {
