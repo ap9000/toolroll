@@ -1,12 +1,13 @@
 import { publicChatText } from './chat-display.js';
 import { machineChecked } from "./machine-check.js";
-import { manualReviewOnly, proofAfterRecheck } from "./proof.js";
+import { manualReviewOnly } from "./proof.js";
 /** Read-only phone views over the same dispatch and proof records as chat.
  * No provider calls, repository access, new workflow state, or inferred success. */
 import { diagnoseTaskDispatch, withDispatchDiagnoses, type DispatchDiagnosis } from "./dispatch.js";
 import type { Notification, Store } from "./store.js";
+import { completionStands } from "./work-summary.js";
 import { familyCompleted } from "./result-completion.js";
-import { approvedCheckOf, approvedCheckStateOf, assignmentStatusFacts, checksFactOf, plainReasonOf, recheckSettled, requirementsOf, stageOfDispatch, taskStatusOf, type TaskStatus } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, assignmentStatusFacts, checksFactOf, plainReasonOf, stageOfDispatch, taskStatusOf, type TaskStatus } from "./task-status.js";
 import { assignmentChecksForRun, assignmentOf } from "./assignment.js";
 import { CHAT_CONTROLS, chatControlHref, chatResultHref, type ChatControl } from "./chat-controls.js";
 import { homeFiguresLine, homeFiguresOf } from "./home-groups.js";
@@ -62,22 +63,37 @@ export function projectLabel(repo: string): string {
 
 /** The phone's reading of saved results: `root` lets a finished result read its saved checks, requirements and
  * review exactly as the console does. Without it, the dispatch diagnosis speaks. */
-type PhoneRead = { root?: string | undefined; now?: Date; repos?: readonly string[] };
+type PhoneRead = { root?: string | undefined; now: Date; repos: readonly string[] };
+
+function completedResult(store: Store, id: string, d: DispatchDiagnosis, now: Date): boolean {
+  return (d.code === "needs-verification" || d.code === "proof-refuted") && completionStands(store, id, now);
+}
 
 /** The shared headline (task-status.ts) for a dispatch diagnosis on the phone. */
-function headlineFor(store: Store, id: string, d: DispatchDiagnosis, read_: PhoneRead = {}): TaskStatus {
+function headlineFor(store: Store, id: string, d: DispatchDiagnosis, read_: PhoneRead): TaskStatus {
   // Any version of a completed family reads Complete, as taskWaitSnapshot says.
+  if (completedResult(store, id, d, read_.now)) return taskStatusOf({ stage: "complete" });
   const completed = d.code === "complete" && familyCompleted(store, id);
   const read = stageOfDispatch(d, { completed });
   // A finished result reads the console's own facts: its requirements, checks Off at release, and what holds it back.
-  if ((read.stage === "finished" || d.code === "proof-refuted") && read_.root !== undefined && read_.now !== undefined && read_.repos !== undefined) {
+  if (d.code === "running" || (read.stage === "finished" && read_.root !== undefined)) {
     const assignment = assignmentOf(store, id, read_.now, { principal: "operator", repos: read_.repos }, read_.root);
-    if (assignment !== null && (assignment.state === "ready-to-check" || assignment.state === "complete")) return taskStatusOf(assignmentStatusFacts(assignment));
+    if (assignment?.checking || assignment?.state === "ready-to-check") return taskStatusOf(assignmentStatusFacts(assignment));
   }
   const finished = read.stage === "finished" || read.stage === "complete" || read.stage === "failed";
   return taskStatusOf({ stage: read.stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), reason: finished ? null : plainReasonOf(read.stage, d.code, d.detail),
     ...(machineChecked(store, id) ? { machine: true } : {}),
     checks: read.stage === "failed" && d.code === "proof-refuted" ? { status: "failed", exitCode: null, head: null } : null });
+}
+
+function phoneSnapshot(store: Store, repos: readonly string[], now: Date) {
+  const snapshot = withDispatchDiagnoses(store, store.chatSnapshot(repos, now), now);
+  const tasks = snapshot.tasks.flatMap(task => {
+    const d = task.dispatch;
+    if (!d) return [];
+    return [{ ...task, dispatch: d, group: completedResult(store, task.id, d, now) ? "Complete" : groupOf(d) }];
+  });
+  return { ...snapshot, tasks };
 }
 
 function groupOf(d: DispatchDiagnosis): string {
@@ -114,7 +130,7 @@ function nextStep(d: DispatchDiagnosis): string {
 export function phoneStatus(store: Store, repos: readonly string[], now: Date, focused: string | null = null, root?: string): string {
   if (repos.length === 0) return "No projects are connected here yet. Add a project in Toolroll, then send /status again.";
   return store.transact(() => {
-    const snapshot = withDispatchDiagnoses(store, store.chatSnapshot(repos, now), now);
+    const snapshot = phoneSnapshot(store, repos, now);
     // It opens with Home's figures, from the work index totals over these projects (the Tasks lists' own counts);
     // the groups below are dispatch diagnoses, which are not the work index's families, so they keep their headings.
     const figures = homeFiguresOf(workIndexPage(store, now, { principal: "operator", repos, includeUnplaced: false }, { limit: 1, ...(root === undefined ? {} : { root }) }).totals);
@@ -122,11 +138,11 @@ export function phoneStatus(store: Store, repos: readonly string[], now: Date, f
     if (snapshot.tasksSaturated) lines.push("Newest 60 tasks only — older work may still need attention.", "");
     if (snapshot.tasks.length === 0) lines.push("No tasks are recorded in these projects.");
     for (const group of ["Needs attention", "Working", "Waiting / next up", "Complete", "Replaced", "Cancelled"]) {
-      const rows = snapshot.tasks.filter(t => t.dispatch !== null && t.dispatch !== undefined && groupOf(t.dispatch) === group);
+      const rows = snapshot.tasks.filter(t => t.group === group);
       if (rows.length === 0) continue;
       lines.push(`${group} · ${rows.length}${snapshot.tasksSaturated ? " in this snapshot" : ""}`);
       for (const task of rows.slice(0, 2)) {
-        lines.push(`${plain(task.id, 64)} · ${projectLabel(repos[task.repoIndex]!)}`, `  ${plain(task.title, 64)} — ${headlineFor(store, task.id, task.dispatch!, { root, now, repos }).headline}`);
+        lines.push(`${plain(task.id, 64)} · ${projectLabel(repos[task.repoIndex]!)}`, `  ${plain(task.title, 64)} — ${headlineFor(store, task.id, task.dispatch, { root, now, repos }).headline}`);
       }
       if (rows.length > 2) lines.push(`  +${rows.length - 2} more in the console`);
       lines.push("");
@@ -147,18 +163,18 @@ const PICK_GROUPS = ["Needs attention", "Working", "Waiting / next up", "Complet
 export function phoneTaskChoices(store: Store, repos: readonly string[], now: Date, query: string | null = null, limit = 8, root?: string): PhoneTaskChoice[] {
   if (repos.length === 0) return [];
   return store.transact(() => {
-    const snapshot = withDispatchDiagnoses(store, store.chatSnapshot(repos, now), now);
+    const snapshot = phoneSnapshot(store, repos, now);
     const words = query === null ? [] : query.toLowerCase().split(/\s+/).filter(Boolean);
     const rows = snapshot.tasks
-      .filter(one => one.dispatch !== null && one.dispatch !== undefined && PICK_GROUPS.includes(groupOf(one.dispatch)))
-      .sort((a, b) => PICK_GROUPS.indexOf(groupOf(a.dispatch!)) - PICK_GROUPS.indexOf(groupOf(b.dispatch!)) || a.ageHours - b.ageHours);
+      .filter(one => PICK_GROUPS.includes(one.group))
+      .sort((a, b) => PICK_GROUPS.indexOf(a.group) - PICK_GROUPS.indexOf(b.group) || a.ageHours - b.ageHours);
     const seen = new Set<string>();
     const choices: PhoneTaskChoice[] = [];
     for (const row of rows) {
       const id = row.rootId ?? row.id;
       if (seen.has(id) || !words.every(word => `${id} ${row.title}`.toLowerCase().includes(word))) continue;
       seen.add(id);
-      choices.push({ id, title: plain(row.title, 64), label: headlineFor(store, row.id, row.dispatch!, { root, now, repos }).headline, group: groupOf(row.dispatch!) });
+      choices.push({ id, title: plain(row.title, 64), label: headlineFor(store, row.id, row.dispatch, { root, now, repos }).headline, group: row.group });
       if (choices.length >= limit) break;
     }
     return choices;
@@ -267,33 +283,26 @@ export function phoneTaskView(store: Store, repos: readonly string[], id: string
     }
     let link: PhoneTaskLink | null = null;
     if (result !== undefined) {
-      const saved = root === undefined ? undefined : assignmentChecksForRun(store, root, result.id, now);
-      const recorded = store.proofVerdictFor(result.id);
-      const proof = proofAfterRecheck(recorded, saved);
+      const proof = store.proofVerdictFor(result.id);
       link = taskLinkFor(id, d, { run: result.id, verdict: proof !== null });
       const accepted = store.proofAcceptance(result.id) !== null;
       // Did the approved check pass (task-status.ts approvedCheckOf): read with the saved files, else no claim at all.
-      const checkNow = saved === undefined || proof?.verdict !== "verified" ? null
-        : approvedCheckStateOf(approvedCheckOf(proof.verdict, proof.reasons, checksFactOf(saved, result.headRevision)));
+      const checkNow = root === undefined || proof?.verdict !== "verified" ? null
+        : approvedCheckStateOf(approvedCheckOf(proof.verdict, proof.reasons, checksFactOf(assignmentChecksForRun(store, root, result.id, now), result.headRevision)));
       const verifiedWords = root === undefined ? "Open the result to see its checks" : checkNow === "passed" ? "Checks passed at completion"
         : checkNow === "failed" ? "Checks failed" : checkNow === "running" ? "Checks running" : checkNow === "stale" ? "The check command changed since they ran" : "The check result couldn't be read";
       const proofWords = { verified: verifiedWords, attested: "Checks reported by the agent, not run by Toolroll", short: "Required saved material is missing", refuted: "The saved result doesn't match the approved plan" };
-      const manual = manualReviewOnly(proof);
-      const outcome = proof === null ? "No completion record saved" : recheckSettled(recorded, proof) ? "The rerun passed"
-        : !manual ? proofWords[proof.verdict] : accepted ? "Accepted by a person; the recorded checks are unchanged"
-        : saved?.recheckedExit !== undefined ? "The rerun passed. A person must inspect this result" : "A person must inspect this result; no recorded check failed";
-      lines.push(`Checks: ${outcome}.`);
-      if (manual && !accepted) lines.push('Reply “Send the result summary” for the checks, notes and screenshots.');
-      const requirements = requirementsOf(proof?.matrix);
-      if (requirements !== null) lines.push(`Requirements: ${proof?.verdict === "refuted" ? 0 : requirements.met}/${requirements.total} satisfied in the saved record.`);
-      if (accepted && !manual) lines.push("An approver accepted this result; that does not change its recorded checks.");
+      lines.push(`Checks: ${proof === null ? "No completion record saved" : manualReviewOnly(proof) ? accepted ? "Accepted by a person; the recorded checks are unchanged" : "A person must inspect this result; no recorded check failed" : proofWords[proof.verdict]}.`);
+      if (manualReviewOnly(proof) && !accepted) lines.push('Reply “Send the result summary” for the checks, notes and screenshots.');
+      if (proof !== null && proof.matrix.length > 0) lines.push(`Requirements: ${proof.matrix.filter(row => row.state === "pass").length}/${proof.matrix.length} satisfied in the saved record.`);
+      if (accepted && !manualReviewOnly(proof)) lines.push("An approver accepted this result; that does not change its recorded checks.");
       const publication = store.publicationForRun(result.id);
       const delivery = publication?.remoteState === "MERGED" ? `#${publication.prNumber ?? "?"} merged` : publication?.remoteState === "CLOSED" ? `#${publication.prNumber ?? "?"} closed without merging` : publication?.state === "opened" ? `#${publication.prNumber ?? "?"} open` : publication?.state === "pushed" || publication?.state === "intended" ? "Opening…" : publication?.state === "failed" ? "Couldn't open; the commit is safe locally" : null;
       if (delivery !== null) lines.push(`Pull request: ${delivery}.`);
     }
     if (result === undefined) link = taskLinkFor(id, d, null);
     // Said once: the button is where; the sender adds the closing line when no button can ride.
-    lines.push("", `Next: ${nextStep(d)}`);
+    if (shared.headline !== "Complete") lines.push("", `Next: ${nextStep(d)}`);
     return { text: lines.join("\n"), link, run: result?.id ?? null };
   });
 }

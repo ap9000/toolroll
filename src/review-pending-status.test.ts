@@ -23,7 +23,9 @@ import { needsPerson, resultStatusOf, reviewFactsOf } from "./workspace-projecti
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { assignmentOf, claimAssignment, syncAssignmentHandoffs } from "./assignment.js";
 import { assignmentPresentationOf } from "./assignment-presentation.js";
+import { COMPLETION_ACTION, COMPLETION_BY_MACHINE, LANDED_ACTOR } from "./result-completion.js";
 import { telegramProgressCard } from "./telegram-progress.js";
+import { phoneStatus, phoneTask, phoneTaskChoices } from "./telegram-status.js";
 import { stageOfDispatch, taskStatusOf } from "./task-status.js";
 import { projectStates } from "./agent-state.js";
 import { workNeeds } from "./server/home.js";
@@ -129,6 +131,26 @@ const cleanReviewer = (): Runner => async (_file, args, options) => {
 };
 
 describe("pending automatic review stays out of Needs you", () => {
+  test.each([
+    [LANDED_ACTOR, "Merged on main"],
+    ["operator:sam", COMPLETION_BY_MACHINE],
+    ["operator:sam", null],
+  ] as const)("a saved completion stays complete with manual criteria (%s, %s)", (actor, detail) => {
+    const { store, root, access, createFinishedBuild } = setupWorld();
+    const id = "finished", runId = createFinishedBuild(id);
+    const read = () => assignmentOf(store, id, T0, access, root)!;
+    const outcome = read().receipt!.digest;
+    store.recordAction({ at: T0.toISOString(), actor, repo: REPO, taskId: id, runId, action: COMPLETION_ACTION, outcome, source: "work", detail });
+    const current = read();
+    expect(current.state).toBe("complete");
+    expect.soft(assignmentPresentationOf(current).taskStatus.headline).toBe("Complete");
+    expect.soft(workIndexTask(store, id, T0, access, root)?.status.label).toBe("Complete");
+    expect(workIndexPage(store, T0, access, { view: "needs-you", root }).totals["needs-you"]).toBe(0);
+    expect.soft(phoneTask(store, [REPO], id, T0, root).split("\n")[4]).toBe("Complete");
+    expect.soft(phoneTaskChoices(store, [REPO], T0, id, 1, root)).toMatchObject([{ label: "Complete", group: "Complete" }]);
+    expect(phoneStatus(store, [REPO], T0, null, root)).not.toContain("Needs attention");
+  });
+
   test("queued and running automatic review reads Reviewing with reviewer name, stays out of Needs you, counts, handoffs and phone views, and enters Needs you with manual-check ask once reviewed", async () => {
     const { store, root, access, createFinishedBuild } = setupWorld("codex");
     const run = createFinishedBuild("admission-rule");

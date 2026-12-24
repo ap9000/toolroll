@@ -9,7 +9,7 @@
  */
 import { dirname, join } from "node:path";
 import { advancedShownFor } from "./advanced.js";
-import { acceptanceDue, assignmentOf } from "./assignment.js";
+import { assignmentOf, owedAcceptance } from "./assignment.js";
 import { agentlessFirstRun, buildersFor } from "./dispatch.js";
 import { familyChangedFiles } from "./result-completion.js";
 import { checkBackingOf, receiptChecksOf, requirementWordOf } from "./task-status.js";
@@ -259,8 +259,7 @@ function resultOf(store: Store, id: string, now: Date, evidenceRoot: string): Tu
   const receipt = assignment?.receipt ?? null;
   if (assignment === null || receipt === null) return null;
   const blockers = assignment.readiness?.blockers ?? [];
-  const { proof, owed: pending } = acceptanceDue(receipt, blockers);
-  const owed = assignment.state === "ready-to-check" ? pending : null;
+  const owed = assignment.state === "ready-to-check" ? owedAcceptance(receipt, blockers) : null;
   // An exception's own blocker is what its reason answers; any other one stands in the way of accepting.
   const standing = blockers.filter(one => !(owed === "exception" && one.key === "criteria")).map(one => terminalText(one.message));
   const notNow = assignment.state === "complete" ? "This result is already accepted." : assignment.state === "ready-to-check" ? null : terminalText(assignment.detail || "This result isn't ready to accept.");
@@ -273,7 +272,7 @@ function resultOf(store: Store, id: string, now: Date, evidenceRoot: string): Tu
     ready: notNow === null && standing.length === 0, blockers: notNow === null ? standing : [notNow],
     summary: (receipt.agentReport ?? "").split("\n").map(line => terminalText(line).trimEnd()).filter(line => line.trim() !== "").slice(0, 8),
     files: changed === null ? null : { names: changed.slice(0, 10).map(name => terminalText(name)), more: Math.max(0, changed.length - 10) },
-    requirements: (proof?.matrix ?? []).map(row => ({ word: requirementWordOf(row, proof?.verdict ?? null, backing), statement: terminalText(row.statement ?? row.id ?? "") })),
+    requirements: (receipt.proof?.matrix ?? []).map(row => ({ word: requirementWordOf(row, receipt.proof?.verdict ?? null, backing), statement: terminalText(row.statement ?? row.id ?? "") })),
     checks, owed,
   };
 }

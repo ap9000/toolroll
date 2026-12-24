@@ -1489,6 +1489,7 @@ function ancestorTaskIdsOf(store: Store, taskId: string): string[] {
 }
 
 type PriorReviewedPass = {
+  id: number;
   sourceRun: number;
   reviewerRun: number | null;
   baseHead: string | null;
@@ -1500,15 +1501,17 @@ type PriorReviewedPass = {
 /** Newest completed `reviewed` pass on an ancestor task (or earlier on the same task) for incremental / exact-reuse continuity. */
 function findPriorReviewedPass(store: Store, taskId: string, currentSourceRunId: number, passKind: ReviewPassKind): PriorReviewedPass | null {
   const taskIds = [taskId, ...ancestorTaskIdsOf(store, taskId)];
-  const row = store.handle.prepare(`SELECT source_run, reviewer_run, base_head, reviewed_head, scope_digest, pass_kind
+  const row = store.handle.prepare(`SELECT id, source_run, reviewer_run, base_head, reviewed_head, scope_digest, pass_kind
     FROM review_pass
     WHERE task_id IN (SELECT value FROM json_each(?))
       AND source_run < ?
       AND pass_kind = ?
+      AND (pass_kind <> 'final' OR pass_mode = 'full')
       AND state = 'reviewed'
     ORDER BY id DESC LIMIT 1`).get(JSON.stringify(taskIds), currentSourceRunId, passKind);
   if (row === undefined) return null;
   return {
+    id: Number(row["id"]),
     sourceRun: Number(row["source_run"]),
     reviewerRun: row["reviewer_run"] === null ? null : Number(row["reviewer_run"]),
     baseHead: row["base_head"] === null ? null : String(row["base_head"]),
@@ -1531,7 +1534,6 @@ function verificationCommandDigestOf(store: Store, root: string, runId: number):
 
 function reviewReusePolicyDigest(args: {
   contextDigest: string | null;
-  priorFindings: readonly Finding[];
   passKind: ReviewPassKind;
   provider: string;
   model: string | null;
@@ -1550,7 +1552,6 @@ function reviewReusePolicyDigest(args: {
   return createHash("sha256").update(JSON.stringify({
     version: 2,
     contextDigest: args.contextDigest,
-    memory: args.priorFindings.map(f => [f.id, f.rounds, f.state, f.severity, f.file, f.line, f.summary, f.answer, f.closedNote]),
     passKind: args.passKind,
     provider: args.provider,
     model: args.model,
@@ -1781,10 +1782,8 @@ async function runReviewer(store: Store, options: {
   const isBugFix = isBugFixFiling(title, scope?.goal);
   const readContext = () => sealedReviewContext(store, options.root, options.sourceRunId, sourceHead);
   const sealed = readContext();
-  const priorFindings = passKind === "final" ? [] : findingsOfTask(store, options.taskId).filter(f => f.source === "build-review");
   const policyDigest = reviewReusePolicyDigest({
-    contextDigest: sealed?.sha256 ?? null,
-    priorFindings,
+    contextDigest: sealed?.contentDigest ?? null,
     passKind,
     provider: options.provider,
     model: options.model,
@@ -1801,9 +1800,9 @@ async function runReviewer(store: Store, options: {
     isBugFix,
   });
 
-  // Exact verbatim reuse (plan-v2 §2.4): NEVER reused on an independent `final` pass; ONLY on `primary` when
-  // head, baseHead, scopeDigest, approvedCheckDigest, invariants, and complete policy/route match verbatim.
-  if (options.adoptRunHost === undefined && passKind !== "final") {
+  // The prior pass and policy both bind the pass kind. Only an independent
+  // whole-change final review can answer another final request.
+  if (priorPass !== null) {
     const reused = tryExactReviewReuse(store, {
       prior: priorPass,
       sourceRunId: options.sourceRunId,
@@ -1817,6 +1816,9 @@ async function runReviewer(store: Store, options: {
       root: options.root,
     });
     if (reused !== null) {
+      store.handle.prepare(`UPDATE review_pass SET (base_head, pass_mode, prior_reviewed_head, comparison_gap, invariants_json) =
+        (SELECT base_head, pass_mode, prior_reviewed_head, comparison_gap, invariants_json FROM review_pass WHERE id = ?)
+        WHERE request_id = ? AND state = 'pending'`).run(priorPass.id, options.requestId);
       try {
         storeEvidence(store, options.root, options.reviewerRunId, "structured-output", "review-findings.json",
           Buffer.from(JSON.stringify({
@@ -1976,9 +1978,9 @@ async function runReviewer(store: Store, options: {
 
     if (options.adoptRunHost === undefined) {
       store.handle.prepare(`UPDATE review_pass
-        SET pass_mode = ?, prior_reviewed_head = ?, comparison_gap = ?, invariants_json = ?
+        SET base_head = ?, pass_mode = ?, prior_reviewed_head = ?, comparison_gap = ?, invariants_json = ?
         WHERE request_id = ? AND state = 'pending'`)
-        .run(passMode, priorReviewedHead, comparisonGap, JSON.stringify(derivedInvariants), options.requestId);
+        .run(currentBase, passMode, priorReviewedHead, comparisonGap, JSON.stringify(derivedInvariants), options.requestId);
     }
 
     // For adopted pre-Slice-3 hosts that launched before `invariants_json` existed, enforce only persisted invariants.
@@ -2017,6 +2019,8 @@ async function runReviewer(store: Store, options: {
         })()
       : null;
 
+    // Round history guides a fresh review. A pass's own findings must not invalidate its reuse.
+    const priorFindings = passKind === "final" ? [] : findingsOfTask(store, options.taskId).filter(f => f.source === "build-review");
     const sharedContext: ReviewBriefContext = {
       ...(own.base === undefined ? {} : { base: own.base }),
       invariants: derivedInvariants,

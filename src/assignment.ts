@@ -19,7 +19,7 @@ import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { noteAssignmentStatus } from "./assignment-status.js";
 import { historicalAssessmentReason } from "./assignment-presentation.js";
-import { proofAfterRecheck, shownVerdictOf, type ProofVerdict } from "./proof.js";
+import { manualReviewOnly, shownVerdictOf, type ProofVerdict } from "./proof.js";
 import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
@@ -27,7 +27,7 @@ import { buildReviewOf, findingWords, type BuildReviewView } from "./review-swit
 import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
-import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementsOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
+import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
 import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
@@ -39,8 +39,6 @@ import { redactParentWaitHold } from "./follow-up-parent.js";
 export type AssignmentAccess = WorkSummaryAccess;
 export type AssignmentOwner = { kind: "coordinator" | "lead"; id: string; label: string };
 export type AssignmentChecks = {
-  /** The failed exit superseded by the same command on the exact same commit. Display only. */
-  recheckedExit?: number;
   status: "passed" | "failed" | "not-run" | "unavailable";
   exitCode: number | null; command: string | null; logArtifactId: number | null; detail: string;
   /** Which check this is (check-levels.ts): quick, full, or off; null before levels. */
@@ -104,7 +102,7 @@ export type AssignmentSnapshot = {
   earlierRunning?: number;
   /** The result as it reads today (task-status.ts): the verdict it shows, whether its checks were deliberately Off, and
    * what refuses Complete. Derived at read time; never part of the sealed receipt. Null without a result. */
-  readiness?: { requirements?: ReturnType<typeof requirementsOf>; verdict: ProofVerdict | null; checksOff: boolean; blockers: CompletionBlocker[] } | null;
+  readiness?: { verdict: ProofVerdict | null; checksOff: boolean; blockers: CompletionBlocker[] } | null;
 };
 
 /** Status-first handoff for routine reads. Fetch get_assignment only when
@@ -117,8 +115,8 @@ export function assignmentBrief(assignment: AssignmentSnapshot | null) {
     attention: assignment.attention, attempts: assignment.attempts.length, handoff: assignment.handoff, completion: assignment.completion,
     result: receipt === null ? null : { digest: receipt.digest, taskId: receipt.taskId, runId: receipt.runId,
       base: receipt.base, head: receipt.head, completionKind: receipt.completionKind,
-      checks: receipt.checks, proofAcceptance: receipt.proofAcceptance, verdict: assignment.readiness?.verdict ?? receipt.proof?.verdict ?? null,
-      criteria: { passed: assignment.readiness?.requirements?.met ?? receipt.proof?.matrix.filter(row => row.state === "pass").length ?? 0, total: receipt.proof?.matrix.length ?? 0 }, evidence: receipt.evidence },
+      checks: receipt.checks, proofAcceptance: receipt.proofAcceptance, verdict: receipt.proof?.verdict ?? null,
+      criteria: { passed: receipt.proof?.matrix.filter(row => row.state === "pass").length ?? 0, total: receipt.proof?.matrix.length ?? 0 }, evidence: receipt.evidence },
     publication: assignment.publication, review: assignment.review, deployment: assignment.deployment, readiness: assignment.readiness ?? null };
 }
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -128,7 +126,7 @@ function olderStoreSafe<T>(read: () => T, absent: T): T {
   try { return read(); } catch (error) { if (error instanceof TypeError || /no such (table|column)/.test(String(error))) return absent; throw error; }
 }
 /** A check as the receipt digest seals it: presentation-only fields (check-levels.ts) left out. */
-const sealedChecks = ({ recheckedExit: _recheckedExit, level: _level, running: _running, batch: _batch, release: _release, cause: _cause, ...proof }: AssignmentChecks): Omit<AssignmentChecks, "recheckedExit" | "level" | "running" | "batch" | "release" | "cause"> => proof;
+const sealedChecks = ({ level: _level, running: _running, batch: _batch, release: _release, cause: _cause, ...proof }: AssignmentChecks): Omit<AssignmentChecks, "level" | "running" | "batch" | "release" | "cause"> => proof;
 const OWNER_ACTION = "assignment claimed";
 const CHECK_ACTION = COMPLETION_ACTION;
 const actorOf = (owner: AssignmentOwner) => `${owner.kind}:${owner.id}`;
@@ -167,8 +165,7 @@ export function assignmentChecksForRun(given: Store, root: string | undefined, r
 }
 
 function readAssignmentChecks(store: Store, root: string | undefined, runId: number, now: Date, asOf?: Date): AssignmentChecks {
-  const { commandDigest, ...built } = buildChecks(store, root, runId, asOf);
-  const own = recordedFailureStands(store, runId, built);
+  const own = recordedFailureStands(store, runId, buildChecks(store, root, runId, asOf));
   const run = store.getRun(runId);
   const followUps = followUpChecksOf(store, runId, now, root, asOf);
   if (followUps.length === 0) return own;
@@ -188,10 +185,7 @@ function readAssignmentChecks(store: Store, root: string | undefined, runId: num
     return { ...own, running: read.running, ...(batch === null ? {} : { batch }), status: "unavailable", cause: "command-changed", level: read.level, exitCode: null,
       logArtifactId: latest.logArtifactId ?? own.logArtifactId, detail: "The check command changed since this check." };
   }
-  const recheckedExit = built.status === "failed" && built.exitCode !== null && built.exitCode !== 0 && commandDigest !== undefined && latest?.state === "passed" &&
-    latest.head === run?.headRevision && latest.tested === latest.head && latest.digest === commandDigest && latest.exitCode === 0 ? built.exitCode : null;
   return { ...own, running: read.running, ...(batch === null ? {} : { batch }),
-    ...(recheckedExit === null ? {} : { recheckedExit }),
     ...(changed ? { status: read.status, level: read.level, exitCode: read.exitCode, logArtifactId: latest?.logArtifactId ?? own.logArtifactId,
       detail: read.status === "passed" ? `${words} passed.` : `${words} failed (exit ${read.exitCode}).` } : {}) };
 }
@@ -208,7 +202,7 @@ function recordedFailureStands(store: Store, runId: number, own: AssignmentCheck
 
 const COMMAND_MISSING_OR_CHANGED = "The original approved verification command is missing or changed.";
 
-function buildChecks(store: Store, root: string | undefined, runId: number, asOf?: Date): AssignmentChecks & { commandDigest?: string } {
+function buildChecks(store: Store, root: string | undefined, runId: number, asOf?: Date): AssignmentChecks {
   const level = runCheckLevel(store, runId);
   const unavailable = (detail: string): AssignmentChecks => ({ status: "unavailable", exitCode: null, command: null, logArtifactId: null, detail, level });
   if (root === undefined) return unavailable("Saved checks are unavailable.");
@@ -235,7 +229,7 @@ function buildChecks(store: Store, root: string | undefined, runId: number, asOf
     // A release from main's deploy check says so: it isn't the full check (release-from-main.md, part C).
     const deploy = receipt.coverage === "deploy";
     return { status: ran ? exitCode === 0 ? "passed" : "failed" : "not-run", exitCode,
-      commandDigest: receipt.command.digest, command: receipt.command.command, logArtifactId: receipt.log.artifactId, level: level === null ? null : sealedLevel,
+      command: receipt.command.command, logArtifactId: receipt.log.artifactId, level: level === null ? null : sealedLevel,
       ...(typeof receipt.coverage === "string" ? { coverage: receipt.coverage } : {}),
       detail: ran ? exitCode === 0 ? deploy ? "The deploy check passed." : `${words} passed.` : `${deploy ? "The deploy check" : words} failed (exit ${exitCode}).` : `${deploy ? "The deploy check" : words} did not finish.` };
   } catch { return unavailable("Saved checks could not be read."); }
@@ -497,10 +491,9 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     // A result review keeps its own, more specific words (See what is missing, Open the failed check).
     if (read.stage === "needs-you" && read.need !== undefined && read.need !== "other" && read.need !== "review-result") primaryAction = { ...primaryAction, label: NEEDS[read.need].action.label };
   }
-  const shown = proofAfterRecheck(proof, receipt?.checks);
   if (receipt !== null) {
     if (finishedBuild && receipt.checks.status !== "passed") attention.push(receipt.checks.detail);
-    if (shown?.verdict !== "verified") attention.push(...(shown?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
+    if (proof?.verdict !== "verified") attention.push(...(proof?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
     attention.push(...receipt.caveats.filter(reason => !proof?.reasons.includes(reason)));
   }
   if (review !== null && review.sentBackAs === null) {
@@ -519,7 +512,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
         attention, receipt: receipt?.digest ?? null }), acknowledged: false } : null;
   const publication = result === null ? null : store.publicationForRun(result.id);
   const lead = state === "complete" || state === "cancelled" || access.principal !== "operator" ? null : leadClaimOf(store, family.root.id, now, access.viewer);
-  const readiness = receipt === null ? null : readinessOf(store, receipt, shown, current.repo, review);
+  const readiness = receipt === null ? null : readinessOf(store, receipt, current.repo, review);
   // Existing saved inputs and output, read only after family admission. Keep
   // polling briefs small; full reads disclose exactly which excerpts are shortened.
   const planId = result?.planRevision == null ? null : store.getPlanRevision(result.planRevision)?.artifact;
@@ -543,23 +536,22 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
 
 /** The result's shown verdict and completion blockers (task-status.ts), fed from `candidateReviewStanding(store, runId, head, scopeDigest)`
  * (plan-v2 §2.2), the receipt, and the project's approved check. */
-function readinessOf(store: Store, receipt: AssignmentReceipt, proof: ProofVerdictRow | null, repo: string | null, review: BuildReviewView | null): NonNullable<AssignmentSnapshot["readiness"]> {
+function readinessOf(store: Store, receipt: AssignmentReceipt, repo: string | null, review: BuildReviewView | null): NonNullable<AssignmentSnapshot["readiness"]> {
   const report = receipt.completionKind === "research-report";
   const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
   const high = standing === null
     ? (review === null || review.sentBackAs !== null || review.state !== "reviewed" ? 0 : review.high.length)
     : standing.unresolvedBlockers.length;
   const checkRequired = olderStoreSafe(() => requiredCheckCommandFor(store, repo, receipt.taskId, receipt.checks.level), null) !== null;
-  const matrix = proof?.matrix ?? [];
+  const matrix = receipt.proof?.matrix ?? [];
   // The approved check as every surface reads it: a recorded pass the saved receipt can't show doesn't count.
   const checks = receiptChecksOf(receipt);
   const backing = checkBackingOf(checks);
-  const requirements = requirementsOf(matrix, backing);
-  const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
-    reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: requirements === null || requirements.met === requirements.total });
-  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: proof?.verdict ?? null,
+  const verdict = shownVerdictOf(receipt.proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
+    reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: matrix.every(row => requirementWordOf(row, null, backing) === "Met") });
+  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: receipt.proof?.verdict ?? null,
     accepted: receipt.proofAcceptance !== null, high, finalPassBlocker: standing?.finalPassBlocker ?? null, standing });
-  return { ...(proof === receipt.proof ? {} : { requirements }), verdict, checksOff: !report && receipt.checks.level === "off", blockers };
+  return { verdict, checksOff: !report && receipt.checks.level === "off", blockers };
 }
 
 type MutationResult = { ok: true; assignment: AssignmentSnapshot } | { ok: false; reason: string; message: string };
@@ -630,11 +622,7 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
   // A fast start's Accept backstop (fast-start.ts): a person only, and only a change that stayed small.
   const grown = fastCompletionProblem(store, receipt.taskId, receipt.runId, person);
   if (grown !== null) return { ok: false, reason: "not-ready", message: grown };
-  const { person: manual } = acceptanceDue(receipt, current.readiness?.blockers);
-  if (manual && person === null) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
-  // A person confirming a machine's exact completion still owes the same check.
-  const machineOnly = current.completion?.digest === receiptDigest && current.completion.historical !== true && current.completion.person === undefined;
-  if (current.state !== "complete" || (manual && machineOnly)) {
+  if (current.state !== "complete") {
     // The one readiness guard: a failed or missing required check, an unresolved requirement or any standing failure refuses.
     const blockers = current.readiness?.blockers ?? [];
     if (blockers.length > 0) return { ok: false, reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
@@ -649,10 +637,8 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     // scope one person approved, completes only by someone else — two people have then seen the work.
     const problem = store.protectedResultProblem(receipt.taskId, familyChangedFiles(store, receipt.taskId, receipt.runId, root), person);
     if (problem !== null) return { ok: false, reason: "approval-rules", message: problem };
-    // Mark complete uses the same acceptance record and seals the receipt it produced.
-    const completed = manual && person !== null ? recordAcceptance(store, current.rootId, current.repo, receipt, person, null, now, root, access) : receiptDigest;
     store.recordAction({ at: now.toISOString(), actor, repo: current.repo,
-      taskId: current.rootId, runId: receipt.runId, action: CHECK_ACTION, outcome: completed, source: "work", detail: marked });
+      taskId: current.rootId, runId: receipt.runId, action: CHECK_ACTION, outcome: receiptDigest, source: "work", detail: marked });
     const ref = store.lookupRef(current.rootId);
     // Whose act this is, even outside a command that named its person: the operator who marked it.
     const by = currentActor() ?? (actor.startsWith("operator:") ? { account: actor.slice("operator:".length), lead: false } : null);
@@ -662,7 +648,7 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     // Completed exactly this receipt, by a machine or the lead only (stranger 17, review round 2): a person's own yes to it
     // is recorded, so it answers the requirements only a person checks. Never for a completion that is history (its
     // receipt has changed since): that would complete today's receipt past its blockers.
-    || machineOnly)) {
+    || (current.completion !== null && current.completion.digest === receiptDigest && current.completion.historical !== true && current.completion.person === undefined))) {
     // Already complete, but no person's completion is on record that lets protected work publish (a machine's, or one
     // from before completions said who made them), or that answers a person's checks: this person's completion is
     // recorded now (approval policy §1.7a). It grants nothing a person completing it in the first place wouldn't have.
@@ -693,12 +679,7 @@ export function checkAssignmentAsOperator(store: Store, taskId: string, receiptD
     const access: AssignmentAccess = { principal: "operator", repos: who.repos };
     const current = assignmentOf(store, taskId, now, access, root);
     if (current === null || !store.accountCanAccess(who.name, current.repo)) return { ok: false, reason: "not-found", message: "No assignment is available in your projects." };
-    try {
-      return store.savepoint(() => acknowledgeCurrent(store, current, receiptDigest, `operator:${who.name}`, now, root, access));
-    } catch (error) {
-      if (error instanceof Undone) return error.result;
-      throw error;
-    }
+    return acknowledgeCurrent(store, current, receiptDigest, `operator:${who.name}`, now, root, access);
   }));
 }
 
@@ -757,6 +738,11 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
   }
   if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
+  // Read from the requirements themselves: the stored reasons can say only that the review is still owed, which hides that
+  // a requirement is a person's to check. Nothing but their acceptance answers one.
+  if (receipt.proofAcceptance === null && (receipt.proof?.matrix ?? []).some(row => row.state === "manual-review")) {
+    return { reason: "person-required", message: "A person still needs to check this result." };
+  }
   if (owedAcceptance(receipt, blockers) !== null) return { reason: "person-required", message: "A person still needs to check this result." };
   return null;
 }
@@ -764,30 +750,9 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
 /** The acceptance's own ledger act, as a separate Accept request records it. */
 export const ACCEPT_ACTION = "task accept-proof";
 
-function recordAcceptance(store: Store, taskId: string, repo: string | null, receipt: AssignmentReceipt, person: string, note: string | null,
-  now: Date, root: string, access: AssignmentAccess): string {
-  store.acceptProof(receipt.runId, person, note, now);
-  store.recordAction({ at: now.toISOString(), actor: person, repo, taskId, runId: null, action: ACCEPT_ACTION, outcome: "accepted", source: "request" });
-  const accepted = assignmentOf(store, taskId, now, access, root)?.receipt;
-  if (accepted?.runId !== receipt.runId || accepted.proofAcceptance?.approver !== person) throw new Undone({ ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." });
-  return accepted.digest;
-}
-
-/** A manual row and an exception can coexist. The reason never substitutes for a person.
- * Chat and standalone forms may only have the receipt, so derive the same criteria blocker there. */
-export function acceptanceDue(receipt: AssignmentReceipt | null, blockers?: readonly CompletionBlocker[]) {
-  const proof = receipt === null ? null : proofAfterRecheck(receipt.proof, receipt.checks);
-  if (receipt === null || receipt.proofAcceptance !== null) return { proof, person: false, owed: null };
-  const person = proof?.matrix.some(row => row.state === "manual-review") === true;
-  const current = blockers ?? completionBlockersOf({ report: receipt.completionKind === "research-report", checks: receiptChecksOf(receipt),
-    checkRequired: false, matrix: proof?.matrix, verdict: proof?.verdict, accepted: false, high: 0 });
-  const exception = current.some(one => one.key === "criteria") ||
-    cantAcceptYetOf(proof?.verdict ?? null, proof?.reasons ?? [], false) === ACCEPT_NEEDS_REASON;
-  return { proof, person, owed: exception ? "exception" : person ? "person-check" : null } as const;
-}
-
+/** Only a person's check stands between this result and done: its proof is short for that alone, and nobody accepted it. */
 export function personCheckPending(receipt: AssignmentReceipt | null): boolean {
-  return acceptanceDue(receipt).person;
+  return receipt !== null && receipt.proofAcceptance === null && manualReviewOnly(receipt.proof === null ? null : { verdict: receipt.proof.verdict, reasons: receipt.proof.reasons, matrix: receipt.proof.matrix });
 }
 
 type Finished = { ok: true } | { ok: false; reason: string; message: string };
@@ -797,8 +762,12 @@ class Undone extends Error { constructor(readonly result: { ok: false; reason: s
  * (no reason needed), or an exception a report that doesn't match its changes needs a reason for. Null when
  * Accept and finish is a plain completion: nothing is owed (no proof, a failed check, or a verified result),
  * or it was already accepted. */
-export function owedAcceptance(receipt: AssignmentReceipt | null, blockers?: readonly CompletionBlocker[]): "person-check" | "exception" | null {
-  return acceptanceDue(receipt, blockers).owed;
+export function owedAcceptance(receipt: AssignmentReceipt | null, blockers: readonly CompletionBlocker[] = []): "person-check" | "exception" | null {
+  if (receipt === null || receipt.proofAcceptance !== null) return null;
+  if (personCheckPending(receipt)) return "person-check";
+  // An unresolved requirement is resolved only by an acceptance that says why.
+  if (blockers.some(one => one.key === "criteria")) return "exception";
+  return cantAcceptYetOf(receipt.proof?.verdict ?? null, receipt.proof?.reasons ?? [], false) === ACCEPT_NEEDS_REASON ? "exception" : null;
 }
 
 /** Accept and finish: the person's acceptance of the exact result they read and its completion, in one
@@ -848,7 +817,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if (receipt === null || (input.runId !== null && receipt.runId !== input.runId) || !/^[a-f0-9]{64}$/.test(input.receiptDigest) || receipt.digest !== input.receiptDigest) {
         return { ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." };
       }
-      const { person, owed } = acceptanceDue(before.state === "ready-to-check" ? receipt : null, before.readiness?.blockers);
+      const owed = before.state === "ready-to-check" ? owedAcceptance(receipt, before.readiness?.blockers ?? []) : null;
       // Every refusal that doesn't need the proof comes before a passkey assertion is consumed.
       // A local owner's acceptance: the same rule as its completion, before any acceptance is written.
       const local = localCompletionRefusal(store, `operator:${who.name}`, [receipt.taskId, taskId, before.rootId], receipt.runId, root);
@@ -857,7 +826,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       if (owed === "exception" && input.note === null) return { ok: false, reason: "needs-reason", message: `${ACCEPT_NEEDS_REASON}.` };
       // A person's own check is a person's, whoever holds the approver: never the lead's token or a remote API token in
       // this chain (local-owner plan v2, item 4), whatever the caller decided before calling.
-      if ((person || input.passkey !== undefined) && machineActing()) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
+      if ((owed === "person-check" || input.passkey !== undefined) && machineActing()) return { ok: false, reason: "person-required", message: MACHINE_CANT_CHECK };
       // ADR 0005: a paired phone's passkey, verified and consumed (or its approvals window re-checked) inside this
       // savepoint, so proof, acceptance and completion commit or roll back together; every refusal after it is Undone.
       let passkeyProof: { outcome: "passkey" | "passkey-fresh"; detail: string } | null = null;
@@ -886,7 +855,14 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }),
         };
       }
-      const digest = owed === null ? receipt.digest : recordAcceptance(store, taskId, before.repo, receipt, who.name, input.note, now, root, access);
+      let digest = receipt.digest;
+      if (owed !== null) {
+        store.acceptProof(receipt.runId, who.name, input.note, now);
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: before.repo, taskId, runId: null, action: ACCEPT_ACTION, outcome: "accepted", source: "request" });
+        const accepted = assignmentOf(store, taskId, now, access, root)?.receipt ?? null;
+        if (accepted === null || accepted.runId !== receipt.runId) throw new Undone({ ok: false, reason: "stale", message: "This result changed. Open the current result before accepting it." });
+        digest = accepted.digest;
+      }
       if (passkeyProof !== null) {
         store.recordAction({ at: now.toISOString(), actor: who.name, repo: before.repo, taskId, runId: receipt.runId, action: ACCEPT_PROVED_ACTION, outcome: passkeyProof.outcome, source: "request", detail: passkeyProof.detail });
       }
@@ -1073,8 +1049,8 @@ export function completeAsLocalOwner(store: Store, taskId: string, input: { runI
       const receipt = before.receipt;
       if (receipt === null || receipt.runId !== input.runId || receipt.digest !== input.receiptDigest) return LOCAL_STALE;
       if (before.state === "complete") return { ok: false, reason: "already-complete", message: "This result is already accepted." };
-      const { person, owed } = acceptanceDue(before.state === "ready-to-check" ? receipt : null, before.readiness?.blockers);
-      if (person && !input.checked) return { ok: false, reason: "needs-check", message: "This result needs your own check. Look at it, then say you checked it." };
+      const owed = before.state === "ready-to-check" ? owedAcceptance(receipt, before.readiness?.blockers ?? []) : null;
+      if (owed === "person-check" && !input.checked) return { ok: false, reason: "needs-check", message: "This result needs your own check. Look at it, then say you checked it." };
       if (owed === "exception" && input.reason === null) return { ok: false, reason: "needs-reason", message: `${ACCEPT_NEEDS_REASON}.` };
       const done = acceptAndCompleteAsOperator(store, taskId, { runId: input.runId, receiptDigest: input.receiptDigest, note: owed === null ? null : input.reason }, who, now, root);
       if (!done.ok) throw new Undone(done);

@@ -671,10 +671,6 @@ function criterionMatrix(
     if (answer.verdict === "pending-verification") {
       anyMissing = true;
       detail.push(`criterion "${approved.id}" is waiting for the final check`);
-    } else if (answer.verdict === "not-met" || answer.verdict === "not-checked") {
-      anyFailed = answer.verdict === "not-met";
-      anyMissing = !anyFailed;
-      detail.push(`criterion "${approved.id}" is ${anyFailed ? "not met" : "not checked"}`);
     }
     // The proof's own caveats outrank its verdict word: a criterion marked
     // `met` that a caveat names is not met by the proof's own admission.
@@ -1261,43 +1257,6 @@ export function coverageStateWords(coverage: CriterionCoverage): string {
     case "gap":
       return `GAP — inherited context is missing: ${coverage.gaps.join("; ")}${coverage.items.length > 0 ? ` (partial: ${coverage.items.join(", ")})` : ""}${prior}`;
   }
-}
-
-/** Project the exact approved rerun over the original matrix. Only the
- * validator's own check diagnostics can be discharged. Keep the sealed
- * verdict, human decisions and all other failures intact. */
-export function proofAfterRecheck<T extends { verdict: ProofVerdict | null; reasons: string[]; matrix: CriterionMatrixRow[] }>(
-  proof: T | null, checks?: { status: string; command: string | null; recheckedExit?: number } | null,
-): T | null {
-  const exit = checks?.recheckedExit;
-  if (proof?.verdict !== "refuted" || checks?.status !== "passed" || !checks.command || !exit || !proof.matrix.length) return proof;
-  const command = checks.command;
-  const failed = `the repository's approved verification command exited ${exit}`;
-  const isExit = (line: string) => line === failed || line === `${failed} after the approved setup command was replayed`;
-  // Legacy matrices omit builder verdicts and unverified screenshots. A
-  // matching exit alone cannot establish what else adjudication would find.
-  if (!proof.reasons.some(isExit) || proof.matrix.some(row => !row.assessment || row.review?.judgement === "contradicts")) return proof;
-  const resolved = new Set<string>();
-  const matrix = proof.matrix.map(row => {
-    if (row.state !== "failed" || row.review !== null || !row.requiredEvidence.includes("check") ||
-      row.requiredEvidence.includes("manual-review") || row.requiredEvidence.some(kind => kind !== "check" && !row.answered.some(one => one.kind === kind))) return row;
-    const direct = `criterion "${row.id}" needs a passing approved project check`;
-    const pending = `criterion "${row.id}" awaits independent goal assessment`;
-    if (row.assessment?.evidenceState !== "failed" || row.assessment.detail.length !== 1 || row.assessment.detail[0] !== direct ||
-      !row.detail.includes(direct) || row.detail.some(line => line !== direct && line !== pending)) return row;
-    resolved.add(direct);
-    // Match a green capture without inventing an independent judgement.
-    resolved.add(pending);
-    return { ...row, state: "missing" as const, detail: [], assessment: { evidenceState: "pass" as const, detail: [] },
-      answered: [...row.answered, { kind: "check" as const, ref: command }] };
-  });
-  if (!resolved.size) return proof;
-  // A failed command can be the sole recorded reason. Recover the other
-  // rows' diagnostics, excluding only the retired assessment wait.
-  const details = new Set(matrix.flatMap(row => row.state === "pass" ? [] : row.detail));
-  if (proof.reasons.some(line => !isExit(line) && !resolved.has(line) && !details.has(line))) return proof;
-  for (const row of matrix) details.delete(`criterion "${row.id}" awaits independent goal assessment`);
-  return { ...proof, matrix, reasons: [...details], verdict: "short" };
 }
 
 /** The verdict a result shows today, read from the stored one and the facts recorded since, never written back: a

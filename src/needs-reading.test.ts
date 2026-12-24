@@ -8,6 +8,7 @@ import { acquire } from "./claim.js";
 import { assignmentOf } from "./assignment.js";
 import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
+import { phoneTask } from "./telegram-status.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { ACTIVITY_ONLY_KINDS, askChipOf, CODE_READING, NEEDS, WAITS } from "./needs-you.js";
@@ -118,6 +119,7 @@ describe("over the work index", () => {
       expect(list.totals["needs-you"]).toBe(page("needs-you").length);
       expect(taskWorkSummaryOf(store, id, NOW, access)!.status.label).toBe(label);
       expect(assignmentPresentationOf(assignmentOf(store, id, NOW, access)!).taskStatus.headline).toBe(label);
+      expect(phoneTask(store, [REPO], id, NOW).split("\n")[4]).toBe(label);
     }
   });
 

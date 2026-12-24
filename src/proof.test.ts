@@ -17,7 +17,6 @@ import {
   plainReasonWords,
   failedMetChecks,
   failedCheckWords,
-  proofAfterRecheck,
   proofSubmissionProblems,
   PROOF_LIMITS,
   type AdjudicateInput,
@@ -247,23 +246,7 @@ describe("machine-owned final check", () => {
   });
 
   test.each(["not-met", "not-checked"])("legacy %s is never guessed to mean pending", verdict => {
-    const result = adjudicate(facts(verdict));
-    expect(result.verdict).toBe("short");
-    expect(result.matrix[0]?.state).toBe(verdict === "not-met" ? "failed" : "missing");
-  });
-
-  test.each(["not-met", "not-checked", "bad screenshot"])("a rerun cannot settle a legacy answer with hidden evidence gaps: %s", gap => {
-    const shot = gap === "bad screenshot";
-    const submitted = { ...payload(shot ? "met" : gap), checks: [{ command: "focused", exitCode: 1, summary: "failed" }],
-      screenshots: shot ? sound.screenshots : [] };
-    const saved = adjudicate({ ...facts(), proofParse: parse(submitted), verifyCommand: { configured: true, ran: true, exitCode: 1 },
-      screenshots: shot ? [{ path: sound.screenshots[0]!.path, ok: false }] : [] });
-    expect(saved.verdict).toBe("refuted");
-    // Older matrices recorded only the check failure, even for a negative answer.
-    const detail = failedCheckWords({ criterionId: "c6", ref: "focused", exitCode: 1 });
-    expect(saved.matrix[0]?.detail).toContain(detail);
-    const legacy = { ...saved, matrix: [{ ...saved.matrix[0]!, state: "failed" as const, detail: [detail] }] };
-    expect(proofAfterRecheck(legacy, { status: "passed", command: "focused", recheckedExit: 1 })).toBe(legacy);
+    expect(adjudicate(facts(verdict)).verdict).toBe("short");
   });
 
   test("unsigned, extra, or non-check requirements cannot delegate completion", () => {
@@ -923,28 +906,6 @@ describe("direct assessment of captured evidence", () => {
     screenshots: [], approvedCriteria: [{ id: "c1", statement: "Saved flags survive reload", evidence: ["check", "changed-path"] }], ...extra,
   });
   const judge = (base: AdjudicateResult, judgement: CriterionJudgement["judgement"] = "upholds") => foldReview(base, [{ id: "c1", judgement, author: "reviewer", note: "src/save.ts and its reload test show the outcome" }]);
-
-  test("only a matching machine failure can be discharged without a new assessment", () => {
-    const verifyCommand = { configured: true, ran: true, exitCode: 1 } as const;
-    const failed = adjudicate(captured({ verifyCommand }));
-    const passed = { status: "passed", command: "npm test", recheckedExit: 1 };
-    expect(proofAfterRecheck(failed, passed)?.matrix).toMatchObject([{ assessment: { evidenceState: "pass" }, review: null }]);
-    expect(proofAfterRecheck(failed, { ...passed, recheckedExit: 2 })).toBe(failed);
-    const mixed = adjudicate(captured({ verifyCommand, approvedCriteria: [
-      ...captured().approvedCriteria!, { id: "c2", statement: "Read the labels", evidence: ["manual-review"] },
-    ] }));
-    const shown = proofAfterRecheck(mixed, passed)!;
-    expect(shown.reasons).toEqual(mixed.matrix[1]!.assessment!.detail);
-    expect(manualReviewOnly(shown)).toBe(true);
-    const disputed = foldReview(mixed, [{ id: "c2", judgement: "contradicts", author: "reviewer", note: "The labels are cut off" }]);
-    expect(proofAfterRecheck(disputed, passed)).toBe(disputed);
-    for (const other of [
-      judge(failed, "contradicts"), judge(failed, "cannot-tell"),
-      adjudicate(captured({ verifyCommand, handoffPresent: false })),
-      ...(["screenshot", "manual-review"] as const).map(kind => adjudicate(captured({ verifyCommand,
-        approvedCriteria: [{ id: "c1", statement: "Inspect the result", evidence: ["check", kind] }] }))),
-    ]) expect(proofAfterRecheck(other, passed)).toBe(other);
-  });
 
   test("green checks await goal assessment even under default quality; only the independent assessment completes it", () => {
     const before = adjudicate(captured());

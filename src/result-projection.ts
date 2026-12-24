@@ -33,7 +33,7 @@ import { isInternalErrorReason, NEEDS, runReasonWords, type FailureExplanation }
 import type { RouteStamp } from "./phase-routing.js";
 import { oneLineOf } from "./plain-words.js";
 import { projectName } from "./project.js";
-import { proofAfterRecheck, coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ProofVerdict } from "./proof.js";
+import { coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ProofVerdict } from "./proof.js";
 import type { PullRequestView } from "./pull-request-flow.js";
 import { releaseCoverageOf } from "./release-coverage.js";
 import { acceptWithChecksOf, resultActsOf, SEND_BACK_PUBLISHED, SEND_BACK_UNPUBLISHED, type ResultActFacts } from "./result-acts.js";
@@ -48,7 +48,7 @@ import type { AcceptanceCriterion, approvalOf } from "./scope.js";
 import type { Artifact, DiffComment, Publication, RepairChainRow, ReviewRetryState, Run, Store, TaskState, TypedNote } from "./store.js";
 import { safePrUrl, taskLinkOf } from "./task-link.js";
 import { publicationFactsOf, statusActionHref } from "./task-projection.js";
-import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, recheckSettled, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
+import { approvedCheckOf, approvedCheckStateOf, checkBackingOf, CHECKED_AT_RELEASE, checksFactOf, CHECK_UNREADABLE, demoChecksOf, pullRequestFactOf, receiptChecksOf, requirementsOf, requirementWordOf, type ChecksFact, type PullRequestFact, type TaskStatus } from "./task-status.js";
 import { ACCEPT_NEEDS_REASON as WORKSPACE_ACCEPT_NEEDS_REASON, acceptWordsOf, cantAcceptYetOf, evidenceProblemOf, MISMATCH_HEADLINE, receiptHeadingOf, receiptPublicationWords, reportMismatchesOf, RESULT_DECISION_SENTENCE, resultHeadlineOf, resultStatusOf, REVIEW_TOKENS, type DisplayStatus, type PublicationFacts, type ReviewFacts } from "./workspace-projection.js";
 import { when } from "./server/chrome-helpers.js";
 import { chatResultHref, reviewHref, taskChatHref, taskHref } from "./server/http.js";
@@ -470,7 +470,6 @@ export type CompletionReceiptView = {
   report: RunReportView | null;
   facts: SharedResultFacts;
   checks?: ChecksFact | null;
-  requirementsMetAfterRecheck?: boolean;
 };
 
 type RunReportView =
@@ -534,7 +533,7 @@ function sharedResultFactsOf(
   };
 }
 
-export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string, checks?: ChecksFact): ProofBundleView | null {
+export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string): ProofBundleView | null {
   const verdictRow = store.proofVerdictFor(run.id);
   const acceptanceRow = store.proofAcceptance(run.id);
   const proofView = readVerifiedProofForRun(store, root, run.id);
@@ -579,7 +578,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   }
 
   return {
-    ...(run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: checks ?? savedChecksOf(store, root, run, assignmentChecksForRun(store, root, run.id, new Date())) } : {}),
+    ...(run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: savedChecksOf(store, root, run, new Date()) } : {}),
     verdict: verdictRow?.verdict ?? null,
     reasons: verdictRow?.reasons ?? [],
     accepted: acceptanceRow === null ? null : { by: acceptanceRow.approver, note: acceptanceRow.note, at: acceptanceRow.acceptedAt },
@@ -622,8 +621,8 @@ export function completionWords(verdict: ProofVerdict | null, reasons: readonly 
   return `At completion: ${recorded} Now: ${said} It doesn't count as passed.`;
 }
 
-function savedChecksOf(store: Store, root: string, run: Run, checks: ReturnType<typeof assignmentChecksForRun>): ChecksFact {
-  const own = checksFactOf(checks, run.headRevision);
+function savedChecksOf(store: Store, root: string, run: Run, now: Date): ChecksFact {
+  const own = checksFactOf(assignmentChecksForRun(store, root, run.id, now), run.headRevision);
   if (own.level !== "off" || own.status === "passed" || own.status === "failed") return own;
   const repo = store.refById(run.taskRef)?.repo ?? null;
   const release = releaseCoverageOf(store, root, repo, run.headRevision);
@@ -632,10 +631,7 @@ function savedChecksOf(store: Store, root: string, run: Run, checks: ReturnType<
 
 export function completionReceiptView(store: Store, run: Run, artifacts: Artifact[], root: string, review: ReviewFacts | null = null, now: Date = new Date()): CompletionReceiptView {
   const handoff = structuredHandoffView(artifacts, root);
-  const saved = run.role === "scout" ? null : assignmentChecksForRun(store, root, run.id, now);
-  const checks = saved === null ? undefined : savedChecksOf(store, root, run, saved);
-  const recorded = proofBundleView(store, run, artifacts, root, checks);
-  const proof = proofAfterRecheck(recorded, saved);
+  const proof = proofBundleView(store, run, artifacts, root);
   const terminal = terminalDiffView(artifacts, root);
   const report = runReportView(artifacts, root);
   const stat = terminal?.stat ?? null;
@@ -669,9 +665,7 @@ export function completionReceiptView(store: Store, run: Run, artifacts: Artifac
     coverageSecondary: coverage.contextGaps.length === 0 && (coverage.satisfied === true || (coverage.satisfied === null && !coverage.required)),
     report,
     facts: sharedResultFactsOf(run, proof, terminal, handoff, report, publication),
-    ...(checks === undefined ? {} : { checks }),
-    ...(checks?.status === "passed" && recorded?.matrix.length && evidenceProblemOf(recorded.verdict, recorded.reasons) === "checks-failed"
-      ? { requirementsMetAfterRecheck: recheckSettled(recorded, proof) } : {}),
+    ...(run.role === "scout" ? {} : { checks: savedChecksOf(store, root, run, now) }),
   };
 }
 
@@ -779,7 +773,6 @@ const FOLLOW_UP_WORDS: Record<FollowUpCheck["state"], string> = { waiting: "wait
 export function receiptStatusOf(view: CompletionReceiptView, review: ReviewFacts | null = view.review): DisplayStatus {
   return evidenceResultStatusOf(
     { runId: view.runId, role: view.role, outcome: view.outcome, verdict: view.verdict, reasons: view.reasons, accepted: view.accepted, recordComplete: view.recordComplete, review,
-      ...(view.requirementsMetAfterRecheck === undefined ? {} : { requirementsMetAfterRecheck: view.requirementsMetAfterRecheck }),
       ...(view.checks === undefined ? {} : { checks: view.checks }) },
     view.publication, view.facts.evidenceHealth,
   );
@@ -999,10 +992,9 @@ export type ResultPanelOptions = {
 };
 
 export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): BrowserResultPanel {
-  const { run, receipt, terminal, handoff } = detail;
+  const { run, receipt, proof, terminal, handoff } = detail;
   const facts = receipt.facts;
   const current = detail.assignment?.receipt?.runId === run.id ? detail.assignment : null;
-  const proof = proofAfterRecheck(detail.proof, current?.receipt?.checks);
   const followUps = detail.followUps ?? null;
   const resultLinks = {
     result: o.hrefFor("summary"),
@@ -1259,7 +1251,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     previousAssessment: proof === null ? detail.reviewerFindings.map(reviewerFindingData) : [],
     noChangeNoDirect: run.outcome === "no-change" && !directAssessment,
     hasProof: proof !== null,
-    verdictLine: proof === null || proof !== detail.proof ? null
+    verdictLine: proof === null ? null
       : proof.verdict !== null && !directAssessment
         ? {
             token: dispatchStatusToken(proof.verdict),
@@ -1566,8 +1558,7 @@ export function reviewCockpitDetailData(
   host: ResultHost = { kind: "review" },
 ): NonNullable<BrowserResultView["selected"]> {
   const run = view.run;
-  const currentReceipt = view.detail?.assignment?.receipt;
-  const proof = proofAfterRecheck(view.detail?.proof ?? null, run !== null && currentReceipt?.runId === run.id ? currentReceipt.checks : null);
+  const proof = view.detail?.proof ?? null;
   const accepted = proof?.accepted !== null && proof?.accepted !== undefined;
   const status = cockpitStatusOf(view);
   const intent = view.intent;

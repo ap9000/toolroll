@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Clearer task status** — Work shows Checking and Reviewing, and a passing rerun keeps personal checks and unresolved requirements visible.
+- Work now shows Checking and Reviewing separately and keeps both out of Needs you.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 
 ## 0.9.219 — 2026-12-24

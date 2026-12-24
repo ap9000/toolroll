@@ -724,11 +724,6 @@ export function requirementsOf(matrix: readonly RequirementRow[] | null | undefi
     ...(ask === null ? {} : { ask }) };
 }
 
-/** A direct rerun can answer every outstanding requirement without supplying a reviewer judgement. */
-export function recheckSettled<T extends { matrix: readonly RequirementRow[]; reasons: readonly string[] }>(recorded: T | null, shown: T | null): boolean {
-  return shown !== null && shown !== recorded && !shown.reasons.length && requirementsOf(shown.matrix)?.met === shown.matrix.length;
-}
-
 /** What refuses Complete, for `task complete`, the console and chat completion and deploy-candidate alike: a failed
  * check; a required check that is missing (checks deliberately Off are not missing: they are checked at release);
  * an unresolved requirement (a person's own check is theirs to give by completing; a recorded acceptance resolves
@@ -822,9 +817,6 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
   const withResult = finished || stage === "failed" || ((stage === "needs-you" || stage === "waiting" || stage === "reviewing") && receipt !== null);
   const report = receipt?.completionKind === "research-report";
   const checks: ChecksFact | null = receipt === null || !withResult ? null : receiptChecksOf(receipt);
-  const requirements = withResult ? assignment.readiness?.requirements ?? requirementsOf(receipt?.proof?.matrix, checkBackingOf(checks)) : null;
-  // Keep the ledger entry, but a machine's completion never answers a personal check.
-  const personal = stage === "complete" && assignment.completion?.person === undefined && receipt?.proofAcceptance === null && (requirements?.yours ?? 0) > 0;
   const publication = assignment.publication;
   const pullRequest = options.pullRequest !== undefined ? options.pullRequest
     : publication === null ? (withResult && !report ? { state: "none" as const, number: null, url: null, ci: null, error: null } : null)
@@ -834,10 +826,10 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
     ? stage === "stopped" && assignment.state === "cancelled" ? REPLACED.test(assignment.detail) ? assignment.detail : "Cancelled. Nothing else will run." : plainReasonOf(stage, options.work?.token ?? "", options.work?.detail ?? assignment.detail)
     : null;
   return {
-    stage: personal ? "finished" : stage, ...(need === undefined ? {} : { need }), ...(wait === undefined ? {} : { wait }), ...(Object.keys(needContext).length === 0 ? {} : { needContext }), reason, report,
+    stage, ...(need === undefined ? {} : { need }), ...(wait === undefined ? {} : { wait }), ...(Object.keys(needContext).length === 0 ? {} : { needContext }), reason, report,
     checks,
     pullRequest: withResult ? pullRequest : null,
-    requirements: unverifiedWhenRefuted(requirements, assignment.readiness?.verdict ?? receipt?.proof?.verdict),
+    requirements: withResult ? unverifiedWhenRefuted(requirementsOf(receipt?.proof?.matrix, checkBackingOf(checks)), assignment.readiness?.verdict ?? receipt?.proof?.verdict) : null,
     ...(withResult && receipt?.proofAcceptance != null ? { accepted: true } : {}),
     ...(withResult && (assignment.readiness?.blockers.length ?? 0) > 0 ? { blockers: assignment.readiness!.blockers } : {}),
     evidence: withResult ? options.evidence ?? evidenceOf(receipt, [...(receipt?.caveats ?? []), ...assignment.attention]) : null,

@@ -335,7 +335,10 @@ export function sealedReviewContext(store: Store, root: string, run: number, hea
       coverage: item.patch?.coverage ?? "file", redacted: item.redacted, unchangedSinceSource: item.unchangedSinceSource })),
     ...inventory.gaps.map(gap => JSON.stringify({ gap: gap.reason, path: gap.path, criteria: gap.criteria })),
   ].join("\n"));
-  return { sha256: artifact.sha256, items };
+  // The artifact binds this run. Only the broker's index and verified source bytes
+  // affect review reuse across runs with different custody records.
+  const contentDigest = createHash("sha256").update(JSON.stringify([items.get("index"), inventory.items.map(item => item.sha256)])).digest("hex");
+  return { sha256: artifact.sha256, contentDigest, items };
 }
 
 export function serializeReviewContext(inventory: ReviewContextInventory): string {
