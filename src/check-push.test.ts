@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +35,12 @@ test("push checks find scans and both sides of renamed identifiers and statuses 
     mkdirSync(join(root, "swift"));
     writeFileSync(join(root, "swift/UI.swift"), "");
     expect(pushPlan(root, "target").ios).toBe(true);
+    const script = join(import.meta.dirname, "../scripts/check-push.mjs");
+    const output = execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), script, "--plan", "--base", "target"], { cwd: root, encoding: "utf8" });
+    const builds = output.split("\n").filter(line => line.includes("bash ios/scripts/build-ci.sh"));
+    const dd = builds[0]?.split(" ").slice(4).join(" ");
+    expect(dd).toMatch(/[\\/]dd$/);
+    expect(builds).toEqual(["debug", "release", "device"].map(mode => `${mode} bash ios/scripts/build-ci.sh ${mode} ${dd}`));
     expect(() => pushPlan(root, "absent")).toThrow();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

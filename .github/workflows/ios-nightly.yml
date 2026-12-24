@@ -1,0 +1,51 @@
+name: iOS nightly
+
+on:
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app-build:
+    name: App build (Simulator, unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Debug Simulator app and UI tests
+        run: bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
+      - name: Release Simulator app and privacy checks
+        run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"
+      - name: Debug device app and launch hook checks
+        run: bash ios/scripts/build-ci.sh device "$RUNNER_TEMP/dd"
+
+  screenshots:
+    name: iOS Simulator screenshots
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Build app and UI tests while the Simulator boots
+        run: |
+          udid="$(bash ios/scripts/capture-ci-screenshots.sh --boot)"
+          echo "SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
+          bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
+      - name: Capture and verify Simulator screenshots
+        run: |
+          bash ios/scripts/capture-ci-screenshots.sh \
+            "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/ToolrollCompanion.app" \
+            "$RUNNER_TEMP/ios-screenshots" "$RUNNER_TEMP/dd"
+      - name: Upload iOS screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-screenshots
+          path: ${{ runner.temp }}/ios-screenshots
+          if-no-files-found: error
+          retention-days: 14
