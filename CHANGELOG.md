@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Quick under load.** Toolroll keeps answering while its background upkeep waits for the database.
+
 ## 0.9.220 — 2026-12-24
 
 Calmer reviews, clearer task status and a steadier chat.
