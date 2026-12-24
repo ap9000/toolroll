@@ -1379,13 +1379,7 @@ impl App {
                 self.live_up = false;
                 vec![]
             }
-            LiveSignal::Change(room) if room == "agents-live" => {
-                if self.mode != Mode::LiveFleet || self.fleet.fetching {
-                    return vec![];
-                }
-                self.fleet.fetching = true;
-                vec![Effect::FetchLiveFleet]
-            }
+            LiveSignal::Change(room) if room == "agents-live" => self.refresh_fleet(),
             LiveSignal::Change(room) if room == "workspace" => {
                 let mut fx = self.fetch_work();
                 if self.chat.loaded && (self.chat.optimistic_sent.is_some() || self.chat.is_busy())
@@ -1434,17 +1428,48 @@ impl App {
                 let Ok(run) = room["agent:".len()..].parse::<i64>() else {
                     return vec![];
                 };
-                let mut fx = if self.transcript.run == Some(run) {
-                    self.poll_live(true)
-                } else {
-                    vec![]
-                };
+                let mut fx = vec![];
+                if self.transcript.run == Some(run) {
+                    fx = self.poll_live(true);
+                    fx.extend(self.live_diff());
+                }
                 fx.extend(self.poll_watch(run));
                 fx
             }
-            LiveSignal::Gone(_) | LiveSignal::Reload => self.refresh(),
+            LiveSignal::Reload => {
+                self.live_up = false;
+                let mut fx = self.refresh();
+                fx.extend(self.poll_live(true));
+                fx.extend(self.refresh_fleet());
+                if self.chat.loaded && !self.chat.loading {
+                    self.chat.loading = true;
+                    fx.push(Effect::FetchLeadChat);
+                }
+                fx
+            }
+            LiveSignal::Gone(_) => self.refresh(),
             _ => vec![],
         }
+    }
+
+    fn refresh_fleet(&mut self) -> Vec<Effect> {
+        if self.mode != Mode::LiveFleet || self.fleet.fetching {
+            return vec![];
+        }
+        self.fleet.fetching = true;
+        vec![Effect::FetchLiveFleet]
+    }
+
+    fn live_diff(&mut self) -> Option<Effect> {
+        if self.tab == Tab::Diff
+            && self.diff_wanted.is_none()
+            && self
+                .steps_here()
+                .is_some_and(|s| s.live_run.is_some() && s.review.is_none())
+        {
+            return Some(self.ask_diff(self.selected_id()?));
+        }
+        None
     }
 
     pub(super) fn poll_live(&mut self, with_sub: bool) -> Vec<Effect> {
@@ -1543,26 +1568,12 @@ impl App {
         {
             fx.extend(self.poll_watches(self.live_up || self.ticks.is_multiple_of(8)));
         }
-        // While viewing Diff on a running task, refresh the live worktree diff periodically (every ~4 s).
-        if self.ticks.is_multiple_of(16)
-            && self.tab == Tab::Diff
-            && self.diff_wanted.is_none()
-            && self
-                .steps_here()
-                .is_some_and(|s| s.live_run.is_some() && s.review.is_none())
-        {
-            if let Some(id) = self.selected_id() {
-                fx.push(self.ask_diff(id));
+        // Worktree edits need not grow the log. Keep a timed diff read even while connected.
+        if self.ticks.is_multiple_of(16) {
+            fx.extend(self.live_diff());
+            if !self.live_up {
+                fx.extend(self.refresh_fleet());
             }
-        }
-        // Refresh Live Fleet overview while it is open (every ~4 s), unless its room (agents-live) pushes changes.
-        if self.ticks.is_multiple_of(16)
-            && self.mode == Mode::LiveFleet
-            && !self.fleet.fetching
-            && !self.live_up
-        {
-            self.fleet.fetching = true;
-            fx.push(Effect::FetchLiveFleet);
         }
         fx.extend(gathered);
         fx.extend(fast);
