@@ -28,6 +28,19 @@ func helloWithoutFeatures() throws {
 
 // MARK: - Models
 
+@Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
+    let legacy = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1"}"#
+    let card = try JSONDecoder().decode(PhoneChatCard.self, from: Data(legacy.utf8))
+    #expect(card.receiptTaskHeadline == nil)
+    #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
+    for state in ["confirmed", "dismissed", "expired"] {
+        for headline in ["Ready", "Needs you", "Done"] {
+            let receipt = PhoneChatCard(id: 1, kind: "task", label: "Refunds", state: state, task: "t-1", taskHeadline: headline)
+            #expect(receipt.receiptTaskHeadline == (state == "confirmed" ? headline : nil))
+        }
+    }
+}
+
 // chat.read after moving Second before First in src/companion/chat.test.ts.
 @Test("Edit queue gets both waiting IDs in execution order, including after a round trip")
 func waitingMessagesRoundTrip() throws {

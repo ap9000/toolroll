@@ -772,7 +772,7 @@ final class LeadChatModel {
                 let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner, ridesWindow: card?.needsUnlock == true)
                 guard let self, self.fence.admits(owner.book) else { return }
                 self.sentCount += 1
-                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
+                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Confirmed."))
                 await self.refresh()
                 if let taskId = res?.task, !taskId.isEmpty, app.isCurrent(owner.session) || app.isDemoMode {
                     await app.loadInbox(.needsYou, quiet: true)

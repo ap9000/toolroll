@@ -151,6 +151,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
     public let taskHeadline: String?
+    public var receiptTaskHeadline: String? { state == "confirmed" ? taskHeadline : nil }
     public let kind: String
     public let label: String
     public let state: String
@@ -1233,7 +1234,10 @@ public enum ChatMarkdown {
             if code != nil {
                 code!.append(raw)
             } else {
-                prose.append(proseLine(raw))
+                let shown = proseLine(raw)
+                // A heading on a Page starts a new paragraph even when the line above it touches it.
+                if page, shown != raw, line.hasPrefix("#"), prose.last?.isEmpty == false { prose.append("") }
+                prose.append(shown)
             }
         }
         // An unclosed fence (a reply still streaming) shows as code so far.

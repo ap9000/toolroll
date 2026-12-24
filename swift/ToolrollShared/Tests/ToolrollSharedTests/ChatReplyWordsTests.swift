@@ -26,7 +26,7 @@ import ToolrollShared
 @Test func cardStatesUseTheOneVocabulary() {
     #expect(ChatReplyWords.cardState("pending") == "Needs you")
     #expect(ChatReplyWords.cardState("confirming") == "Needs you")
-    #expect(ChatReplyWords.cardState("confirmed") == "Done")
+    #expect(ChatReplyWords.cardState("confirmed") == "Confirmed")
     #expect(ChatReplyWords.cardState("refused") == "Not done")
     #expect(ChatReplyWords.cardState("dismissed") == "Dismissed")
     #expect(ChatReplyWords.cardState("expired") == "Expired")

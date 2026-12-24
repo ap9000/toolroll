@@ -4,66 +4,10 @@ pub use crate::task_overview::*;
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const CONTRACT_DIGEST: &str =
-    "be935dc9b48cd52c792ca374f5db4cd3fc2453605fc04567e44b353366e1bd92";
-pub const CONTRACT_RESPONSES: &[&str] = &[
-    "agents",
-    "approvalCard",
-    "automations",
-    "chatThread",
-    "chatTray",
-    "decideDeck",
-    "directChatAttached",
-    "directChatDetail",
-    "directChatMutated",
-    "directChatShipPreview",
-    "directChatShipped",
-    "directChatStarted",
-    "directChatSteps",
-    "directChatsList",
-    "hello",
-    "leadChat",
-    "linkRedemption",
-    "liveSessionWindow",
-    "liveThreads",
-    "models",
-    "projects",
-    "refusal",
-    "resultDiff",
-    "resultDiffContext",
-    "resultDiffFile",
-    "roadmapBatch",
-    "roadmapBoard",
-    "roadmapColumnPage",
-    "roadmapEvents",
-    "roadmapFilterPreview",
-    "roadmapImport",
-    "roadmapItemDetail",
-    "roadmapMutated",
-    "roadmapPromotePreview",
-    "roadmapPromoted",
-    "roadmapRanked",
-    "roadmapReorderProposal",
-    "roadmapSchema",
-    "roadmapSplit",
-    "roadmapViews",
-    "stepCards",
-    "taskResult",
-    "termStarted",
-    "termState",
-    "whatsNew",
-    "workRows",
-];
+pub const CONTRACT_DIGEST: &str = "15f8577a7b219881f1a6cf9e254617683bb9a00ca86cc5bca2fb661129568adf";
+pub const CONTRACT_RESPONSES: &[&str] = &["agents", "approvalCard", "automations", "chatThread", "chatTray", "decideDeck", "directChatAttached", "directChatDetail", "directChatMutated", "directChatShipPreview", "directChatShipped", "directChatStarted", "directChatSteps", "directChatsList", "hello", "leadChat", "linkRedemption", "liveSessionWindow", "liveThreads", "models", "projects", "refusal", "resultDiff", "resultDiffContext", "resultDiffFile", "roadmapBatch", "roadmapBoard", "roadmapColumnPage", "roadmapEvents", "roadmapFilterPreview", "roadmapImport", "roadmapItemDetail", "roadmapMutated", "roadmapPromotePreview", "roadmapPromoted", "roadmapRanked", "roadmapReorderProposal", "roadmapSchema", "roadmapSplit", "roadmapViews", "stepCards", "taskResult", "termStarted", "termState", "whatsNew", "workRows"];
 pub const WORK_ROW_GROUPS: &[&str] = &["decide", "review", "unblock", "building", "rest"];
-pub const WORK_STATUS_TONES: &[&str] = &[
-    "attention",
-    "problem",
-    "live",
-    "ready",
-    "done",
-    "muted",
-    "neutral",
-];
+pub const WORK_STATUS_TONES: &[&str] = &["attention", "problem", "live", "ready", "done", "muted", "neutral"];
 
 pub fn contract_digest() -> String {
     CONTRACT_DIGEST.to_string()
@@ -71,11 +15,7 @@ pub fn contract_digest() -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum NotePart {
-    Plain(String),
-    Code { code: String },
-    Strong { strong: Vec<NotePart> },
-}
+pub enum NotePart { Plain(String), Code { code: String }, Strong { strong: Vec<NotePart> } }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -127,8 +67,14 @@ pub enum DefaultChain {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum SessionRef {
-    Run { id: i64, task: Option<String> },
-    Thread { id: String, task: Option<String> },
+    Run {
+        id: i64,
+        task: Option<String>,
+    },
+    Thread {
+        id: String,
+        task: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1279,6 +1225,15 @@ pub struct LeadQueued {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LeadPageRef {
+    pub id: i64,
+    pub latest: bool,
+    pub options: bool,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeadWorkCall {
     pub id: String,
     pub label: String,
@@ -1425,8 +1380,12 @@ pub struct LeadLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_headline: Option<String>,
     pub id: i64,
     pub kind: String,
     pub label: String,
@@ -1454,6 +1413,8 @@ pub struct LeadAsk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_refs: Option<Vec<LeadPageRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1771,8 +1732,12 @@ pub struct DirectChatArtifact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum DirectChatTimelineItem {
-    Text { text: String },
-    Tool { id: String },
+    Text {
+        text: String,
+    },
+    Tool {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2342,10 +2307,19 @@ pub struct RoadmapColumnPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum RoadmapMarkdownInline {
-    Text { text: String },
-    Bold { text: String },
-    Code { text: String },
-    Link { label: String, url: String },
+    Text {
+        text: String,
+    },
+    Bold {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Link {
+        label: String,
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2879,6 +2853,7 @@ pub struct ThreadAttachment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ThreadItem {
+    #[serde(rename_all = "camelCase")]
     Message {
         key: String,
         sender: ThreadSender,
@@ -2887,6 +2862,8 @@ pub enum ThreadItem {
         origin: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_refs: Option<Vec<LeadPageRef>>,
         blocks: Vec<ThreadBlock>,
         cards: Vec<LeadCard>,
         attachments: Vec<ThreadAttachment>,
@@ -3245,3 +3222,4 @@ pub struct RoadmapBatchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply: Option<bool>,
 }
+

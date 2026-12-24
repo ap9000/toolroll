@@ -485,6 +485,19 @@ export function discardAbortedHostPointer(stateDir: string, store: Store, rec: R
  * Production pointer publication uses the same SQLite write boundary. */
 export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: Date): number {
   const census = scanRunHosts(stateDir, { ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}) });
+  return pruneCensus(stateDir, store, now, census);
+}
+
+/** Startup can wait for the native census without holding up other projects' lease timers. Check
+ * the activation gate again after the wait, before the same synchronous identity checks and unlink. */
+export async function pruneStartupRunHosts(stateDir: string, store: Store, clock: () => Date, gated: () => boolean): Promise<void> {
+  if (gated()) return;
+  const args = censusArgs(stateDir, store.databaseFile() ?? undefined);
+  const census = parseCensus(await execEngineLivenessAsync<RawEngineCensus>(args));
+  if (!gated()) pruneCensus(stateDir, store, clock(), census);
+}
+
+function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostCensus): number {
   if (census.status !== "ok") return 0;
   const livePidSet = new Set(census.livePids);
   let removed = 0;
@@ -637,13 +650,14 @@ export function scanRunHosts(
   stateDir: string,
   options: { databaseFile?: string; timeoutMs?: number } = {},
 ): RunHostCensus {
-  const args = [
-    "list-run-hosts",
-    "--state-dir",
-    stateDir,
-    ...(options.databaseFile !== undefined ? ["--db", options.databaseFile] : []),
-  ];
-  const res = execEngineLivenessSync<RawEngineCensus>(args, options.timeoutMs);
+  return parseCensus(execEngineLivenessSync<RawEngineCensus>(censusArgs(stateDir, options.databaseFile), options.timeoutMs));
+}
+
+function censusArgs(stateDir: string, databaseFile?: string): string[] {
+  return ["list-run-hosts", "--state-dir", stateDir, ...(databaseFile !== undefined ? ["--db", databaseFile] : [])];
+}
+
+function parseCensus(res: RawEngineCensus | null): RunHostCensus {
   if (res === null) {
     return { status: "unknown", reason: "toolroll-engine list-run-hosts failed or timed out" };
   }

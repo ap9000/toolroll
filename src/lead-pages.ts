@@ -54,7 +54,11 @@ type Row = { id: number; turn: number; project: string; repo: string; slug: stri
 function admitted(store: Store, person: string, repos: readonly string[], field: "id" | "turn", keys: number[]) {
   if (!keys.length || !repos.length) return [];
   const rows = store.handle.prepare(`SELECT r.*, h.ceiling_digest, NOT EXISTS (
-    SELECT 1 FROM lead_turn_page_ref n WHERE n.thread=r.thread AND n.project=r.project AND n.slug=r.slug AND n.turn>r.turn
+    SELECT 1 FROM lead_turn_page_ref n JOIN mate_turn newer ON newer.id=n.turn AND newer.thread=n.thread
+    WHERE n.thread=r.thread AND n.project=r.project AND n.slug=r.slug AND n.turn>r.turn
+      AND (newer.state='running' OR EXISTS (
+        SELECT 1 FROM lead_message m WHERE m.thread=n.thread AND m.turn=n.turn AND m.role='assistant'
+      ))
   ) AS latest FROM lead_turn_page_ref r JOIN lead_thread h ON h.id=r.thread
     JOIN mate_turn t ON t.id=r.turn AND t.thread=h.id JOIN project p ON p.path=r.repo
     WHERE r.${field} IN (${keys.map(() => "?").join(",")}) AND h.approver=? AND t.approver=? ORDER BY r.id`)

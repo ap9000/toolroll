@@ -188,6 +188,7 @@ struct WorkInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
+                        PagesButton(app: appState)
                         Menu("More", systemImage: "ellipsis") {
                             if !appState.isOffline {
                                 Section("Status") {

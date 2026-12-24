@@ -67,6 +67,7 @@ public struct CanvasPageList: Codable, Sendable, Hashable {
     public var project: CanvasPageProject
     public var canEdit: Bool
     public var draftScope: String?
+    public var genres: Bool?
     public var pages: [CanvasPageSummary]
     public var total: Int
     public struct Invalid: Codable, Sendable, Hashable {
@@ -222,6 +223,7 @@ public struct CanvasPageEdit: Codable, Sendable, Equatable {
     public var title: String
     public var body: String
     public let expectedDigest: String?
+    public var genre: String?
     public var idempotencyKey = UUID().uuidString
 
     public init(project: String, owner: String, slug: String, title: String, body: String, expectedDigest: String?) {
@@ -236,6 +238,7 @@ public struct CanvasPageEdit: Codable, Sendable, Equatable {
     public var fields: [String: String] {
         var fields = ["project": project, "draftScope": owner, "title": title, "body": body]
         fields["expectedDigest"] = expectedDigest
+        if expectedDigest == nil { fields["genre"] = genre }
         return fields
     }
 }
@@ -398,5 +401,73 @@ public enum CanvasPageApply {
         let label = (option?.title ?? title).components(separatedBy: .newlines).joined(separator: " ")
         if let option { return "Go with option \(option.key): \(label) (\(path))." }
         return "Use \(path): \(label)."
+    }
+}
+
+/// Attach source positions before options and live blocks split the text. Identical labels in
+/// two options must never cause the wrong box to be changed.
+public struct PageChecklist {
+    public struct Item: Identifiable {
+        public let id: Int
+        public let checked: Bool
+    }
+
+    private let source: String
+    private let marker = "TR" + UUID().uuidString + ":"
+    private var items = [Int: Item]()
+
+    public init(_ source: String) {
+        self.source = source
+        guard source.contains("[ ]") || source.contains("[x]") || source.contains("[X]") else { return }
+        var fence: PageCitations.Fence?
+        var offset = 0, number = 0
+        for line in source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) {
+            defer {
+                offset += line.utf16.count
+                if line.endIndex < source.endIndex { offset += source[line.endIndex].utf16.count }
+                number += 1
+            }
+            let boundary = PageCitations.Fence(String(line))
+            if let open = fence {
+                if boundary?.closes(open) == true { fence = nil }
+                continue
+            }
+            if let boundary { fence = boundary; continue }
+            let content = line.drop(while: { $0 == " " })
+            let indent = line.utf16.count - content.utf16.count
+            guard indent < 4, let bullet = content.first, "-*+".contains(bullet),
+                  [" [ ] ", " [x] ", " [X] "].contains(String(content.dropFirst().prefix(5))) else { continue }
+            items[number] = Item(id: offset + indent + 3, checked: !content.hasPrefix(String(bullet) + " [ ] "))
+        }
+    }
+
+    public func marked(_ markdown: String) -> String {
+        guard !items.isEmpty else { return markdown }
+        var lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        for i in items.keys where lines.indices.contains(i) {
+            lines[i] = marker + String(i) + " " + lines[i].drop(while: { $0 == " " }).dropFirst(6)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public func parts(_ markdown: String) -> [(item: Item?, text: String)] {
+        guard markdown.contains(marker) else { return [(nil, markdown)] }
+        var result: [(Item?, String)] = [], prose = [String]()
+        func flush() {
+            if !prose.isEmpty { result.append((nil, prose.joined(separator: "\n"))); prose = [] }
+        }
+        for line in markdown.components(separatedBy: "\n") {
+            if line.hasPrefix(marker), let space = line.firstIndex(of: " "),
+               let number = Int(line[..<space].dropFirst(marker.count)), let item = items[number] {
+                flush()
+                result.append((item, String(line[line.index(after: space)...])))
+            } else { prose.append(line) }
+        }
+        flush()
+        return result
+    }
+
+    public func toggling(_ item: Item) -> String {
+        (source as NSString).replacingCharacters(in: NSRange(location: item.id, length: 1), with: item.checked ? " " : "x")
     }
 }

@@ -71,7 +71,9 @@ export function BlockPreview({ detail, option, marked, text, active, unavailable
     const node = root.current!;
     const heights: number[] = [];
     for (const block of node.querySelectorAll<HTMLElement>("[data-block]")) heights[Number(block.dataset.block)] = block.offsetHeight;
+    const origin = node.closest<HTMLElement>("[data-reply-origin]");
     const canvasReturn = { project: detail.project.id, slug: detail.page.slug, digest: detail.page.digest, option,
+      reply: origin?.dataset.replyOrigin, chatTop: origin?.closest("[data-workspace-chat]")?.querySelector(".lc-scroll-body")?.scrollTop,
       attached: !node.closest("[data-library]"), top: node.closest(".cv-body")?.scrollTop, heights };
     window.history.replaceState({ ...window.history.state, canvasReturn }, "");
   }

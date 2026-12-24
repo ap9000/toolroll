@@ -1,9 +1,10 @@
-import { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, pageView, parseWikiLinks, readPage, resolvePageDataBinding,
+  attachPage, createPage, linkPage, listPages, pageBacklinks, pageBase, pageOptions, pageReturns, pageSlugProblem, pageView, parseWikiLinks, readPage, recentPages, resolvePageDataBinding,
   resolvePageLinks, roadmapItemBacklinks, updatePage, type PageDataScope, type PageDataSource,
 } from "./pages.js";
 import { historyReader, pageProjectId } from "./page-history.js";
@@ -109,8 +110,38 @@ test("Page enumeration stops after 500 directory entries, including unrelated fi
     try {
       expect(listPages(repo)).toMatchObject({ pages: [], invalid: [], truncated: true });
       expect(reads).toHaveBeenCalledTimes(501);
+      reads.mockClear();
+      expect(recentPages([{ path: repo, id: "one" }, { path: repo, id: "two" }])).toEqual({ pages: [], truncated: true });
+      expect(reads).toHaveBeenCalledTimes(501);
     } finally { reads.mockRestore(); }
   } finally { store.close(); }
+});
+
+test("Recent Pages reuse unchanged titles across projects and recheck replaced files", () => {
+  const { base, store } = world();
+  const projects = Array.from({ length: 5 }, (_, n) => ({ path: join(base, String(n)), id: String(n) }));
+  const opens = vi.spyOn(fs, "openSync");
+  syncBuiltinESMExports();
+  try {
+    for (const { path, id } of projects) {
+      mkdirSync(join(path, "docs/pages"), { recursive: true });
+      writeFileSync(join(path, "docs/pages/0.md"), "---\ntoolroll: page/v1\ntitle: Plan " + id + "\n---\nDetails");
+    }
+    opens.mockClear();
+    const first = recentPages(projects);
+    expect(first.pages).toHaveLength(projects.length);
+    expect(first.truncated).toBe(false);
+    expect(opens.mock.calls).toHaveLength(projects.length);
+    opens.mockClear();
+    expect(recentPages(projects)).toEqual(first);
+    expect(opens).not.toHaveBeenCalled();
+    writeFileSync(join(base, "0/docs/pages/0.md"), "---\ntoolroll: page/v1\ntitle: Revised\n---\n");
+    expect(recentPages(projects).pages).toContainEqual({ project: "0", slug: "0", title: "Revised" });
+  } finally {
+    opens.mockRestore();
+    syncBuiltinESMExports();
+    store.close();
+  }
 });
 
 test("a list of long Page summaries reports the cut before overflowing the phone response", () => {

@@ -21,8 +21,65 @@ public enum CanvasPagePlace: Hashable, Sendable {
     }
 }
 
+/// Claim the document synchronously before presenting the editor or starting a save.
+public enum PageActivity: Sendable {
+    case reading, ticking, writing
+
+    public mutating func begin(_ next: Self) -> Bool {
+        guard self == .reading else { return false }
+        self = next
+        return true
+    }
+}
+
+public struct RecentPages: Decodable, Sendable {
+    public static func available(terminal: Bool, offline: Bool, features: [String]?) -> Bool {
+        !terminal && (offline || features == nil || CanvasFeature.supportsPages(features))
+    }
+
+    public static func lostAccess(_ error: Error) -> Bool {
+        let code = (error as? CompanionRPCError)?.code
+        return code == CompanionRPCError.notFound || code == CompanionRPCError.routeNotAllowed ||
+            CompanionConnectionPolicy.verdict(for: error).dropsSnapshot
+    }
+
+    public struct Project: Decodable, Sendable, Identifiable {
+        public let id, name: String
+        public let chat, draftScope: String?
+
+        public init(id: String, name: String, chat: String?, draftScope: String?) {
+            self.id = id
+            self.name = name
+            self.chat = chat
+            self.draftScope = draftScope
+        }
+    }
+
+    public struct Row: Decodable, Sendable, Identifiable {
+        public let project, slug, title: String
+        public var id: String { project + ":" + slug }
+
+        public init(project: String, slug: String, title: String) {
+            self.project = project
+            self.slug = slug
+            self.title = title
+        }
+    }
+
+    public let projects: [Project]
+    public let pages: [Row]
+    public let truncated: Bool
+
+    public init(projects: [Project], pages: [Row], truncated: Bool) {
+        self.projects = projects
+        self.pages = pages
+        self.truncated = truncated
+    }
+}
+
 /// Where the Canvas comes from: the Mac (RPCs, src/companion/canvas.ts) or the built-in demo.
 public protocol CanvasDataSource: Sendable {
+    func recentPages() async throws -> RecentPages
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch
     func pages(canvas: String) async throws -> CanvasPageList
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
@@ -109,6 +166,10 @@ public struct LiveCanvasSource: CanvasDataSource {
         let offset: Int
         let length: Int
         let key: String?
+    }
+
+    public func recentPages() async throws -> RecentPages {
+        try await client.call("canvas.pages.list", params: ["recent": true])
     }
 
     public func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {

@@ -16,7 +16,7 @@
  *   access predicate (`seesRepo`, `localOwner`, `admitted`) inside `server/live.ts`
  *   right before delivery. Nothing unauthorized ever leaves the server.
  */
-import { REPLY_TASK_FINGERPRINT } from "../lead-reply-status.js";
+import { CHAT_PAGE_MESSAGES, prepareReplyWindow, REPLY_CARDS, REPLY_TASK_FINGERPRINT } from "../lead-reply-status.js";
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
 import type { BrowserMessage, BrowserThreadExtra } from "../browser-workspace.js";
@@ -25,7 +25,7 @@ import { queueSlot } from "../lead-queue-order.js";
 import { machineChecked } from "../machine-check.js";
 import { projectName } from "../project.js";
 import { DEFAULT_LIVENESS_MS } from "../runner.js";
-import { BUILT_IN, type LeadThreadScope, type Store, type TaskState } from "../store.js";
+import { BUILT_IN, type Statement, type LeadThreadScope, type Store, type TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { ENGINE_DIRTY_OVERFLOW_KEY } from "../engine-triggers-schema.js";
 import {
@@ -64,7 +64,7 @@ const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
 ]);
 const CHAT_WATCH_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,
-  "task", "task_ref", "task_act", "task_scope", "run", "run_check", "hold",
+  "task", "task:meta", "task_ref", "task_act", "task_scope", "run", "run_check", "hold",
   "decision",
 ]);
 const LIVE_NOW_TABLES: ReadonlySet<string> = new Set([
@@ -602,27 +602,31 @@ export class WorkspaceDeltaTracker {
 /**
  * Indexed per-thread chat fingerprint (zero table scans; captures message edits,
  * turn state/steps, proposal states/outcomes, asks, exact `queueSlot` queue order,
- * and referenced decision states).
+ * and referenced decision states). Merge the four ordered mate_turn_live ranges
+ * so SQLite can stop at 16 instead of sorting the entire turn history.
  */
-export const THREAD_CHAT_FINGERPRINT_SQL = `SELECT
-  (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(pending), 0) || ':' || COALESCE(SUM(length(text)), 0)
-     FROM lead_message WHERE thread = ?1) AS msgs,
-  (SELECT COALESCE(MAX(id),0) || ':' || COALESCE(SUM(revision),0) FROM lead_turn_page_ref WHERE thread=?1) AS pages,
+export const THREAD_CHAT_FINGERPRINT_SQL = `WITH ${REPLY_CARDS}
+SELECT
+  (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(pending), 0) || ':' || COALESCE(SUM(chars), 0)
+     FROM visible) AS msgs,
+  (SELECT COALESCE(MAX(id),0) || ':' || COALESCE(SUM(revision),0) FROM pages) AS pages,
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || steps || ':' || COALESCE(finished_at, '') || ':' || COALESCE(failure_reason, '')), '')
-     FROM (SELECT id, state, steps, finished_at, failure_reason
-             FROM mate_turn WHERE approver = ?2 AND thread = ?1 ORDER BY id DESC LIMIT 16)) AS turns,
+     FROM (${["queued", "running", "answered", "failed"].map(state => `
+       SELECT id, state, steps, finished_at, failure_reason FROM mate_turn
+       WHERE approver=?4 AND state='${state}' AND thread=?1`).join(" UNION ALL ")}
+       ORDER BY id DESC LIMIT 16)) AS turns,
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || COALESCE(resolved_at, '') || ':' || length(COALESCE(outcome_json, ''))), '')
      FROM (SELECT id, state, resolved_at, outcome_json
-             FROM lead_proposal WHERE thread = ?1 ORDER BY id ASC)) AS props,
+             FROM cards ORDER BY id ASC)) AS props,
   ${REPLY_TASK_FINGERPRINT} AS tasks,
   (SELECT COALESCE(MAX(turn), 0) || ':' || COUNT(*) FROM lead_ask WHERE thread = ?1) AS asks,
   (SELECT COALESCE(group_concat(message || ':' || status || ':' || revision || ':' || COALESCE(error, '')), '')
      FROM (SELECT message, status, revision, error
-             FROM lead_queue q WHERE q.approver = ?2 AND q.thread = ?1
+             FROM lead_queue q WHERE q.approver = ?4 AND q.thread = ?1
              ORDER BY ${queueSlot("q")})) AS queue,
   (SELECT COALESCE(group_concat(d.id || ':' || d.state || ':' || COALESCE(d.choice, '') || ':' || COALESCE(d.superseded_reason, '')), '')
-     FROM lead_proposal p JOIN decision d ON d.id = json_extract(p.payload_json, '$.decision')
-     WHERE p.thread = ?1 AND p.kind = 'answer') AS decisions,
+     FROM cards p JOIN decision d ON d.id = json_extract(p.payload_json, '$.decision')
+     WHERE p.kind = 'answer') AS decisions,
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(refreshed_at), '')
      FROM thread_pin WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS pins,
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(length(text)), 0)
@@ -630,7 +634,7 @@ export const THREAD_CHAT_FINGERPRINT_SQL = `SELECT
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(MAX(COALESCE(dismissed_at, '')), '')
      FROM decision_anchor WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS anchors,
   (SELECT COALESCE(last_read_key || char(31) || last_read_at, '')
-     FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?2) AS read_mark`;
+     FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?4) AS read_mark`;
 
 export type ThreadChatFingerprints = {
   content: string;
@@ -638,9 +642,20 @@ export type ThreadChatFingerprints = {
   readMark: ChatReadMark | null;
 };
 
+const threadStatements = new WeakMap<Store, { query: Statement; window: ReturnType<typeof prepareReplyWindow> }>();
+
 /** Fast indexed per-thread fingerprint split into content vs per-person read mark (N7). */
 export function threadChatFingerprints(store: Store, threadId: number, approver: string): ThreadChatFingerprints {
-  const row = store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL).get(threadId, approver) as Record<string, unknown> | undefined;
+  let statements = threadStatements.get(store);
+  if (!statements) {
+    statements = {
+      query: store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL),
+      window: prepareReplyWindow(store, thread => store.listVisibleLeadMessages(thread, CHAT_PAGE_MESSAGES)),
+    };
+    threadStatements.set(store, statements);
+  }
+  const { messages, cards } = statements.window(threadId);
+  const row = statements.query.get(threadId, messages, cards, approver);
   const content = `${String(row?.["tasks"] ?? "")}|${String(row?.["msgs"] ?? "")}|${String(row?.["pages"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}|${String(row?.["pins"] ?? "")}|${String(row?.["asides"] ?? "")}|${String(row?.["anchors"] ?? "")}`;
   const readMarkRaw = String(row?.["read_mark"] ?? "");
   const sep = readMarkRaw.indexOf("\u001f");

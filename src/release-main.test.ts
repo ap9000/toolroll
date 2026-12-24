@@ -565,6 +565,10 @@ describe("GitHub as a release from main reads it (release-adapters.ts mainReads)
     const good = fixture();
     expect(await runRelease(options(stateDir()), good.adapters)).toMatchObject({ ok: true });
     expect(good.s.tags.get("v0.9.119")).toBe(M);
+    const dynamic = fixture();
+    dynamic.s.headChecks.find(check => check.id === 71)!.name = "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}";
+    expect(await runRelease(options(stateDir()), dynamic.adapters)).toMatchObject({ ok: true });
+    expect(dynamic.s.tags.get("v0.9.119")).toBe(M);
     const rerun = fixture();
     rerun.s.headChecks.push(...rerun.s.headChecks.filter(run => run.conclusion === "skipped")
       .map(run => ({ ...run, id: run.id! + 10, conclusion: "success" })));

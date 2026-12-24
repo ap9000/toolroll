@@ -79,6 +79,9 @@ struct CanvasHomeView: View {
             path.append(.task(id))
         })
         .discardingLinks()
+        .onChange(of: appState.leadChat.tab) { _, tab in
+            if tab == .lead { dismiss() }
+        }
         // Removed, refused, paired again, demo in or out: the old store is retired for good (nothing it read stays on
         // screen), a new one stands in for the new session, and the Canvas closes.
         .onChange(of: appState.canvasSession) { _, _ in

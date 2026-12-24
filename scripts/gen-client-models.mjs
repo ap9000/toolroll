@@ -242,6 +242,7 @@ const PATH_TYPE_NAMES = {
   "responses.leadChat.messages[].cards[].card.actions[]": { rust: "ChatCardAction", swift: "ChatCardAction" },
   "responses.leadChat.messages[].cards[].primary": { rust: "LeadCardPrimary", swift: "LeadCardPrimary", kind: "tagged_union", tag: "kind" },
   "responses.leadChat.messages[].cards[].links[]": { rust: "LeadLink", swift: "LeadChatLink" },
+  "responses.leadChat.messages[].pageRefs[]": { rust: "LeadPageRef", swift: "LeadPageRef" },
   "responses.leadChat.messages[].ask": { rust: "LeadAsk", swift: "LeadChatAsk" },
 
   // Automations & Projects
@@ -451,6 +452,7 @@ const PATH_TYPE_NAMES = {
   "responses.chatThread.readMark": { rust: "ThreadReadMark", swift: "ThreadReadMark" },
   "responses.chatThread.items[]": { rust: "ThreadItem", swift: "ThreadItem", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.sender": { rust: "ThreadSender", swift: "ThreadSender", kind: "tagged_union", tag: "kind" },
+  "responses.chatThread.items[]#message.pageRefs[]": { rust: "LeadPageRef", swift: "LeadPageRef" },
   "responses.chatThread.items[]#message.blocks[]": { rust: "ThreadBlock", swift: "ThreadBlock", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.blocks[]#paragraph.lines[][]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.blocks[]#list.items[]": { rust: "RoadmapMarkdownListItem", swift: "RoadmapMarkdownListItem" },

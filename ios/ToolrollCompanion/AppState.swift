@@ -332,7 +332,7 @@ final class CompanionAppState {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Bool, Never>?
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
-    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var epoch = 0 { didSet { lastPages = nil } }
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
     @ObservationIgnored private var connectEpoch = 0
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
@@ -437,6 +437,7 @@ final class CompanionAppState {
     /// What the Canvas's reads belong to: when it changes (another pairing, removed, refused, demo in or out), the
     /// Canvas drops everything it read and closes (CanvasStore.swift).
     var canvasSession: String { "\(epoch)|\(activeMacID ?? "-")|\(pairedRecord?.deviceId ?? "-")|\(isTerminal)|\(connection == .unpaired)|\(usesDemoData)" }
+    @ObservationIgnored var lastPages: (session: String, list: RecentPages)?
     var isPaired: Bool { pairedRecord != nil }
 
     /// Cached data is shown under a "Last updated" banner while the Mac can't be reached.

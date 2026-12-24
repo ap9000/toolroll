@@ -92,6 +92,11 @@ struct ChatComposer: View {
                 }
             }
             .composerFill()
+            #if DEBUG
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe(composer: true) }
+            }
+            #endif
             .animation(interactionSpring, value: attachments.isEmpty)
 
             if count > ChatLimits.counterFrom {
@@ -339,3 +344,88 @@ private struct TopToolbarBackdrop: View {
         .allowsHitTesting(false)
     }
 }
+
+#if DEBUG
+/// XCTest waits for animations to finish before returning from tap(). Sample the actual
+/// presentation layers inside the demo instead, from willShow through didShow.
+struct ChatKeyboardProbe: UIViewRepresentable {
+    var composer = false
+    private static weak var field: UIView?
+    private static weak var row: SampleView?
+
+    static func arrowAppeared() { row?.recordArrow() }
+
+    func makeUIView(context: Context) -> UIView {
+        if composer {
+            let view = UIView()
+            Self.field = view
+            return view
+        }
+        let view = SampleView()
+        Self.row = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+
+    final class SampleView: UIView {
+        private var link: CADisplayLink?
+        private var firstGap: CGFloat?
+        private var firstTop: CGFloat?
+        private var moved = false
+        private var frames = 0
+        private var problem: String?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            link?.invalidate()
+            link = nil
+            guard window != nil else { return }
+            isAccessibilityElement = true
+            accessibilityIdentifier = "chat.keyboardSamples"
+            accessibilityLabel = "Keyboard motion"
+            accessibilityValue = "Ready"
+            NotificationCenter.default.addObserver(self, selector: #selector(begin), name: UIResponder.keyboardWillShowNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(end), name: UIResponder.keyboardDidShowNotification, object: nil)
+        }
+
+        func recordArrow() {
+            if link != nil { problem = "Jump button appeared" }
+        }
+
+        @objc private func begin() {
+            guard link == nil else { return }
+            let display = CADisplayLink(target: self, selector: #selector(sample))
+            link = display
+            display.add(to: .main, forMode: .common)
+            sample()
+        }
+
+        @objc private func sample() {
+            guard let window, let field, field.window === window,
+                  let rowLayer = layer.presentation(), let composerLayer = field.layer.presentation() else {
+                problem = "Missing row or composer"
+                return
+            }
+            let row = rowLayer.convert(rowLayer.bounds, to: nil)
+            let top = composerLayer.convert(composerLayer.bounds, to: nil).minY
+            let gap = top - row.maxY
+            if firstGap == nil { firstGap = gap; firstTop = top }
+            if top < (firstTop ?? top) - 1 { moved = true }
+            if row.isEmpty || row.maxY < window.safeAreaInsets.top || gap < 0 || abs(gap - (firstGap ?? gap)) > 12 {
+                problem = "Row bottom \(row.maxY), composer \(top), initial gap \(firstGap ?? 0)"
+            }
+            frames += 1
+        }
+
+        @objc private func end() {
+            guard let link else { return }
+            sample()
+            link.invalidate()
+            self.link = nil
+            accessibilityValue = problem ?? (moved && frames > 2 ? "Passed \(frames)" : "No opening frames")
+        }
+    }
+}
+#endif

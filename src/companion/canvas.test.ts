@@ -90,6 +90,60 @@ function ownerPhone(): PairedDevicePrincipal {
 describe("the Canvas reads, as the phone's account", () => {
   const call = (method: string, params: Record<string, unknown> = {}) => reads.canvas!.call(principal, method, params);
 
+  test("Recent Pages span admitted projects only and never include document bodies or paths", async () => {
+    const owner = ownerPhone();
+    for (const [repo, name] of [[mine.repo, "Shop"], [hidden.repo, "Other"]] as const) {
+      store.upsertProject(repo, name, T0);
+      expect(createPage(repo, "plan", { title: name, actor: owner.accountName, rationale: "Review", body: "Internal notes", genre: "deck",
+        now: new Date(T0.getTime() + Number(repo === hidden.repo) * 1000) }).ok).toBe(true);
+    }
+    const list = (phone: PairedDevicePrincipal) => reads.canvas!.call(phone, "canvas.pages.list", { recent: true });
+    const project = pageProjectId(mine.repo);
+    const result = await list(principal);
+    expect(result).toMatchObject({ projects: [{ id: project, chat: idOf(mine.repo), draftScope: expect.any(String) }],
+      pages: [{ project, slug: "plan", title: "Shop" }], truncated: false });
+    for (const text of [mine.repo, "Internal notes", "Other", idOf(hidden.repo)]) expect(JSON.stringify(result)).not.toContain(text);
+    expect(await list(owner)).toMatchObject({ pages: [{ title: "Other" }, { title: "Shop" }] });
+    await expect(call("canvas.pages.list", { recent: true, canvas: idOf(hidden.repo) })).rejects.toMatchObject({ code: "invalid_params" });
+    store.handle.prepare("UPDATE approver SET role='viewer' WHERE name=?").run(principal.accountName);
+    expect(JSON.stringify(await list(principal))).not.toContain("draftScope");
+    // A project grant change retires the previous pairing.
+    expect(store.setAccountProjects(principal.accountName, [hidden.repo], owner.accountName, T0)).toEqual({ ok: true });
+    await expect(list(principal)).rejects.toMatchObject({ code: "standing_revoked" });
+    revokePairedDeviceRecord(store.handle, owner.deviceId, T0);
+    await expect(list(owner)).rejects.toMatchObject({ code: "standing_revoked" });
+  });
+
+  test("Recent Pages stop checking project folders at the directory limit", async () => {
+    const owner = ownerPhone();
+    const repos = Array.from({ length: 205 }, (_, n) => join(mine.repo, "project-" + n));
+    for (const repo of repos) store.upsertProject(repo, "Project", T0);
+    const checked = new Set<string>();
+    const canvas = createCompanionCanvas({ runtime: {
+      store, clock: () => T0, managedRepos: () => repos, familyOf: () => null,
+      visible: path => {
+        if (path) checked.add(path);
+        return true;
+      },
+    } });
+    expect(await canvas.call(owner, "canvas.pages.list", { recent: true })).toMatchObject({ truncated: true });
+    expect(checked.size).toBeLessThanOrEqual(200);
+  });
+
+  test("Page creation validates the genre and binds it to the saved receipt", async () => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    const { draftScope } = await call("canvas.pages.list", { canvas: idOf(mine.repo) }) as { draftScope: string };
+    const save = (genre: unknown, fields = {}) => call("canvas.page.choose", { project: pageProjectId(mine.repo),
+      slug: "launch", title: "Launch", body: "First", operation: "create", genre, draftScope,
+      idempotencyKey: "b7946e74-b07a-49b8-8664-aae0faf83f26", ...fields });
+    for (const value of ["other", null, 1]) await expect(save(value)).rejects.toMatchObject({ code: "invalid_params" });
+    const saved = await save("user-journey");
+    expect(saved).toMatchObject({ page: { frontmatter: { genre: "user-journey" } } });
+    expect(await save("user-journey")).toEqual(saved);
+    await expect(save("note")).rejects.toMatchObject({ code: "idempotency_key_conflict" });
+    await expect(save("deck", { operation: "update", expectedDigest: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_params" });
+  });
+
   test("Page summaries belong to the person and disappear after project or device revocation", async () => {
     store.upsertProject(mine.repo, "Shop", T0);
     const { verifyApproverStanding } = await import("../principal.js");
@@ -123,7 +177,7 @@ describe("the Canvas reads, as the phone's account", () => {
     store.upsertProject(hidden.repo, "Other", T0);
     const slug = "receipt", project = libraryIdentity(mine.repo)!;
     const list = await call("canvas.pages.list", { canvas: idOf(mine.repo) });
-    expect(list).toMatchObject({ project: { id: project }, total: 0 });
+    expect(list).toMatchObject({ project: { id: project }, total: 0, genres: true });
     const { draftScope } = list as { draftScope: string };
     expect(draftScope).toMatch(/^[a-f0-9]{64}$/);
     const save = (fields: object) => call("canvas.page.choose", { project, slug, draftScope,

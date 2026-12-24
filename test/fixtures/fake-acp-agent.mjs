@@ -127,7 +127,12 @@ process.stdin.on("data", chunk => {
         continue;
       }
       if (mode === "pipe-holder" || mode === "escaped-pipe-holder") {
-        const stray = spawn("sleep", ["300"], { stdio: ["ignore", "inherit", "inherit"], detached: mode === "escaped-pipe-holder" });
+        // On macOS the host can witness the detached child and must then wait for it to exit.
+        // Hold both pipes until the gateway closes its end of stdout (a Node socket pair).
+        // Waiting for the test to kill us after the run returns would deadlock that wait.
+        const stray = mode === "escaped-pipe-holder" && process.platform === "darwin"
+          ? spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: [1, "inherit", "inherit"], detached: true })
+          : spawn("sleep", ["300"], { stdio: ["ignore", "inherit", "inherit"], detached: mode === "escaped-pipe-holder" });
         writeFileSync(join(cwd, "stray.pid"), String(stray.pid));
       }
       if (mode === "ignore-term") { process.on("SIGTERM", () => {}); process.stdin.removeAllListeners("end"); setInterval(() => {}, 1000); }

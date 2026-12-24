@@ -233,8 +233,10 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
       const result = await run(mode);
       expect(Date.now() - started).toBeLessThan(15_000);
       expect(result.kind).toBe("ran");
+      // The group dies with the agent; the detached Mac holder exits on pipe closure.
+      // Don't signal a possibly reused pid (on Linux it belongs to the sandbox's pid namespace).
       const pid = Number(readFileSync(join(worktree, "stray.pid"), "utf8"));
-      try { process.kill(pid, "SIGKILL"); } catch { /* reaped already */ }
+      expect(pid).toBeGreaterThan(0);
     });
   }
 

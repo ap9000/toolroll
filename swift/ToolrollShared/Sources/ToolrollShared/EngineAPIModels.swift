@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "be935dc9b48cd52c792ca374f5db4cd3fc2453605fc04567e44b353366e1bd92"
+    public static let engineContractDigest = "15f8577a7b219881f1a6cf9e254617683bb9a00ca86cc5bca2fb661129568adf"
     public static let engineAPIVersion = 1
 }
 
@@ -2268,6 +2268,20 @@ public struct LeadQueuedMessage: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct LeadPageRef: Codable, Equatable, Sendable {
+    public let id: Int
+    public let latest: Bool
+    public let options: Bool
+    public let revision: Int
+
+    public init(id: Int, latest: Bool, options: Bool, revision: Int) {
+        self.id = id
+        self.latest = latest
+        self.options = options
+        self.revision = revision
+    }
+}
+
 public struct LeadWorkCall: Codable, Equatable, Sendable {
     public let id: String
     public let label: String
@@ -2532,8 +2546,9 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
-    public let id: Int
+    public let workflow: Bool?
     public let taskHeadline: String?
+    public let id: Int
     public let kind: String
     public let label: String
     public let state: String
@@ -2546,9 +2561,10 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = [], taskHeadline: String? = nil) {
-        self.id = id
+    public init(workflow: Bool? = nil, taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+        self.workflow = workflow
         self.taskHeadline = taskHeadline
+        self.id = id
         self.kind = kind
         self.label = label
         self.state = state
@@ -2580,6 +2596,7 @@ public struct LeadChatAsk: Codable, Equatable, Sendable {
 }
 
 public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
+    public let pageRefs: [LeadPageRef]?
     public let updateTitle: String?
     public let earlierUpdate: Bool?
     public let automatic: Bool?
@@ -2589,11 +2606,11 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let activity: String?
     public let work: LeadWork?
     public let createdAt: String
-    public let pageRefs: [LeadPageRef]?
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
-    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil) {
+    public init(pageRefs: [LeadPageRef]? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+        self.pageRefs = pageRefs
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
         self.automatic = automatic
@@ -2603,7 +2620,6 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
         self.activity = activity
         self.work = work
         self.createdAt = createdAt
-        self.pageRefs = pageRefs
         self.cards = cards
         self.ask = ask
     }
@@ -4945,20 +4961,20 @@ public struct ThreadAttachment: Codable, Equatable, Sendable {
 }
 
 public enum ThreadItem: Codable, Equatable, Sendable {
-    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool? = nil, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
+    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool? = nil, pageRefs: [LeadPageRef]? = nil, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
     case aside(key: String, sender: ThreadSender, text: String, at: String, replyTo: String?)
     case pin(key: String, pinKind: String, sender: ThreadSender, text: String, at: String, editedAt: String, revision: Int)
     case decision(key: String, anchorId: Int, decisionKind: String, refId: String, underMessageKey: String?, question: String, options: [String], state: String, answeredBy: String?, at: String, href: String?)
     case other(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, key, sender, text, at, origin, pending, blocks, cards, attachments, replyTo, pinKind, editedAt, revision, anchorId, decisionKind, refId, underMessageKey, question, options, state, answeredBy, href }
+    private enum CodingKeys: String, CodingKey { case kind, key, sender, text, at, origin, pending, pageRefs, blocks, cards, attachments, replyTo, pinKind, editedAt, revision, anchorId, decisionKind, refId, underMessageKey, question, options, state, answeredBy, href }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
         case "message":
-            self = .message(key: try c.decode(String.self, forKey: .key), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), origin: try c.decode(String.self, forKey: .origin), pending: try c.decodeIfPresent(Bool.self, forKey: .pending), blocks: try c.decode([ThreadBlock].self, forKey: .blocks), cards: try c.decode([LeadChatCard].self, forKey: .cards), attachments: try c.decode([ThreadAttachment].self, forKey: .attachments))
+            self = .message(key: try c.decode(String.self, forKey: .key), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), origin: try c.decode(String.self, forKey: .origin), pending: try c.decodeIfPresent(Bool.self, forKey: .pending), pageRefs: try c.decodeIfPresent([LeadPageRef].self, forKey: .pageRefs), blocks: try c.decode([ThreadBlock].self, forKey: .blocks), cards: try c.decode([LeadChatCard].self, forKey: .cards), attachments: try c.decode([ThreadAttachment].self, forKey: .attachments))
         case "aside":
             self = .aside(key: try c.decode(String.self, forKey: .key), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), replyTo: try c.decodeIfPresent(String.self, forKey: .replyTo))
         case "pin":
@@ -4972,7 +4988,7 @@ public enum ThreadItem: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .message(let key, let sender, let text, let at, let origin, let pending, let blocks, let cards, let attachments):
+        case .message(let key, let sender, let text, let at, let origin, let pending, let pageRefs, let blocks, let cards, let attachments):
             try c.encode("message", forKey: .kind)
             try c.encode(key, forKey: .key)
             try c.encode(sender, forKey: .sender)
@@ -4980,6 +4996,7 @@ public enum ThreadItem: Codable, Equatable, Sendable {
             try c.encode(at, forKey: .at)
             try c.encode(origin, forKey: .origin)
             try c.encodeIfPresent(pending, forKey: .pending)
+            try c.encodeIfPresent(pageRefs, forKey: .pageRefs)
             try c.encode(blocks, forKey: .blocks)
             try c.encode(cards, forKey: .cards)
             try c.encode(attachments, forKey: .attachments)

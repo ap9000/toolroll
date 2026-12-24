@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reconcileLanded, type Git } from "./landed-cleanup.js";
-import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy } from "./loop-yield.js";
+import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy } from "./loop-yield.js";
 import type { RemoteMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
@@ -105,7 +105,7 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     } finally { if (!released) holder.exec("ROLLBACK"); holder.close(); }
   });
 
-  test("a brief write another pass also met is waited out, never reported as a lock held for the whole wait", async () => {
+  test.each(["local", "external"])("a brief write another pass also met is waited out, never reported as a lock held for the whole wait (%s)", async source => {
     const file = join(base, "orders.db");
     store = openStore(file);
     const other = new DatabaseSync(file);
@@ -120,13 +120,23 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     const watch = (): void => {
       const busy = writerRecentlyBusy(mine, ever);
       if (busy && !ended) { ended = true; other.exec("ROLLBACK"); }
-      if (ended && !busy) { met = true; markWriterBusy(mine); return; }
+      if (ended && !busy) {
+        met = true;
+        if (source === "local") markWriterBusy(mine);
+        else {
+          // A second connection takes the lock during the handoff without updating our busy mark.
+          other.exec("BEGIN IMMEDIATE");
+          setImmediate(() => { if (other.isOpen) other.exec("ROLLBACK"); });
+        }
+        return;
+      }
       setImmediate(watch);
     };
     setImmediate(watch);
     try {
       await awaitWriter(mine);
       expect(met).toBe(true);
+      expect(other.isTransaction).toBe(false);
       expect(writerRecentlyBusy(mine, ever)).toBe(false);
       // A lock really held past the budget is still let go as busy.
       other.exec("BEGIN IMMEDIATE");
@@ -143,6 +153,43 @@ describe("the worker's reconcile passes never hold the event loop", () => {
       while (performance.now() < until) await slice();
     } finally { clearInterval(canary); }
     expect(turns).toBeGreaterThan(0);
+  });
+
+  test.each(["normal", "high", "resume"] as const)("a shared wake gives each project's %s write its own turn", async priority => {
+    store = openStore(join(base, "orders.db"));
+    const mine = store;
+    // Count turns independently. A sentinel queued inside a write may run after the next project's immediate.
+    let turn = 0;
+    const count = () => { turn++; canary = setImmediate(count); };
+    let canary = setImmediate(count);
+    try {
+      const turns = await Promise.all(Array.from({ length: 7 }, async () => {
+        if (priority === "resume") await awaitWriter(mine, 0, { perProject: true });
+        else expect(await writerFree(mine, 0, { priority, perProject: true })).toBe(true);
+        return turn;
+      }));
+      expect(new Set(turns).size).toBe(7);
+    } finally { clearImmediate(canary); }
+  });
+
+  test.each([
+    { priority: "high", stopping: false },
+    { priority: "high", stopping: true },
+    { priority: "normal", stopping: true },
+  ] as const)("leases and cancelled writers bypass queued turns ($priority, stopping $stopping)", async ({ priority, stopping }) => {
+    store = openStore(join(base, "orders.db"));
+    const mine = store;
+    let stop = false;
+    const order: string[] = [];
+    const normal = Array.from({ length: 7 }, () => projectTurn().then(() => order.push("normal")));
+    const renew = () => writerFree(mine, 0, { priority: "high", perProject: true });
+    const earlier = stopping ? [renew(), renew(), renew()].map(turn => turn.then(() => order.push("earlier"))) : [];
+    const writer = writerFree(mine, 0, { priority, perProject: true, shouldStop: () => stop })
+      .then(free => { order.push("writer"); return free; });
+    stop = stopping;
+    await Promise.all([...normal, ...earlier, writer]);
+    expect(await writer).toBe(!stopping);
+    expect(order.indexOf("writer")).toBeLessThanOrEqual(stopping ? 1 : 0);
   });
 
   test("withPriorityWriter yields normal-priority writerFree callers while a high-priority lease proof waits", async () => {

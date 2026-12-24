@@ -2050,7 +2050,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
         // Chat v2: the thread's key for the timeline window, its read mark, and SSR older cursor + non-message extras.
-        threadKey: data.thread == null ? null : `lead:${data.thread}`,
+        threadKey: data.threadKey ?? null,
+        ...(!isLanding && data.thread != null ? { threadId: data.thread } : {}),
         readMark: data.readMark ?? null,
         older: data.older ?? null,
         extras: data.extras ?? [],

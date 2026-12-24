@@ -1667,12 +1667,16 @@ describe("toolroll release: approve automatically when checks pass", () => {
       for (const releaseFiles of [{ ...proof, head: OTHER }, { ...proof, base: "" }, { only: false as const, why: "not version-only" }]) {
         expect(prChecksVerdict(candidate, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles }).state).toBe("failed");
       }
-      for (const skip of mac) {
+      const dynamic = { ...mac[1]!, name: "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}" };
+      const renamed = [mac[0]!, dynamic, ...node22, ...all()];
+      expect(prChecksVerdict(renamed, SHA, REQUIRED_PR_CHECKS, options).state).toBe("passed");
+      expect(prChecksVerdict(renamed, SHA, REQUIRED_PR_CHECKS, { ...options, releaseFiles: undefined }).state).toBe("failed");
+      for (const skip of [...mac, dynamic]) {
         const withSkip = (change: Partial<CheckRun>) => prChecksVerdict([{ ...skip, ...change }, ...all()], SHA, REQUIRED_PR_CHECKS, options);
         expect(withSkip({ workflowPath: CI_YML + "@refs/pull/694/merge" }).state).toBe("passed");
         for (const change of [{ app: "other" }, { head: OTHER }, { workflowPath: null }, { workflowPath: RC_YML },
           { workflowPath: ".github/workflows/else.yml" }, { workflowPath: CI_YML + "@evil.yml" }, { suite: null },
-          { name: "node 24 · macos shard 1/5" }, { name: skip.name + " extra" }, { conclusion: "failure" }]) {
+          { name: "node 24 · macos shard 1/5" }, { name: "node 24 · macos shard 1/3" }, { name: skip.name + " extra" }, { conclusion: "failure" }]) {
           expect(withSkip(change).state, JSON.stringify(change)).toBe("failed");
         }
         expect(prChecksVerdict([skip, ...all()], SHA, [...REQUIRED_PR_CHECKS, skip.name],

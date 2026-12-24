@@ -85,6 +85,7 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
 export const RELEASE_FILE_SKIPS: readonly string[] = Object.freeze([
   "engine · darwin-arm64",
   "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/5",
+  "node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/${{ matrix.total }}",
 ]);
 const MAC_JOIN = "node 24 · macos-latest";
 const CI_WORKFLOW = ".github/workflows/ci.yml";

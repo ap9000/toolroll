@@ -298,7 +298,6 @@ struct LeadChatView: View {
     /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
     @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.toolrollThemeColors) private var colors
 
     static let handoffActivity = "dev.toolroll.ios.chat"
     fileprivate static let bottomID = "bottom"
@@ -341,6 +340,7 @@ struct LeadChatView: View {
                         .accessibilityLabel("Conversations")
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
                 if chat.handoffURL != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { toolbarHandoff = true } label: { Image(systemName: "laptopcomputer") }
@@ -480,7 +480,10 @@ struct LeadChatView: View {
         .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }
         .task(id: pageTicket) {
             guard pagePhase == .active, !appState.isOffline else { return }
-            await LeadPageWindow.load(replyPages.requested(pageRefs), into: $replyPages) { ids in
+            await LeadPageWindow.load(replyPages.requested(pageRefs), into: $replyPages, disconnected: { error in
+                if error is OfflineError { return true }
+                return error is CompanionConnectionError && !CompanionConnectionPolicy.verdict(for: error).dropsSnapshot
+            }) { ids in
                 try await appState.canvasFetch { try await $0.replyPages(ids) }
             }
         }
@@ -946,6 +949,11 @@ struct LeadChatView: View {
                         ending
                         ForEach(layout.afterLive) { row($0) }
                     }
+                    #if DEBUG
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
+                    }
+                    #endif
                     Color.clear
                         .frame(height: LeadSpacing.end)
                         .id(Self.bottomID)
@@ -962,6 +970,7 @@ struct LeadChatView: View {
                 userScrolling: userScrolling,
                 rowOpened: rowOpened,
                 coordinateSpaceName: "leadChatScroll",
+                onResize: { proxy.scrollTo(Self.bottomID, anchor: .bottom) },
                 onCatchUp: {
                     scrollThrottler.request(throttled: chat.isStreaming) {
                         guard scrollFollow.followingBottom, !userScrolling else { return }
@@ -971,9 +980,6 @@ struct LeadChatView: View {
             ))
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
-            // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
-            // stays in view above the composer.
-            .modifier(KeepsEndInView(following: scrollFollow.followingBottom) { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             .onAppear {
                 Self.signposter.emitEvent("LeadThreadOpen")
                 if scrollFollow.followingBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
@@ -991,24 +997,10 @@ struct LeadChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.manualRefresh() }
-            // Sits in the transcript's bottom safe area inset so the glass control stays clear of the last visible line.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom) {
                 if scrollFollow.showsJumpButton && !items.isEmpty {
                     JumpToLatestButton(newReply: scrollFollow.newReply) { scroll(proxy) }
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
-                        .frame(maxWidth: .infinity)
-                        .background(colors.surfaceWindow)
-                        .overlay(alignment: .top) {
-                            LinearGradient(
-                                colors: [colors.surfaceWindow.opacity(0), colors.surfaceWindow],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: 14)
-                            .offset(y: -14)
-                            .allowsHitTesting(false)
-                        }
+                        .padding(.bottom, 8)
                 }
             }
             .background {
@@ -1352,16 +1344,17 @@ private struct LeadTurn<Content: View>: View {
     }
 }
 
+/// Let the native anchor move with the keyboard transaction. A separate scroll animation trails the composer.
 /// Opens at the newest message and stays there as the conversation grows. Reading further up, or with a row opening under
 /// the finger, what is above stays still instead.
-private struct EndAnchor: ViewModifier {
+struct EndAnchor: ViewModifier {
     let following: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.defaultScrollAnchor(.bottom).defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         } else {
-            content.defaultScrollAnchor(.bottom)
+            content.defaultScrollAnchor(following ? .bottom : nil)
         }
     }
 }
@@ -1585,6 +1578,9 @@ struct JumpToLatestButton: View {
         .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
         .accessibilityHint("Scrolls to the newest message")
         .accessibilityIdentifier("chat.jumpToLatest")
+        #if DEBUG
+        .onAppear { ChatKeyboardProbe.arrowAppeared() }
+        #endif
     }
 }
 
@@ -1637,6 +1633,7 @@ struct BottomTracker: ViewModifier {
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
     let coordinateSpaceName: String
+    let onResize: () -> Void
     let onCatchUp: () -> Void
     @State private var viewport17 = Viewport17()
 
@@ -1644,6 +1641,7 @@ struct BottomTracker: ViewModifier {
         var height: CGFloat = 0
         var topInset: CGFloat = 0
         var bottomInset: CGFloat = 0
+        var visibleHeight: CGFloat { max(0, height - topInset - bottomInset) }
     }
 
     func body(content: Content) -> some View {
@@ -1671,16 +1669,21 @@ struct BottomTracker: ViewModifier {
                         )
                         Color.clear
                             .onAppear { viewport17 = next }
-                            .onChange(of: next) { _, updated in viewport17 = updated }
+                            .onChange(of: next) { old, updated in
+                                viewport17 = updated
+                                // Use the keyboard's layout transaction, with no spring or did-show scroll.
+                                if !userScrolling, !rowOpened(), follow.needsEndAnchor(from: old.visibleHeight, to: updated.visibleHeight) {
+                                    onResize()
+                                }
+                            }
                     }
                 )
                 .onPreferenceChange(ChatScrollContentFrameKey.self) { frame in
                     guard frame != .zero, viewport17.height > 0 else { return }
-                    let visibleHeight = max(0, viewport17.height - viewport17.topInset - viewport17.bottomInset)
                     let metrics = ChatScrollMetrics(
                         contentOffsetY: Double(viewport17.topInset - frame.minY),
                         contentHeight: Double(frame.height),
-                        viewportHeight: Double(visibleHeight)
+                        viewportHeight: Double(viewport17.visibleHeight)
                     ).quantized
                     apply(metrics)
                 }
@@ -1744,64 +1747,6 @@ private struct EndOvershootFix18: ViewModifier {
                 past = now
                 if now && idle { fix() }
             }
-    }
-}
-
-/// The keyboard and the composer either deepen the bottom inset or shrink the visible viewport. When either happens
-/// while the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
-struct KeepsEndInView: ViewModifier {
-    var following = true
-    let scrollToEnd: () -> Void
-    @State private var keyboardPinned = false
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content
-                .onScrollPhaseChange { _, phase in
-                    if phase == .interacting { keyboardPinned = false }
-                }
-                .onScrollGeometryChange(for: EndState.self) { geometry in
-                    let visibleBottom = geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height
-                    return EndState(
-                        inset: geometry.contentInsets.bottom,
-                        viewport: geometry.containerSize.height,
-                        content: geometry.contentSize.height,
-                        gap: geometry.contentSize.height - visibleBottom
-                    )
-                } action: { old, new in
-                    let shrank = new.inset > old.inset + 1 || new.viewport < old.viewport - 1
-                    if shrank && (following || keyboardPinned) && (old.gap < 80 || keyboardPinned) {
-                        keyboardPinned = true
-                        withAnimation(interactionSpring) { scrollToEnd() }
-                    } else if !shrank && new.gap >= 80 && new.content != old.content {
-                        // The content grew past the end. A gap alone is the scroll to the end still on its way.
-                        keyboardPinned = false
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                    if keyboardPinned {
-                        withAnimation(interactionSpring) { scrollToEnd() }
-                        keyboardPinned = false
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                    keyboardPinned = false
-                }
-        } else {
-            content
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = following }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                    if keyboardPinned { withAnimation(interactionSpring) { scrollToEnd() } }
-                    keyboardPinned = false
-                }
-        }
-    }
-
-    private struct EndState: Equatable {
-        let inset: CGFloat
-        let viewport: CGFloat
-        let content: CGFloat
-        let gap: CGFloat
     }
 }
 
