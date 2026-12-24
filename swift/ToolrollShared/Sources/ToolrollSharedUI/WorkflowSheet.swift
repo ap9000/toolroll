@@ -82,9 +82,11 @@ public struct WorkflowSheet: View {
                 if hasActions {
                     HStack(spacing: 12) {
                         Spacer(minLength: 0)
-                        secondary.buttonStyle(.bordered).controlSize(.large)
+                        secondary.buttonStyle(.bordered)
                         primary.buttonStyle(.borderedProminent)
                     }
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(Color(uiColor: .systemGroupedBackground))
                 }
@@ -125,6 +127,8 @@ public struct WorkflowSheet: View {
     private func grouped<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         #if os(iOS)
         List { content() }.listStyle(.insetGrouped)
+            .listSectionSpacing(20)
+            .contentMargins(.top, 8, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Color(uiColor: .systemGroupedBackground))
             .scrollDismissesKeyboard(.interactively)
@@ -192,7 +196,7 @@ public struct WorkflowSheet: View {
         } label: {
             Text(verbatim: label)
                 #if os(iOS)
-                .frame(minHeight: 44)
+                .frame(minWidth: 56)
                 .opacity(busy ? 0 : 1)
                 .overlay { if busy { ProgressView().controlSize(.small) } }
                 #endif

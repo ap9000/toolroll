@@ -241,6 +241,7 @@ struct LeadChatView: View {
     @State private var showThreads = false
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
+    @State private var workflowOnMac = false
     @State private var showArchived = false
     @State private var editingQueue = false
     @State private var queueBefore: [Int] = []
@@ -478,9 +479,12 @@ struct LeadChatView: View {
 
     var body: some View {
         conversationSheets
-        .sheet(item: $workflow, onDismiss: { Task { await chat.refresh() } }) { card in
+        .sheet(item: $workflow, onDismiss: {
+            if workflowOnMac { workflowOnMac = false; handoffTask = nil; showOpenOnMac = true }
+            Task { await chat.refresh() }
+        }) { card in
             PhoneWorkflowSheet(app: appState, proposal: card.id,
-                               onMac: { handoffTask = nil; showOpenOnMac = true },
+                               onMac: { workflowOnMac = true },
                                dismissDraft: { chat.dismissCard(card.id) })
         }
         .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }

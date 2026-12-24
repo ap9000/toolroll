@@ -218,6 +218,9 @@ struct ChatMessageRow: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("lead.workflow.\(card.id)")
                 .disabled(!canActOnCards)
+            if case .refused(let words)? = cardOutcomes[card.id], card.showsTapRefusal {
+                Text(verbatim: words).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         } else if let direct = card.direct, let id = direct.threadId, let onDirect,
            !direct.reply || direct.message != nil,
            let item = threads.first(where: { $0.id == id }) {
