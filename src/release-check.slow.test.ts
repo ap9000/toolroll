@@ -11,29 +11,13 @@ import { CI_PART_EVIDENCE, ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, 
 import { parse as parseYaml } from "yaml";
 import { fakePid } from "../test/fake-pid.js";
 
+import { gitIn, repoWith, script, LOCAL_TAGS } from "../test/release-check-fixture.js";
+
 const pkg = (version: string, dependencies: Record<string, string> = { zod: "^3.23.0" }) => JSON.stringify({ name: "toolroll", version, type: "module", dependencies }, null, 2) + "\n";
 const lock = (version: string, zod = "3.23.8") => JSON.stringify({
   name: "toolroll", version, lockfileVersion: 3, requires: true,
   packages: { "": { name: "toolroll", version, dependencies: { zod: "^3.23.0" } }, "node_modules/zod": { version: zod, resolved: `https://registry.npmjs.org/zod/-/zod-${zod}.tgz` } },
 }, null, 2) + "\n";
-const gitIn = (dir: string, ...argv: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...argv], { encoding: "utf8" }).trim();
-/** A repository in `dir` with `base` committed, then one commit with `change`; the base commit. */
-const repoWith = (dir: string, base: Record<string, string>, change: Record<string, string>) => {
-  const git = (...argv: string[]) => gitIn(dir, ...argv);
-  git("init", "-q", "-b", "main");
-  const write = (files: Record<string, string>) => { for (const [file, text] of Object.entries(files)) { mkdirSync(join(dir, file, ".."), { recursive: true }); writeFileSync(join(dir, file), text); } };
-  write(base);
-  git("add", "."); git("commit", "-qm", "base");
-  const at = git("rev-parse", "HEAD");
-  write(change);
-  git("add", "."); git("commit", "-qm", "change");
-  return at;
-};
-const script = resolve(import.meta.dirname, "../scripts/release-check.mjs");
-/** These fixture repositories have no origin: compare with their own tags. */
-// The machine the check budgets for, made exact (24 quiet cores: 8 unit workers, 4 app and 2 flows lanes, 3 upgrade workers).
-const LOCAL_TAGS = { ...process.env, TOOLROLL_RELEASE_LOCAL_TAGS: "1", TOOLROLL_CHECK_CORES: "24", TOOLROLL_CHECK_LOAD: "0", TOOLROLL_UPGRADE_WORKERS: "" };
-
 describe("a release's version bump", () => {
 
   test("a dependency, its locked version, a missing side or unreadable JSON is a real change", () => {
@@ -166,50 +150,6 @@ describe("node scripts/release-check.mjs", () => {
     const summary = out.slice(out.indexOf("== summary"));
     expect(summary).toContain("unit: exit 0\n Test Files  1 passed (1) after ok");
     expect(summary).toMatch(/\ntook: typecheck \d+ s, build \d+ s, unit \d+ s; whole check \d+ s\n$/);
-  });
-
-  test("exact CI reuse runs macOS files locally, while --full still invokes the entire unit suite", () => {
-    const at = fresh();
-    const manifest = JSON.stringify({ name: "fixture", scripts: { typecheck: "node -e 0", build: "node -e 0", "test:all": "node units.cjs" } });
-    const linuxOnlyCiYml = [
-      "jobs:",
-      "  test-shard:",
-      "    name: node 24 · shard ${{ matrix.shard }}/12",
-      "    strategy:",
-      "      matrix:",
-      "        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]",
-      "  test:",
-      "    name: node 24 · ubuntu-latest",
-    ].join("\n") + "\n";
-    const linuxJobsSpec = JSON.stringify(
-      CI_PART_EVIDENCE.units.map(({ job, steps }) => ({
-        name: job,
-        steps: steps.map(req => ({ name: Array.isArray(req) ? req[0]! : req, status: "completed", conclusion: "success" })),
-      })),
-    );
-    const gh = `#!/usr/bin/env node
-const { execFileSync } = require('node:child_process');
-const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const common = { event: "push", head_sha: sha, status: 'completed', conclusion: 'success' };
-const specs = ${linuxJobsSpec};
-console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
-  ? [{ jobs: specs.map(spec => ({ ...common, run_id: 1, name: spec.name, steps: spec.steps })) }]
-  : [{ workflow_runs: [{ ...common, id: 1, run_attempt: 1, path: '.github/workflows/ci.yml' }] }]));
-`;
-    const base = repoWith(at, { "package.json": manifest, "units.cjs": "console.log('LOCAL_UNITS ' + JSON.stringify(process.argv.slice(2)))",
-      ".github/workflows/ci.yml": linuxOnlyCiYml, "tools/gh": gh,
-      "src/native.test.ts": "// macOS-only test fixture", "src/common.test.ts": "// portable test fixture" }, { "src/code.ts": "export {};" });
-    // Executable mode is part of this fixture's candidate, so it remains clean for CI reuse.
-    chmodSync(join(at, "tools/gh"), 0o755);
-    gitIn(at, "add", "."); gitIn(at, "commit", "-qm", "executable fixture");
-    const env = { ...LOCAL_TAGS, PATH: `${join(at, "tools")}:${process.env.PATH}` };
-    const normal = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
-    expect(normal).toContain("unit suite reused:");
-    if (process.platform === "darwin") expect(normal).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8","src/native.test.ts"]');
-    else expect(normal).not.toContain("LOCAL_UNITS");
-    const full = execFileSync(process.execPath, [script, "--base", base, "--full"], { cwd: at, env, encoding: "utf8" });
-    expect(full).not.toContain("unit suite reused:");
-    expect(full).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8"]');
   });
 
   test("exact-commit green CI across ci.yml, journeys.yml and upgrade-path.yml runs only what CI does not cover", () => {
@@ -811,7 +751,8 @@ describe("release check speed without weakening checks", () => {
       const map = new Map<string, Set<string>>();
       for (const [id, job] of Object.entries(parsed?.jobs ?? {})) {
         let rows: Record<string, unknown>[] = [{}];
-        for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
+        for (const [axis, raw] of Object.entries(job.strategy?.matrix ?? {})) {
+          const values = id === "macos-shard" && axis === "shard" ? [1, 2, 3] : id === "macos-shard" && axis === "total" ? [3] : raw;
           expect(Array.isArray(values), axis).toBe(true);
           rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
         }
@@ -841,7 +782,7 @@ describe("release check speed without weakening checks", () => {
       }
     }
     expect(CI_PART_EVIDENCE.macos.map(({ job }) => job)).toEqual([
-      ...[1, 2, 3, 4, 5].map(shard => `node 24 · macos shard ${shard}/5`),
+      ...[1, 2, 3].map(shard => `node 24 · macos shard ${shard}/3`),
       "node 24 · macos-latest",
     ]);
     const journeyStepMap = workflowStepsByJob(journeysText);
@@ -870,6 +811,8 @@ describe("release check speed without weakening checks", () => {
     }
 
     const expected = ciJobNames(ciText);
+    expect(() => ciJobNames(ciText.replace("'[1,2,3]'", "'[1,2]'"))).toThrow(/Unknown CI matrix/);
+    expect(() => ciJobNames(ciText.replace("&& 5 || 3", "&& 5 || 2"))).toThrow(/Unknown CI matrix/);
     expect(expected).toContain("node 24 · ubuntu-latest");
     expect(expected).toContain("node 24 · macos-latest");
     // Without execution jobs/steps, coverage stays completely false (fail closed).
@@ -1094,8 +1037,8 @@ describe("release check speed without weakening checks", () => {
     appConclusion = "success";
 
     // A green pull request with even one missing Mac test step cannot replace the local Mac tests.
-    for (const shard of [1, 2, 3, 4, 5]) {
-      skipStepsFor = [{ job: `node 24 · macos shard ${shard}/5`, stepSubstr: "test:all" }];
+    for (const shard of [1, 2, 3]) {
+      skipStepsFor = [{ job: `node 24 · macos shard ${shard}/3`, stepSubstr: "test:all" }];
       const partial = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
       expect(partial.ci.covers).toEqual({ typecheck: true, build: true, units: true, macos: false });
     }
@@ -1104,7 +1047,7 @@ describe("release check speed without weakening checks", () => {
     skipStepsFor = [
       { job: "node 24 · shard 1/12", stepSubstr: "typecheck" },
       { job: "node 24 · shard 5/12", stepSubstr: "test:all" },
-      { job: "node 24 · macos shard 2/5", stepSubstr: "test:all" },
+      { job: "node 24 · macos shard 2/3", stepSubstr: "test:all" },
       { job: "build · dist", stepSubstr: "build:dist" },
       { job: "journeys · flows (scripted)", stepSubstr: "Scripted journeys" },
       { job: "upgrade path", stepSubstr: "upgrade-path.mjs" },

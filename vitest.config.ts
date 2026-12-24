@@ -1,25 +1,28 @@
+import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { join } from "node:path";
+import { planWorkers } from "./scripts/ci-timings.mjs";
 import { defineConfig } from "vitest/config";
 import { laneFiles } from "./scripts/ci-shards.mjs";
 import TimedSequencer from "./test/shard-sequencer.js";
 
-/** TOOLROLL_TEST_LANE=macos: only the macOS lane's files (scripts/ci-shards.mjs LANES; CI's macOS shards run it, Linux
- * runs everything). Unset or `all`: the whole suite. */
+// The isolated CI runner has no base checkout. Its trusted harness supplies both trees' selection.
 const lane = process.env["TOOLROLL_TEST_LANE"];
+const macPr = lane === "macos-pr" && process.env["CI"] === "true";
 
 export default defineConfig({
   test: {
     provide: { custodySeed: process.env["TOOLROLL_CUSTODY_SEED"] ?? "" },
     // Review snapshots under output/ are artifacts, never runnable suites. The attack suite (test/attacks) runs with
     // everything else, and on its own through its config there.
-    include: lane === undefined || lane === "" || lane === "all" ? ["src/**/*.test.ts", "test/attacks/**/*.test.ts"] : laneFiles(import.meta.dirname, lane),
+    include: lane === undefined || lane === "" || lane === "all" ? ["src/**/*.test.ts", "test/attacks/**/*.test.ts"]
+      : macPr ? JSON.parse(readFileSync(join(import.meta.dirname, ".macos-pr.json"), "utf8")) as string[]
+      : laneFiles(import.meta.dirname, lane),
     setupFiles: ["./test/setup-state.ts", "./test/file-hang-guard.ts"],
     // The run's own temp root first (every worker inherits it; the teardown removes it), then the build.
     globalSetup: ["./test/temp-root.ts", "./test/ensure-build.ts"],
-    // These files launch real processes (git, bwrap, toolroll-engine, SQLite writers): leave one core free on both
-    // local machines and CI runners (3 on 4-core ubuntu-24.04, 2 on 3-core macos-latest), capped at 2–8 workers.
-    // VITEST_MAX_WORKERS sets it.
-    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || Math.min(8, Math.max(2, availableParallelism() - 1)),
+    // Leave one core free outside the short hosted Mac lane, including on nightly's full suite.
+    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || (macPr ? planWorkers(lane).darwin : Math.min(8, Math.max(2, availableParallelism() - 1))),
     // Forks with per-file isolation stay: setup-state.ts points each file's
     // process.env at its own database, and modules keep per-process caches
     // (attestations, prepared statements) that must not leak between files.

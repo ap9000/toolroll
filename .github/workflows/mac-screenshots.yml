@@ -19,7 +19,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  priority:
+    name: mac-screenshots scheduling
+    permissions:
+      actions: read
+    uses: ./.github/workflows/mac-priority.yml
+
   screenshots:
+    needs: priority
+    if: ${{ !cancelled() }}
     name: Mac UI screenshots (offscreen)
     runs-on: macos-15
     timeout-minutes: 30

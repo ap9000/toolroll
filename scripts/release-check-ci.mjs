@@ -10,7 +10,7 @@ const ALLOWED_EVENTS = new Set(["push", "pull_request"]);
 const EMPTY_COVERAGE = Object.freeze({ typecheck: false, build: false, units: false, macos: false });
 
 const LINUX_SHARDS = Array.from({ length: 12 }, (_, i) => i + 1);
-const MACOS_SHARDS = Array.from({ length: 5 }, (_, i) => i + 1);
+const MACOS_SHARDS = [1, 2, 3];
 
 /**
  * Explicit execution-evidence contract for CI substitution: each releasable part names the exact workflow jobs that
@@ -76,10 +76,10 @@ export const CI_PART_EVIDENCE = Object.freeze({
   ]),
   macos: Object.freeze([
     ...MACOS_SHARDS.map(shard => Object.freeze({
-      job: `node 24 · macos shard ${shard}/5`,
+      job: `node 24 · macos shard ${shard}/${MACOS_SHARDS.length}`,
       steps: Object.freeze([
         "Tested commit",
-        `Run "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${shard}/5`,
+        `Run "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${shard}/${MACOS_SHARDS.length}`,
       ]),
     })),
     Object.freeze({
@@ -128,8 +128,13 @@ export function ciJobNames(workflow) {
   if (!jobs || Object.keys(jobs).length === 0) throw Error("No CI jobs");
   return Object.entries(jobs).flatMap(([id, job]) => {
     let rows = [{}];
-    for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
-      if (["include", "exclude"].includes(axis) || !Array.isArray(values) || values.some(v => !["string", "number", "boolean"].includes(typeof v))) throw Error("Unknown CI matrix");
+    for (const [axis, raw] of Object.entries(job.strategy?.matrix ?? {})) {
+      // Only the exact CI expressions have a known expansion for pull requests and pushes.
+      // Nightly calls the workflow with "all" and cannot supply release evidence.
+      let values = raw;
+      if (id === "macos-shard" && axis === "shard" && raw === "${{ fromJSON(inputs.macos_lane == 'all' && '[1,2,3,4,5]' || '[1,2,3]') }}") values = MACOS_SHARDS;
+      if (id === "macos-shard" && axis === "total" && Array.isArray(raw) && raw.length === 1 && raw[0] === "${{ inputs.macos_lane == 'all' && 5 || 3 }}") values = [MACOS_SHARDS.length];
+      if (["include", "exclude"].includes(axis) || !Array.isArray(values) || values.some(v => !["string", "number", "boolean"].includes(typeof v) || String(v).includes("${{"))) throw Error("Unknown CI matrix");
       rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
     }
     return rows.map(row => {
