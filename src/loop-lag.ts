@@ -62,7 +62,7 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
     if (lagMs > thresholdMs) {
       const labels = [...new Set([...activeAtLastTick, ...enteredSinceLastTick, ...active.keys()])];
       const during = labels.length === 0 ? "idle" : labels.join(", ");
-      const detail = longest === null ? "" : ` — longest measured sync: ${longest.label} ${longest.ms}ms`;
+      const detail = longest === null || longest.ms < lagMs / 10 ? "" : ` — longest measured sync: ${longest.label} ${longest.ms}ms`;
       options.say(`event loop blocked for ${(lagMs / 1000).toFixed(1)}s (${during})${detail}`);
     }
     longest = null;

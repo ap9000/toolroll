@@ -14,12 +14,34 @@ function loopTurn(): Promise<void> {
   return new Promise(done => setImmediate(done));
 }
 
-// A batch of setImmediate callbacks can still monopolise one turn. Chain their starts instead, so
-// timers run between projects. Never queue behind another project's asynchronous work.
-let nextTurn = Promise.resolve();
-export function projectTurn(): Promise<void> {
-  nextTurn = nextTurn.then(loopTurn);
-  return nextTurn;
+// Start one project per turn. Pick the next caller *when the turn arrives* so a lease can
+// overtake queued work. A stopped lease needn't wait for even the other leases to drain.
+const projects: (() => void)[] = [];
+type LeaseTurn = { done: () => void; shouldStop: (() => boolean) | undefined; reject: (error: unknown) => void };
+const leases = new Set<LeaseTurn>();
+
+function giveTurn(): void {
+  for (const lease of leases) {
+    try {
+      if (!lease.shouldStop?.()) continue;
+      lease.done();
+    } catch (error) { lease.reject(error); }
+    leases.delete(lease);
+  }
+  const next = leases.values().next().value;
+  if (next) {
+    leases.delete(next);
+    next.done();
+  } else projects.shift()?.();
+  if (leases.size || projects.length) setImmediate(giveTurn);
+}
+
+export function projectTurn(priority: WriterPriority = "normal", shouldStop?: () => boolean): Promise<void> {
+  return new Promise((done, reject) => {
+    if (!leases.size && !projects.length) setImmediate(giveTurn);
+    if (priority === "high") leases.add({ done, shouldStop, reject });
+    else projects.push(done);
+  });
 }
 
 /** A step to await between units of work: a turn of the loop once `sliceMs` has gone by since the last one. */
@@ -104,9 +126,9 @@ export async function writerFree(
   const deadline = performance.now() + budgetMs;
   // A shared wake or overdue timers can start every project together. Stagger even the
   // uncontended path, before probing, so neither stale probes nor slow commits pile up.
-  if (options.perProject) await projectTurn();
   let waited = false;
   for (;;) {
+    if (options.perProject) await projectTurn(options.priority, options.shouldStop);
     if (options.shouldStop?.() === true || isClosed()) return false;
     // Yield to waiting high-priority lease proofs before competing for SQLite's write lock.
     if (!high && (priorityWaiters.get(db) ?? 0) > 0) {
@@ -142,11 +164,11 @@ export async function writerFree(
     if (!busy) {
       lastBusy.delete(db);
       // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.
-      if (waited && !high) {
+      if (waited && !high && !options.perProject) {
+        // An external writer can take the lock during the turn without leaving a local busy mark.
+        waited = false;
         await projectTurn();
-        // Another pass met the lock during that turn: keep waiting on this caller's own budget. Callers used to look
-        // once more themselves and let the round go, so a write of a few milliseconds read as a lock held for seconds.
-        if (lastBusy.has(db) && performance.now() < deadline) continue;
+        continue;
       }
       return options.shouldStop?.() !== true && !isClosed();
     }
@@ -172,6 +194,6 @@ export class WriterBusy extends Error {
 
 /** writerFree, or WriterBusy once `budgetMs` has gone by with the lock still held: a pass's round is let go instead of
  * waiting it out synchronously, statement by statement, with the whole worker stopped behind it. */
-export async function awaitWriter(store: Pick<Store, "raw">, budgetMs: number = WRITER_WAIT_MS): Promise<void> {
-  if (!(await writerFree(store, budgetMs))) throw new WriterBusy();
+export async function awaitWriter(store: Pick<Store, "raw">, budgetMs: number = WRITER_WAIT_MS, options: { perProject?: boolean } = {}): Promise<void> {
+  if (!(await writerFree(store, budgetMs, options))) throw new WriterBusy();
 }

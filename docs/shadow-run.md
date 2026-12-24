@@ -45,9 +45,10 @@ fairest: both see the same machine), and compare.
    inside the same fence.
 4. Drives the console the whole time, signed in: `/healthz` every 2 s, `/work/rows` (each view in turn) every 5 s,
    `/agents/live` and `/engine/projects` every 10 s, and one `/live` stream held open.
-5. Records every `event loop blocked for Xs (labels)` line of both roles (their own monitor, `src/loop-lag.ts`, the
-   same lines the live service log shows), the engine's own `engine runtime blocked` lines and its metrics snapshot
-   every 20 s (`TOOLROLL_ENGINE_METRICS_EVERY_S`).
+5. Records both roles' pauses, such as `event loop blocked for 1.5s (project: tick) — longest measured sync: project: tick 240ms`.
+   Labels span waits. The timing covers only work before the first await and appears when it accounts for at least
+   a tenth of the pause. Also records the engine's `engine runtime blocked` lines and its metrics snapshot every 20 s
+   (`TOOLROLL_ENGINE_METRICS_EVERY_S`).
 6. Stops both roles (the parent's stop, then each process group, proved gone), deletes the copy (`--keep` keeps it),
    prints the summary and the verdict, and leaves the logs and `summary.json` in the throwaway folder.
 

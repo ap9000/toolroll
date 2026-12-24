@@ -1334,27 +1334,29 @@ let lazyFetchOverride: boolean | undefined;
  * avoiding xcrun's cold `xcodebuild` invocations which can take >15 s for a fresh user under load). Null when
  * unavailable or not a regular non-world-writable binary inside `/Applications/` or `/Library/Developer/`. */
 let darwinSystemGit: string | null | undefined;
+const developerEnv = { PATH: "/usr/bin:/bin", HOME: "/nonexistent" };
+function developerGit(devDir: string): string | null {
+  try {
+    if (!isAbsolute(devDir)) return null;
+    const devReal = realpathSync(devDir);
+    if (!devReal.startsWith("/Applications/") && !devReal.startsWith("/Library/Developer/")) return null;
+    const direct = realpathSync(join(devReal, "usr", "bin", "git"));
+    if (!direct.startsWith(`${devReal}/`) || direct === "/usr/bin/git") return null;
+    const held = lstatSync(direct);
+    if (!held.isFile() || (held.mode & 0o002) !== 0) return null;
+    accessSync(direct, fsConstants.X_OK);
+    return direct;
+  } catch {
+    return null;
+  }
+}
 function resolveDarwinSystemGit(limit?: Limit): string | null {
   if (darwinSystemGit !== undefined) return darwinSystemGit;
-  try {
-    const probed = spawnSync("/usr/bin/xcode-select", ["-p"], {
-      cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
-      env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
-    });
-    if (limit && probed.status === null) return null; // Never cache a shortened probe's timeout.
-    const devDir = probed.status === 0 ? probed.stdout.trim() : "";
-    if (!isAbsolute(devDir)) return darwinSystemGit = null;
-    const devReal = realpathSync(devDir);
-    if (!devReal.startsWith("/Applications/") && !devReal.startsWith("/Library/Developer/")) return darwinSystemGit = null;
-    const direct = realpathSync(join(devReal, "usr", "bin", "git"));
-    if (!direct.startsWith(`${devReal}/`) || direct === "/usr/bin/git") return darwinSystemGit = null;
-    const held = lstatSync(direct);
-    if (!held.isFile() || (held.mode & 0o002) !== 0) return darwinSystemGit = null;
-    accessSync(direct, fsConstants.X_OK);
-    return darwinSystemGit = direct;
-  } catch {
-    return darwinSystemGit = null;
-  }
+  const probed = spawnSync("/usr/bin/xcode-select", ["-p"], {
+    cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"], env: developerEnv,
+  });
+  if (probed.status === null) return null; // Never cache a timeout.
+  return darwinSystemGit = developerGit(probed.status === 0 ? probed.stdout.trim() : "");
 }
 /** The git executable `file` names, as the real path it runs (a bare name looked up on `pathEnv`), or `file` itself. */
 function gitExecutablePath(file: string, pathEnv: string | undefined = process.env["PATH"]): string {
@@ -1369,6 +1371,42 @@ export function resolveGitExecutable(file = "git", pathEnv: string | undefined =
   const resolved = gitExecutablePath(file, pathEnv);
   return resolved === "/usr/bin/git" ? (resolveDarwinSystemGit(limit) ?? file) : file;
 }
+const versionArgs = ["--no-lazy-fetch", "version"];
+const versionEnv = () => ({ PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" });
+
+/** A normal nonzero exit can mean an older git. A missing answer must never become a cached capability. */
+function workerProbe(file: string, args: string[], env: Record<string, string>): Promise<string | null> {
+  return new Promise((done, reject) => {
+    execFile(file, args, { cwd: "/", encoding: "utf8", timeout: setupTimeout(), killSignal: "SIGKILL", env }, (error, stdout) => {
+      if (!error) done(stdout.trim());
+      else if (typeof error.code === "number" && !error.killed && !error.signal) done(null);
+      else reject(new Error("the git version couldn't be checked"));
+    });
+  });
+}
+
+// Share startup work across concurrent watches. Only completed answers live on in the ordinary caches.
+const preparingGit = new Map<string, Promise<void>>();
+export function prepareWorkerGit(): Promise<void> {
+  const file = gitExecutablePath("git");
+  if (!isAbsolute(file)) return Promise.reject(new Error("the git version couldn't be checked"));
+  const pending = preparingGit.get(file);
+  if (pending) return pending;
+  const check = (async () => {
+    let executable = file;
+    if (process.platform === "darwin" && file === "/usr/bin/git") {
+      if (darwinSystemGit === undefined) darwinSystemGit = developerGit(await workerProbe("/usr/bin/xcode-select", ["-p"], developerEnv) ?? "");
+      executable = darwinSystemGit ?? file;
+    }
+    if (lazyFetchOverride === undefined && !lazyFetchByGit.has(executable)) {
+      const answer = await workerProbe(executable, versionArgs, versionEnv());
+      lazyFetchByGit.set(executable, answer !== null);
+    }
+  })().finally(() => preparingGit.delete(file));
+  preparingGit.set(file, check);
+  return check;
+}
+
 /** Asked once per git executable (eval-harness review 2, follow-up): a fixed git given to viewedGitSync is probed
  * itself, never answered for by the one PATH names. */
 export function lazyFetchSupported(gitFile = "git", limit?: Limit): boolean {
@@ -1376,9 +1414,11 @@ export function lazyFetchSupported(gitFile = "git", limit?: Limit): boolean {
   const executable = gitExecutablePath(resolveGitExecutable(gitFile, undefined, limit));
   let known = lazyFetchByGit.get(executable);
   if (known === undefined) {
-    const probe = spawnSync(executable, ["--no-lazy-fetch", "version"], { cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
-    if (limit && probe.status === null) throw new Error("the git version couldn't be checked");
+    const probe = spawnSync(executable, versionArgs, { cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"], env: versionEnv() });
+    if (probe.status === null) {
+      if (limit) throw new Error("the git version couldn't be checked");
+      return false; // No answer: a partial clone is refused this time, and git is asked again next time.
+    }
     known = probe.status === 0;
     lazyFetchByGit.set(executable, known);
   }

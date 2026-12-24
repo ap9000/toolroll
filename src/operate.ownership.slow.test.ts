@@ -1,3 +1,7 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openStore } from "./store.js";
 import { afterEach, expect, test, vi } from "vitest";
 import { makeFixture, OK, T0 } from "../test/build-checkout.js";
 import { childHosts, insertRepair } from "../test/child-host.js";
@@ -11,6 +15,21 @@ import { adoptStartupRunsForRepo } from "./operate.js";
 import { WorktreePool } from "./worktree.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+test("concurrent projects give the loop a turn while awaiting the startup host scan", async () => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "host-scan-")));
+  const store = openStore(join(stateDir, "orders.db"));
+  try {
+    let yielded = false;
+    setImmediate(() => { yielded = true; });
+    const starts = ["one", "two"].map(repo => adoptStartupRunsForRepo(store, {
+      stateDir, repo: join(stateDir, repo), runner: "worker", token: "", incarnation: repo,
+      pool: stateDir, evidenceRoot: stateDir, clock: () => T0, shouldStop: () => false,
+      shouldHandoff: () => false, progress: () => {},
+    }).then(() => yielded));
+    expect(await Promise.all(starts)).toEqual([true, true]);
+  } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
+});
 
 test.each(["claimed", "unclaimed", "reviewer"])("the losing worker leaves a live %s host to the winner", async kind => {
   const { store, runId, evidence, wt } = makeFixture("turn");

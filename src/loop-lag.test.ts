@@ -118,12 +118,13 @@ test("tracks async and sync labels across ticks, releases on throw/reject, repor
   expect(lines).toHaveLength(1);
 
   // Synchronous work that enters and exits before the late tick still gets named.
-  expect(lag.during("tick", () => 42)).toBe(42);
+  expect(lag.during("tick", () => { clock.burn(2); return 42; })).toBe(42);
   clock.advance(50 + 1_400);
   expect(lines).toHaveLength(2);
   expect(lines[1]).toContain("tick");
   expect(lines[1]).toContain("1.4s");
   expect(lines[1]).not.toContain("landed work");
+  expect(lines[1]).not.toContain("measured sync");
 
   // Idle block over 1 s logs idle.
   clock.advance(50 + 1_200);
