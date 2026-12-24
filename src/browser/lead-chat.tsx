@@ -653,6 +653,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
     <LeadScroll key={threadKey} readingTop={readingTop} onLatest={history?.detached ? () => setHistory(null) : undefined}
+      rowKeys={threadItems.map(item => item.key).join()}
       className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}

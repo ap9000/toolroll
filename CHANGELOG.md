@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 

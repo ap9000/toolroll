@@ -9,12 +9,13 @@ const TURN_TOP = 16;
 
 export type LeadScrollProps = ComponentProps<"div"> & {
   contentClassName?: string;
+  rowKeys: string;
   turnAt?: string | null;
   readingTop: RefObject<number | null>;
   onLatest?: (() => void) | undefined;
 };
 
-export function LeadScroll({ className, contentClassName, children, turnAt = null, readingTop, onLatest, ...props }: LeadScrollProps) {
+export function LeadScroll({ className, contentClassName, children, rowKeys, turnAt = null, readingTop, onLatest, ...props }: LeadScrollProps) {
   const box = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -25,9 +26,9 @@ export function LeadScroll({ className, contentClassName, children, turnAt = nul
   function jump() {
     readingTop.current = null;
     setOffScreen(false);
-    onLatest?.();
-    const node = box.current!;
-    node.scrollTop = node.scrollHeight;
+    // A detached page must be replaced before measuring the end.
+    if (onLatest) onLatest();
+    else place.current();
   }
 
   useLayoutEffect(() => {
@@ -39,9 +40,10 @@ export function LeadScroll({ className, contentClassName, children, turnAt = nul
     // their measured heights can both move the same words inside the scroller.
     let anchor: { row: HTMLElement; top: number } | undefined;
     const position = (row: HTMLElement) => row.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop;
-    const syncOffScreen = () => {
-      const bottom = end();
-      setOffScreen(readingTop.current !== null && bottom > 1 && node.scrollTop < bottom - 1);
+    const capture = () => {
+      const edge = node.getBoundingClientRect().top;
+      const row = [...thread.current!.querySelectorAll<HTMLElement>("[data-item]")].find(item => item.getBoundingClientRect().bottom > edge);
+      anchor = row && { row, top: position(row) };
     };
     const scroll = () => {
       const top = Math.max(0, node.scrollTop);
@@ -52,25 +54,18 @@ export function LeadScroll({ className, contentClassName, children, turnAt = nul
       // previous position so we can restore it when the reply grows back.
       if (top < bottom - 1) {
         readingTop.current = top;
-        const edge = node.getBoundingClientRect().top;
-        const row = [...thread.current!.querySelectorAll<HTMLElement>("[data-item]")].find(item => item.getBoundingClientRect().bottom > edge);
-        anchor = row && { row, top: position(row) };
-        setOffScreen(true);
+        capture();
       } else if (top > lastTop) {
         readingTop.current = null;
-        setOffScreen(false);
-      } else {
-        syncOffScreen();
       }
+      setOffScreen(top < bottom - 1);
       lastTop = top;
     };
     const resize = () => {
-      if (readingTop.current !== null && anchor) {
-        if (anchor.row.isConnected) {
-          const top = position(anchor.row);
-          readingTop.current += top - anchor.top;
-          anchor.top = top;
-        } else anchor = undefined;
+      if (readingTop.current !== null && anchor?.row.isConnected) {
+        const top = position(anchor.row);
+        readingTop.current = Math.max(0, readingTop.current + top - anchor.top);
+        anchor.top = top;
       }
       // Never adjust the bottom spacer while the reader is scrolled up reading earlier content.
       if (readingTop.current === null) {
@@ -83,10 +78,11 @@ export function LeadScroll({ className, contentClassName, children, turnAt = nul
       const target = Math.min(readingTop.current ?? bottom, bottom);
       if (node.scrollTop !== target) node.scrollTop = target;
       lastTop = node.scrollTop;
-      syncOffScreen();
+      // A reset or trim can remove the anchor without a scroll event at the top.
+      if (readingTop.current !== null && !anchor?.row.isConnected) capture();
+      setOffScreen(lastTop < bottom - 1);
     };
     place.current = resize;
-    resize();
     node.addEventListener("scroll", scroll, { passive: true });
     const observer = new ResizeObserver(resize);
     observer.observe(thread.current!);
@@ -98,10 +94,12 @@ export function LeadScroll({ className, contentClassName, children, turnAt = nul
   }, [readingTop]);
 
   // A prepend can replace the same height at the other end without a resize.
+  // Only row changes, turn placement and switching windows need a synchronous pass.
+  const detached = !!onLatest;
   useLayoutEffect(() => {
     turn.current = turnAt;
-    if (readingTop.current !== null || turnAt !== null) place.current();
-  }, [turnAt, children, readingTop]);
+    place.current();
+  }, [turnAt, rowKeys, detached, readingTop]);
 
   return <div className={className ? `ui-conversation ${className}` : "ui-conversation"} role="region" aria-label="Conversation" {...props}>
     {/* Native scroll anchoring can otherwise move the reader when the New divider disappears. */}

@@ -64,8 +64,8 @@ export type ThreadHistory = HistoryPage & {
 export function advanceHistory(history: ThreadHistory, threadKey: string | null, source: BrowserMessage[], items: ThreadItem[], reading: boolean): ThreadHistory | null {
   if (history.threadKey !== threadKey) return null;
   if (history.source === source) return history;
-  if (!source.some(message => history.source.some(old => old.id === message.id))) return null;
   if (history.detached) return { ...history, source };
+  if (!source.some(message => history.source.some(old => old.id === message.id))) return null;
   if (items.length > HISTORY_LIMIT) return reading ? { ...history, source, detached: true } : null;
   return { ...history, source, items };
 }

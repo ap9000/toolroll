@@ -61,6 +61,10 @@ test("items merge into one order (time, then what was said, asides, the pin, dec
   const back = finishHistory(full, more, { items: many.slice(0, 20), older: "before6" })!;
   expect(back).toMatchObject({ detached: true, older: "before6", pending: null });
   expect(back.items).toEqual(many.slice(0, 160));
+  // The latest window can roll over completely while reading a detached page.
+  const replaced = [{ ...page[0]!, id: 250 }];
+  expect(advanceHistory(back, "lead:1", replaced, [], true)).toEqual({ ...back, source: replaced });
+  expect(advanceHistory(back, "lead:2", replaced, [], true)).toBeNull();
 });
 
 test("the unread hairline sits after the read mark, by key or by time, and never when everything was read", () => {
