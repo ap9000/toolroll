@@ -1029,7 +1029,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div>}
       {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
-        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
+        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start min-[761px]:hidden" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
         {workspace.team ? <TeamChat canConfigure={!!workspace.canConfigureLead} initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <DeferredPart><FirstRun firstRun={workspace.firstRun} /></DeferredPart>}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </ViewBoundary></main>

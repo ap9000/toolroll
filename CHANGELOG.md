@@ -23,6 +23,7 @@ Pages you can reach, write and watch from anywhere, including the Lead chat.
 
 ### Fixed
 - **iPhone chat** moves smoothly with the keyboard.
+- **Chat on a computer** no longer jumps as it opens on a busy machine.
 - **Several projects waking together** no longer hold each other up, and stopping Toolroll during a Git check is quick.
 - **Roadmap on Pages** shows only work from the Page's project, includes older work and counts each column correctly.
 
