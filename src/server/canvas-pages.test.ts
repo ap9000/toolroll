@@ -97,7 +97,8 @@ test("Page selectors follow current thread ownership, project membership and wri
     const removedKey = file("old-key.asc", edge("-BEGIN PGP") + " BLOCK", "-" + keyBody.toLowerCase(), "-short tail");
     const patch = [`diff --git a/${name} b/${name}`, "index 111..222", "--- a/" + name, "+++ b/" + name,
       "@@ -0,0 +1,3004 @@ " + credential, "+" + credential,
-      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("middle-of-key.ts", ` "${"Ab3/".repeat(16)}",`, `-"${"Cd4+".repeat(16)}",`, ` "${"Ef5/".repeat(16)}",`) + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
+      ("+" + credential + "\n").repeat(3000) + "+public tail", ""].join("\n") + savedKey + removedKey + file("tail-of-key.ts", ` "${keyBody}",`, ` "${edge("END")}",`, "+export {};") + file("middle-of-key.ts", ` "${"Ab3/".repeat(16)}\\r\\n" +`, ` "short\\n" +`)
+      + file("commented-key.ts", `+ // ${"Cd4+".repeat(16)}`) + file("long-line.ts", "+" + "\r".repeat(60_000), "+" + "BEGIN ".repeat(10_000), "+" + "/".repeat(80), `+const sha = "${"ab12".repeat(16)}";`) + file("last.pem", "+" + edge("BEGIN"), "+" + keyBody);
     const command = "npm\u202e test";
     const own = citationRun(store, w.repo, w.base, now, "plan", storeEvidence, sealVerificationReceipt, { extraPatch: patch, command });
     store.createTask({ id: "lint", title: "Check\u202e formatting" }, now);
@@ -117,7 +118,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     const foreign = citationRun(store, other, w.base, now, "private", storeEvidence, sealVerificationReceipt);
     const cited = createPage(w.repo, "proofs", { actor: "owner", rationale: "Trace changes", now,
       body: `[[run:${own}|forged]] [[check:${own}|failed]] [[file:${own}/0|unrelated]] [[pr:${own}|https://evil.invalid/]]
-[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/9|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Key middle]] [[file:${own}/7|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
+[[run:${foreign}|private]] [[run:999999|missing]] [[file:${own}/99|unknown]] [[file:${own}/1|Long diff]] [[file:${own}/2|Hidden]] [[run:${failed}|Lint]] [[check:${failed}|Tests]] [[file:${failed}/2|Empty file]] [[file:${own}/3|Key]] [[file:${own}/4|Old key]] [[file:${own}/5|Key end]] [[file:${own}/6|Key middle]] [[file:${own}/7|Comment]] [[file:${own}/8|Long line]] [[file:${own}/9|Pem]] [[file:${cut}/2|Cut line]] [[file:${cutName}/2|Cut name]]` });
     if (!cited.ok) throw Error(cited.message);
     const evidence = root + "/proofs?project=" + project + "&digest=" + cited.page.digest + "&evidence=";
     const bearer = { authorization: "Bearer " + token.token };
@@ -158,18 +159,22 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(Buffer.byteLength(JSON.stringify(long))).toBeLessThanOrEqual(4096);
     expect((await fetchItems("7:1")).items[0].lines).toContainEqual({ kind: "added", text: "last receipt" });
     expect(await fetchItems("7:2")).toEqual(missing);
-    for (const n of ["12", "13", "14", "15", "16"]) {
+    for (const n of ["12", "13", "14", "15", "16", "17"]) {
       for (const key of [n, n + ":0"]) {
         const wire = JSON.stringify(await fetchItems(key));
         expect(wire).toContain("may hold a private key");
         for (const secret of [keyBody, keyBody.toLowerCase(), "short tail", "BEGIN", "Ab3/", "Cd4+", "Ef5/"]) expect(wire.includes(secret)).toBe(false);
       }
     }
-    const last = (await fetchItems("17:0")).items[0];
+    // Ordinary long lines hide nothing, and none of them makes the check slow.
+    const longFrom = performance.now(), ordinary = JSON.stringify(await fetchItems("18:0"));
+    expect(performance.now() - longFrom).toBeLessThan(1_000);
+    expect(ordinary).toContain("const sha");
+    const last = (await fetchItems("19:0")).items[0];
     expect(last).toMatchObject({ title: "tail.txt", shortened: true });
     expect(last.lines).toContainEqual({ kind: "added", text: "kept" });
-    for (const n of ["17", "17:0", "18", "18:0"]) expect(JSON.stringify(await fetchItems(n)).includes("ghp_")).toBe(false);
-    for (const n of ["4", "5", "6", "19", "12:1"]) expect(await fetchItems(n)).toEqual(missing);
+    for (const n of ["19", "19:0", "20", "20:0"]) expect(JSON.stringify(await fetchItems(n)).includes("ghp_")).toBe(false);
+    for (const n of ["4", "5", "6", "21", "12:1"]) expect(await fetchItems(n)).toEqual(missing);
     expect(JSON.parse((await query(scope + ".4", alex)).body)).toEqual(missing);
     const operatorScope = JSON.parse((await query("capabilities", alex)).body).scope;
     expect(JSON.parse((await query(operatorScope + ".4", alex)).body)).toEqual(missing);

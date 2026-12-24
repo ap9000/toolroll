@@ -12,10 +12,16 @@ import type { ServerRuntime } from "./server/runtime.js";
 import { BUILT_IN, familyMemberSql, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 
-/** A private key anywhere in a saved file diff, in any armor, or the note its first line was already replaced with: the
- * rest of the block then has nothing left that marks it, so no line of that file is shown. A change inside a block shows
- * neither end of it: a line that is all key text, quoted or not, counts too (as in a chat's changes, direct-chat.ts). */
-const PRIVATE_KEY = /(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY|PuTTY-User-Key-File|\[redacted: (?:putty-)?private-key detected|^[-+ ]?(?:Private-Lines:|\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$)/m;
+/** Whether a saved file diff may hold a private key, in any armor, or the note its first line was already replaced with:
+ * the rest of the block then has nothing left that marks it, so no line of that file is shown. A change inside a block
+ * shows neither end of it, so a line that is only key text counts too, quoted, commented or joined to the next with +.
+ * Read line by line with bounded patterns: a very long line costs no more than its length. */
+const KEY_MARK = /(?:BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY|PuTTY-User-Key-File|Private-Lines:|\[redacted: (?:putty-)?private-key detected/;
+const holdsPrivateKey = (diff: string): boolean => diff.split("\n").some(line => {
+  if (KEY_MARK.test(line)) return true;
+  const run = /[A-Za-z0-9+/]{60,}/.exec(line)?.[0];
+  return run !== undefined && /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run) && !/[A-Za-z0-9]/.test(line.replace(run, "").replace(/\\[rnt]/g, ""));
+});
 
 type Runtime = Pick<ServerRuntime, "store"> & Partial<Pick<ServerRuntime, "runVisible" | "evidenceRoot">>;
 type Request = { evidence: string; digest: string };
@@ -104,7 +110,7 @@ function resolve(runtime: Runtime, repo: string, citation: Citation, part: numbe
   // A diff saved up to its size limit ends anywhere, even inside a key: its last line is never whole enough to judge.
   if (source && patch.truncated && file === files.length - 1) source = source.slice(0, Math.max(0, source.lastIndexOf("\n")));
   if (!source) return null;
-  if (PRIVATE_KEY.test(source)) {
+  if (holdsPrivateKey(source)) {
     if (part) return null;
     const named = parseReviewDiff(source.slice(0, source.search(/^@@ /m) >>> 0)).files[0];
     return { kind, title: shownName(named?.path ?? "File"), parts: 1, ...revision,
