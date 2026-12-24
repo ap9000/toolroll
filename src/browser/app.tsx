@@ -779,8 +779,8 @@ function useWindowStaysPut(epoch: number) {
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
-  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive", "library", "library-item",
-  // SettingsBrowserView (all 22 render KSettingsShell)
+  "tasks", "task", "agents", "work", "search", "projects", "flow", "whats-new", "roadmap", "roadmap-item", "archive", "library", "library-item",
+  // SettingsBrowserView
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
   "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",

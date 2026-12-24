@@ -56,6 +56,8 @@ import { budgetLabel,monthOf } from "../spend.js";
 import { compareReportsPath, compareViewDataOf, loadCompareReports } from "../lead-compare-eval.js";
 import { leadCacheReport } from "../lead-cache.js";
 import { limitNeedsYou } from "../settings-shared.js";
+import { packagedChangelog } from "./whats-new.js";
+import { headlines, whatsNewPage } from "../whats-new.js";
 import { PACKAGE_VERSION } from "../version.js";
 import type {
   ChatAppViewData,
@@ -204,7 +206,7 @@ import { countWords as retentionCountWords, lastSweepAt,parsePeriod,periodChoice
 import { addProjectInstructions,ASSISTANTS,detectPreparation,modelChoices,previewProjectInstructions } from "../setup-guide.js";
 import { checkSlackCredentials,clearSlackCredentials,loadSlackCredentials,saveSlackCredentials,SLACK_MANIFEST,SlackError } from "../slack-api.js";
 import { ACK_REFUSED_META } from "../chat-live.js";
-import { approvalFactsNow } from "./screen.js";
+import { approvalFactsNow, viewScreen } from "./screen.js";
 import { spendReport,spendReportCsv,spendRows } from "../spend-report.js";
 import { notEnoughWords, pricesWords, savingsReportOrError, sideWords } from "../route-savings.js";
 import { notePlanLimitsViewed } from "../plan-limits-demand.js";
@@ -666,6 +668,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const origin = consoleOrigin(request.headers.host);
     return areaScreen(ctx, "Monitoring", { group: "system", lead: "Send the audit stream and traces to your own systems.", sections: buildMonitoringSections(m, statusList, head, origin) });
   }
+  async function whatsNew(ctx: HandlerContext): Promise<void> {
+    const view = whatsNewPage(packagedChangelog().days, ctx.url.searchParams.get("before"), ctx.now.getUTCFullYear());
+    return sendScreen(ctx.response, 200, viewScreen("What's new", { kind: "whats-new", view },
+      { chrome: chromeFor(ctx.project, "settings") }));
+  }
+
   // Settings → Updates: the installed version, three ways to update, the update's steps live, then What's new. An instance operator's page.
   async function updatesPage(ctx: HandlerContext): Promise<void> {
     const { url, response, project } = ctx;
@@ -707,7 +715,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         workers: [],
         journal,
         running: status.running,
-        whatsNew: status.whatsNew,
+        // An earlier updater may have saved no headlines for this installation.
+        whatsNew: status.whatsNew && {
+          version: status.whatsNew.version,
+          notes: (status.whatsNew.notes.length ? status.whatsNew.notes
+            : headlines(packagedChangelog().releases, status.whatsNew.version)).slice(0, 3),
+        },
         rollbackTo: status.lastUpdate?.to === current ? status.lastUpdate.from : null,
         drift: driftStr === null ? null : { installed: newerVersion ?? current, running: current, message: driftStr },
         active,
@@ -3151,6 +3164,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.policy": policyPage,
     "settings.integrations": integrationsPage,
     "settings.monitoring": monitoringPage,
+    "settings.whats-new": whatsNew,
     "settings.updates": updatesPage,
     "settings.retention": retentionPage,
     "settings.storage": storagePage,

@@ -185,6 +185,7 @@ export function Account({ workspace }: { workspace: BrowserWorkspace }) {
       ...(remembered !== null ? [{ label: `Forget remembered password · ${remembered.minutes} min left`, act: () => { forget.current?.requestSubmit(); } }] : []),
       ...(workspace.usage && !workspace.sensitive ? [{ label: `Plan use · ${workspace.usage.text}`, act: () => { window.location.assign(workspace.usage!.href); } }] : []),
       ...(!workspace.sensitive && workspace.projectStates !== undefined ? [{ label: chime ? "Turn the chime off" : "Chime when something needs me", act: () => { setChime(!chime); setChimeState(!chime); } }] : []),
+      { label: "What's new", act: () => window.location.assign("/whats-new") },
       { label: "Sign out", act: () => { signOut.current?.requestSubmit(); } },
     ];
     openMenu(trigger, workspace.user || "Account", items);
