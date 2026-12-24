@@ -7,7 +7,10 @@ the older format.
 
 ## Unreleased
 
-- Work now shows Checking and Reviewing separately and keeps both out of Needs you.
+- **Chat keeps your place** as new replies arrive. Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Clearer task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+- **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
 - Task and project chats show pins and earlier messages again, and new replies keep loaded history intact.
 
 ## 0.9.219 — 2026-12-24
