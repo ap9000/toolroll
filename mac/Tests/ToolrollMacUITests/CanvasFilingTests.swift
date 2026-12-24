@@ -4,7 +4,7 @@ import struct ToolrollShared.CanvasPageDraft
 @testable import ToolrollApp
 @testable import ToolrollCore
 
-@Test("Cookie rotation keeps the page editor alive only for the same account and installation")
+@Test("Page drafts and History survive renewal and end together on account changes or refusal")
 @MainActor
 func canvasPageRenewal() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -20,28 +20,43 @@ func canvasPageRenewal() throws {
     }
     login("alex", "first.db", UUID().uuidString)
     let original = try #require(store.pageDrafts)
+    let history = store.pageSessionID
     try original.save(draft)
     let renewed = UUID().uuidString
     login("alex", "first.db", renewed)
     #expect(store.pageDrafts === original)
+    #expect(store.pageSessionID == history)
     #expect(store.localSessionCookie?.value == renewed)
     #expect(store.pageDrafts?.load(owner: "one", project: "shop", slug: "notes") == draft)
     login("sam", "first.db", renewed)
+    #expect(store.pageSessionID != history)
+    let changedHistory = store.pageSessionID
     let changed = try #require(store.pageDrafts)
     #expect(changed !== original)
     #expect(throws: CancellationError.self) { try original.save(draft) }
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     try changed.save(draft)
     login("sam", "second.db", renewed)
+    #expect(store.pageSessionID != changedHistory)
     let other = try #require(store.pageDrafts)
     #expect(other !== changed)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     try other.save(draft)
+    let beforeRefusal = store.pageSessionID
     store.resetPageDrafts()
+    #expect(store.pageSessionID != beforeRefusal)
     #expect(store.pageDrafts == nil)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     login("sam", "second.db", renewed)
     #expect(store.pageDrafts !== other)
+
+    let profiles = ProfileStore(fileURL: root.appendingPathComponent("remote.json"))
+    try profiles.save(profile: .init(name: "studio", origin: "https://studio.invalid", account: "reader", token: UUID().uuidString))
+    let remote = WorkbenchStore(profileStore: profiles, pageDraftDirectory: root.appendingPathComponent("remote"))
+    try #require(remote.pageDrafts != nil)
+    let tokenHistory = remote.pageSessionID
+    remote.resetPageDrafts()
+    #expect(remote.pageSessionID != tokenHistory)
 }
 
 @Test("A disconnected Mac keeps an immediate pin as the same draft through retries")

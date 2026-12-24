@@ -6410,7 +6410,14 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
           await button(history, "Try again").click();
           await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "fresh comparison");
         }
-        await button(panel, "Back to page").click();
+        if (width === 390 && name === "history") {
+          await versions.selectOption({ index: 2 });
+          await versions.press("Escape");
+          await waitFor(more, "the usable Canvas page after Escape from a version picker");
+          await more.click();
+          await waitFor(button(tab, "History"), "the reopened Canvas menu");
+          await tab.keyboard.press("Escape");
+        } else await button(panel, "Back to page").click();
         await history.waitFor({ state: "detached" });
         if (await panel.locator(".cv-body").evaluate(el => el.scrollTop) !== top) throw Error("History lost the page position");
       };

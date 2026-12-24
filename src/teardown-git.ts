@@ -37,11 +37,11 @@ function engineBinary(): string {
   return bin;
 }
 
-function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise<{ ok: true; stdout: string } | { ok: false; timedOut: boolean }> {
+function execEngineGitCheck(args: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<{ ok: true; stdout: string } | { ok: false; timedOut: boolean }> {
   let bin: string;
   try { bin = engineBinary(); } catch { return Promise.resolve({ ok: false, timedOut: false }); }
   return new Promise(resolveCall => {
-    execFile(bin, ["git-check", ...args], { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    execFile(bin, ["git-check", ...args], { cwd: "/", env: ENGINE_CHECK_ENV, encoding: "utf8", timeout: timeoutMs, signal, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
       if (err !== null) {
         const timedOut = Boolean((err as { killed?: boolean; code?: string }).killed || (err as NodeJS.ErrnoException).code === "ETIMEDOUT");
         resolveCall({ ok: false, timedOut });
@@ -375,7 +375,7 @@ function checkoutDoing(args: readonly string[]): string {
  * that can't be read so counts as including.
  */
 /** What is left of a caller's deadline, in ms (viewedGitSync's `deadline`): absent, no deadline. */
-type Limit = () => number;
+type Limit = (() => number) & { signal?: AbortSignal };
 /** A setup call's time limit: its own five seconds, or less when a caller's deadline leaves less (never below 1 ms;
  * a caller checks the deadline itself before calling). */
 const setupTimeout = (limit?: Limit): number => limit === undefined ? 5_000 : Math.max(1, Math.min(5_000, limit()));
@@ -384,12 +384,12 @@ export function checkoutIncludes(checkout: string, gitFile = "git", limit?: Limi
   return checkoutIncludeReason(checkout, gitFile, limit) !== null;
 }
 
-async function checkoutIncludeReasonAsync(checkout: string): Promise<string | null> {
+async function checkoutIncludeReasonAsync(checkout: string, limit?: Limit): Promise<string | null> {
   const dirs = gitDirsOf(checkout);
   if (dirs === null) return "its .git isn't one repository's own folder";
   for (const path of [join(dirs.common, "config"), join(dirs.gitdir, "config.worktree")]) {
     if (!existsSync(path) && path.endsWith("config.worktree")) continue;
-    const found = await includeInAsync(path);
+    const found = await includeInAsync(path, limit);
     if (found !== null) return `${basename(path)}: ${found}`;
   }
   return null;
@@ -498,7 +498,7 @@ async function includeInAsync(path: string, limit?: Limit): Promise<string | nul
   }
   const left = limit === undefined ? INCLUDE_PARSE_MS : Math.min(INCLUDE_PARSE_MS, limit());
   if (left <= 0) return INCLUDE_PARSE_TIMED_OUT;
-  const ran = await execEngineGitCheck(["config-include", "--file", path], Math.max(1, left));
+  const ran = await execEngineGitCheck(["config-include", "--file", path], Math.max(1, left), limit?.signal);
   if (!ran.ok) return ran.timedOut ? INCLUDE_PARSE_TIMED_OUT : "an unreadable file";
   return parseIncludeOutput(ran.stdout);
 }
@@ -517,7 +517,7 @@ type BoundDirs = { checkout: string; gitdir: string; common: string; linked: boo
   spelled: readonly string[] };
 const NO_VOUCHED: ReadonlySet<string> = new Set();
 export type GitBinding = { repo?: string | null };
-type CheckoutBinding = GitBinding & { beforeRemove?: (() => boolean) | undefined };
+type CheckoutBinding = GitBinding & { beforeRemove?: (() => boolean) | undefined; readLimit?: Limit };
 function boundDirs(checkout: string, binding: GitBinding = {}, vouched: ReadonlySet<string> = NO_VOUCHED): BoundDirs {
   const fail = (why: string): never => { throw new Error(`the checkout's .git ${why}`); };
   let top: string;
@@ -904,7 +904,7 @@ async function pinnedAsync(dirs: BoundDirs, limit?: Limit): Promise<Pinned> {
   for (let attempt = 0; attempt < attempts; attempt++) {
     const left = limit === undefined ? 15_000 : Math.min(15_000, limit());
     if (left <= 0) return { status: "unavailable", detail: "pinned check timed out" };
-    const ran = await execEngineGitCheck(args, Math.max(1, left));
+    const ran = await execEngineGitCheck(args, Math.max(1, left), limit?.signal);
     if (ran.ok) {
       try {
         const parsed = parsePinnedResponse(JSON.parse(ran.stdout));
@@ -1072,7 +1072,7 @@ async function lfsExtensionInAsync(checkout: string, limit?: Limit): Promise<boo
   }
   const left = limit === undefined ? 5_000 : Math.min(5_000, limit());
   if (left <= 0) return true;
-  const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], Math.max(1, left));
+  const ran = await execEngineGitCheck(["lfs-config", "--checkout", checkout], Math.max(1, left), limit?.signal);
   return ran.ok ? parseLfsOutput(ran.stdout) : true;
 }
 
@@ -1106,6 +1106,13 @@ function listingFailure(result: ExecResult): string {
  * no info/attributes. "build" is the plane's staging and committing of a build's work, which writes the repository
  * through the view (gitView). */
 export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build", binding: CheckoutBinding = {}): Runner {
+  // Only an explicit read budget covers setup and settlement. A command timeout alone never limits either.
+  const limit = mode === "read" ? binding.readLimit : undefined;
+  const execute: Runner = !limit ? inner : (file, args, options) => {
+    const left = limit();
+    if (left <= 0) return Promise.resolve(refused("the read's deadline passed"));
+    return inner(file, args, { ...options, timeoutMs: Math.min(options?.timeoutMs ?? left, left) });
+  };
   return async (file, args, options) => {
     if (file !== "git") return inner(file, args, options);
     const cwd = options?.cwd;
@@ -1115,27 +1122,30 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     const pathEnv = options?.omitEnv?.includes("PATH")
       ? undefined
       : (options?.env?.["PATH"] ?? (options?.envAllowlist === undefined || options.envAllowlist.includes("PATH") ? process.env["PATH"] : undefined));
-    const resolvedGit = resolveGitExecutable("git", pathEnv);
+    if (limit && limit() <= 0) return refused("the read's deadline passed");
+    const resolvedGit = resolveGitExecutable("git", pathEnv, limit);
     // Every await of a write happens under its checkout lock, the include and .lfsconfig checks too: the lock is taken
     // in call order, so concurrent writes on one checkout run in the order they were asked for (a check that answered
     // sooner for a later call must not let it overtake an earlier one), and the checks are made at the moment of use.
     const once = async (): Promise<ExecResult> => {
-    const untrusted = await checkoutIncludeReasonAsync(cwd);
+    const untrusted = await checkoutIncludeReasonAsync(cwd, limit);
     if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
     // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
-    if (await lfsExtensionInAsync(cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (await lfsExtensionInAsync(cwd, limit)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (limit && limit() <= 0) return refused("the read's deadline passed");
     const gitCmd = inner === run ? resolvedGit : "git";
     let view: GitView;
-    try { view = await gitViewAsync(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
+    try { view = await gitViewAsync(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, limit, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
     try {
       const viewed = { ...options, env: { ...options?.env, ...view.env } };
       // The checkout's own config may name no command. Read with this runner's own bounds (internalOptions).
-      const own = await inner(gitCmd, ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
+      const own = await execute(gitCmd, ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
       if (own.code !== 0) return refused(listingFailure(own));
       const key = commandSetting(own.stdout, { lfsChecked: true });
       if (key !== null) return refused(`the checkout's git config sets ${key}, which can run a command`);
       // A git without --no-lazy-fetch: a repository that could fetch lazily is refused, from the view's frozen config.
-      if (!lazyFetchSupported(gitCmd) && lazyFetchSetting(own.stdout) !== null) return refused(PARTIAL_CLONE_REFUSAL);
+      if (limit && limit() <= 0) return refused("the read's deadline passed");
+      if (!lazyFetchSupported(gitCmd, limit) && lazyFetchSetting(own.stdout) !== null) return refused(PARTIAL_CLONE_REFUSAL);
       // The operator's own config contributes values only (carriedSettings); git then reads no global or system config.
       // A read carries no filter: it reads attributes from the empty tree anyway.
       const carried = mode === "read" ? withoutFilters(carriedSettings(own.stdout)) : carriedSettings(own.stdout);
@@ -1147,9 +1157,10 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
       const flags = mode === "read" ? readFlags(gitCmd) : WRITE_VIEW_FLAGS;
       if (args[0] === "worktree" && args[1] === "remove" && quarantined(resolve(cwd, args.at(-1)!))) return refused("the checkout transfer is incomplete");
       if (binding.beforeRemove !== undefined && !binding.beforeRemove()) return refused("the checkout is no longer available for removal");
-      const ran = await inner(gitCmd, [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
+      const ran = await execute(gitCmd, [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
       const why = await view.settleAsync();
       if (why !== null) return refused(why);
+      if (limit && limit() <= 0) return refused("the read's deadline passed");
       return { ...ran, stdout: view.restore(ran.stdout, args), stderr: view.restore(ran.stderr, args) };
     } finally { view.dispose(); }
     };
@@ -1323,13 +1334,14 @@ let lazyFetchOverride: boolean | undefined;
  * avoiding xcrun's cold `xcodebuild` invocations which can take >15 s for a fresh user under load). Null when
  * unavailable or not a regular non-world-writable binary inside `/Applications/` or `/Library/Developer/`. */
 let darwinSystemGit: string | null | undefined;
-function resolveDarwinSystemGit(): string | null {
+function resolveDarwinSystemGit(limit?: Limit): string | null {
   if (darwinSystemGit !== undefined) return darwinSystemGit;
   try {
     const probed = spawnSync("/usr/bin/xcode-select", ["-p"], {
-      cwd: "/", encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+      cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
       env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
     });
+    if (limit && probed.status === null) return null; // Never cache a shortened probe's timeout.
     const devDir = probed.status === 0 ? probed.stdout.trim() : "";
     if (!isAbsolute(devDir)) return darwinSystemGit = null;
     const devReal = realpathSync(devDir);
@@ -1352,20 +1364,21 @@ function gitExecutablePath(file: string, pathEnv: string | undefined = process.e
 }
 /** `file` as Toolroll should execute it: unchanged unless on macOS it resolves to Apple's `/usr/bin/git` xcrun shim,
  * in which case it returns the active developer directory's direct `git` binary instead of going through xcrun. */
-export function resolveGitExecutable(file = "git", pathEnv: string | undefined = process.env["PATH"]): string {
+export function resolveGitExecutable(file = "git", pathEnv: string | undefined = process.env["PATH"], limit?: Limit): string {
   if (process.platform !== "darwin") return file;
   const resolved = gitExecutablePath(file, pathEnv);
-  return resolved === "/usr/bin/git" ? (resolveDarwinSystemGit() ?? file) : file;
+  return resolved === "/usr/bin/git" ? (resolveDarwinSystemGit(limit) ?? file) : file;
 }
 /** Asked once per git executable (eval-harness review 2, follow-up): a fixed git given to viewedGitSync is probed
  * itself, never answered for by the one PATH names. */
-export function lazyFetchSupported(gitFile = "git"): boolean {
+export function lazyFetchSupported(gitFile = "git", limit?: Limit): boolean {
   if (lazyFetchOverride !== undefined) return lazyFetchOverride;
-  const executable = gitExecutablePath(resolveGitExecutable(gitFile));
+  const executable = gitExecutablePath(resolveGitExecutable(gitFile, undefined, limit));
   let known = lazyFetchByGit.get(executable);
   if (known === undefined) {
-    const probe = spawnSync(executable, ["--no-lazy-fetch", "version"], { cwd: "/", encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+    const probe = spawnSync(executable, ["--no-lazy-fetch", "version"], { cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
       env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
+    if (limit && probe.status === null) throw new Error("the git version couldn't be checked");
     known = probe.status === 0;
     lazyFetchByGit.set(executable, known);
   }

@@ -66,7 +66,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     } else {
       if (account.generation !== who.generation) return null;
       if (afterWait) {
-        const again = runtime.identify(ctx.request, false);
+        const again = runtime.identify(ctx.request, false, false, undefined, false);
         if (again?.via !== "bearer" || again.name !== who.name || again.generation !== who.generation
           || again.principal?.tokenId !== who.principal?.tokenId) return null;
       }

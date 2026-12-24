@@ -30,33 +30,38 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const unreadable = { state: "unreadable" } as const;
 type Check = () => void;
 
-function checkout(project: string, slug: string, check: Check) {
+function readBudget() {
+  const ms = 5000;
+  const deadline = performance.now() + ms;
+  const signal = AbortSignal.timeout(ms);
+  return Object.assign(() => signal.aborted ? 0 : Math.floor(deadline - performance.now()), { signal });
+}
+
+function checkout(project: string, slug: string, check: Check, historyBudget?: ReturnType<typeof readBudget>) {
+  const remaining = historyBudget ?? readBudget();
   if (pageSlugProblem(slug)) throw Error("Invalid Page");
   const top = checkoutOf(project);
   if (!top) return null;
   const common = recordedCommonDir(top);
   const path = relative(top, join(project, "docs", "pages", slug + ".md")).split(sep).join("/");
-  const read = checkoutGit(run, "read", { repo: top });
-  const deadline = performance.now() + 5000;
-  const signal = AbortSignal.timeout(5000);
+  const read = checkoutGit(run, "read", { repo: top, readLimit: remaining });
+  const forbidden = ["objects/info/alternates", "objects/info/http-alternates", "info/grafts"];
+  if (historyBudget) forbidden.push("shallow");
   const ready = () => {
     check();
-    for (const rel of ["objects/info/alternates", "objects/info/http-alternates", "info/grafts"]) {
+    for (const rel of forbidden) {
       if (lstatSync(join(common, rel), { throwIfNoEntry: false })) throw Error("Indirect Git objects");
     }
-    return !signal.aborted && performance.now() < deadline;
+    return remaining() > 0;
   };
   const git = async (args: string[], stdin?: string) => {
-    ready();
-    const timeoutMs = Math.floor(deadline - performance.now());
-    if (timeoutMs <= 0) throw Error("Git timed out");
+    if (!ready()) throw Error("Git timed out");
     const result = await read("git", [...HARDENED_GIT_ARGS, "--no-replace-objects", "--literal-pathspecs", ...args], {
       cwd: top, envAllowlist: [], env: { ...checkoutGitEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }, timeoutMs, maxBuffer: MAX_PAGE_BYTES,
-      processGroup: true, beforeSpawn: ready, signal, ...(stdin ? { stdin } : {}),
+        GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }, timeoutMs: remaining(), maxBuffer: MAX_PAGE_BYTES,
+      processGroup: true, beforeSpawn: ready, signal: remaining.signal, ...(stdin ? { stdin } : {}),
     });
-    check();
-    if (result.timedOut || result.signal || result.heldOutput || performance.now() > deadline) throw Error("Git interrupted");
+    if (!ready() || result.timedOut || result.signal || result.heldOutput) throw Error("Git interrupted");
     if (result.code !== 0 && !(args[0] === "rev-parse" && result.code === 1)) throw Error("Git read failed");
     return result.stdout;
   };
@@ -81,7 +86,7 @@ function checkout(project: string, slug: string, check: Check) {
     return parsed.ok ? { state: "ok", title: parsed.page.frontmatter.title, body: parsed.page.body } as const
       : { state: "invalid" } as const;
   }
-  return { head, version, git, path, common };
+  return { head, version, git, path };
 }
 
 export async function pageBase(project: string, slug: string, check: Check = () => {}): Promise<PageBase> {
@@ -148,6 +153,7 @@ export function historyReader() {
     request: PageHistoryRequest, authorize: Check): Promise<PageHistory | null> => {
     const { digest, history } = request;
     if (!historyRequest(request) || pageSlugProblem(slug)) return null;
+    const budget = readBudget();
     let denied = false;
     let folder: string | undefined;
     const check = () => {
@@ -169,7 +175,7 @@ export function historyReader() {
       const commit = prior?.issued.get(history);
       if (history !== "list" && (!prior || prior.scope !== scope || (!commit && prior.next !== history))) return { state: "expired" };
       if (prior && !commit) delete prior.next;
-      const source = checkout(project, slug, check);
+      const source = checkout(project, slug, check, budget);
       if (!source) return { state: "no-git" };
       const head = await source.head();
       if (prior && prior.head !== head) return { state: "moved" };
@@ -184,7 +190,6 @@ export function historyReader() {
         return Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024 - 1024 ? { state: "oversized" } : result;
       }
       const session: Session = prior ?? { scope, head, cursor: head, inspected: 0, pending: [], issued: new Map() };
-      if (lstatSync(join(source.common, "shallow"), { throwIfNoEntry: false })) return unreadable;
       if (!session.pending.length) await windowOf(source, session, id);
       if (await source.head() !== head) return { state: "moved" };
       const entries = session.pending.splice(0, 20);

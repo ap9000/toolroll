@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { gitIn } from "../test/warm-pool.js";
 import { historyReader, pageProjectId } from "./page-history.js";
 import { createPage } from "./pages.js";
+import { setActiveGitEngineClient } from "./teardown-git.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -93,6 +94,38 @@ test.each(["replacement", "edit", "revocation"])("a Git wait fails closed on %s"
     expect(await pending).toBeNull();
   } else expect(await result).toBeNull();
 });
+
+test.each(["deadline", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "shallow"])(
+  "history checks the checkout through the final Git read (%s)", async change => {
+    const { repo, read, save, original } = world();
+    save(original);
+    writeFileSync(join(repo, ".lfsconfig"), "");
+    const budgets: number[] = [];
+    let pins = 0;
+    setActiveGitEngineClient({
+      onEvent: () => () => {},
+      request: async (_method, path, _body, timeout) => {
+        budgets.push(timeout ?? Infinity);
+        // HEAD, log, diff-tree, HEAD each check the repository before and after Git.
+        if (path === "/v1/git/pinned" && ++pins === 8 && change !== "deadline") {
+          writeFileSync(join(repo, ".git", change), "");
+        }
+        const body = path.endsWith("/pinned") ? { ok: true, swapped: [] }
+          : path.endsWith("/config-include") ? { found: null } : { unsafe: false };
+        return { status: 200, body: body as never };
+      },
+    });
+    try {
+      const result = await read();
+      expect(pins).toBe(8);
+      if (change === "deadline") {
+        expect(result?.state).toBe("list");
+        expect(Math.max(...budgets)).toBeLessThanOrEqual(5000);
+        expect(budgets).toEqual([...budgets].sort((a, b) => b - a));
+        expect(budgets.at(-1)).toBeLessThan(budgets[0]!);
+      } else expect(result).toEqual({ state: "unreadable" });
+    } finally { setActiveGitEngineClient(null); }
+  });
 
 test("bounded windows retain extra matches, consume continuations once and stop at 1,000", async () => {
   const { repo, original, read } = world();

@@ -373,7 +373,7 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>(".cv-more")?.focus({preventScroll:true}));
   };
   const leave = () => entry.current ? entry.current.close() : backToPage();
-  const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,history ? leave : close);
+  const {panel,focus,setFocus,phone,bar} = usePane(open?.trigger ?? null,close,history ? leave : undefined);
   useLayoutEffect(() => {
     if (!history) return;
     panel.current?.querySelector<HTMLButtonElement>(".cv-back button")?.focus({preventScroll:true});

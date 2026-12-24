@@ -101,7 +101,9 @@ public struct CanvasPageHistoryView<Changes: View>: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(verbatim: value)
+                    #if os(iOS)
                     Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                    #endif
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(Text(label)).accessibilityValue(Text(verbatim: value))

@@ -1,9 +1,10 @@
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { canvasWorld, dropCanvasWorld } from "../../test/canvas-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
 import { gitIn } from "../../test/warm-pool.js";
+import { mintApiToken } from "../api-tokens.js";
 import { libraryIdentity } from "../library/access.js";
 import { createPage, readPage } from "../pages.js";
 import { addApprover } from "../scope.js";
@@ -75,6 +76,15 @@ test("Page selectors follow current thread ownership, project membership and wri
       }
     }
     const address = root + "/layout?project=" + project + "&digest=" + made.page.digest + "&history=";
+    const token = mintApiToken();
+    store.createApiToken({ id: token.id, account: "guest", name: "history", secretHash: token.hash, access: "read",
+      expiresAt: new Date(now.getTime() + 86_400_000).toISOString(), by: "guest" }, now);
+    const use = vi.spyOn(store, "touchApiToken");
+    try {
+      const result = await serverRequest(server, address + "list", { authorization: "Bearer " + token.token });
+      expect(JSON.parse(result.body).state).toBe("list");
+      expect(use).toHaveBeenCalledTimes(1);
+    } finally { use.mockRestore(); }
     const history = async (ref: string, headers = viewer) => serverRequest(server, address + ref, headers);
     const listing = JSON.parse((await history("list")).body);
     expect(listing).toMatchObject({ state: "list", entries: [{ commit: gitIn(w.repo, "rev-parse", "HEAD") }] });
