@@ -676,6 +676,7 @@ struct DirectChatView: View {
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 coordinateSpaceName: "directChatScroll",
+                onResize: { proxy.scrollTo("end", anchor: .bottom) },
                 onCatchUp: {
                     scrollThrottler.request(throttled: value.running) {
                         guard scrollFollow.followingBottom, !userScrolling else { return }

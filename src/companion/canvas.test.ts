@@ -114,6 +114,22 @@ describe("the Canvas reads, as the phone's account", () => {
     await expect(list(owner)).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
+  test("Recent Pages stop checking project folders at the directory limit", async () => {
+    const owner = ownerPhone();
+    const repos = Array.from({ length: 205 }, (_, n) => join(mine.repo, "project-" + n));
+    for (const repo of repos) store.upsertProject(repo, "Project", T0);
+    const checked = new Set<string>();
+    const canvas = createCompanionCanvas({ runtime: {
+      store, clock: () => T0, managedRepos: () => repos, familyOf: () => null,
+      visible: path => {
+        if (path) checked.add(path);
+        return true;
+      },
+    } });
+    expect(await canvas.call(owner, "canvas.pages.list", { recent: true })).toMatchObject({ truncated: true });
+    expect(checked.size).toBeLessThanOrEqual(200);
+  });
+
   test("Page creation validates the genre and binds it to the saved receipt", async () => {
     store.upsertProject(mine.repo, "Shop", T0);
     const { draftScope } = await call("canvas.pages.list", { canvas: idOf(mine.repo) }) as { draftScope: string };

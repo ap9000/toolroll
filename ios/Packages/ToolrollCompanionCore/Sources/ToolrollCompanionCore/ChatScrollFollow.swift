@@ -65,6 +65,11 @@ public struct ChatScrollFollowState: Equatable, Sendable {
 
     public init() {}
 
+    /// For scroll views without a native size-change anchor.
+    public func needsEndAnchor(from oldHeight: Double, to newHeight: Double) -> Bool {
+        followingBottom && newHeight > 0 && newHeight < oldHeight
+    }
+
     /// Processes a scroll geometry update. Returns `.catchUp` when content growth (streaming or asynchronous Markdown
     /// parsing) pushed the bottom out of view while the user intends to follow the bottom.
     ///

@@ -21,6 +21,7 @@ export type { Backlink, PageOption, PageRecord, PageReturn, PageSummary, Resolve
 const PAGE_SCHEMA = "page/v1";
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 const MAX_PAGES = 500;
+export const MAX_RECENT_PROJECTS = 200;
 const MAX_ATTACHMENTS = 20;
 const THREAD_ID = /^[a-f0-9]{32}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
@@ -150,6 +151,11 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
 }
 
 function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): CachedPage | null {
+  return readCachedPage(dir, slug, cache, entry => entry);
+}
+
+function readCachedPage<T extends { stat: BigIntStats }>(dir: string, slug: string, cache: Map<string, T> | undefined,
+  select: (entry: CachedPage) => T): T | null {
   const path = join(dir, slug + ".md");
   let fd: number | undefined;
   try {
@@ -167,7 +173,7 @@ function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): C
     }
     if (!sameFile(stat, lstatSync(path, { bigint: true })) || realpathSync(path) !== path) return null;
     if (!isUtf8(data)) return null;
-    const entry = { stat, parsed: parsePage(slug, data.toString("utf8")) };
+    const entry = select({ stat, parsed: parsePage(slug, data.toString("utf8")) });
     if (cache) {
       cache.delete(path);
       cache.set(path, entry);
@@ -208,17 +214,29 @@ function* scanPages(project: string, scan = { truncated: false }) {
   }
 }
 
+// One scan fits across projects without retaining bodies or evicting the full-page caches.
+function recentMetadata({ stat, parsed }: CachedPage) {
+  if (!parsed.ok) return { stat, title: null, time: -Infinity };
+  const { title, updated_at } = parsed.page.frontmatter;
+  const time = Date.parse(updated_at);
+  return { stat, title, time: Number.isFinite(time) ? time : -Infinity };
+}
+const recentCache = new Map<string, ReturnType<typeof recentMetadata>>();
+
 /** A single directory-entry budget across all projects. Read the files directly so a just-saved
  * Page appears before the background Library index catches up. Never send bodies or attachments. */
 export function recentPages(projects: { path: string; id: string }[]) {
   const scan = { truncated: false, remaining: MAX_PAGES };
   const rows: { project: string; slug: string; title: string; time: number }[] = [];
-  for (const project of projects) {
-    for (const { slug, entry } of scanPages(project.path, scan)) {
-      if (!entry?.parsed.ok) { scan.truncated = true; continue; }
-      const { title, updated_at } = entry.parsed.page.frontmatter;
-      const time = Date.parse(updated_at);
-      rows.push({ project: project.id, slug, title, time: Number.isFinite(time) ? time : -Infinity });
+  for (const [index, project] of projects.entries()) {
+    if (!scan.remaining || index === MAX_RECENT_PROJECTS) { scan.truncated = true; break; }
+    const dir = pagesDir(project.path, false);
+    if (!dir) continue;
+    for (const name of pageFiles(dir, scan)) {
+      const slug = name.slice(0, -3);
+      const entry = readCachedPage(dir, slug, recentCache, recentMetadata);
+      if (!entry?.title) { scan.truncated = true; continue; }
+      rows.push({ project: project.id, slug, title: entry.title, time: entry.time });
     }
   }
   return { pages: rows.sort((a, b) => b.time - a.time).map(({ project, slug, title }) => ({ project, slug, title })),

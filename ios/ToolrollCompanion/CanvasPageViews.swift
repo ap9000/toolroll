@@ -361,8 +361,8 @@ private struct PageDocument<Footer: View>: View {
     }
     @State private var citation: Citation?
     @State private var history = false
-    @State private var writing = false
-    @State private var ticking = false
+    @State private var activity = PageActivity.reading
+    private var ticking: Bool { activity == .ticking }
     @ViewBuilder let footer: () -> Footer
     @State private var changes = false
     @State private var loading = true
@@ -386,12 +386,12 @@ private struct PageDocument<Footer: View>: View {
     }
 
     var body: some View {
-        if writing, let current = detail, let owner = current.draftScope, current.canEdit == true, editable {
-            PhonePageWriting(app: app, project: project.id, owner: owner, original: current, cancel: { writing = false }) { value in
+        if activity == .writing, let current = detail, let owner = current.draftScope, current.canEdit == true, editable {
+            PhonePageWriting(app: app, project: project.id, owner: owner, original: current, cancel: { activity = .reading }) { value in
                 detail = value
                 message = nil
                 changes = false
-                writing = false
+                activity = .reading
                 refresh()
             }
         } else {
@@ -470,12 +470,16 @@ private struct PageDocument<Footer: View>: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Done", action: close).keyboardShortcut(.cancelAction)
+                Button("Done") { if activity == .reading { close() } }
+                    .keyboardShortcut(.cancelAction).disabled(ticking)
             }
             if let detail, failure == nil, !loading {
                 if editable, detail.canEdit == true, detail.draftScope != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Edit") { changes = false; writing = true }
+                        Button("Edit") {
+                            guard detail == self.detail, activity.begin(.writing) else { return }
+                            changes = false
+                        }.disabled(ticking)
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -556,7 +560,7 @@ private struct PageDocument<Footer: View>: View {
         if current.page.body.contains("[[live:") || current.page.body.contains("roadmap:") {
             PageBlocksView(detail: current, option: option, active: !history && citation == nil && link == nil && linkedTask == nil,
                 read: { reference in
-                    try await guardedRead(current, session: session, visible: { !changes && !writing }) {
+                    try await guardedRead(current, session: session, visible: { !changes && activity == .reading }) {
                         try await $0.pageBlocks(current, reference: reference)
                     }
                 }, openTask: { id in
@@ -594,29 +598,28 @@ private struct PageDocument<Footer: View>: View {
 
     private func tick(_ current: CanvasPageDetail, body: String) {
         guard editable, current.canEdit == true, let owner = current.draftScope, current == detail,
-              app.canRunActions, !ticking else { return }
+              app.canRunActions, activity.begin(.ticking) else { return }
         let session = app.canvasSession
         let edit = CanvasPageEdit(project: project.id, owner: owner, slug: slug, title: current.page.frontmatter.title,
                                   body: body, expectedDigest: current.page.digest)
-        ticking = true
         message = nil
         Task {
-            defer { ticking = false }
+            defer { if ticking { activity = .reading } }
             do {
                 let value = try await guardedRead(current, session: session, visible: { ticking }) {
                     try await $0.savePage(edit)
                 }
-                guard value.project.id == project.id, value.page.slug == slug, value.page.body == body,
+                guard ticking, value.project.id == project.id, value.page.slug == slug, value.page.body == body,
                       value.draftScope == owner, value.canEdit == true else { throw CancellationError() }
                 detail = value
                 refresh()
             } catch is CanvasPageConflict {
-                guard session == app.canvasSession, current == detail else { return }
+                guard ticking, session == app.canvasSession, current == detail else { return }
                 message = "This page changed. Check the latest version and tap again."
                 detail = nil
                 retry += 1
             } catch {
-                if session == app.canvasSession && current == detail { message = "Couldn’t save the checkmark. Tap to retry." }
+                if ticking && session == app.canvasSession && current == detail { message = "Couldn’t save the checkmark. Tap to retry." }
             }
         }
     }
@@ -704,7 +707,7 @@ struct PagesButton: View {
     @State private var showing = false
 
     var body: some View {
-        if app.usesDemoData || app.isOffline || app.macFeatures == nil || CanvasFeature.supportsPages(app.macFeatures) {
+        if RecentPages.available(terminal: app.isTerminal, offline: app.isOffline, features: app.usesDemoData ? nil : app.macFeatures) {
             Button("Pages", systemImage: "doc.on.doc") {
                 dismissKeyboard()
                 showing = true
@@ -918,7 +921,6 @@ struct CanvasProjectPages: View {
                     // Older Macs list one selected project at a time. Never fan out.
                     let projects = try await app.canvasFetch { try await $0.projects() }
                     guard current() else { return }
-                    app.lastPages = nil
                     list = nil
                     legacy = projects.projects
                     failed = false
@@ -931,12 +933,12 @@ struct CanvasProjectPages: View {
             failed = false
         } catch {
             guard current() else { return }
-            if app.isOffline, canvas == nil, app.lastPages?.session == session {
-                list = app.lastPages?.list
-            } else {
+            if RecentPages.lostAccess(error) {
                 list = nil
                 legacy = nil
                 app.lastPages = nil
+            } else if canvas == nil, legacy == nil, app.lastPages?.session == session {
+                list = app.lastPages?.list
             }
             failed = true
         }

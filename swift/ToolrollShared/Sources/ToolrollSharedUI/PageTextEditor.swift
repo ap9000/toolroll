@@ -1,3 +1,8 @@
+// Both endpoints use the original UTF-16 offsets, even across several lines.
+func prefixShift(at offset: Int, line: Int, old: Int, new: Int) -> Int {
+    offset < line ? 0 : new - min(old, offset - line)
+}
+
 #if os(iOS)
 import SwiftUI
 import UIKit
@@ -34,10 +39,10 @@ struct PageTextEditor: UIViewRepresentable {
             view.text = text
             view.selectedRange = selection
         }
-        if focusRequested && !view.isFirstResponder {
-            DispatchQueue.main.async { [weak view] in
-                guard let view, view.window != nil else { return }
-                view.becomeFirstResponder()
+        context.coordinator.updateHistory(view)
+        if focusRequested {
+            DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
+                coordinator?.focusIfRequested(view)
             }
         }
     }
@@ -46,14 +51,34 @@ struct PageTextEditor: UIViewRepresentable {
         var parent: PageTextEditor
         init(_ parent: PageTextEditor) { self.parent = parent }
 
-        func textViewDidBeginEditing(_ view: UITextView) { parent.focusRequested = false }
+        private weak var undo: UIButton?
+        private weak var redo: UIButton?
+
+        func focusIfRequested(_ view: UITextView?) {
+            guard parent.focusRequested else { return }
+            parent.focusRequested = false
+            guard let view, view.window != nil, !view.isFirstResponder else { return }
+            view.becomeFirstResponder()
+        }
+
+        func updateHistory(_ view: UITextView) {
+            let enabled = view.isEditable && view.markedTextRange == nil
+            undo?.isEnabled = enabled && view.undoManager?.canUndo == true
+            redo?.isEnabled = enabled && view.undoManager?.canRedo == true
+        }
+
+        func textViewDidBeginEditing(_ view: UITextView) {
+            parent.focusRequested = false
+            updateHistory(view)
+        }
         func textViewDidChangeSelection(_ view: UITextView) {
             if view.isFirstResponder, view.markedTextRange == nil { parent.selection = view.selectedRange }
         }
         func textViewDidChange(_ view: UITextView) {
-            guard view.markedTextRange == nil else { return }
+            // Save the visible draft now. Only UIKit may rewrite an active composition.
             parent.text = view.text
-            if parent.text != view.text {
+            updateHistory(view)
+            if view.markedTextRange == nil, parent.text != view.text {
                 let at = min(view.selectedRange.location, parent.text.utf16.count)
                 view.text = parent.text
                 view.selectedRange = NSRange(location: at, length: 0)
@@ -67,10 +92,11 @@ struct PageTextEditor: UIViewRepresentable {
             let scroll = UIScrollView()
             scroll.showsHorizontalScrollIndicator = false
             let tools = UIStackView()
-            func button(_ label: String, _ icon: String, _ action: @escaping (UITextView) -> Void) -> UIButton {
-                let item = UIButton(type: .system, primaryAction: UIAction { [weak view] _ in
-                    guard let view, view.markedTextRange == nil, view.isEditable else { return }
+            func button(_ label: String, _ icon: String, edits: Bool = true, _ action: @escaping (UITextView) -> Void) -> UIButton {
+                let item = UIButton(type: .system, primaryAction: UIAction { [weak view, weak self] _ in
+                    guard let view, !edits || (view.markedTextRange == nil && view.isEditable) else { return }
                     action(view)
+                    self?.updateHistory(view)
                 })
                 item.accessibilityLabel = label
                 item.showsLargeContentViewer = true
@@ -83,9 +109,14 @@ struct PageTextEditor: UIViewRepresentable {
             for tool in Format.allCases {
                 tools.addArrangedSubview(button(tool.rawValue, tool.icon) { tool.apply(to: $0) })
             }
-            tools.addArrangedSubview(button("Undo", "arrow.uturn.backward") { $0.undoManager?.undo() })
-            tools.addArrangedSubview(button("Redo", "arrow.uturn.forward") { $0.undoManager?.redo() })
-            let hide = button("Hide keyboard", "keyboard.chevron.compact.down") { $0.resignFirstResponder() }
+            let undo = button("Undo", "arrow.uturn.backward") { $0.undoManager?.undo() }
+            let redo = button("Redo", "arrow.uturn.forward") { $0.undoManager?.redo() }
+            tools.addArrangedSubview(undo)
+            tools.addArrangedSubview(redo)
+            self.undo = undo
+            self.redo = redo
+            updateHistory(view)
+            let hide = button("Hide keyboard", "keyboard.chevron.compact.down", edits: false) { $0.resignFirstResponder() }
             bar.addInteraction(UILargeContentViewerInteraction())
             bar.addSubview(scroll)
             bar.addSubview(hide)
@@ -173,9 +204,8 @@ private enum Format: String, CaseIterable {
                 let count = line.utf16.count
                 let old = ["- [ ] ", "- [x] ", "- [X] ", "## ", "- ", "> "].first { line.hasPrefix($0) } ?? ""
                 let new = remove ? "" : marker
-                let delta = new.utf16.count - old.utf16.count
-                if here <= selected.location { start += max(delta, here - selected.location) }
-                if here <= NSMaxRange(selected) { finish += max(delta, here - NSMaxRange(selected)) }
+                start += prefixShift(at: selected.location, line: here, old: old.utf16.count, new: new.utf16.count)
+                finish += prefixShift(at: NSMaxRange(selected), line: here, old: old.utf16.count, new: new.utf16.count)
                 result += new + line.dropFirst(old.count)
                 here += count
                 if here < end {
