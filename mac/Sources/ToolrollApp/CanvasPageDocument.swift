@@ -16,7 +16,9 @@ struct CanvasPageDocument: View {
     var renderingImage = false
 
     var body: some View {
-        let text = renderingImage ? CanvasPageParts.forImage(detail.preview(option?.key)).text : detail.preview(option?.key)
+        let citations = renderingImage ? nil : PageCitations(detail.page.body.replacingOccurrences(of: "\r\n", with: "\n"))
+        let text = citations.map { CanvasPageParts.split($0.markdown).body(for: option?.key) }
+            ?? CanvasPageParts.forImage(detail.preview(option?.key)).text
         VStack(alignment: .leading, spacing: 16) {
             if renderingImage {
                 Text(verbatim: detail.page.frontmatter.title).font(.title.bold())
@@ -24,7 +26,7 @@ struct CanvasPageDocument: View {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Nothing written yet.").foregroundStyle(.secondary)
             } else {
-                NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: renderingImage)
+                NativeMarkdownView(markdown: text, bodyFontSize: 15, canvasPage: true, renderingImage: renderingImage, citations: citations)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

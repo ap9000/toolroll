@@ -5,6 +5,15 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Canvas Pages.** Code examples stay plain, and Pages open even when live lists are unavailable.
+- **Live lists on Pages.** Read and refresh recent tasks and Roadmap items in Canvas on web, Mac and iPhone.
+- **Page refreshes.** Closing a Page cancels pending task refreshes. Demo Pages now show Ready tasks.
+- **Canvas Pages.** Tasks refresh without freezing the console and use the Work list’s statuses. Roadmap boards show older work and accurate column totals.
+- **Page privacy.** Roadmap links and data on a Page now show only work from its project.
+- **Page evidence** — Open builds, checks, color-coded file changes and pull requests from Canvas. Saved diffs hide credentials as chat does.
+
 ## 0.9.218 — 2026-12-24
 
 See how a Page changed over time.

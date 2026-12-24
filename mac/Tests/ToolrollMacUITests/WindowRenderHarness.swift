@@ -5,6 +5,8 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.CanvasPageDetail
 import struct ToolrollShared.CanvasPageHistory
+import struct ToolrollShared.PageEvidence
+import struct ToolrollShared.PageEvidenceReply
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.DirectChatGuardrails
 import struct ToolrollShared.TurboRequest
@@ -45,6 +47,14 @@ func renderWindowsForReview() async throws {
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("canvas-evidence", CGSize(width: 620, height: 580), { _ in
+            AnyView(PageEvidenceView(index: 0, openTask: { _ in }) { reference in
+                if reference == "capabilities" { return PageEvidenceReply(scope: String(repeating: "a", count: 64)) }
+                return PageEvidenceReply(items: [PageEvidence(.file, title: "cart/Checkout.swift",
+                    lines: [.init(.fold, "@@ -38 +38 @@"), .init(.removed, "round(item)"), .init(.added, "round(total)")],
+                    commit: "12abc34")])
+            })
+        }, { _ in }),
         ("canvas-history", CGSize(width: 620, height: 580), { _ in
             let detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
                 page: .init(slug: "receipt", path: "docs/pages/receipt.md",

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.PageCitations
 
 public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
     public let id: String
@@ -260,9 +261,10 @@ struct NativeMarkdownView: View {
     var blockSpacing: CGFloat?
     var canvasPage = false
     var renderingImage = false
+    var citations: PageCitations?
 
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(markdown)
+        MarkdownBlockParser.parse(markdown, page: canvasPage)
     }
 
     var body: some View {
@@ -321,7 +323,7 @@ struct NativeMarkdownView: View {
                             inlineText(row.joined(separator: "   |   ")).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage)
+                        MarkdownTableView(headers: headers, rows: rows, canvasPage: canvasPage, citations: citations)
                     }
 
                 case .list(let ordered, let items):
@@ -368,7 +370,7 @@ struct NativeMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
-        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if var attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             for run in attr.runs {
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     attr[run.range].font = .system(size: max(11.5, bodyFontSize - 1), design: .monospaced)
@@ -437,6 +439,7 @@ private struct MarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
     let canvasPage: Bool
+    let citations: PageCitations?
 
     var body: some View {
         let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
@@ -483,7 +486,7 @@ private struct MarkdownTableView: View {
 
     private func inlineCell(_ raw: String, bold: Bool) -> some View {
         let base: Text
-        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
+        if let attr = canvasPage ? CanvasPageMarkdown.inline(raw, citations: citations) : (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) {
             base = Text(attr)
         } else {
             base = Text(raw)
@@ -507,7 +510,7 @@ private enum MarkdownBlock {
 }
 
 private enum MarkdownBlockParser {
-    static func parse(_ source: String) -> [MarkdownBlock] {
+    static func parse(_ source: String, page: Bool) -> [MarkdownBlock] {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var i = 0
@@ -521,11 +524,15 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            if trimmed.hasPrefix("```") {
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let fence = page ? PageCitations.Fence(line) : nil
+            if page ? fence != nil : trimmed.hasPrefix("```") {
+                let lang = fence?.info ?? String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 i += 1
                 var codeLines: [String] = []
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count {
+                    if let fence {
+                        if PageCitations.Fence(lines[i])?.closes(fence) == true { break }
+                    } else if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { break }
                     codeLines.append(lines[i])
                     i += 1
                 }
@@ -620,7 +627,8 @@ private enum MarkdownBlockParser {
             var paraLines: [String] = []
             while i < lines.count {
                 let t = lines[i].trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || t.hasPrefix("#") || t.hasPrefix("```") || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
+                let startsCode = page ? PageCitations.Fence(lines[i]) != nil : t.hasPrefix("```")
+                if t.isEmpty || t.hasPrefix("#") || startsCode || t.hasPrefix(">") || t.hasPrefix("- ") || t.hasPrefix("* ") || t == "---" {
                     break
                 }
                 if t.contains("|"), i + 1 < lines.count, lines[i + 1].contains("---") {

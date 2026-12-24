@@ -77,7 +77,7 @@ import { diagnoseTaskDispatch } from "./dispatch.js";
 import { agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
-import { attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, resolvePageLinks, updatePage } from "./pages.js";
+import { attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
 import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapRankedQueue, readRoadmapSchema } from "./roadmap-reads.js";
 import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "./decide-deck.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
@@ -3192,7 +3192,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (!read.ok) return { ok: false, message: read.message };
       const acct = ctx.store.accountOf(ctx.who.name);
       const access = { person: ctx.who.name, repos: ctx.who.repos, includeUnscoped: acct?.projects === null, canEdit: false };
-      return { ok: true, body: { page: read.page, links: resolvePageLinks(ctx.store, project, read.page, access, ctx.now), backlinks: pageBacklinks(project, args.slug), ...pageDetail(ctx, project, read.page) } };
+      return { ok: true, body: { page: read.page, ...pageLinks(ctx.store, project, read.page, access, ctx.now), backlinks: pageBacklinks(project, args.slug), ...pageDetail(ctx, project, read.page) } };
     },
   },
   page_create: {
@@ -3205,7 +3205,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit.",
+    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Pass expected_digest from page_read to avoid overwriting a newer edit. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For this project’s recent tasks or Roadmap, put [[live:tasks limit=8]] (1–20) or [[roadmap:board=global view=list]] on its own line. Use up to six blocks. Include a short description for readers who see plain Markdown.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;

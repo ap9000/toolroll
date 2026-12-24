@@ -1,6 +1,8 @@
 import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, TASK_ID } from "../engine-service.js";
 import { libraryIdentity } from "../library/access.js";
-import { historyReader, historyRequest } from "../page-history.js";
+import { projectRowKnown } from "../store.js";
+import { citationRequest, readCitations } from "../page-citations.js";
+import { historyReader, historyRequest, pageFolderId } from "../page-history.js";
 import * as pages from "../pages.js";
 import type { PageBase, PageProject } from "../contracts/canvas-page.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -8,7 +10,7 @@ import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { settleDeviceIdempotency } from "./store.js";
 import { WORK_LIMITS } from "./work.js";
 
-type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList">>;
+type Runtime = Pick<ServerRuntime, "store" | "visible" | "managedRepos" | "familyOf" | "clock"> & Partial<Pick<ServerRuntime, "admissionList" | "runVisible" | "evidenceRoot">>;
 const missing = (): never => refuse("not_found", "This page was moved or deleted.");
 const stale = (): never => refuse("stale", "This page changed. Check it and apply again.");
 
@@ -31,7 +33,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     full: "This iPhone has reached its saved action limit. Pair it again from Settings on your Mac.",
   }, () => {});
 
-  return async (phone: Phone, method: string, params: Record<string, unknown>) => {
+  return async (phone: Phone, method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
     gate.admit(phone);
     const person = phone.accountName;
     const visible = () => store.listProjects().filter(p => gate.canSee(phone, p.path));
@@ -78,8 +80,11 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const write = method === "canvas.page.choose", operation = params["operation"];
     const creating = operation === "create", editing = creating || operation === "update";
     const keys = ["project", "slug", "idempotencyKey"];
-    const browsing = !write && (params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, browsing ? ["project", "slug", "history", "digest"] : !write ? ["project", "slug", "base"] : editing
+    const live = !write && params["blocks"] !== undefined ? pages.pageBlocksRequest(params, params.slug) : null;
+    if (params["blocks"] !== undefined && !live) return refuse("invalid_params", "Check the page blocks request.");
+    const citing = !write && !live && params["evidence"] !== undefined;
+    const browsing = !write && !live && (citing || params["history"] !== undefined || params["digest"] !== undefined);
+    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? [] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
     const id = stringOf(params, "project", true)!, slug = stringOf(params, "slug", true)!;
@@ -93,11 +98,11 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const repo = record.path, project: PageProject = { id, name: record.name };
     const check = () => {
       gate.admit(phone);
-      if (browsing || params["base"] === "head") {
+      if (live || browsing || params["base"] === "head") {
         const admitted = runtime.admissionList ? runtime.admissionList() : runtime.managedRepos();
         if (admitted !== null && !admitted.includes(repo)) return missing();
       }
-      if (!gate.canSee(phone, repo) || !store.listProjects().some(p => p.path === repo) || identity(repo) !== id) return missing();
+      if (!gate.canSee(phone, repo) || !projectRowKnown(store, repo) || identity(repo) !== id) return missing();
       if (write) {
         gate.approver(phone, "Only approvers can change pages.");
         if (editing && params["draftScope"] !== pages.pageDraftScope(store, person)) return missing();
@@ -114,6 +119,19 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     };
 
     if (!write) {
+      if (live) {
+        const folder = pageFolderId(repo);
+        if (!folder) return missing();
+        const { refreshPageBlocks } = await import("../page-blocks.js");
+        return await refreshPageBlocks(store, repo, live, clock(), check, folder, runtime.evidenceRoot, person, signal) ?? missing();
+      }
+      if (citing) {
+        if (!citationRequest(params)) return refuse("invalid_params", "Check the page request.");
+        const reader = JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]);
+        // Resolve after the outer device guard has finished waiting, immediately before framing.
+        const request = { evidence: params.evidence, digest: params.digest };
+        return () => readCitations(runtime, repo, slug, id, reader, request, check) ?? missing();
+      }
       if (browsing) {
         if (!historyRequest(params)) return refuse("invalid_params", "Check the page history request.");
         const result = await history(repo, slug, id, JSON.stringify([person, phone.deviceId, phone.workspaceId, phone.recoveryGeneration]), params, check);
@@ -136,7 +154,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const view = pages.pageView(store, repo, project, slug, access, clock());
       if (!view.ok) return view.status === 404 ? missing() : refuse("unavailable", "Couldn’t read this page.");
       check();
-      return { ...detail(view.page), links: view.links, backlinks: view.backlinks, ...(base ? { base } : {}) };
+      return { ...detail(view.page), links: view.links, ...(view.truncated ? { truncated: true } : {}), backlinks: view.backlinks, ...(base ? { base } : {}) };
     }
 
     const key = idempotencyKeyOf(params);

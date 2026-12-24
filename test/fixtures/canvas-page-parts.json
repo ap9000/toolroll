@@ -1,5 +1,12 @@
 [
   {
+    "name": "indented markers stay in code and inline spans stay in prose",
+    "body": "## A: One\n```\n    ```\n## X: code\n````\n~~~\n\t~~~\n## Y: code\n~~~\n```inline```\n## B: Two\n",
+    "before": "",
+    "sections": {"A":"## A: One\n```\n    ```\n## X: code\n````\n~~~\n\t~~~\n## Y: code\n~~~\n```inline```\n","B":"## B: Two\n"},
+    "after": ""
+  },
+  {
     "name": "options between shared text",
     "body": "## Option ABC\n  ~~~\n## C: example\n~~~\n## Option A \u2014 First\n### Details\n```\n## B: code\n```\n## B) Second\r\nBody\r\n# Decision\n## Why\n",
     "before": "## Option ABC\n  ~~~\n## C: example\n~~~\n",

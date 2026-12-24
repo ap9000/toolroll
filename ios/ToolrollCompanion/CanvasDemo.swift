@@ -102,9 +102,11 @@ private actor DemoPage {
     func read(_ id: String, _ name: String, _ head: Bool) throws -> CanvasPageDetail {
         if id == project.id, let note = notes[name] { return note }
         guard id == project.id, name == slug else { throw CompanionRPCError(code: "not_found", message: "") }
-        let body = "A half cent can change the total.\n\n" + options.map {
+        let body = "See the [[check:482|rounding checks]] for half-cent discounts.\n\n[[run:482|Build]]\n\n[[check:482|Project checks]]\n\n" +
+            "[[file:482/3|Checkout.swift]]\n\n[[pr:482|Pull request]]\n\n" + options.map {
             "## Option \($0.key): \($0.title)\n\n\($0.preview ?? "")\n"
-        }.joined(separator: "\n") + "\n## Why\n\nThe receipt should match the amount charged."
+        }.joined(separator: "\n") + "\n## Why\n\nThe receipt should match the amount charged.\n\n" +
+            "[[live:tasks limit=8]]\n\n[[roadmap:board=global view=list]]"
         let base = CanvasPageBase(state: "ok", body: body.replacingOccurrences(of: "then round once at checkout.", with: "then round."))
         var page = CanvasPageDetail.Page(slug: slug, path: "docs/pages/discounts.md",
             frontmatter: .init(title: title, genre: "ab-decision", status: selection == nil ? "active" : "decided", chosenOption: selection),
@@ -164,6 +166,46 @@ struct DemoCanvasSource: CanvasDataSource {
 
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail {
         try await demoPage.read(project, slug, head)
+    }
+
+    func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
+        let current = try await demoPage.read(detail.project.id, detail.page.slug, false)
+        guard current.page.digest == detail.page.digest else { throw CompanionRPCError(code: "not_found", message: "") }
+        if reference == "capabilities" { return PageBlocksReply(supported: true) }
+        let parsed = PageBlock.parse(current.page.body)
+        let blocks = try reference.split(separator: ",").map { value -> PageBlocksReply.Block in
+            guard let i = Int(value), parsed.indices.contains(i) else { throw PageBlocksReply.Failure.invalid }
+            let task = PageBlocksReply.Row(id: CompanionDemoFixtures.decideTask, title: "Make the refresh cookie strict", status: "Needs you")
+            let idea = PageBlocksReply.Row(id: "rm-1", title: "Receipt discounts", status: "Next up")
+            return .init(index: i, block: parsed[i], rows: [parsed[i].source == .tasks ? task : idea])
+        }
+        return PageBlocksReply(detail: detail, requested: reference, at: .now, blocks: blocks)
+    }
+
+    func pageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply {
+        let current = try await demoPage.read(detail.project.id, detail.page.slug, false)
+        guard current.page.digest == detail.page.digest, current.page.slug == "discounts" else {
+            throw CompanionRPCError(code: "not_found", message: "")
+        }
+        let scope = String(repeating: "a", count: 64)
+        if reference == "capabilities" { return PageEvidenceReply(scope: scope) }
+        let check = PageEvidence(.check, title: "Checks passed", command: "swift test", commit: "12abc34")
+        let examples = [
+            check,
+            PageEvidence(.run, title: "Round discounts at checkout", status: "Build finished",
+                         task: CompanionDemoFixtures.decideTask, finishedAt: 1_798_113_600_000, durationSeconds: 720, commit: "12abc34"),
+            check,
+            PageEvidence(.file, title: "cart/Checkout.swift",
+                         lines: [.init(.fold, "@@ -38 +38 @@"), .init(.removed, "round(item)"), .init(.added, "round(total)")],
+                         commit: "12abc34"),
+            PageEvidence(.pr, title: "example/shop #17", status: "Merged", commit: "12abc34",
+                         url: "https://github.com/example/shop/pull/17")
+        ]
+        guard await demoPage.editedBody == nil,
+              let index = examples.indices.first(where: { reference == "\(scope).\($0):0" }) else {
+            return PageEvidenceReply(items: [nil])
+        }
+        return PageEvidenceReply(items: [examples[index]])
     }
 
     func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory {

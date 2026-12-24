@@ -367,7 +367,7 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes
   const isBlockStart = (idx: number): boolean => {
     const line = lines[idx] ?? "";
     if (line.trim() === "" || line.length > MAX_LINE) return true;
-    if (/^\s{0,3}(?:```|~~~)/.test(line)) return true;
+    if (/^ {0,3}(?:```|~~~)/.test(line)) return true;
     if (/^\s{0,3}#{1,6}\s+\S/.test(line)) return true;
     if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(line)) return true;
     if (/^\s{0,3}>\s?/.test(line)) return true;
@@ -387,11 +387,11 @@ function parseBlocks(raw: string, paths: Map<string, number> | undefined, quotes
     }
 
     // Fenced code block (` ``` ` or `~~~`).
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]{0,24})$/.exec(line.trimEnd());
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]{0,24})$/.exec(line.trimEnd());
     if (fenceMatch) {
       const marker = fenceMatch[1]!;
       const fenceChar = marker[0]!;
-      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${marker.length},}\\s*$`);
+      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${marker.length},}[ \\t]*$`);
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !closeRe.test(lines[i]!)) {

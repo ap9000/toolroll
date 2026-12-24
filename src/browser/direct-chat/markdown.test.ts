@@ -151,6 +151,7 @@ test.each([
 
 test("closing marks around a heading, a fence and a bare link read as before", () => {
   const html = (text: string) => renderToStaticMarkup(createElement(DirectChatMarkdown, { text }));
+  expect(html("~~~md\n\t~~~\n[example](https://example.org)\n~~~~")).not.toContain('href=');
   expect(html("## Totals ##  ")).toMatch(/>Totals<\/h/);
   expect(html("# C#")).toMatch(/>C#<\/h/);
   expect(html("``` ts  \nlet a\n```")).toContain("let a");

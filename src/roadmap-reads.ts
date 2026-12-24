@@ -964,6 +964,56 @@ function buildEmptyGroupsForNonColumn(
   return [];
 }
 
+/** Recent lists seek directly into one board/project pair. Existing Page embeds also need
+ * exact column totals and the board's manual order, without hydrating unrelated task cards. */
+export function readPageRoadmap(store: Store, access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
+  repo: string, boardId: string, limit: number, layout: "recent" | "columns" = "recent") {
+  if (!repo || !boardId || boardId.length > 80 || !Number.isInteger(limit) || limit < 1 ||
+      limit > ROADMAP_LIMITS.maxBoardItems || !repoVisibleTo(access, repo)) return null;
+  const board = store.handle.prepare("SELECT repo, name FROM roadmap_board WHERE id = ?").get(boardId);
+  if (!board && boardId !== ROADMAP_GLOBAL_BOARD_ID) return null;
+  if (board && board.repo !== null && board.repo !== repo) return null;
+  const columns = board ? store.handle.prepare(`SELECT id, name FROM roadmap_column INDEXED BY roadmap_column_active
+    WHERE board_id = ? AND archived_at IS NULL ORDER BY position LIMIT ?`).all(boardId, ROADMAP_LIMITS.maxBoardItems + 1)
+    .map(c => ({ id: String(c.id), name: String(c.name) })) : ROADMAP_DEFAULT_COLUMNS.map(({ id, name }) => ({ id, name }));
+  let truncated = columns.length > ROADMAP_LIMITS.maxBoardItems;
+  if (truncated) columns.pop();
+  const names = new Map(columns.map(c => [c.id, c.name]));
+  const filter = repoFilterSql(access, "i.repo", repo);
+  const totals = new Map<string, number>();
+  const where = `FROM roadmap_item i INDEXED BY roadmap_item_board_repo
+    WHERE i.board_id = ? AND ${filter.clause} AND i.archived_at IS NULL`;
+  // Only the legacy embed counts the entire indexed slice. Rank IDs first, round-robin by
+  // column as in readRoadmapBoard. One first-round entry per column carries every total,
+  // even when there are more columns than places left on the Page.
+  const candidates = !board ? [] : layout === "columns" ? store.handle.prepare(`
+    WITH ranked AS (
+      SELECT i.id, i.column_id, COUNT(*) OVER (PARTITION BY i.column_id) AS total,
+        ROW_NUMBER() OVER (PARTITION BY i.column_id ORDER BY ${baseOrderBySql("manual", "i.")}) AS rn
+      ${where} AND i.column_id IN (SELECT value FROM json_each(?))
+    ), chosen AS MATERIALIZED (
+      SELECT * FROM ranked ORDER BY rn, column_id, id LIMIT ?
+    )
+    SELECT r.id, r.column_id, r.total, item.title, item.priority, item.updated_at
+    FROM chosen r JOIN roadmap_item item ON item.id=r.id
+    ORDER BY r.rn, r.column_id, r.id`)
+    .all(boardId, ...filter.params, JSON.stringify([...names.keys()]), Math.max(limit, columns.length))
+    : store.handle.prepare(`SELECT i.id, i.title, i.column_id, i.priority, i.updated_at ${where}
+        ORDER BY i.id DESC LIMIT ?`).all(boardId, ...filter.params, limit + 1);
+  if (layout === "columns") {
+    for (const item of candidates) totals.set(String(item.column_id), Number(item.total));
+    if ([...totals.values()].reduce((sum, total) => sum + total, 0) > limit) truncated = true;
+  }
+  if (candidates.length > limit) { candidates.length = limit; truncated = true; }
+  const rows = candidates.flatMap(i => {
+    const column = String(i.column_id), columnName = names.get(column);
+    if (columnName === undefined) { truncated = true; return []; }
+    return [{ id: formatRoadmapItemId(Number(i.id)), title: String(i.title), column, columnName,
+      priority: Number(i.priority), repo, updatedAt: String(i.updated_at) }];
+  });
+  return { name: board ? String(board.name) : "Roadmap", columns, totals, rows, truncated };
+}
+
 /** Bounded board read: filtered ROW_NUMBER() windowing (≤20/group, ≤100 total) + filtered GROUP BY counts over ALL matching items. */
 export function readRoadmapBoard(store: Store, access: RoadmapViewerAccess, now: Date, opts: ReadRoadmapBoardOptions = {}): RoadmapBoardRead | null {
   const boardId = opts.boardId ?? ROADMAP_GLOBAL_BOARD_ID;

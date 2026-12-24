@@ -5,15 +5,20 @@
  * unary limit, a full capture read in pieces over the wire joins back to its digest, project ids are keyed with this
  * Mac's own key, and the work a phone can cause stays bounded however it asks and cancels.
  */
+import { citationRun } from "../../test/page-evidence.mjs";
+import { storeEvidence } from "../evidence.js";
+import { sealVerificationReceipt } from "../verification-evidence.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { gitIn } from "../../test/warm-pool.js";
-import { createPage, readPage } from "../pages.js";
+import { createPage, pageProjectId, readPage } from "../pages.js";
+import { leadClaim } from "../lead-voice.js";
+import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
 import { libraryIdentity } from "../library/access.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
@@ -145,6 +150,16 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
     expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
     expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
+    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]\n" + "[[roadmap:view=list]]\n".repeat(7) });
+    if (!work.ok) throw Error(work.message);
+    expect(await s.call("canvas.page.read", { project, slug: "work" })).toMatchObject({ ok: true, result: { truncated: true } });
+    const live = { project, slug: "work", blocks: "0", digest: work.page.digest };
+    const rows = await s.call("canvas.page.read", live);
+    expect(rows).toMatchObject({ ok: true, result: { blocks: [{ rows: [{ id: task, title: "Layout", status: "Needs you" }] }] } });
+    expect(JSON.stringify(rows)).not.toContain(mine.repo);
+    expect(leadClaim(store, { account: principal.accountName, lead: true }, task, new Date()).ok).toBe(true);
+    expect(await s.call("canvas.page.read", live)).toMatchObject({ result: { blocks: [{ rows: [{ id: task, status: "Waiting" }] }] } });
+    expect(await refusal(() => call("canvas.page.read", { ...live, project: libraryIdentity(hidden.repo) }))).toEqual(absent);
     const browsing = { ...target, history: "list", digest: result.page.digest };
     expect(await s.call("canvas.page.read", browsing)).toMatchObject({ ok: true, result: { state: "unborn" } });
     await expect(call("canvas.page.read", { ...browsing, history: "HEAD" })).rejects.toMatchObject({ code: "invalid_params" });
@@ -164,6 +179,59 @@ describe("the Canvas reads, as the phone's account", () => {
     await expect(choose()).rejects.toMatchObject({ code: "not_approver" });
     expect(await call("canvas.page.read", target)).toMatchObject({ canEdit: false });
     expect(readPage(mine.repo, slug)).toMatchObject({ page: { frontmatter: { chosen_option: "B" } } });
+  });
+
+  test.each(["device", "project", "subproject", "admission", "account"])("live Page rows are discarded if the %s changes during a read", async change => {
+    const repo = change === "subproject" ? join(mine.repo, "shop") : mine.repo;
+    if (change === "subproject") {
+      mkdirSync(repo);
+      store.handle.prepare("UPDATE approver SET projects_json=? WHERE name=?").run(JSON.stringify([repo]), principal.accountName);
+    }
+    store.upsertProject(repo, "Shop", T0);
+    const slug = "work", project = pageProjectId(repo)!;
+    const made = createPage(repo, slug, { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=8]]" });
+    if (!made.ok) throw Error(made.message);
+    const params = { project, slug, blocks: "0", digest: made.page.digest };
+    let admitted = true;
+    const runtime = { store, visible: () => true, managedRepos: () => [repo],
+      admissionList: () => admitted ? [repo] : [], familyOf: () => null, clock: () => T0 };
+    const canvas = createCompanionCanvas({ runtime });
+    const live = (extra = {}) => canvas.call(principal, "canvas.page.read", { ...params, ...extra });
+    for (const bad of [{ blocks: [0] }, { blocks: "0,1,2,3,4,5,6" }, { base: "head" }, { limit: 8 }, { history: "list" }]) {
+      await expect(live(bad)).rejects.toMatchObject({ code: "invalid_params" });
+    }
+    expect(await live({ blocks: "capabilities" })).toMatchObject({ state: "supported" });
+    expect(await live()).toMatchObject({ readAt: T0.toISOString(), blocks: [{ state: "ok", rows: [] }] });
+    const pending = live();
+    if (change === "device") revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    if (change === "account") store.handle.prepare("UPDATE approver SET projects_json='[]' WHERE name='bea'").run();
+    if (change === "admission") admitted = false;
+    if (change === "project" || change === "subproject") {
+      renameSync(repo, repo + "-original");
+      cpSync(repo + "-original", repo, { recursive: true });
+    }
+    if (change === "subproject") expect(pageProjectId(repo)).toBe(project);
+    await expect(pending).rejects.toMatchObject({ code: change === "device" ? "standing_revoked" : "not_found" });
+  });
+
+  test("paired evidence belongs to this device and Page and stops on revocation", async () => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.createTask({ id: "checkout", title: "Checkout" }, T0);
+    store.placeTask(store.lookupRef("checkout")!.id, mine.repo, {}, T0);
+    const run = citationRun(store, mine.repo, evidenceRoot, T0, "checkout", storeEvidence, sealVerificationReceipt);
+    const slug = "receipt", project = libraryIdentity(mine.repo)!;
+    const made = createPage(mine.repo, slug, { actor: "owner", rationale: "Review", now: T0, body: `[[file:${run}/0|Cart]]` });
+    if (!made.ok) throw Error(made.message);
+    const read = (evidence: string) => call("canvas.page.read", { project, slug, evidence, digest: made.page.digest });
+    const { scope } = await read("capabilities") as { scope: string };
+    expect(await read(scope + ".0")).toMatchObject({ items: [{ title: "cart" }] });
+    await expect(read(scope + ".01")).rejects.toMatchObject({ code: "invalid_params" });
+    const pending = read(scope + ".0");
+    store.handle.prepare("DELETE FROM project WHERE path = ?").run(mine.repo);
+    await expect(pending).rejects.toMatchObject({ code: "not_found" });
+    store.upsertProject(mine.repo, "Shop", T0);
+    revokePairedDeviceRecord(store.handle, principal.deviceId, T0);
+    await expect(read(scope + ".0")).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
   test.each(["device", "project"])("a paired history read discards the version after %s revocation", async change => {
@@ -379,6 +447,31 @@ async function phoneFor(handlers: CompanionReadHandlers): Promise<{ s: PhoneSess
 }
 
 describe("over the daemon's wire", () => {
+  test.each(["cancel", "disconnect"])("a phone %s ends its pending Page task read", async end => {
+    store.upsertProject(mine.repo, "Shop", T0);
+    store.createTask({ id: "layout", title: "Layout" }, T0);
+    store.placeTask(store.lookupRef("layout")!.id, mine.repo);
+    const made = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]" });
+    if (!made.ok) throw Error(made.message);
+    const { s } = await phoneFor(reads);
+    const reader = new ReadExecutor(":memory:", 1);
+    const detach = attachReadExecutor(store, reader);
+    const started = Promise.withResolvers<AbortSignal | undefined>(), resume = Promise.withResolvers<void>();
+    reader.pageTaskStatus = async (_now, _ids, _repo, _viewer, _root, signal) => {
+      started.resolve(signal);
+      await resume.promise;
+      return new Map();
+    };
+    const pending = s.open("canvas.page.read", { project: pageProjectId(mine.repo), slug: "work", blocks: "0", digest: made.page.digest });
+    try {
+      const signal = await started.promise;
+      if (end === "cancel") await s.cancel(3); // First stream after device.hello.
+      else s.wire.close();
+      expect(signal?.aborted).toBe(true);
+    } finally { resume.resolve(); await pending; detach(); await reader.close(); }
+    expect(await s.frame()).toBeNull();
+  });
+
   test("without the Canvas handlers the routes are refused and hello names no feature", async () => {
     const { canvas: _canvas, ...plain } = reads;
     const { s, hello } = await phoneFor(plain);

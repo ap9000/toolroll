@@ -19,6 +19,9 @@ func policyVerdicts() {
         (CancellationError(), .superseded),
         (URLError(.timedOut), .unreachable(.generic)),
     ]
+    for code in ["standing_revoked", "not_found", "route_not_allowed", "unavailable"] {
+        #expect(CompanionRPCError(code: code, message: "").invalidatesCanvasPage == (code != "unavailable"))
+    }
     for (error, expected) in cases {
         let verdict = CompanionConnectionPolicy.verdict(for: error)
         #expect(verdict == expected, "\(error)")

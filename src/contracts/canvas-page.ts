@@ -33,7 +33,7 @@ export type Backlink = { slug: string; title: string; genre: PageGenre };
 export type ResolvedLink =
   | { kind: "page"; target: string; label: string | null; exists: boolean; title: string | null }
   | { kind: "roadmap-item"; target: string; label: string | null; exists: boolean; title: string | null; column: string | null; href: string }
-  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null;
+  | { kind: "roadmap-embed"; board: string; view: string; exists: boolean; boardName: string | null; truncated?: true;
       columns: { id: string; name: string; total: number; items: { id: string; title: string; priority: number }[] }[] };
 
 export type PageProject = { id: string; name: string };
@@ -44,6 +44,23 @@ export type PageHistory =
   | { state: "version"; ref: string; title: string; body: string }
   | { state: "supported" | "no-git" | "unborn" | "expired" | "moved" | "invalid" | "oversized" | "unreadable" };
 export type PageHistoryRequest = { history: string; digest: string };
+/** Optional Page read. Send blocks=capabilities first, then comma-separated zero-based
+ * block indexes in document order. Match the reply to the same reader and request.
+ * GET /engine/canvas/pages/<slug>?project=<id>&digest=<digest>&blocks=0,1
+ * canvas.page.read takes the same strings with slug in the parameters.
+ * Line numbers are zero-based in the saved body, with CRLF counting as one break.
+ * Only standalone valid blocks count. Keep text for unsupported or excess blocks.
+ * An empty result has state "ok" and no rows. Check truncated before saying it is empty. */
+export type PageBlocksRequest = { project: string; slug: string; digest: string; blocks: string };
+export type PageBlockRow = { id: string; title: string; status: string };
+type PageBlockResult = {
+  index: number; line: number; source: "tasks" | "roadmap";
+  state: "ok" | "unavailable"; rows: PageBlockRow[]; truncated: boolean;
+};
+export type PageBlocks = Omit<PageBlocksRequest, "blocks"> & {
+  requested: string; readAt: string; truncated: boolean; blocks: PageBlockResult[];
+};
+export type PageBlockCapabilities = { state: "supported"; sources: ["tasks", "roadmap"] };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
   | { state: "edit"; body: string }
@@ -56,11 +73,21 @@ type PageResponse = PageRights & { ok: true; repo: string; project: PageProject 
 export type PageList = PageResponse & {
   pages: PageSummary[];
   total: number;
+  truncated?: true;
   invalid: { slug: string; message: string }[];
 };
 type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
-export type PageRead = PageChoice & { links: ResolvedLink[]; backlinks: Backlink[]; base?: PageBase };
+export type PageRead = PageChoice & { links: ResolvedLink[]; truncated?: true; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
+
+/** A closing fence can be longer, with only spaces or tabs after it. */
+export function pageFence(line: string, open = "") {
+  const match = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
+  if (!match) return "";
+  const run = match[1]!, info = match[2]!;
+  if (open) return run.startsWith(open) && /^[ \t]*$/.test(info) ? run : "";
+  return run[0] === "`" && info.includes("`") ? "" : run;
+}
 
 /** Splits a Page into its options. The Mac and iPhone apps split it themselves (CanvasPageModels.swift): only spaces and
  * tabs count as space here, so both read every page the same (test/fixtures/canvas-page-parts.json). */
@@ -70,12 +97,11 @@ export function pageParts(body: string): { before: string; options: PageSection[
   let current: PageSection | undefined;
   for (const match of body.matchAll(/^.*$/gm)) {
     const line = match[0], at = match.index!;
-    const [, marker, rest] = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-    if (fence) {
-      if (marker?.startsWith(fence) && !/[^ \t]/.test(rest!)) fence = "";
+    const marker = pageFence(line, fence);
+    if (fence || marker) {
+      if (marker) fence = fence ? "" : marker;
       continue;
     }
-    if (marker) { fence = marker; continue; }
     if (!/^#{1,2}(?:[ \t]|$)/.test(line)) continue;
     if (current) {
       current.body = body.slice(start, at);
@@ -104,10 +130,11 @@ export function pageParts(body: string): { before: string; options: PageSection[
 
 export function plainPreview(markdown: string, max: number): string {
   const text = markdown
-    .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "")
+    .replace(/^ {0,3}(?:`{3,}|~{3,}).*$/gm, "")
     .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, "")
     .replace(/^[ \t]*(?:-{3,}|={3,})[ \t]*$/gm, "")
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, "")
+    .replace(/^[ \t]*\[\[(?:live|roadmap):[^[\]\n]*\]\][ \t]*$/gm, "")
     .replace(/!?\[([^[\]\n]*)\]\([^()\n]*\)/g, "$1")
     .replace(/\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]/g, (_, target, label) => label ?? target)
     .replace(/<[^<>\n]*>/g, "")

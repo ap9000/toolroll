@@ -4,16 +4,17 @@
  * ([[page-slug]], [[rm-N]]) and live roadmap embeds ([[roadmap:board=<id> view=<view>]]), and computes backlinks.
  * Nothing here is copied into the database: the files are the only store.
  */
+import { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
 import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, readdirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, opendirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
 export { pageBase, pageProjectId } from "./page-history.js";
-import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageFailure, type PageFrontmatter,
+import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBlocksRequest, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
   type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
-import { readRoadmapBoard, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
+import { readPageRoadmap, readRoadmapBoard, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
 import type { Store } from "./store.js";
 export type { Backlink, PageOption, PageRecord, PageReturn, PageSummary, ResolvedLink } from "./contracts/canvas-page.js";
 
@@ -177,17 +178,30 @@ function pageFile(dir: string, slug: string, cache?: Map<string, CachedPage>): C
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-function pageFiles(dir: string): string[] {
+// Count directory entries, including files that do not look like Pages. One extra
+// entry distinguishes a full directory from an incomplete listing.
+function pageFiles(dir: string, scan: { truncated: boolean }): string[] {
+  const names: string[] = [];
   try {
-    return readdirSync(dir).filter(name => name.endsWith(".md") && pageSlugProblem(name.slice(0, -3)) === null).sort().slice(0, MAX_PAGES);
-  } catch { return []; }
+    const entries = opendirSync(dir, { bufferSize: 1 });
+    try {
+      for (let n = 0; ; n++) {
+        const entry = entries.readSync();
+        if (!entry) break;
+        if (n === MAX_PAGES) { scan.truncated = true; break; }
+        const name = entry.name;
+        if (name.endsWith(".md") && pageSlugProblem(name.slice(0, -3)) === null) names.push(name);
+      }
+    } finally { entries.closeSync(); }
+  } catch { scan.truncated = true; }
+  return names.sort();
 }
 
-function* scanPages(project: string) {
+function* scanPages(project: string, scan = { truncated: false }) {
   const dir = pagesDir(project, false);
   if (dir === null) return;
   const cache = cacheFor(dir);
-  for (const name of pageFiles(dir)) {
+  for (const name of pageFiles(dir, scan)) {
     const slug = name.slice(0, -3);
     yield { slug, entry: pageFile(dir, slug, cache) };
   }
@@ -201,21 +215,28 @@ function summaryOf({ slug, frontmatter: f, path, body, digest }: PageRecord): Pa
 
 export function listPages(project: string, filter: PageListFilter = {}) {
   const pages: PageSummary[] = [], invalid: { slug: string; message: string }[] = [];
-  for (const { slug, entry } of scanPages(project)) {
+  const scan = { truncated: false };
+  // Leave one Page of the 1 MiB phone frame for project metadata, the
+  // envelope and at most 500 bounded invalid-file messages.
+  let remaining = 3 * MAX_PAGE_BYTES;
+  for (const { slug, entry } of scanPages(project, scan)) {
     if (!entry) { invalid.push({ slug, message: "The page file can't be read safely." }); continue; }
     const { parsed } = entry;
     if (!parsed.ok) { invalid.push({ slug, message: parsed.message }); continue; }
     const f = parsed.page.frontmatter;
     if (filter.threadId !== undefined && !f.thread_ids.includes(filter.threadId)) continue;
     if (filter.taskId !== undefined && !f.task_ids.includes(filter.taskId)) continue;
-    pages.push(structuredClone(entry.summary ??= summaryOf(parsed.page)));
+    const summary = entry.summary ??= summaryOf(parsed.page);
+    remaining -= Buffer.byteLength(JSON.stringify(summary)) + 1;
+    if (remaining < 0) { scan.truncated = true; break; }
+    pages.push(structuredClone(summary));
   }
   const time = (p: PageSummary) => {
     const value = Date.parse(p.updatedAt);
     return Number.isFinite(value) ? value : -Infinity;
   };
   pages.sort((a, b) => time(b) - time(a));
-  return { pages, total: pages.length, invalid };
+  return { pages, total: pages.length, invalid, ...(scan.truncated ? { truncated: true as const } : {}) };
 }
 
 export function readPage(project: string, slug: unknown): ParsedPage {
@@ -402,24 +423,24 @@ export type WikiLink =
   | { kind: "roadmap-item"; target: string; label: string | null }
   | { kind: "roadmap-embed"; board: string; view: string };
 
-export function parseWikiLinks(text: string): WikiLink[] {
+function wikiLinks(text: string) {
   const out: WikiLink[] = [];
-  for (const m of text.matchAll(/\[\[([^\]\n]{1,200})\]\]/g)) {
-    const [rawTarget, ...rest] = m[1]!.trim().split("|");
+  let embeds = 0;
+  for (const { content } of pageReferences(text)) {
+    const [rawTarget, ...rest] = content.trim().split("|");
     const label = rest.length > 0 ? rest.join("|").trim() || null : null;
     const target = rawTarget!.trim();
-    if (target.startsWith("roadmap:")) {
-      const opts = new Map<string, string>();
-      for (const part of target.slice("roadmap:".length).trim().split(/\s+/)) {
-        const eq = part.indexOf("=");
-        if (eq > 0) opts.set(part.slice(0, eq), part.slice(eq + 1));
-      }
-      const view = opts.get("view") ?? "board";
-      out.push({ kind: "roadmap-embed", board: opts.get("board") ?? "global", view: view === "list" ? "list" : "board" });
+    const embed = roadmapEmbed(target);
+    if (embed) {
+      if (++embeds <= 6) out.push(embed);
     } else if (/^rm-[1-9][0-9]{0,9}$/.test(target)) out.push({ kind: "roadmap-item", target, label });
     else if (pageSlugProblem(target) === null) out.push({ kind: "page", target, label });
   }
-  return out;
+  return { links: out, truncated: embeds > 6 };
+}
+
+export function parseWikiLinks(text: string): WikiLink[] {
+  return wikiLinks(text).links;
 }
 
 /** A page's outgoing page links: wiki-links in its body plus its frontmatter links. */
@@ -440,21 +461,36 @@ export function roadmapItemBacklinks(project: string, itemId: string): Backlink[
 }
 
 /** Resolves every link of a page against the live files and the live roadmap store. */
-export function resolvePageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, now: Date, pages = allPages(project)): ResolvedLink[] {
-  const links: WikiLink[] = [...parseWikiLinks(page.body)];
+export function resolvePageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, _now: Date, pages = allPages(project)): ResolvedLink[] {
+  return pageLinks(store, project, page, access, _now, pages).links;
+}
+
+export function pageLinks(store: Store, project: string, page: PageRecord, access: RoadmapViewerAccess, _now: Date, pages = allPages(project)) {
+  const { links, truncated } = wikiLinks(page.body);
   for (const target of page.frontmatter.links) if (!links.some(l => l.kind === "page" && l.target === target)) links.push({ kind: "page", target, label: null });
   const known = new Map(pages.map(one => [one.slug, one.frontmatter.title]));
-  return links.map((link): ResolvedLink => {
+  const allowed = repoVisibleTo(access, project);
+  let remaining = 60;
+  const boards = new Map<string, ReturnType<typeof readPageRoadmap>>();
+  const resolved = links.map((link): ResolvedLink => {
     if (link.kind === "page") return { ...link, exists: known.has(link.target), title: known.get(link.target) ?? null };
     if (link.kind === "roadmap-item") {
-      const detail = readRoadmapItemDetail(store, access, now, link.target);
-      return { ...link, exists: detail !== null, title: detail?.item.title ?? null, column: detail?.item.columnId ?? null, href: "/roadmap/" + link.target };
+      const item = allowed && store.handle.prepare(`SELECT i.title, i.column_id FROM roadmap_item i JOIN roadmap_board b ON b.id=i.board_id
+        WHERE i.id=? AND i.repo=? AND (b.repo IS NULL OR b.repo=i.repo)`).get(Number(link.target.slice(3)), project);
+      return { ...link, exists: !!item, title: item ? String(item.title) : null, column: item ? String(item.column_id) : null, href: "/roadmap/" + link.target };
     }
-    const board = readRoadmapBoard(store, access, now, { boardId: link.board, perColumnLimit: 50 });
-    return { ...link, exists: board !== null, boardName: board?.board.name ?? null,
-      columns: (board?.columns ?? []).map(c => ({ id: c.id, name: c.name, total: c.totalCount,
-        items: c.items.map(i => ({ id: i.id, title: i.title, priority: i.priority })) })) };
+    if (!boards.has(link.board)) boards.set(link.board, readPageRoadmap(store, access, project, link.board, 20, "columns"));
+    const board = boards.get(link.board) ?? null;
+    const rows = board?.rows.slice(0, remaining) ?? [];
+    remaining -= rows.length;
+    return { ...link, exists: board !== null, boardName: board?.name ?? null,
+      ...(board && (board.truncated || rows.length < board.rows.length) ? { truncated: true as const } : {}),
+      columns: (board?.columns ?? []).map(({ id, name }) => {
+        const items = rows.filter(i => i.column === id).map(i => ({ id: i.id, title: i.title, priority: i.priority }));
+        return { id, name, total: board?.totals.get(id) ?? 0, items };
+      }) };
   });
+  return { links: resolved, ...(truncated ? { truncated: true as const } : {}) };
 }
 
 export function pageView(store: Store, repo: string, project: PageProject, slug: string, access: RoadmapViewerAccess, now: Date): PageRead | PageFailure {
@@ -464,7 +500,20 @@ export function pageView(store: Store, repo: string, project: PageProject, slug:
   const pages = allPages(repo);
   return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body),
     returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
-    links: resolvePageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
+    ...pageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
+}
+
+/** Both transports use the same selection. Slug is the HTTP path component.
+ * Require canonical, strictly increasing indexes, not arbitrary source names. */
+export function pageBlocksRequest(fields: Record<string, unknown>, slug: unknown): PageBlocksRequest | null {
+  const { project, digest, blocks } = fields;
+  if (typeof slug !== "string" || pageSlugProblem(slug) || typeof project !== "string" || !/^[a-f0-9]{64}$/.test(project)
+      || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) || typeof blocks !== "string") return null;
+  if (blocks !== "capabilities") {
+    if (!/^[0-5](?:,[0-5]){0,5}$/.test(blocks)) return null;
+    if (blocks.split(",").some((value, i, all) => i > 0 && value <= all[i - 1]!)) return null;
+  }
+  return { project, slug, digest, blocks };
 }
 
 // ---- live data binding ------------------------------------------------------------------------------------------------
@@ -481,14 +530,15 @@ export type PageDataScope = {
   person: string;
   now: Date;
 };
-export type PageDataResult = { source: PageDataSource; readAt: string; rows: Record<string, unknown>[] } | PageFailure;
+export type PageDataResult = { source: PageDataSource; readAt: string; truncated?: true; rows: Record<string, unknown>[] } | PageFailure;
 
 export function resolvePageDataBinding(store: Store, binding: PageDataBinding, scope: PageDataScope): PageDataResult {
   if (!(PAGE_DATA_SOURCES as readonly string[]).includes(binding.source)) return fail(400, "bad-source", "source must be one of " + PAGE_DATA_SOURCES.join(", ") + ".");
   if (binding.project != null && scope.repos !== null && !scope.repos.includes(binding.project)) return fail(404, "not-found", "No such project.");
-  const limit = Math.max(1, Math.min(100, Math.floor(binding.limit ?? 20)));
+  const limit = binding.limit === undefined ? 20 : binding.limit;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return fail(400, "bad-limit", "Choose a whole number from 1 to 100.");
   const repos = binding.project != null ? [binding.project] : scope.repos;
-  const includeUnscoped = scope.includeUnscoped ?? scope.repos === null;
+  const includeUnscoped = binding.project == null && (scope.includeUnscoped ?? scope.repos === null);
   const inRepos = (column: string, unscoped: boolean) => repos === null ? { sql: "1", params: [] as string[] }
     : { sql: "(" + column + " IN (SELECT value FROM json_each(?))" + (unscoped ? " OR " + column + " IS NULL" : "") + ")", params: [JSON.stringify(repos)] };
   const rows = (sql: string, params: unknown[]) => store.handle.prepare(sql).all(...(params as never[])) as Record<string, unknown>[];
@@ -497,16 +547,38 @@ export function resolvePageDataBinding(store: Store, binding: PageDataBinding, s
     case "roadmap_items": {
       const access: RoadmapViewerAccess = { person: scope.person, repos: scope.repos, includeUnscoped, canEdit: false };
       const boardId = binding.filter?.["board"] ?? "global";
-      const board = readRoadmapBoard(store, access, scope.now, { boardId, ...(binding.project != null ? { repo: binding.project } : {}), perColumnLimit: limit });
+      if (binding.project != null) {
+        const board = readPageRoadmap(store, access, binding.project, boardId, limit);
+        if (!board) return fail(404, "not-found", "No such roadmap board.");
+        return { source: binding.source, rows: board.rows, readAt: scope.now.toISOString(), ...(board.truncated ? { truncated: true } : {}) };
+      }
+      const board = readRoadmapBoard(store, access, scope.now, { boardId, perColumnLimit: limit });
       if (board === null) return fail(404, "not-found", "No such roadmap board.");
       out = board.columns.flatMap(c => c.items.map(i => ({ id: i.id, title: i.title, column: c.id, columnName: c.name, priority: i.priority, repo: i.repo, updatedAt: i.updatedAt }))).slice(0, limit);
       break;
     }
     case "tasks_runs": {
+      if (binding.project != null) {
+        // Bound both the project window and each run count. Report a lower
+        // bound explicitly if an unusually long task history fills the window.
+        const candidates = rows(`SELECT r.id AS ref, t.id AS task, r.repo, t.title, t.state, t.updated_at AS updatedAt,
+            (SELECT COUNT(*) FROM (SELECT 1 FROM run WHERE task_ref=r.id LIMIT 101)) AS runs
+          FROM (SELECT id, repo, backend, external_id FROM task_ref INDEXED BY task_ref_repo
+            WHERE repo=? ORDER BY id DESC LIMIT 101) r
+          LEFT JOIN task t ON r.backend='built-in' AND t.id=r.external_id`, [binding.project]);
+        const tasks = candidates.slice(0, 100).filter(t => t.task != null)
+          .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)) || Number(b.ref) - Number(a.ref));
+        let truncated = candidates.length > 100 || tasks.length > limit;
+        out = tasks.slice(0, limit);
+        for (const row of out) {
+          if (Number(row.runs) > 100) { row.runs = 100; row.runsTruncated = true; truncated = true; }
+        }
+        return { source: binding.source, readAt: scope.now.toISOString(), rows: out, ...(truncated ? { truncated: true } : {}) };
+      }
       const f = inRepos("r.repo", includeUnscoped);
       out = rows("SELECT r.id AS ref, r.external_id AS task, r.repo, t.title, t.state, t.updated_at AS updatedAt,"
         + " (SELECT COUNT(*) FROM run WHERE run.task_ref = r.id) AS runs"
-        + " FROM task_ref r JOIN task t ON t.id = r.external_id WHERE " + f.sql + " ORDER BY t.updated_at DESC, r.id DESC LIMIT ?", [...f.params, limit]);
+        + " FROM task_ref r JOIN task t ON r.backend='built-in' AND t.id = r.external_id WHERE " + f.sql + " ORDER BY t.updated_at DESC, r.id DESC LIMIT ?", [...f.params, limit]);
       break;
     }
     case "pr_ci_budgets": {

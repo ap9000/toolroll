@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageHistory, PageRead, PageVersion } from "../../contracts/canvas-page.js";
 import { KButton } from "../ui/kit/index.js";
-import { pageRequest } from "./page-drafts.js";
+import { pageReader } from "./read.js";
 import type { Changes } from "./changes.js";
 
 const messages: Record<string, string> = {
@@ -29,7 +29,7 @@ export default function History({ detail, unavailable, render: Diff }: {
   const [problem, setProblem] = useState("");
   const [loading, setLoading] = useState(true);
   const pending = useRef<AbortController | null>(null);
-  const { page, project } = detail;
+  const { page } = detail;
   async function load(cursor: string, left = "", right = "") {
     pending.current?.abort();
     const request = new AbortController();
@@ -40,18 +40,7 @@ export default function History({ detail, unavailable, render: Diff }: {
     setDiff(undefined);
     setFrom(left);
     setTo(right);
-    async function read(history: string): Promise<PageHistory> {
-      const query = new URLSearchParams({ project: project.id, digest: page.digest, history });
-      const res = await pageRequest("/engine/canvas/pages/" + encodeURIComponent(page.slug) + "?" + query, { cache:"no-store", signal });
-      signal.throwIfAborted();
-      if (!res.ok) {
-        if ([401,403,404].includes(res.status) || res.type === "opaqueredirect") unavailable();
-        throw Error();
-      }
-      const data = await res.json();
-      signal.throwIfAborted();
-      return data;
-    }
+    const read = pageReader<PageHistory>(detail, "history", signal, unavailable);
     async function text(ref: string) {
       if (!ref) return page.frontmatter.title + "\n" + page.body;
       const data = await read(ref);

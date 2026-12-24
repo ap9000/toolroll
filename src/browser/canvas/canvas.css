@@ -159,3 +159,34 @@
 .cv-pickers { display: flex; gap: 12px; flex-wrap: wrap; }
 .cv-pickers label { flex: 1 1 210px; min-width: 0; font: var(--tr-type-callout); color: var(--tr-text-secondary); }
 .cv-paper.cv-history select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 2.1rem 8px 12px; border: 0; border-radius: var(--tr-radius-md); background-color: var(--tr-surface-field); color: var(--tr-text-primary); font: var(--tr-type-body); background-image: linear-gradient(45deg, transparent 50%, var(--so-muted) 50%), linear-gradient(135deg, var(--so-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.cv-pane .cv-citation {
+  display: inline-block; max-width: 100%; min-height: 44px; min-width: 44px; padding: 0;
+  border: none; background: none; color: var(--tr-tint-action); font: inherit; text-decoration: underline;
+  white-space: normal; overflow-wrap: anywhere; text-align: start; cursor: pointer;
+}
+/* Keep the same header and keyboard treatment in History and Evidence. */
+.cv-back .cv-top { flex-wrap: nowrap; gap: 16px; }
+.cv-back .cv-top strong { flex: 0 1 auto; }
+.cv-back .cv-top button { flex-shrink: 0; min-height: 44px; }
+.cv-back .cv-top button:focus:not(:focus-visible) { outline: none; box-shadow: none; background: transparent; }
+.cv-pane .cv-back .cv-paper .cv-title::first-letter { text-transform: none; }
+.cv-pane .cv-back .cv-body .cv-paper .cv-title { margin: 0; text-transform: none; }
+.cv-back .cv-history > .k-btn { justify-self: start; min-height: 44px; }
+.cv-back .cv-history p { margin: 0; font: var(--tr-type-body); }
+.cv-back .cv-history .cv-time { color: var(--tr-text-secondary); }
+.cv-back .cv-history code { font: var(--tr-type-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-pane .cv-block { font: var(--tr-type-library-body); overflow-wrap: anywhere; margin-bottom: 1em; }
+.cv-block .cv-row, .cv-block .cv-refresh {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px;
+  color: inherit; text-decoration: none;
+}
+.cv-block .cv-row + .cv-row { border-top: 1px solid var(--tr-separator); }
+.cv-block .cv-row bdi { padding-block: 6px; min-width: 0; }
+.cv-block .cv-row bdi + bdi { flex: none; max-width: 45%; text-align: end; color: var(--tr-text-secondary); }
+.cv-block a.cv-row:hover bdi:first-child { text-decoration: underline; }
+.cv-block .cv-refresh, .cv-block .cv-limit { font: var(--tr-type-callout); color: var(--tr-text-secondary); }
+.cv-block .cv-refresh { justify-content: flex-start; gap: 6px; }
+.cv-pane .cv-refresh button {
+  flex: none; min-width: 44px; min-height: 44px; padding: 0; background: none; border: none;
+  display: grid; place-items: center; color: var(--tr-tint-action); cursor: pointer; font: inherit; white-space: nowrap;
+}

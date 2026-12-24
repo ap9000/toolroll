@@ -20,7 +20,6 @@ function cardReason(text: string | null, fallback: string, secrets: readonly str
   return clean.length > 100 ? `${clean.slice(0, 99).trimEnd()}…` : clean;
 }
 
-/** A task's status as its page reads it, from the store alone (no evidence files); null when it can't be read. */
 /** `root`: where results' saved evidence is. Without it the receipt is read without its saved checks, so a completion
  * (bound to the receipt read with them) doesn't read as one: a status that must say Complete passes it. */
 export function storedTaskStatus(store: Store, taskId: string, repo: string, now: Date, root?: string): { status: TaskStatus; activeTaskId: string; live: ReturnType<Store["getRun"]> } | null {
@@ -34,9 +33,10 @@ export function storedTaskStatus(store: Store, taskId: string, repo: string, now
   if (machineChecked(store, assignment.activeTaskId)) facts.machine = true;
   // The canvas reads no evidence files. Keep the machine's recorded check visible
   // when the full receipt has no artifact root from which to read its check.
-  const check = assignment.receipt === null ? null : store.runCheckFor(assignment.receipt.runId);
-  // With neither, nothing about the check was read here: the line says nothing about it, never a pass and never an ask.
-  if (facts.checks?.status === "unavailable") facts.checks = check === null ? null : { ...facts.checks, status: check.status, exitCode: check.exitCode };
+  if (root === undefined && facts.checks?.status === "unavailable") {
+    const check = assignment.receipt === null ? null : store.runCheckFor(assignment.receipt.runId);
+    facts.checks = check === null ? null : { ...facts.checks, status: check.status, exitCode: check.exitCode };
+  }
   return { status: taskStatusOf(facts), activeTaskId: assignment.activeTaskId, live };
 }
 
