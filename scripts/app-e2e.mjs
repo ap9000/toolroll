@@ -1644,21 +1644,24 @@ async function watchLiveReply(on, message, settled) {
   await waitFor(box, "the chat box");
   const saved = 'article.lc-lead[data-message-id]';
   const before = await on.locator(saved).count();
+  await box.fill(message);
+  const send = on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])');
+  await waitFor(send, "Send");
   await on.evaluate(selector => {
     window.__live = [];
+    // Playwright can still be waiting for the button to settle. Count from the press, including input handling.
+    let sentAt;
+    window.addEventListener("pointerdown", event => { sentAt = event.timeStamp; }, { capture: true, once: true });
     const seen = () => {
+      if (sentAt === undefined) return;
       const reply = document.querySelector("[data-live-reply]");
       if (reply === null) return;
-      window.__live.push({ at: performance.now() - (window.__sentAt ?? 0), status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
+      window.__live.push({ at: performance.now() - sentAt, status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
         done: reply.hasAttribute("data-live-done"), rows: reply.querySelectorAll("[data-live-row]").length, last: reply.lastElementChild?.matches("[data-live-row]") === true, checks: reply.querySelectorAll('[data-role="status.done"]').length,
         acts: reply.querySelectorAll("button, form, [data-view=chat-card], input").length, saved: document.querySelectorAll(selector).length });
     };
     new MutationObserver(seen).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   }, saved);
-  await box.fill(message);
-  const send = on.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])');
-  await waitFor(send, "Send");
-  await on.evaluate(() => { window.__sentAt = performance.now(); });
   await send.click();
   await settled(before);
   return { before, samples: await on.evaluate(() => window.__live) };
