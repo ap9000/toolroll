@@ -7515,8 +7515,8 @@ public final class WorkbenchStore {
 
     public func startAutomationWithLead() {
         openLeadCanvas()
-        workDraftText = "Set up an automation: every "
-        leadDraftSeed = "Set up an automation: every "
+        workDraftText = "Set up a workflow that runs every "
+        leadDraftSeed = "Set up a workflow that runs every "
     }
 
     public func openTaskInBrowser(taskId: String) {

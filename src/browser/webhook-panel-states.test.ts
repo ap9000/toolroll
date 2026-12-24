@@ -48,7 +48,7 @@ async function open(phone: boolean) {
   if (!phone) await act(async () => document.querySelector<HTMLButtonElement>("[data-open-triggers]")!.click());
   else {
     await act(async () => document.querySelector<HTMLButtonElement>("[data-flow-menu]")!.click());
-    await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".k-menu button")].find(one => one.textContent === "Triggers")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".k-menu button")].find(one => one.textContent === "Starts")!.click());
   }
 }
 const row = (id: number) => document.querySelector(`[data-trigger-row="${id}"]`)!;

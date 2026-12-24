@@ -1,0 +1,88 @@
+import Foundation
+
+public struct WorkflowList: Codable, Sendable {
+    public struct Project: Codable, Sendable, Identifiable {
+        public let id, name: String
+    }
+    public struct Row: Codable, Sendable, Identifiable {
+        public let id, name, summary, state: String
+        public let revision: Int
+        public let template: Bool
+        public let questions, defaults: [String]
+        public let detail: String?
+        public var answers: [String] { questions.indices.map { defaults.indices.contains($0) ? defaults[$0] : "" } }
+    }
+    public let projects: [Project]
+    public let project: String
+    public let rows: [Row]
+    public let more: Bool
+    public let offset: Int?
+    public let canAct: Bool?
+
+    public func appending(_ next: Self) -> Self {
+        guard project == next.project else { return next }
+        let ids = Set(rows.map(\.id))
+        return Self(projects: next.projects, project: project, rows: rows + next.rows.filter { !ids.contains($0.id) },
+                    more: next.more, offset: next.offset, canAct: next.canAct)
+    }
+
+    public static let example = WorkflowList(projects: [.init(id: "shop", name: "Shop")], project: "shop", rows: [
+        Row(id: "returns", name: "Review returns", summary: "Asks · Which order?", state: "Ready", revision: 1,
+            template: false, questions: ["Which order?"], defaults: [], detail: "Check the receipt → Draft a reply → Ask for approval"),
+        Row(id: "tour", name: "Understand this project", summary: "When you start it", state: "Template", revision: 1,
+            template: true, questions: [], defaults: [], detail: "Read the project and write a report.")
+    ], more: false, offset: nil, canAct: true)
+}
+
+/// A selection or an opaque Lead proposal. Display text is never interpreted as a request.
+public struct WorkflowInput: Codable, Sendable, Equatable {
+    public let project, id: String?
+    public let revision: Int?
+    public let answers: [String]?
+    public let proposal: Int?
+
+    public init(project: String, row: WorkflowList.Row, answers: [String]) {
+        self.project = project
+        id = row.id
+        revision = row.revision
+        self.answers = answers
+        proposal = nil
+    }
+
+    public init(proposal: Int) {
+        self.proposal = proposal
+        project = nil
+        id = nil
+        revision = nil
+        answers = nil
+    }
+}
+
+public struct WorkflowReview: Codable, Sendable {
+    public let title, project, button, digest, nonce: String
+    public let lines: [String]
+    public static func example(_ input: WorkflowInput) -> Self {
+        let create = input.proposal != nil
+        let tour = input.id == "tour"
+        let steps = tour ? ["Write a report on entry points and tests."] :
+            ["1. Check the receipt", "2. Draft a reply", "3. Ask for approval before sending"]
+        return Self(title: tour ? "Understand this project" : "Review returns", project: "Shop",
+                    button: create ? "Create workflow" : "Start", digest: "demo", nonce: "demo",
+                    lines: (input.answers ?? []) + steps)
+    }
+}
+
+public struct WorkflowResult: Codable, Sendable {
+    public let said: String
+    public let href: String?
+    public static func example(_ input: WorkflowInput) -> Self {
+        Self(said: input.proposal == nil ? "Workflow started (demo)." : "Workflow created (demo).", href: nil)
+    }
+}
+
+extension LeadPage {
+    public static func workflow(_ id: Int, title: String) -> Self {
+        Self(id: id, deleted: nil, latest: true, project: nil, slug: nil, title: title,
+             action: "Review", actor: "Lead", at: nil, chosenOption: nil, options: nil)
+    }
+}

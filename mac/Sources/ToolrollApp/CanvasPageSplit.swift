@@ -14,16 +14,18 @@ struct CanvasPageSplit: ViewModifier {
     var hasComposer = true
     var minWidth: CGFloat = 380
     var reply = false
+    var workflow: LeadChatCard? = nil
+    var closeWorkflow: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var active
 
     func body(content: Content) -> some View {
         let source = CanvasPageSession.Source(scope: scope, client: store.activeProfile.isDemo ? nil : store.client)
-        let visible = (reply ? pages.source?.client === source.client : pages.source == source) && pages.open
+        let visible = workflow != nil || ((reply ? pages.source?.client === source.client : pages.source == source) && pages.open)
         GeometryReader { geometry in
-            let compact = geometry.size.width < minWidth + 421
+            let compact = geometry.size.width < minWidth + (workflow == nil ? 421 : 481)
             let full = visible && (pages.presentation == .focus || compact)
-            let paneMinimum = min(420, geometry.size.width)
+            let paneMinimum = min(workflow == nil ? 420 : 480, geometry.size.width)
             HSplitView {
                 content
                     .frame(width: full ? geometry.size.width : nil)
@@ -33,14 +35,21 @@ struct CanvasPageSplit: ViewModifier {
                     .frame(minWidth: full ? 0 : (visible ? minWidth : 0), maxWidth: full ? 0 : .infinity)
                     .clipped()
                 if visible {
-                    CanvasPagePane(store: store, pages: pages, hasComposer: hasComposer, canFocus: !compact)
+                    Group {
+                        if let workflow {
+                            MacWorkflowSheet(store: store, card: workflow, close: closeWorkflow).id(workflow.id)
+                        } else {
+                            CanvasPagePane(store: store, pages: pages, hasComposer: hasComposer, canFocus: !compact)
+                        }
+                    }
                         .frame(minWidth: paneMinimum, idealWidth: max(paneMinimum, geometry.size.width / 2),
                                maxWidth: .infinity, maxHeight: .infinity)
-                        .matchedGeometryEffect(id: pages.opener ?? "", in: namespace)
+                        .matchedGeometryEffect(id: workflow.map { "workflow-\($0.id)" } ?? pages.opener ?? "", in: namespace)
                         .transition(.opacity)
                 }
             }
             .animation(reduceMotion ? (reply ? .easeOut(duration: 0.12) : nil) : .spring(duration: 0.26, bounce: 0), value: pages.presentation)
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.26, bounce: 0), value: workflow?.id)
             .onChange(of: pages.focusComposer) {
                 if full && compact { pages.close(keepMessage: true) }
                 composer.wrappedValue = true

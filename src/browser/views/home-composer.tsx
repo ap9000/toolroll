@@ -1,3 +1,4 @@
+import { WorkflowButton } from "../workflow-button.js";
 import { useContext, useRef, useState } from "react";
 import type { BrowserWorkView } from "../../browser-workspace.js";
 import { useBrowserState } from "../render-env.js";
@@ -97,8 +98,8 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
       sendLabel={ask ? "Ask the lead" : "Review new task"} error={error}
       note={error === transferFailed ? <a className="k-link" href={view.list.newTask.href} target="_blank" rel="noopener">Open New task</a>
         : error && ask ? <a className="k-link" href={href}>Open Chat</a> : null}
-      before={<KSelect id="home-mode" aria-label="Send to" sm disabled={busy} value={ask ? "ask" : "task"}
+      before={<><KSelect id="home-mode" aria-label="Send to" sm disabled={busy} value={ask ? "ask" : "task"}
         onChange={event => { setAsk(event.target.value === "ask"); setError(null); }}
-        items={[["task", "New task"], ["ask", "Ask lead"]]} />} />
+        items={[["task", "New task"], ["ask", "Ask lead"]]} /><WorkflowButton project={project} /></>} />
   </div>;
 }

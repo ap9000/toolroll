@@ -1,7 +1,7 @@
 /** A flow's canvas: zones are the stages of a team's process, cards are the
  * work moving through them. Drag a card to another zone to move it; open a
  * card to see its history, what zones reported, and to approve or send it
- * back. "Edit flow" lets you move, resize, add and connect zones: the solid
+ * back. "Edit workflow" lets you move, resize, add and connect zones: the solid
  * arrow is where work goes next, the dashed one where it goes if it's sent
  * back or fails. Every change is the server's: it answers with the flow as
  * it now stands, and every open page hears the moment it changes (v88),
@@ -117,11 +117,11 @@ function useLiveFlow(view: BrowserFlowView, setView: (view: BrowserFlowView) => 
   return others;
 }
 
-/** Who else has this flow open: faces, and in words on hover and for screen readers. */
+/** Who else has this workflow open: faces, and in words on hover and for screen readers. */
 function AlsoHere({ others, cards }: { others: Here[]; cards: BrowserFlowCard[] }) {
   if (others.length === 0) return null;
   const doing = (one: Here) => {
-    if (one.editing) return "changing this flow";
+    if (one.editing) return "changing this workflow";
     const titles = one.cards.map(id => cards.find(card => card.id === id)?.title).filter((title): title is string => title !== undefined);
     return titles.length === 0 ? "looking at the flow" : `looking at ${titles.map(title => `“${title}”`).join(", ")}`;
   };
@@ -129,7 +129,7 @@ function AlsoHere({ others, cards }: { others: Here[]; cards: BrowserFlowCard[] 
   const editor = others.find(one => one.editing);
   return <div className="inline-flex min-w-0 items-center gap-1.5" data-also-here role="status" aria-label={`Also here: ${words}`} title={words}>
     <span className="flex -space-x-1.5">{others.slice(0, 4).map(one => <span key={one.name} className="rounded-full ring-2 ring-card"><Face name={one.name} /></span>)}</span>
-    <span className="truncate text-caption text-muted-foreground font-normal">{editor !== undefined ? `${editor.name} is changing this flow` : others.length === 1 ? `${others[0]!.name} is here` : `${others.length} others here`}</span>
+    <span className="truncate text-caption text-muted-foreground font-normal">{editor !== undefined ? `${editor.name} is changing this workflow` : others.length === 1 ? `${others[0]!.name} is here` : `${others.length} others here`}</span>
   </div>;
 }
 
@@ -406,7 +406,7 @@ function SentBox({ sent }: { sent: NonNullable<BrowserFlowCard["sent"]> }) {
   </details>;
 }
 
-/** "Person chooses": what was done, the flow's options, and a reply instead — for the person it waits on. Others see who it waits on. */
+/** "Person chooses": what was done, the workflow's options, and a reply instead — for the person it waits on. Others see who it waits on. */
 function ChooseBox({ choose, base, csrf, apply }: { choose: NonNullable<BrowserFlowCard["choose"]>; base: string; csrf: string; apply: (result: Said) => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -676,7 +676,7 @@ function SubagentQuestion({ question, csrf, apply }: { question: NonNullable<Bro
 function SubagentSettings({ stage, others, view, update }: { stage: BrowserFlowStage; others: BrowserFlowStage[]; view: BrowserFlowView; update: (change: Partial<BrowserFlowStage>) => void }) {
   const mates = view.subagents ?? [];
   return <>
-    <Field label="Subagent" hint={mates.length === 0 ? undefined : "It follows its soul file's rules, and asks the flow's owner when they say to."}>
+    <Field label="Subagent" hint={mates.length === 0 ? undefined : "It follows its soul file's rules, and asks the workflow's owner when they say to."}>
       {mates.length === 0 ? <p className="text-body text-muted-foreground">No subagents in this project yet. <a className="font-medium text-primary underline-offset-4 hover:underline" href="/settings/lead/subagents">Add one</a>.</p>
         : <select className={SELECT} aria-label="Subagent" value={stage.subagent ?? ""} onChange={event => update({ subagent: event.target.value })}>
           {mates.map(one => <option key={one.handle} value={one.handle}>{one.label}{one.working ? "" : " (paused)"}</option>)}</select>}
@@ -706,7 +706,7 @@ function CodeSettings({ stage, others, view, csrf, apply, update }: { stage: Bro
       </select>
     </Field>
     <label className="flex items-start gap-2 text-body"><input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={stage.browser === true} onChange={event => update({ browser: event.target.checked ? true : undefined })} data-zone-browser-toggle />
-      <span>Starts a browser<span className="block text-caption text-muted-foreground font-normal">Playwright's Chromium. It runs only once a person allows browser use for this flow.</span></span></label>
+      <span>Starts a browser<span className="block text-caption text-muted-foreground font-normal">Playwright's Chromium. It runs only once a person allows browser use for this workflow.</span></span></label>
     <Answers routes={routes} others={others} set={setRoutes} hint={<>If its last line is “goto: <em>answer</em>”, the card goes where that answer leads.</>} />
     <SecretsBox view={view} csrf={csrf} apply={apply} chosen={stage.secrets ?? []} choose={names => update({ secrets: names })}
       words="Kept on this computer, never shown again. The script gets each one it's given as a variable of the same name." />
@@ -787,9 +787,9 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
     {(stage.kind === "task" || stage.kind === "report") && <Field label="What the agent should do" hint={"Fill-ins: {{card.title}}, {{card.description}}, {{note}} (the latest send-back note), {{stage.<zone id>}} (an earlier zone's report; a research zone adds .items and .report)."}>
       <Textarea rows={7} value={stage.instructions ?? ""} onChange={event => update({ instructions: event.target.value })} aria-label="What the agent should do" />
     </Field>}
-    {stage.kind === "task" && (view.projects ?? []).length > 1 && <Field label="Builds in" hint="Another project files its task there, as the flow's owner, under that project's approvals.">
+    {stage.kind === "task" && (view.projects ?? []).length > 1 && <Field label="Builds in" hint="Another project files its task there, as the workflow's owner, under that project's approvals.">
       <select className={select} aria-label="Builds in" value={stage.repo ?? view.projects![0]!.path} onChange={event => update({ repo: event.target.value === view.projects![0]!.path ? undefined : event.target.value })}>
-        {view.projects!.map((one, index) => <option key={one.path} value={one.path}>{index === 0 ? `${one.name} (this flow's project)` : one.name}</option>)}
+        {view.projects!.map((one, index) => <option key={one.path} value={one.path}>{index === 0 ? `${one.name} (this workflow's project)` : one.name}</option>)}
         {stage.repo !== undefined && !view.projects!.some(one => one.path === stage.repo) && <option value={stage.repo}>{stage.repo} (not yours)</option>}
       </select>
     </Field>}
@@ -803,8 +803,8 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
       <select className={select} aria-label="Who decides" value={stage.subagent !== undefined ? `__mate__:${stage.subagent}` : stage.toOwner === true ? "__owner__" : stage.approver ?? ""}
         onChange={event => update(event.target.value.startsWith("__mate__:") ? { subagent: event.target.value.slice(9), toOwner: true, approver: null }
           : event.target.value === "__owner__" ? { subagent: undefined, toOwner: true, approver: null } : { subagent: undefined, toOwner: false, approver: event.target.value === "" ? null : event.target.value })}>
-        {(view.subagents ?? []).map(one => <option key={one.handle} value={`__mate__:${one.handle}`}>{one.name} (subagent), handing hard ones to the flow's owner{one.working ? "" : " (paused)"}</option>)}
-        <option value="__owner__">The flow's owner ({view.flow.owner}), in their chat app</option>
+        {(view.subagents ?? []).map(one => <option key={one.handle} value={`__mate__:${one.handle}`}>{one.name} (subagent), handing hard ones to the workflow's owner{one.working ? "" : " (paused)"}</option>)}
+        <option value="__owner__">The workflow's owner ({view.flow.owner}), in their chat app</option>
         <option value="">Anyone who can approve</option>{view.approvers.map(name => <option key={name} value={name}>{name}</option>)}
       </select>
     </Field>}
@@ -859,7 +859,7 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
         onClick={() => update({ zone: { ...stage.zone, color } })} />)}</div>
     </div>
     <div className="flex flex-wrap gap-2 pt-1">
-      {view.start !== stage.id && <Button variant="secondary" size="sm" onClick={makeStart}>New cards start here</Button>}
+      {view.start !== stage.id && <Button variant="secondary" size="sm" onClick={makeStart}>New runs start here</Button>}
       <Button variant="ghost" size="sm" className="text-destructive" onClick={remove} disabled={stages.length <= 1}>Delete zone</Button>
     </div>
   </div>;
@@ -903,7 +903,7 @@ function TimeLimit({ stage, others, update }: { stage: BrowserFlowStage; others:
     <label className="flex items-center gap-2 text-body font-medium"><input type="checkbox" className="size-4 accent-primary" checked={stage.limit !== undefined}
       onChange={event => update({ limit: event.target.checked ? { minutes: 24 * 60, to: null } : undefined })} />Time limit</label>
     {stage.limit !== undefined && <>
-      <Field label="Remind after" hint={stage.kind === "approval" ? "Whoever decides hears about it once." : stage.kind === "choose" ? "Whoever chooses hears about it once." : "The card's owner (or the flow's) hears about it once."}>
+      <Field label="Remind after" hint={stage.kind === "approval" ? "Whoever decides hears about it once." : stage.kind === "choose" ? "Whoever chooses hears about it once." : "The card's owner (or the workflow's) hears about it once."}>
         <Duration minutes={stage.limit.minutes} label="Remind after" set={minutes => update({ limit: { ...stage.limit!, minutes } })} />
       </Field>
       {moves && <Field label={stage.kind === "choose" ? "If no reply" : "Then"}>
@@ -931,7 +931,7 @@ function NewCard({ view, csrf, apply }: { view: BrowserFlowView; csrf: string; a
     <p className="text-caption text-muted-foreground font-normal">It starts in {start?.title ?? "the first zone"}.</p>
     <Input value={title} onChange={event => setTitle(event.target.value)} placeholder="What needs doing?" maxLength={200} required aria-label="Title" />
     <Textarea value={description} onChange={event => setDescription(event.target.value)} placeholder="Details (optional)" rows={4} aria-label="Details" />
-    <KActs><KButton type="submit" variant="primary" label="Add card" busy={busy ? "Adding…" : false} disabled={title.trim() === ""} /></KActs>
+    <KActs><KButton type="submit" variant="primary" label="Start run" busy={busy ? "Adding…" : false} disabled={title.trim() === ""} /></KActs>
   </form>;
 }
 
@@ -1056,8 +1056,8 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
         hint={v("delivery") === "webhook" ? setup.hooksBase === null ? "Needs your public webhook address: set it under Settings below." : "You'll get an address to paste into " + (kind === "github" ? "GitHub." : "Linear.")
           : kind === "linear" && !setup.linearKey ? "Save your Linear key under Settings below first." : undefined}>
         <select className={SELECT} value={v("delivery")} onChange={set("delivery")}><option value="poll">Checked every 2 minutes</option><option value="webhook">Sent to a webhook address</option></select></Field>}
-      {kind === "flow" && (setup.otherFlows.length === 0 ? <p className="text-body text-muted-foreground">There are no other flows to follow yet.</p> : <>
-        <Field label="Flow"><select className={SELECT} value={v("flow")} onChange={event => setFields(current => ({ ...current, flow: event.target.value, when: "" }))}>
+      {kind === "flow" && (setup.otherFlows.length === 0 ? <p className="text-body text-muted-foreground">There are no other workflows to follow yet.</p> : <>
+        <Field label="Workflow"><select className={SELECT} value={v("flow")} onChange={event => setFields(current => ({ ...current, flow: event.target.value, when: "" }))}>
           {setup.otherFlows.map(one => <option key={one.id} value={one.id}>{one.name}</option>)}</select></Field>
         <Field label="When a card reaches"><select className={SELECT} value={v("when")} onChange={set("when")}>
           <option value="">The end</option>{source?.zones.map(one => <option key={one.id} value={one.id}>{one.title}</option>)}</select></Field>
@@ -1245,7 +1245,7 @@ function StepUpAct({ view, label, busyLabel, terms, text, docked, check, act }: 
     onApprove={password => act(password ?? "")} />;
 }
 
-/** "Runs on its own", in the flow's facts line: until when (the exact time on hover) and Revoke (one click, no
+/** "Runs on its own", in the workflow's facts line: until when (the exact time on hover) and Revoke (one click, no
  * password); or, when a change ended it early, that it no longer does and why. */
 function UnattendedLine({ view, csrf, apply }: { view: BrowserFlowView; csrf: string; apply: (result: Said) => void }) {
   const [busy, setBusy] = useState(false);
@@ -1315,7 +1315,7 @@ function BrowserFrame({ view, csrf, apply, phone, frozen, moved, reread }: { vie
         : allow}
       terms={!canAllow ? "Only an approver with access to every project can allow browser use."
         : browser.problem !== null ? browser.problem
-        : moved ? "This flow or its scripts changed while you were reading."
+        : moved ? "This workflow or its scripts changed while you were reading."
         : view.stepUp !== undefined ? `Asks you to confirm with ${view.stepUp.label}.` : "Allowing it is a step-up: it asks for your password unless Passwordless is on."} />
     {frozen.terms.length > 0 && <KDisclose summary="What else allowing means"><div className="fl-terms" data-flow-browser-terms>
       <ul>{["Each run of these steps starts a headless Chromium.", ...frozen.terms].map((line, index) => <li key={index}>{line}</li>)}</ul>
@@ -1412,7 +1412,7 @@ function TriggersPanel({ view, csrf, apply, focus, onPress }: { view: BrowserFlo
   useEffect(() => { if (focus !== null) document.querySelector(`[data-trigger-row="${focus}"]`)?.scrollIntoView({ block: "nearest" }); }, [focus]);
   return <div className="flex flex-col gap-4" data-flow-triggers>
     {/* A schedule's standing order says its own approval terms beside it (one may build without asking). */}
-    <p className="text-body text-muted-foreground">Triggers add cards to this flow on their own.{live.some(one => one.order !== undefined) ? "" : " The work they start still waits for your usual approvals."}</p>
+    <p className="text-body text-muted-foreground">Choose when this workflow starts.{live.some(one => one.order !== undefined) ? "" : " The work they start still waits for your usual approvals."}</p>
     {reveal !== null && <RevealBox kind={reveal.kind} reveal={reveal.reveal} onDone={() => setReveal(null)} />}
     {live.length > 0 && <ul className="flex flex-col gap-3">{live.map(trigger => <li key={trigger.id} className={cn("rounded-lg border p-3", focus === trigger.id && "ring-2 ring-primary/50")} data-trigger-row={trigger.id}>
       <div className="flex items-start gap-2">
@@ -1466,7 +1466,7 @@ function PressPanel({ trigger, view, csrf, apply, onDone }: { trigger: BrowserFl
     {questions.map((question, index) => <Field key={index} label={question}>
       {index === 0 ? <Input value={answers[index] ?? ""} onChange={answer(index)} maxLength={200} required autoFocus /> : <Textarea rows={3} value={answers[index] ?? ""} onChange={answer(index)} />}
     </Field>)}
-    <KActs><KButton type="submit" variant="primary" label="Add card" busy={busy ? "Adding…" : false} disabled={(answers[0] ?? "").trim() === ""} /></KActs>
+    <KActs><KButton type="submit" variant="primary" label="Start run" busy={busy ? "Adding…" : false} disabled={(answers[0] ?? "").trim() === ""} /></KActs>
   </form>;
 }
 
@@ -1491,7 +1491,7 @@ function ScriptsPanel({ view, csrf, apply }: { view: BrowserFlowView; csrf: stri
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-1.5 font-mono text-body font-semibold">{script.name}{script.held && <Badge tone="attention">Needs approval</Badge>}</p>
           <p className="text-[12.5px]">{script.about}</p>
-          <p className="text-caption text-muted-foreground font-normal">{LANGUAGE_NAMES[script.language]}{script.file === null ? "" : ` · runs ${script.file}`} · version {script.version} · {script.savedBy} · up to {script.timeoutMinutes} min{script.usedHere.length > 0 ? ` · runs in ${script.usedHere.join(", ")}` : " · not used in this flow"}</p>
+          <p className="text-caption text-muted-foreground font-normal">{LANGUAGE_NAMES[script.language]}{script.file === null ? "" : ` · runs ${script.file}`} · version {script.version} · {script.savedBy} · up to {script.timeoutMinutes} min{script.usedHere.length > 0 ? ` · runs in ${script.usedHere.join(", ")}` : " · not used in this workflow"}</p>
         </div>
       </div>
       {script.file === null && <details className="mt-2"><summary className="cursor-pointer text-caption text-muted-foreground font-normal">Show the script</summary><pre className="mt-2 max-h-56 overflow-auto rounded-md bg-muted p-2 font-mono text-mono">{script.body}</pre></details>}
@@ -1533,7 +1533,7 @@ type Insights = {
 };
 const duration = (minutes: number | null) => minutes === null ? "—" : minutes < 1 ? "under a minute" : minutes < 90 ? `${Math.round(minutes)} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`;
 
-/** How work moves through this flow and where it breaks, and every script and update run with its log. */
+/** How work moves through this workflow and where it breaks, and every script and update run with its log. */
 function InsightsPanel({ view }: { view: BrowserFlowView }) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<Insights | null>(null);
@@ -2069,16 +2069,16 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     : browserBlocked && view.canEdit && view.browser?.canApprove !== false ? null
     : button !== undefined ? { label: button.button!.label, act: from => open({ press: button.id }, from), data: { "data-flow-press": String(button.id) } }
     : schedule !== undefined && view.canEdit ? { label: "Run now", busy: running ? "Starting…" : false, act: () => void runNow(), data: { "data-flow-run-now": "" } }
-    : view.canEdit ? { label: "New card", act: from => open({ newCard: true }, from), data: { "data-flow-new-card": "" } } : null;
+    : view.canEdit ? { label: "New run", act: from => open({ newCard: true }, from), data: { "data-flow-new-card": "" } } : null;
   const steady = useSteadyPrimary(wanted);
   const primary = steady.shown;
   const primaryButton = (sm: boolean) => primary === null ? null
-    : <KButton variant="primary" sm={sm} label={primary.label} busy={primary.busy ?? false} {...primary.data} {...(primary.label === "New card" ? { lead: "plus" as const } : {})}
+    : <KButton variant="primary" sm={sm} label={primary.label} busy={primary.busy ?? false} {...primary.data} {...(primary.label === "New run" ? { lead: "plus" as const } : {})}
       onPointerDown={steady.onPointerDown} onClick={event => steady.run(event)} />;
   const more = (from: HTMLElement) => menu(from, phone ? view.flow.name : "More", [
-    ...(phone ? [{ label: "Triggers", act: () => open({ triggers: null }, from) }, { label: "Scripts", act: () => open({ scripts: true }, from) }] : []),
-    ...(view.canEdit && !phone ? [{ label: "Edit flow", act: startEditing }] : []),
-    ...(view.canEdit && primary?.label !== "New card" ? [{ label: "New card", act: () => open({ newCard: true }, from) }] : []),
+    ...(phone ? [{ label: "Starts", act: () => open({ triggers: null }, from) }, { label: "Scripts", act: () => open({ scripts: true }, from) }] : []),
+    ...(view.canEdit && !phone ? [{ label: "Edit workflow", act: startEditing }] : []),
+    ...(view.canEdit && primary?.label !== "New run" ? [{ label: "New run", act: () => open({ newCard: true }, from) }] : []),
     ...(view.canEdit && view.unattended.scheduled && view.unattended.active === null ? [{ label: "Run on its own…", act: () => open({ unattended: true }, from) }] : []),
     ...(view.canEdit ? [{ label: "Change it in chat", act: () => { window.location.assign(view.chatHref); } }] : []),
     { label: "Export as a file", act: () => { window.location.assign(`${view.flow.href}/export`); } },
@@ -2088,18 +2088,18 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
 
   const header = editing && draft !== null
     ? <div className="k-tb fl-edit-tb">
-        <KInput value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} maxLength={80} aria-label="Flow name" className="fl-name" />
+        <KInput value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} maxLength={80} aria-label="Workflow name" className="fl-name" />
         <label className="fl-owner"><span className="k-note">Owner</span>
-          <KSelect sm value={draft.owner} onChange={event => setDraft({ ...draft, owner: event.target.value })} aria-label="Flow owner"
+          <KSelect sm value={draft.owner} onChange={event => setDraft({ ...draft, owner: event.target.value })} aria-label="Workflow owner"
             items={[...new Set([draft.owner, ...view.approvers])].map(name => [name, name === view.me ? `${name} (you)` : name] as const)} /></label>
         <span className="k-grow" />
         <KButton variant="ghost" sm lead="code" label="Scripts" onClick={event => open({ scripts: true }, event.currentTarget)} />
         <KButton sm lead="plus" label="Add zone" onClick={addZone} />
         <KButton variant="ghost" sm label="Discard" onClick={stopEditing} />
-        <KButton variant="primary" sm label="Save flow" busy={saving ? "Saving…" : false} disabled={!dirty} onClick={() => void save()} />
+        <KButton variant="primary" sm label="Save workflow" busy={saving ? "Saving…" : false} disabled={!dirty} onClick={() => void save()} />
       </div>
     : <KPageHeader title={view.flow.name} back="/flows" ctx={view.flow.project}
-        right={<>{tabs}{view.canEdit && <KButton variant="ghost" sm lead="bolt" label={live.length > 0 ? `Triggers · ${live.length}` : "Triggers"} data-open-triggers onClick={event => open({ triggers: null }, event.currentTarget)} />}
+        right={<>{tabs}{view.canEdit && <KButton variant="ghost" sm lead="bolt" label={live.length > 0 ? `Starts · ${live.length}` : "Starts"} data-open-triggers onClick={event => open({ triggers: null }, event.currentTarget)} />}
           <KButton variant="ghost" sm lead="code" label="Scripts" data-open-scripts onClick={event => open({ scripts: true }, event.currentTarget)} />{moreButton({ sm: true })}{primaryButton(true)}</>}
         trailing={moreButton()} />;
 
@@ -2173,7 +2173,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     {!editing && recentRuns}
   </>;
   const runs = <div className="fl-runs">
-    {view.cards.length === 0 ? <KEmpty title="This flow hasn't run yet." text={button !== undefined ? `It runs when someone presses ${button.button!.label}.` : schedule !== undefined ? `It runs ${schedule.words.replace(/^./, char => char.toLowerCase())}, or press Run now.` : "It runs when its trigger fires, or add a card by hand."} />
+    {view.cards.length === 0 ? <KEmpty title="This workflow hasn't run yet." text={button !== undefined ? `It runs when someone presses ${button.button!.label}.` : schedule !== undefined ? `It runs ${schedule.words.replace(/^./, char => char.toLowerCase())}, or press Run now.` : "It runs when its trigger fires, or add a card by hand."} />
       : <><KGroup label="Runs" count={<KCount n={view.cards.length} />} />{recent.map(cardRow)}</>}
     <section className="fl-insights"><InsightsPanel view={view} /></section>
   </div>;
@@ -2184,10 +2184,10 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     : overlayCard !== null ? { title: overlayCard.title, body: <CardPanel card={overlayCard} view={view} csrf={csrf} apply={apply}
         onAllowBrowser={() => { close(); requestAnimationFrame(() => { const frame = document.getElementById("fl-browser"); frame?.scrollIntoView({ block: "center" }); frame?.querySelector<HTMLElement>(".k-btn-primary")?.focus({ preventScroll: true }); }); }} /> }
     : pressing !== null ? { title: pressing.button!.label, body: <PressPanel key={pressing.id} trigger={pressing} view={view} csrf={csrf} apply={apply} onDone={close} /> }
-    : "triggers" in overlay.open ? { title: "Triggers", body: <TriggersPanel view={view} csrf={csrf} apply={apply} focus={overlay.open.triggers} onPress={id => open({ press: id }, overlay.from)} /> }
+    : "triggers" in overlay.open ? { title: "Starts", body: <TriggersPanel view={view} csrf={csrf} apply={apply} focus={overlay.open.triggers} onPress={id => open({ press: id }, overlay.from)} /> }
     : "scripts" in overlay.open ? { title: "Scripts", body: <ScriptsPanel view={view} csrf={csrf} apply={apply} /> }
     : "unattended" in overlay.open ? { title: "Run on its own", body: <UnattendedPanel view={view} csrf={csrf} apply={apply} onSigned={close} /> }
-    : "newCard" in overlay.open ? { title: "New card", body: <NewCard view={view} csrf={csrf} apply={result => { apply(result); if (result.ok) close(); }} /> }
+    : "newCard" in overlay.open ? { title: "New run", body: <NewCard view={view} csrf={csrf} apply={result => { apply(result); if (result.ok) close(); }} /> }
     : null;
 
   return <div className="fl-page" data-kit-page data-flow={view.flow.id}>

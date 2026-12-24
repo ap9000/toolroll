@@ -185,7 +185,6 @@ function AgentsList({ view, leadsHref }: { view: BrowserAgentsView; leadsHref?: 
     <KPageHeader title="Agents" ctx="All projects" right={right} />
     <div className="so-inset">
     <KActs>
-      <KLinkButton sm variant="ghost" href="/flows" label="Flows & schedules" />
       {leadsHref && <KLinkButton sm variant="ghost" href={leadsHref} label="Leads" />}
       {view.computers != null && <KLinkButton sm variant="ghost" href="/settings/lead/subagents" label="Subagents" />}
     </KActs>

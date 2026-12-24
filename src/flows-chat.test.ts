@@ -15,6 +15,7 @@ import { FLOW_TEMPLATES, flowFromSteps, flowTerms } from "./flows.js";
 import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { mintSharedActionReview, sharedActionNeedsReview, sharedActionPayload } from "./chat-actions.js";
 import { browserApprovalDigest, browserTermsOf } from "./flow-browser.js";
+import { addFlowTriggerTo } from "./flow-triggers.js";
 import { saveScript } from "./flow-scripts.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { executeLeadTool } from "./lead-tools.js";
@@ -53,6 +54,20 @@ describe("steps into a drawing", () => {
     expect(terms[2]).toBe("3. Go ahead? — Person decides\nDecides: alex. Approve → Build. Send back → Look into it.");
     expect(terms[5]).toBe("6. Tell the team — Message\nPosts: Finished: [card title]\nThen → Done.");
     expect(flowTerms(flowFromSteps([{ title: "Fix", kind: "task", instructions: "Fix {{card.title}} and add a test." }], null), null)[0]).toContain("The agent is asked: Fix [card title] and add a test.");
+  });
+
+  test("outbound content and request headers are visible through the last character", () => {
+    const body = "a".repeat(500) + " final";
+    const definition = flowFromSteps([{ title: "Notify", kind: "notify" }], null);
+    const base = definition.stages[0]!;
+    definition.stages = [
+      { ...base, kind: "request", request: { method: "POST", url: "https://example.org", headers: { "X-Test": "{{secret.TEST}}" }, body } },
+      { ...base, kind: "email", email: { to: "team@example.org", subject: "Follow-up", body } },
+      { ...base, kind: "tool", tool: { server: "notes", name: "publish", args: body } },
+    ];
+    const terms = flowTerms(definition, null);
+    expect(terms[0]).toContain("{{secret.TEST}}");
+    for (const term of terms.slice(0, 3)) expect(term).toContain(body);
   });
 
   test("an edit keeps zones by id with what they leave out, places a new step beside the one before it, and the card names only what changed", () => {
@@ -137,6 +152,25 @@ describe("the lead builds and runs a flow", () => {
     expect(changed.terms.join("\n")).not.toMatch(/[\\/]/);
     expect(sharedActionNeedsReview(changed)).toBe(false);
     expect(confirm(edited)).toMatchObject({ ok: true });
+  });
+
+  test("a paused start cannot resume after its configuration changes at the same timestamp", () => {
+    const flow = store.createFlow({ repo, name: "Support", by: who.name, definitionJson: JSON.stringify(flowFromSteps([{ title: "Hold", kind: "inbox" }], null)) }, now);
+    const added = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "button", label: "Request help", questions: ["Which order?"] }, who.name, now, null);
+    if (!added.ok) throw Error(added.message);
+    store.updateFlowTrigger(added.id, { state: "paused" }, now, who.name);
+    const id = proposalOf(lead("propose_flow", { operation: "resume_trigger", trigger: added.id }));
+    store.handle.prepare("UPDATE flow_trigger SET config_json=replace(config_json,'Request help','Request refund') WHERE id=?").run(added.id);
+    expect(confirm(id).ok).toBe(false);
+    expect(store.getFlowTrigger(added.id)?.state).toBe("paused");
+  });
+
+  test("a changed saved display cannot spend the original stamp", () => {
+    const id = proposalOf(lead("propose_flow", { operation: "create", repo: "r1", name: "Support", steps: [{ title: "Hold", kind: "inbox" }] }));
+    const action = sharedActionPayload(store.getLeadProposal(id)!.payload)!;
+    store.handle.prepare("UPDATE lead_proposal SET payload_json=? WHERE id=?").run(JSON.stringify({ ...action, terms: ["Nothing changes"] }), id);
+    expect(confirm(id).ok).toBe(false);
+    expect(store.listFlows([repo])).toEqual([]);
   });
 
   test("a flow term containing an actual filesystem path still needs secure review", () => {

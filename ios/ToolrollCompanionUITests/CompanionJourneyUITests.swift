@@ -418,6 +418,63 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
     }
 
+    func test11gWorkflowPicker() throws {
+        launchLocked()
+        let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 20))
+        prompt.tap()
+        prompt.typeText("Check the return address")
+        tap("workflow.open")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Customer replies")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        shot("workflow-picker")
+        let search = app.searchFields.firstMatch
+        if !search.exists { app.swipeDown() }
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("No matching example")
+        waitFor("No matching workflows.")
+        search.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let answer = app.descendants(matching: .any)["workflow.answer.0"].firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        answer.tap()
+        answer.typeText("Review order 52")
+        tap("Review")
+        waitFor("Review order 52")
+        shot("workflow-start")
+        tap("workflow.confirm")
+        waitFor("Workflow started.")
+        tap("Done")
+        XCTAssertEqual(prompt.value as? String, "Check the return address")
+        openLeadTab()
+        tap("workflow.open")
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        tap("Done")
+    }
+
+    func test11hWorkflowDraftsWithPasskey() throws {
+        launchLocked()
+        openLeadTab()
+        for (prompt, terms, outcome) in [("Draft a returns workflow", "Check the receipt", "Workflow created."),
+                                         ("Start a returns review", "Review order 83", "Workflow started.")] {
+            let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+            field.tap()
+            field.typeText(prompt)
+            tap("Send")
+            let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'lead.workflow.'")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 30))
+            card.tap()
+            waitFor(terms)
+            shot("workflow-" + terms)
+            tap("workflow.confirm")
+            waitFor(outcome, timeout: 30)
+            tap("Done")
+            XCTAssertTrue(card.waitForNonExistence(timeout: 20))
+        }
+    }
+
     func test11dDirectChat() throws {
         launchLocked()
         openLeadTab()

@@ -1,11 +1,43 @@
 import Foundation
 import SwiftUI
 import Testing
+import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowInput
+import struct ToolrollShared.WorkflowReview
+import struct ToolrollShared.WorkflowResult
 @testable import ToolrollCore
 @testable import ToolrollApp
 
 @MainActor
 struct ComposerDeliveryTests {
+    @Test("Reviewing a workflow keeps the composer intact and sends only the selected revision and answers")
+    func workflowSelection() throws {
+        let store = workbench(demo: true)
+        store.workDraftText = "Also check the return date"
+        let catalog = WorkflowList.example
+        let row = try #require(catalog.rows.first)
+        let input = WorkflowInput(project: catalog.project, row: row, answers: ["Order 82"])
+        let data = try JSONEncoder().encode(input)
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(fields.keys) == ["id", "project", "revision", "answers"])
+        #expect(WorkflowReview.example(input).lines.first == "Order 82")
+        #expect(store.workDraftText == "Also check the return date")
+        let draft = try JSONDecoder().decode(LeadChatCard.self, from: Data(#"{"id":32,"kind":"action","workflow":true}"#.utf8))
+        #expect(draft.workflow == true)
+        #expect(WorkflowReview.example(WorkflowInput(proposal: draft.id)).button == "Create workflow")
+    }
+
+    @Test("Only full local sign-in can confirm a workflow")
+    func workflowAuthority() async {
+        for method in [LocalSessionAuthMethod.localOwnerProver, .passwordSignIn, .keychainSignIn] {
+            let local = LocalSessionCredentials(origin: "http://127.0.0.1", account: "operator", cookieHeader: "",
+                                                csrf: "", key: "", epoch: "", databasePath: "", authMethod: method)
+            let client = ToolrollClient(localSession: local)
+            let permitted = await client.canConfirmWorkflow
+            #expect(permitted == (method != .localOwnerProver))
+        }
+    }
+
     private func workbench(demo: Bool = false) -> WorkbenchStore {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         return WorkbenchStore(profileStore: ProfileStore(fileURL: file), demoMode: demo)

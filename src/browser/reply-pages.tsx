@@ -1,3 +1,4 @@
+import { ReplyLabel } from "./reply-label.js";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { LeadPageRef } from "../contracts/engine-api.js";
 import type { PageList } from "../contracts/canvas-page.js";
@@ -118,7 +119,7 @@ export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
         {!batch || !page || !page.title ? <div style={{ height }} className="lc-page-slot">
         {page?.deleted ? "This page was deleted." : data.failed || page ? <button onClick={data.refresh}>Retry page</button>
           : batch?.requested.has(ref.id) ? "Page unavailable" : null}
-      </div> : <button type="button" className="lc-page" data-canvas-card={page.slug} data-page-ref={ref.id}
+      </div> : <ReplyLabel data-canvas-card={page.slug} data-page-ref={ref.id}
         data-latest={page.latest} style={{ height: !page.latest ? 44 : page.options.length ? 96 : 72 }}
         onClick={event => data.open({ id: ref.id, trigger: event.currentTarget })}>
         <strong>{page.title}</strong>
@@ -127,7 +128,7 @@ export function ReplyPages({ refs }: { refs: LeadPageRef[] }) {
           {!!page.options.length && <span>{page.options.map(o => <span key={o.key} aria-current={page.chosenOption === o.key}>
             {o.key} {o.title}{page.chosenOption === o.key && " ✓"}</span>)}</span>}
         </>}
-      </button>}
+      </ReplyLabel>}
       </div>;
     })}
     {!all && refs.length > 3 && <button className="lc-page-more" onClick={() => { show(true); if (!batch?.requested.has(refs[3]!.id)) data.refresh(); }}>{refs.length - 3} more</button>}

@@ -219,6 +219,7 @@ export type BrowserCardBlock =
 
 /** A card the lead proposed: what it would do and the one act it offers. Confirming posts to the card's own door. */
 export type BrowserActionCard = {
+  workflow?: boolean;
   taskHeadline?: string;
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';

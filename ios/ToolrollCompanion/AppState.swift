@@ -4,6 +4,11 @@ import Network
 import Observation
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowInput
+import struct ToolrollShared.WorkflowReview
+import struct ToolrollShared.WorkflowResult
+import enum ToolrollSharedUI.WorkflowProblem
 import struct ToolrollShared.WhatsNew
 import UIKit
 
@@ -1590,6 +1595,36 @@ final class CompanionAppState {
     }
 
     /// Decides exactly the card on screen: a challenge for its digest and decision, a live passkey, then the act.
+    func workflowList(_ project: String?, _ offset: Int) async throws -> WorkflowList {
+        if usesDemoData { return .example }
+        return try await fetch { try await $0.workflowList(project: project, offset: offset) }
+    }
+
+    func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        if usesDemoData { return .example(input) }
+        do { return try await fetch { try await $0.workflowPreview(input) } }
+        catch let error as CompanionRPCError where error.code == "refused" { throw WorkflowProblem.mac }
+    }
+
+    func workflowConfirm(_ input: WorkflowInput, _ review: WorkflowReview) async throws -> WorkflowResult {
+        if usesDemoData { return .example(input) }
+        let ticket = sessions.ticket()
+        guard !actionInFlight, canRunActions, let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let challenge = try await session.source.workflowChallenge(input, review: review)
+            guard isCurrent(ticket, session), challenge.verb == "flow", challenge.binding?.action == "workflow",
+                  challenge.binding?.sawDigest == review.digest, challenge.freshApproved != true,
+                  challenge.userVerification == "required", !challenge.challenge.isEmpty else { throw WorkflowProblem.unavailable }
+            let assertion = try await confirmWithPasskey(challenge, demo: false)
+            guard isCurrent(ticket, session), canRunActions else { throw OfflineError() }
+            let result = try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
+            guard isCurrent(ticket, session) else { throw OfflineError() }
+            return result
+        } catch let error as CompanionRPCError where error.code == "refused" { throw WorkflowProblem.mac }
+    }
+
     func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {
         guard !actionInFlight else { return .failed("Another action is still finishing.") }
         guard canRunActions else { return .failed("Approvals are paused until your Mac is back. Nothing is queued.") }

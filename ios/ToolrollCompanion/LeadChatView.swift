@@ -1050,6 +1050,7 @@ struct LeadChatView: View {
                 else { chat.direct.id = id }
             } : nil,
             threads: chat.directList ?? [], offline: appState.isOffline,
+            workflowApp: appState,
             onConfirmCard: { chat.confirmCard($0) },
             onDismissCard: { chat.dismissCard($0) },
             onApproveCard: { dismissKeyboard(); chat.approve($0) },
@@ -1239,6 +1240,7 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
+                if chat.thread == .lead { PhoneWorkflowButton(app: appState) }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,

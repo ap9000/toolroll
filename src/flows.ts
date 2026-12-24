@@ -817,12 +817,12 @@ function sortFromStep(step: FlowStepFields, old: FlowSort | null, find: (ref: st
 }
 
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
-export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null): string[] {
+export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false): string[] {
   const titleOf = (id: string | null) => definition.stages.find(one => one.id === id)?.title ?? "nowhere";
   // "Then → Go ahead?" ends a sentence already.
   const to = (id: string | null) => { const title = titleOf(id); return /[.?!]$/.test(title) ? title : `${title}.`; };
   // Fill-ins read as what they will hold.
-  const plain = (text: string) => text.replace(/\{\{\s*(card\.title|card\.description|card\.email|note|stage\.([a-z0-9-]+))\s*\}\}/g, (_match, key: string, stage: string | undefined) =>
+  const plain = (text: string) => exact ? text : text.replace(/\{\{\s*(card\.title|card\.description|card\.email|note|stage\.([a-z0-9-]+))\s*\}\}/g, (_match, key: string, stage: string | undefined) =>
     key === "card.title" ? "[card title]" : key === "card.description" ? "[card details]" : key === "card.email" ? "[the card's email address]" : key === "note" ? "[send-back note]" : `[${titleOf(stage ?? null)} report]`);
   const same = (a: FlowStage, b: FlowStage) => JSON.stringify({ ...a, zone: null }) === JSON.stringify({ ...b, zone: null });
   const describe = (stage: FlowStage, index: number, mark: string): string => {
@@ -832,7 +832,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       const earlier = definition.stages.slice(0, index);
       const reports = earlier.filter(one => one.kind === "report").map(one => one.title);
       const notes = reports.length === 0 ? "" : `, using the notes from ${reports.join(" and ")}`;
-      lines.push(stage.instructions !== defaultInstructions(stage.kind, earlier) ? `The agent is asked: ${plain(stage.instructions ?? "")}`
+      lines.push(exact || stage.instructions !== defaultInstructions(stage.kind, earlier) ? `The agent is asked: ${plain(stage.instructions ?? "")}`
         : stage.kind === "task" ? `The agent builds what the card asks${notes}, plus any note it was sent back with.`
         : `The agent looks into the card and writes a short report${notes}, plus any note it was sent back with.`);
     }
@@ -840,27 +840,27 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     if (stage.kind === "task" && stage.repo !== undefined) lines.push(`Builds in project: ${projectName(stage.repo)}`);
     if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, `Then → ${to(stage.next)}`);
     else if (stage.kind === "request" && stage.request !== undefined) {
-      const headers = Object.keys(stage.request.headers);
-      lines.push(`Calls ${stage.request.method} ${plain(stage.request.url)}${headers.length === 0 ? "" : ` with the ${headers.join(", ")} header${headers.length === 1 ? "" : "s"}`}${stage.request.body === null ? "" : `, sending: ${plain(stage.request.body).slice(0, 300)}`}`,
+      const headers = Object.entries(stage.request.headers).map(([key, value]) => `${key}: ${value}`);
+      lines.push(`Calls ${stage.request.method} ${plain(stage.request.url)}${headers.length === 0 ? "" : ` with headers:\n${headers.join("\n")}`}${stage.request.body === null ? "" : `, sending: ${stage.request.body}`}`,
         `Then → ${to(stage.next)}${stage.onFail === null ? " If it fails → waits there." : ` If it fails → ${to(stage.onFail)}`}`);
     }
-    else if (stage.kind === "email" && stage.email !== undefined) lines.push(`Emails ${plain(stage.email.to)}: “${plain(stage.email.subject)}”`, plain(stage.email.body).slice(0, 400),
+    else if (stage.kind === "email" && stage.email !== undefined) lines.push(`Emails ${plain(stage.email.to)}: “${plain(stage.email.subject)}”`, stage.email.body,
       `Then → ${to(stage.next)}${stage.onFail === null ? " If it can't be sent → waits there." : ` If it can't be sent → ${to(stage.onFail)}`}`);
-    else if (stage.kind === "tool" && stage.tool !== undefined) lines.push(`Uses ${stage.tool.server} → ${stage.tool.name} with ${plain(stage.tool.args).slice(0, 400)}`,
+    else if (stage.kind === "tool" && stage.tool !== undefined) lines.push(`Uses ${stage.tool.server} → ${stage.tool.name} with ${stage.tool.args}`,
       `Then → ${to(stage.next)}${stage.onFail === null ? " If it fails → waits there." : ` If it fails → ${to(stage.onFail)}`}`);
-    else if (stage.kind === "approval") lines.push(`Decides: ${stage.subagent !== undefined ? `the subagent ${stage.subagent}, within its rules, handing hard ones to ${stage.toOwner === true ? "the flow's owner" : stage.approver ?? "anyone who approves"}` : stage.toOwner === true ? "the flow's owner, in their chat app" : stage.approver ?? "anyone who approves on this project"}. Approve → ${to(stage.next)} Send back → ${stage.onFail === null ? "not possible." : to(stage.onFail)}`);
+    else if (stage.kind === "approval") lines.push(`Decides: ${stage.subagent !== undefined ? `the subagent ${stage.subagent}, within its rules, handing hard ones to ${stage.toOwner === true ? "the workflow's owner" : stage.approver ?? "anyone who approves"}` : stage.toOwner === true ? "the workflow's owner, in their chat app" : stage.approver ?? "anyone who approves on this project"}. Approve → ${to(stage.next)} Send back → ${stage.onFail === null ? "not possible." : to(stage.onFail)}`);
     else if (stage.kind === "subagent") lines.push(`The subagent ${stage.subagent ?? "(none)"} handles it${stage.instructions === null ? "" : `: ${plain(stage.instructions)}`}`,
       ...(stage.routes === undefined || stage.routes.length === 0 ? [`Then → ${to(stage.next)}`] : stage.routes.map(one => `${one.answer} → ${to(one.to)}`)),
-      `It asks the flow's owner when its rules say to.${stage.reply === true ? " It sends what it writes back to whoever asked." : ""}${stage.onFail === null ? "" : ` If it can't → ${to(stage.onFail)}`}`);
+      `It asks the workflow's owner when its rules say to.${stage.reply === true ? " It sends what it writes back to whoever asked." : ""}${stage.onFail === null ? "" : ` If it can't → ${to(stage.onFail)}`}`);
     else if (stage.kind === "notify") lines.push(`Posts: ${plain(stage.message ?? "")}`, `Then → ${to(stage.next)}`);
-    else if (stage.kind === "send") lines.push("Sends the card's owner (or the flow's) what the step before produced: its summary, links and any screenshots, in each chat app they use.", `Then → ${to(stage.next)}`);
-    else if (stage.kind === "choose") lines.push("Sends the card's owner (or the flow's) what the step before produced, and asks them to choose:",
+    else if (stage.kind === "send") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced: its summary, links and any screenshots, in each chat app they use.`, `Then → ${to(stage.next)}`);
+    else if (stage.kind === "choose") lines.push(`Sends the card's owner (or the ${exact ? "workflow" : "flow"}'s) what the step before produced, and asks them to choose:`,
       ...(stage.options ?? []).map(one => `${one.label} → ${one.to === FLOW_END ? "ignores the card." : to(one.to)}`),
       `Or a reply with what they'd change → ${replyTarget(stage) === null ? "not possible." : to(replyTarget(stage))}`);
     else if (stage.kind === "update") lines.push(`Comments on the issue the card came from: ${plain(stage.message ?? "")}${stage.close === true ? " Then closes it (Linear: moves it to done)." : ""}`, `Then → ${to(stage.next)}${stage.onFail === null ? "" : ` If it can't → ${to(stage.onFail)}`}`);
     else if (stage.kind === "sort" && stage.sort !== null) {
-      const percent = Math.round(stage.sort.sureAt * 100);
-      lines.push(`Jev asks: ${stage.sort.question}`, ...stage.sort.answers.map(one => `${one.answer} → ${to(one.to)}`),
+      const percent = stage.sort.sureAt * 100;
+      lines.push(`Jev asks: ${stage.sort.question}`, ...stage.sort.answers.map(one => `${one.answer}${one.means === one.answer ? "" : " · " + one.means} → ${to(one.to)}`),
         `Less than ${percent}% sure → ${stage.onFail === null ? "waits here for a person." : to(stage.onFail)}`);
       if (stage.sort.notes.length > 0) lines.push(`Also notes: ${stage.sort.notes.map(one => one.kind === "score" ? `${one.question} (${one.levels?.join(" / ")})` : `${one.question} (yes or no)`).join("; ")}`);
     }
@@ -875,6 +875,13 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
       : stage.wait.for === "time" ? `Waits ${durationWords(stage.wait.minutes)}. Then → ${to(stage.next)}`
       : `Waits up to ${durationWords(stage.wait.minutes)} for a reply to the card's email, from someone it was sent to. Reply → ${to(stage.next)} No reply → ${stage.onFail === null ? "stays there for a person." : to(stage.onFail)}`);
     else if (stage.next !== null) lines.push(`Then → ${to(stage.next)}${stage.onFail === null ? "" : ` If it fails → ${to(stage.onFail)}`}`);
+    if (stage.kind === "check") {
+      lines.push(stage.runIn === "folder" ? "Runs in an empty folder." : "Runs in a copy of the work.");
+      if (stage.secrets?.length) lines.push("Uses saved secrets · " + stage.secrets.join(", "));
+      for (const route of stage.routes ?? []) lines.push(route.answer + " → " + to(route.to));
+    }
+    if (stage.instructions && !["task", "report", "draft", "subagent"].includes(stage.kind)) lines.push(stage.instructions);
+    if (stage.message && stage.kind !== "notify" && stage.kind !== "update") lines.push(stage.message);
     if (stage.limit !== undefined) lines.push(`After ${durationWords(stage.limit.minutes)} there: reminds ${stage.kind === "approval" ? "whoever decides" : "the card's owner"}${stage.limit.to === null ? "." : `, and moves it to ${to(stage.limit.to)}`}`);
     return lines.join("\n");
   };
@@ -893,12 +900,13 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
   const first = definition.stages.find(one => one.id === definition.start);
   const sorter = definition.stages.find(one => one.kind === "sort");
   if (first?.kind === "inbox" && sorter !== undefined) terms.push(`New cards wait in ${first.title}, so ${sorter.title} only sorts the cards someone moves there.`);
-  terms.push("Build and research steps become ordinary tasks, so your usual approvals and checks apply.");
+  if (!exact || definition.stages.some(one => one.kind === "task" || one.kind === "report"))
+    terms.push("Build and research steps become ordinary tasks, so your usual approvals and checks apply.");
   if (definition.stages.some(one => one.kind === "sort")) terms.push("Sort steps send each card's title, details and earlier notes to Jev through your OpenRouter account.");
   if (definition.stages.some(one => one.kind === "request" || one.kind === "email" || one.kind === "tool")) terms.push("Web request, email and tool steps send what they're given outside this computer, with no one checking unless a decision comes before them.");
   if (definition.stages.some(one => one.kind === "pull-request")) terms.push(`Pull request steps push the card's branch to GitHub and open a pull request under this project's pull request setup.${definition.stages.some(one => one.merge !== undefined) ? " A merge happens only after a person approves the card; nothing merges without one." : " Nothing merges on its own."}`);
   if (definition.stages.some(one => one.kind === "draft")) terms.push("Draft steps send each card's text to Claude through the lead chat's sign-in. Nothing a draft writes is sent until a later step sends it.");
-  if (definition.stages.some(one => one.kind === "task" && one.repo !== undefined)) terms.push("A build step in another project files its task there, only when the flow's owner may file work in that project.");
+  if (definition.stages.some(one => one.kind === "task" && one.repo !== undefined)) terms.push("A build step in another project files its task there, only when the workflow's owner may file work in that project.");
   if (definition.stages.some(one => one.subagent !== undefined)) terms.push("subagents decide and act within their soul files' rules, reading each card through Claude on this computer's sign-in; they never approve code tasks or merges.");
   return terms;
 }

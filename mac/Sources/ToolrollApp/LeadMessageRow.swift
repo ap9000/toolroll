@@ -299,6 +299,7 @@ struct LeadMessageRow: View {
     var isTakingBack: Bool = false
     var onTakeBack: (() -> Void)? = nil
     var onSelectAskOption: ((String) -> Void)? = nil
+    var workflowLabel: ((LeadChatCard) -> AnyView)? = nil
     var onConfirmProposal: ((LeadChatCard) -> Void)? = nil
     var onDismissProposal: ((LeadChatCard) -> Void)? = nil
     var onOpenLink: ((LeadChatLink) -> Void)? = nil
@@ -343,7 +344,9 @@ struct LeadMessageRow: View {
 
     @ViewBuilder private var cardsAndQuestion: some View {
         ForEach(message.cards) { card in
-            if card.kind == "control", let headline = card.taskHeadline, let link = card.links.first {
+            if card.workflow == true, card.state == "pending", let workflowLabel {
+                workflowLabel(card)
+            } else if card.kind == "control", let headline = card.taskHeadline, let link = card.links.first {
                 Button { onOpenLink?(link) } label: {
                     HStack(spacing: 12) {
                         Text(verbatim: card.label).fontWeight(.medium).multilineTextAlignment(.leading)

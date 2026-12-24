@@ -1,4 +1,8 @@
 import Foundation
+import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowInput
+import struct ToolrollShared.WorkflowReview
+import struct ToolrollShared.WorkflowResult
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WhatsNew
 
@@ -215,6 +219,11 @@ public protocol CompanionDataSource: Sendable {
     func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse
     /// `release.approve`: the card digest and the live passkey bound to that release.
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
+
+    func workflowList(project: String?, offset: Int) async throws -> WorkflowList
+    func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview
+    func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse
+    func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult
 
     // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)
     /// `flow.card.read`: a workflow card as it waits on this person, with the digest a decision binds.

@@ -18,6 +18,7 @@ import type {
   FlowsListRow,
 } from "../browser/views/extra-types.js";
 import { resolveAgentAuthority } from "../agentconfig.js";
+import { confirmWorkflow, previewWorkflow, workflowList } from "../workflow-start.js";
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { stageReferenceProblems } from "../contracts/stage-output.js";
 import { LIMITS } from "../decision.js";
@@ -46,7 +47,7 @@ import { agoWords } from "../lead-voice.js";
 import { connectionsOf } from "../mcp-connect.js";
 import { authorizedProject, projectName } from "../project.js";
 import { projectToolsOf } from "../project-tools.js";
-import { createWorkflowPreview, exportRecipe, findRecipe, importRecipe, launchWorkflow, prepareRecipeRun, RECIPE_INPUT_LIMIT, RecipeError, recipeAnswersFromForm, recipeFromForm, recipeScheduleWords, savedRecipes, saveWorkflowRecipe, starterRecipes, workflowPreview, workflowSteps, type Recipe, type WorkflowPreview } from "../recipes.js";
+import { createWorkflowPreview, exportRecipe, findRecipe, importRecipe, launchWorkflow, prepareRecipeRun, RECIPE_INPUT_LIMIT, RecipeError, recipeAnswersFromForm, recipeFromForm, recipeScheduleWords, saveWorkflowRecipe, starterRecipes, workflowPreview, workflowSteps, type Recipe, type WorkflowPreview } from "../recipes.js";
 import { isAlive as runnerAlive } from "../runner.js";
 import { ACCEPTANCE_LIMITS } from "../scope.js";
 import type { FlowRow, Store, SubagentRow } from "../store.js";
@@ -123,25 +124,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (described !== null && canUse) {
       const words = described.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
       const named = projects.find(one => projectName(one) === url.searchParams.get("project")) ?? repo;
-      if (words !== "") return redirect(response, `/chat?draft=${encodeURIComponent(`Make a flow${named === null ? "" : ` in ${projectName(named)}`}: ${words}`.slice(0, 4000))}`);
+      if (words !== "") return redirect(response, `/chat?draft=${encodeURIComponent(`Make a workflow${named === null ? "" : ` in ${projectName(named)}`}: ${words}`.slice(0, 4000))}`);
       askError = "Describe what should happen first.";
     }
-    // One-time work: the open project's recipes (recipe screens work in the open project).
-    let recipes: BrowserNewFlowView["recipes"];
-    try {
-      const revision = who.via === "cookie" ? who.session.projectRevision : 0;
-      const recent = project === null ? [] : store.handle.prepare("SELECT document,task_id,flow_id FROM workflow_preview WHERE repo=? AND (task_id IS NOT NULL OR flow_id IS NOT NULL) ORDER BY created_at DESC LIMIT 12").all(project).map(row => {
-        const d = importRecipe(String(row["document"]));
-        const task = row["task_id"] === null ? null : store.getTask(String(row["task_id"]));
-        const flow = row["flow_id"] === null ? null : store.getFlow(Number(row["flow_id"]));
-        const on = flow !== null && flow.state === "active" && store.flowTriggers(flow.id).some(one => one.kind === "schedule" && one.state === "active");
-        return { name: d.name, href: task !== null ? taskHref(task.id) : `/flows/${Number(row["flow_id"])}`, state: task?.state ?? (flow === null || flow.state !== "active" ? "Archived" : on ? "Scheduled" : "Paused") };
-      });
-      recipes = recipeRowsData(starterRecipes(), project === null ? [] : savedRecipes(store, who.name, project), project, project === null ? null : projectName(project), revision, recent);
-    } catch (error) {
-      if (!(error instanceof RecipeError)) throw error;
-      recipes = { error: error.message, rows: [], project, projectName: project === null ? null : projectName(project), revision: 0, recent: [] };
-    }
+    const recipes = { project, revision: who.via === "cookie" ? who.session.projectRevision : 0 };
     const said = url.searchParams.get("said"), problem = url.searchParams.get("problem");
     const view = newFlowViewData({
       store,
@@ -162,7 +148,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       problem: problem === null ? null : problem.slice(0, 400),
     });
     return sendScreen(response, 200, {
-      title: "New flow",
+      title: "New workflow",
       body: html``,
       chrome: chromeFor(repo ?? project, "flows"),
       workspace: { view },
@@ -187,15 +173,46 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   async function flowsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
-    const flows = store.listFlows(projects);
+    const flows = who.via === "cookie" && who.role === "approver" ? [] : store.listFlows(projects);
     return sendScreen(response, 200, {
-      title: "Flows",
+      title: "Workflows",
       body: html``,
       chrome: chromeFor(project, "flows"),
       workspace: {
         view: flowsListViewData(store, flows, projects, who.via === "cookie" && who.role === "approver", url.searchParams.get("problem"), url.searchParams.get("project"), clock()),
       },
     });
+  }
+
+  async function workflowsRead({ url, who, response }: HandlerContext) {
+    response.setHeader("cache-control", "no-store");
+    const person = who.via === "cookie" && runtime.leadPrincipal(who);
+    if (!person) return sendJson(response, 403, { said: "Sign in to use workflows." });
+    try {
+      return sendJson(response, 200, { ...workflowList(store, person, url.searchParams.get("project") ?? undefined, Number(url.searchParams.get("offset"))), canAct: who.authority === "full" });
+    } catch {
+      return sendJson(response, 409, { said: "Couldn’t load workflows. Check the project and try again." });
+    }
+  }
+
+  async function workflowWrite({ who, response, posted }: HandlerContext) {
+    response.setHeader("cache-control", "no-store");
+    const person = who.via === "cookie" && runtime.leadPrincipal(who);
+    if (!person) return sendJson(response, 403, { said: "Sign in to use workflows." });
+    try {
+      if (who.authority !== "full") return sendJson(response, 403, { said: "Sign in fully to use workflows." });
+      const body = readForm(posted, CONSOLE_FORMS.workflow);
+      for (const key of ["workflow", "digest", "nonce", "step"] as const) if (body.getAll(key).length > 1) throw Error("Choose one workflow.");
+      const workflow: unknown = JSON.parse(body.get("workflow") ?? "null");
+      const done = store.transact(() => {
+        if (body.get("step") === "preview") return previewWorkflow(store, person, workflow, clock(), false);
+        if (body.get("step") !== "confirm") throw Error("Review the workflow first.");
+        return confirmWorkflow(store, person, { workflow, digest: body.get("digest"), nonce: body.get("nonce") }, clock(), evidenceRoot);
+      });
+      return sendJson(response, 200, done);
+    } catch (error) {
+      return sendJson(response, 409, { said: error instanceof Error && error.name === "Error" ? error.message : "Couldn’t open this workflow. Review it again." });
+    }
   }
 
   /** GET /engine/automations (the Mac app's Automations screen): the flows /flows lists, from the same projects, as data
@@ -349,9 +366,9 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
 
   type RecipeScreen = "run" | "start" | "new" | "edit" | "from-task" | "preview" | "export" | "other";
 
-  /** Recipes are New flow → One-time work now: the old address lands there. */
+  /** Preserve saved links. */
   async function recipeLibrary(ctx: HandlerContext): Promise<void> {
-    return redirect(ctx.response, "/flows/new?group=recipes");
+    return redirect(ctx.response, "/flows");
   }
 
   /** One recipe screen in the open project: the editor (start, new, edit, from a task), use, preview, export; any other address is no screen. */
@@ -360,13 +377,13 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     try {
       const revision = who.via === "cookie" ? who.session.projectRevision : 0;
       const sendRecipe = (view: BrowserRecipeRunView | BrowserRecipeEditorView | BrowserRecipePreviewView) =>
-        sendScreen(response, 200, { title: "Workflow recipes", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view } });
+        sendScreen(response, 200, { title: "Workflows", body: html``, chrome: chromeFor(project, "flows"), workspace: { view } });
       if (project === null) return refuse(response, who, 400, "Open a project to customize a recipe.", "/projects");
       const token = url.searchParams.get("preview");
       const preview = token === null ? null : workflowPreview(store, who.name, project, token);
       if (token !== null && preview === null) return refuse(response, who, 404, "No preview in this project.", "/recipes");
       const sourceRevision = url.searchParams.get("revision");
-      if (sourceRevision !== null && !/^[1-9][0-9]{0,8}$/.test(sourceRevision)) throw new RecipeError("Choose a valid recipe version.");
+      if (sourceRevision !== null && !/^[1-9][0-9]{0,8}$/.test(sourceRevision)) throw new RecipeError("Choose a valid workflow version.");
       let recipe = preview === null ? findRecipe(store, who.name, project, url.searchParams.get("recipe") ?? "", sourceRevision === null ? undefined : Number(sourceRevision))
         : { id: preview.source, revision: 1, repo: project, document: preview.document, digest: preview.digest, author: who.name };
       if (shown === "new") {
@@ -388,7 +405,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         } };
       }
       if (shown === "run") {
-        if (recipe === null || recipe.repo === null) throw new RecipeError("Save a project recipe before using it here.", 404);
+        if (recipe === null || recipe.repo === null) throw new RecipeError("Save a project workflow before using it here.", 404);
         return sendRecipe(recipeRunViewData(recipe, project, revision, null, undefined, url.searchParams.get("saved") === "1"));
       }
       if (shown === "preview" && preview !== null) {
@@ -404,13 +421,13 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         ];
         return sendRecipe(recipePreviewViewData(preview, revision, "workflow", readiness, mode?.signedBy === who.name, now));
       }
-      if (recipe === null) return refuse(response, who, 404, "No recipe in this project.", "/recipes");
+      if (recipe === null) return refuse(response, who, 404, "No workflow in this project.", "/recipes");
       if (shown === "export") {
         response.setHeader("Content-Disposition", 'attachment; filename="toolroll-recipe.json"');
         return respond(response, 200, "application/json; charset=utf-8", exportRecipe(recipe.document));
       }
       if (shown === "start" || shown === "new" || shown === "edit" || shown === "from-task") return sendRecipe(recipeEditorViewData(recipe, project, revision, null, undefined, shown === "new" || shown === "from-task" || (shown === "start" && recipe.repo !== null) || recipe.document.version === 2 || url.searchParams.get("purpose") === "recipe"));
-      return refuse(response, who, 404, "No recipe screen here.", "/recipes");
+      return refuse(response, who, 404, "No workflow screen here.", "/recipes");
     } catch (error) {
       if (error instanceof RecipeError) return refuse(response, who, error.status, error.message, "/recipes");
       throw error;
@@ -937,7 +954,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       const revision = who.via === "cookie" ? who.session.projectRevision : 0;
       if (step === "prepare") {
         const id = body.get("recipe") ?? "", version = body.get("recipeRevision") ?? "";
-        if (!/^[1-9][0-9]{0,8}$/.test(version)) throw new RecipeError("Choose a valid recipe version.");
+        if (!/^[1-9][0-9]{0,8}$/.test(version)) throw new RecipeError("Choose a valid workflow version.");
         const recipe = findRecipe(store, who.name, project, id, Number(version));
         if (recipe === null || recipe.repo === null) throw new RecipeError("This recipe is not available in this project.", 404);
         try {
@@ -945,19 +962,19 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
           return redirect(response, `/recipes/preview?preview=${preview.token}`);
         } catch (error) {
           if (!(error instanceof RecipeError)) throw error;
-          return sendScreen(response, error.status, { title: "Use recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeRunViewData(recipe, project, revision, error.message, body.sent) } });
+          return sendScreen(response, error.status, { title: "Use workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeRunViewData(recipe, project, revision, error.message, body.sent) } });
         }
       }
       if (step === "import") {
         const document = importRecipe(body.get("document") ?? "");
-        return sendScreen(response, 200, { title: "Imported recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeEditorViewData({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true) } });
+        return sendScreen(response, 200, { title: "Imported workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true) } });
       }
       if (step === "preview") {
         const purpose = body.get("purpose") ?? "workflow";
-        if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose preview recipe or preview workflow.");
+        if (!["recipe", "workflow"].includes(purpose)) throw new RecipeError("Choose preview workflow or preview workflow.");
         const source = body.get("source") ?? "custom";
         const sourceVersion = body.get("sourceRevision") ?? "1";
-        if (!/^[1-9][0-9]{0,8}$/.test(sourceVersion)) throw new RecipeError("Choose a valid recipe version.");
+        if (!/^[1-9][0-9]{0,8}$/.test(sourceVersion)) throw new RecipeError("Choose a valid workflow version.");
         const original = ["custom", "imported", "task-copy"].includes(source) ? null : findRecipe(store, who.name, project, source, Number(sourceVersion));
         if (original === null && !["custom", "imported", "task-copy"].includes(source)) throw new RecipeError("That recipe version is not available in this project.", 404);
         let document;
@@ -965,14 +982,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         catch (error) {
           if (!(error instanceof RecipeError)) throw error;
           const fallback = original ?? { ...starterRecipes().find(one => one.id === "small-feature")!, id: source };
-          return sendScreen(response, error.status, { title: "Customize recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe") } });
+          return sendScreen(response, error.status, { title: "Customize workflow", body: html``, chrome: chromeFor(project, "flows"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe") } });
         }
         const preview = createWorkflowPreview(store, who.name, project, document, source, now);
         return redirect(response, `/recipes/preview?preview=${preview.token}${purpose === "recipe" || document.version === 2 ? "&purpose=recipe" : ""}`);
       }
       const token = body.get("preview") ?? "";
       if (step === "save") {
-        if (body.has("next") && body.get("next") !== "use") throw new RecipeError("Choose a valid recipe destination.");
+        if (body.has("next") && body.get("next") !== "use") throw new RecipeError("Choose a valid workflow destination.");
         const saved = saveWorkflowRecipe(store, who.name, project, token, now);
         return redirect(response, body.get("next") === "use" ? `/recipes/run?recipe=${saved.id}&revision=${saved.revision}&saved=1` : `/recipes/preview?preview=${token}`);
       }
@@ -992,6 +1009,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     "flows.new": newFlowGallery,
     "flows.gallery": galleryTemplatePage,
     "flows.page": flowsPage,
+    "engine.workflows": workflowsRead,
+    "engine.workflow": workflowWrite,
     "engine.automations": automationsRead,
     "kits": kitsGallery,
     "kit.page": kitPage,
@@ -1132,32 +1151,6 @@ export function galleryUseViewData(input: {
     problem: input.problem,
     said: input.said,
     canAct: input.canAct,
-  };
-}
-
-function recipeRowsData(
-  starters: Recipe[],
-  saved: Recipe[],
-  project: string | null,
-  projName: string | null,
-  revision: number,
-  recent: { name: string; href: string; state: string }[],
-): BrowserNewFlowView["recipes"] {
-  const rowOf = (recipe: Recipe, reusable: boolean) => ({
-    id: recipe.id,
-    revision: recipe.revision,
-    name: recipe.document.name,
-    description: recipe.document.description,
-    line: `${recipe.document.deliverable === "report" ? "Report" : "Code change"} · ${recipe.document.schedule === null ? "runs once as a task" : "repeats on a schedule"}${recipe.document.version === 2 ? ` · ${recipe.document.inputs.length} question${recipe.document.inputs.length === 1 ? "" : "s"}` : ""}`,
-    href: project === null ? null : `/recipes/${reusable ? "run" : "start"}?recipe=${recipe.id}&revision=${recipe.revision}`,
-  });
-  return {
-    error: null,
-    rows: [...saved.map(one => rowOf(one, true)), ...starters.map(one => rowOf(one, false))],
-    project,
-    projectName: projName,
-    revision,
-    recent,
   };
 }
 

@@ -1443,6 +1443,7 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
+    public let workflow: Bool?
     public let id: Int
     public let taskHeadline: String?
     public let kind: String
@@ -1467,8 +1468,9 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = [], taskHeadline: String? = nil
+        links: [LeadChatLink] = [], taskHeadline: String? = nil, workflow: Bool? = nil
     ) {
+        self.workflow = workflow
         self.id = id
         self.taskHeadline = taskHeadline
         self.kind = kind
@@ -1486,6 +1488,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        workflow = try? c.decodeIfPresent(Bool.self, forKey: .workflow)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "card"
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""

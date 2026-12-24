@@ -180,6 +180,7 @@ export const VOCABULARY = {
     "nextUp": "text.line.first.and.arrowtriangle.forward"
   },
   "verbs": {
+    "workflow": "Workflow",
     "reviewPlan": "Review plan",
     "approve": "Approve",
     "sendBack": "Send back",

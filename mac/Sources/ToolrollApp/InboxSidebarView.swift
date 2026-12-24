@@ -352,10 +352,10 @@ public struct InboxSidebarView: View {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
         .help("Canvas (⌘3)")
-        navigationRow("Automations", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
+        navigationRow("Workflows", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
             store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
         }
-        .accessibilityLabel(waiting > 0 ? "Automations, \(waiting) waiting" : "Automations")
+        .accessibilityLabel(waiting > 0 ? "Workflows, \(waiting) waiting" : "Workflows")
     }
 
     private func navigationRow(_ title: String, icon: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {

@@ -724,6 +724,7 @@ struct PhoneReplyPage: View {
     let page: LeadPage
     let editable: Bool
     let refresh: () -> Void
+    var workflow: PhoneWorkflowSheet? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var transition
     @AccessibilityFocusState private var focused: Bool
@@ -733,7 +734,7 @@ struct PhoneReplyPage: View {
         let card = Button { presented = true } label: { LeadPageLabel(page) }
             .buttonStyle(.plain)
             .accessibilityFocused($focused)
-            .accessibilityIdentifier("lead.page.\(page.id)")
+            .accessibilityIdentifier(workflow == nil ? "lead.page.\(page.id)" : "lead.workflow.\(page.id)")
         if #available(iOS 18.0, *), !reduceMotion {
             card.matchedTransitionSource(id: page.id, in: transition)
                 .sheet(isPresented: $presented, onDismiss: restore) {
@@ -744,7 +745,11 @@ struct PhoneReplyPage: View {
         }
     }
 
-    private var reader: some View {
+    @ViewBuilder private var reader: some View {
+        if let workflow { workflow } else { pageReader }
+    }
+
+    private var pageReader: some View {
         NavigationStack {
             if let project = page.project, let slug = page.slug {
                 LinkedPage(app: app, project: .init(id: project, name: ""), slug: slug,
@@ -1044,5 +1049,45 @@ private struct PageImage: Transferable {
         renderer.scale = 2
         guard let data = renderer.uiImage?.pngData() else { throw ChatPrepError.unreadable }
         return data
+    }
+}
+
+struct PhoneWorkflowButton: View {
+    let app: CompanionAppState
+    @State private var presented = false
+    @State private var handoff = false
+
+    var body: some View {
+        if app.usesDemoData || app.macFeatures?.contains("workflows.v1") == true {
+            Button { presented = true } label: {
+                Text(Vocabulary.Verbs.workflow).font(.subheadline.weight(.medium))
+                    .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("workflow.open")
+            .sheet(isPresented: $presented) { PhoneWorkflowSheet(app: app, onMac: { handoff = true }) }
+            .confirmationDialog("Open on your Mac", isPresented: $handoff, titleVisibility: .visible) {
+                if let base = CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: .lead),
+                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
+                    Button("Copy link") { UIPasteboard.general.url = link }
+                }
+                Button("OK", role: .cancel) {}
+            } message: { Text("Open Toolroll → Workflows.") }
+        }
+    }
+}
+
+struct PhoneWorkflowSheet: View {
+    let app: CompanionAppState
+    var proposal: Int? = nil
+    let onMac: () -> Void
+    var dismissDraft: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        WorkflowSheet(project: app.workProject?.id, proposal: proposal, offline: app.isOffline,
+                      load: { try await app.workflowList($0, $1) },
+                      preview: { try await app.workflowPreview($0) },
+                      confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac, dismissDraft: dismissDraft)
+            .onChange(of: app.canvasSession) { _, _ in dismiss() }
     }
 }
