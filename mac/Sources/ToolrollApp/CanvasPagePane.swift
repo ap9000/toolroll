@@ -393,8 +393,6 @@ struct CanvasPagePane: View {
     }
 }
 
-/// The task uses the normal workspace selection, which tears down the Page.
-/// Keep only its offset and saved identity. Restore as the document acquires its height.
 @MainActor private final class PageScrollPosition {
     weak var anchor: NSView?
     var offset: CGFloat { anchor?.enclosingScrollView?.documentVisibleRect.minY ?? 0 }
