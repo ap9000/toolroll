@@ -149,6 +149,8 @@ export type RunOptions = ProcessTreeObserver & {
    * full buffer is still returned). A listener error never affects the run.
    */
   onStdout?: (chunk: string) => void;
+  /** Deliver process-group stdout only to onStdout, without retaining a second copy. */
+  streamStdout?: boolean;
   /** Live stderr for a process-group run, with the same observational rules. */
   onStderr?: (chunk: string) => void;
   /**
@@ -875,7 +877,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         ...(options.onSpawnFailed === undefined ? {} : { onSpawnFailed: options.onSpawnFailed }),
         ...(options.owner === undefined ? {} : { owner: options.owner }),
         ...(options.beforeSpawn === undefined ? {} : { beforeSpawn: options.beforeSpawn }),
-        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout }),
+        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout, streamStdout: options.streamStdout === true }),
         ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
         ...(options.fence === undefined ? {} : { fence: options.fence }),
         ...(options.fenceGrants === undefined ? {} : { fenceGrants: options.fenceGrants }),
@@ -1003,7 +1005,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;
@@ -1064,7 +1066,7 @@ function runBufferedGroup(
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       watchdog.touch();
-      stdout += chunk;
+      if (!bag.streamStdout) stdout += chunk;
       if (stdout.length > bag.maxBuffer) {
         overflowed = true;
         killGroup(child);

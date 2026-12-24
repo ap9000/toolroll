@@ -2,43 +2,75 @@ import { mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { build } from "../../src/builder.js";
-import { checkoutGit, refusal, teardownGit, viewedGitSync } from "../../src/teardown-git.js";
+import { readVerifiedArtifact } from "../../src/evidence.js";
+import { checkoutGit } from "../../src/teardown-git.js";
 import { doneFrom, makeFixture, OK, promptOf, T0 } from "../build-checkout.js";
 
-test.each(["--assume-unchanged", "--skip-worktree"])("a builder cannot hide a test edit with %s", async flag => {
+test.each([
+  ["--assume-unchanged", "before"], ["--skip-worktree", "before"],
+  ["--skip-worktree", "quick"], ["--skip-worktree", "full"],
+] as const)("a builder cannot hide a test edit with %s (%s check)", async (flag, when) => {
   const taskId = "hidden-test";
-  const { store, taskRef, runId, wt, evidence, sh } = makeFixture(taskId, { quickCommand: "quick-check", checkLevel: "quick" });
+  const { store, taskRef, runId, repo, wt, evidence, sh } = makeFixture(taskId, when === "full" ? { checkLevel: "full" } : { quickCommand: "quick-check", checkLevel: "quick" });
   try {
-    let checked = false;
+    if (when === "full") store.setVerifyCommand({ repo, command: "full-check", timeoutMs: 30_000, approvedBy: "test" }, T0);
+    const hide = () => {
+      sh("update-index", flag, "--", "names.test.ts");
+      writeFileSync(join(wt, "names.test.ts"), "// disabled\n");
+      expect(sh("status", "--porcelain", "--", "names.test.ts")).toBe("");
+    };
+    let checks = 0;
     const result = await build(store, {
       taskId, taskRef, runId, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a",
       now: T0, clock: () => T0, evidenceRoot: evidence,
       agent: async (_file, args) => {
-        sh("update-index", flag, "--", "names.test.ts");
-        writeFileSync(join(wt, "names.test.ts"), "// disabled\n");
-        expect(sh("status", "--porcelain", "--", "names.test.ts")).toBe("");
+        if (when === "before") hide();
         writeFileSync(join(wt, "names.ts"), 'export const name = "new";\n');
         writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
         return { ...OK, stdout: JSON.stringify({ result: "Built." }) };
       },
-      verify: async () => { checked = true; return OK; },
+      verify: async () => { checks++; if (when !== "before") hide(); return OK; },
     });
-    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("names.test.ts") });
-    expect(checked).toBe(false);
-  } finally {
-    store.close();
-  }
+    expect(checks).toBe(when === "before" ? 0 : 1);
+    if (when === "full") expect(store.runCheckFor(runId)).toMatchObject({ status: "not-run", exitCode: null });
+    else expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining("names.test.ts") });
+  } finally { store.close(); }
 });
 
-test("a marked path cannot pass a sealed diff, handoff or checkout cleanup", async () => {
-  const { store, wt, sh } = makeFixture("hidden-diff");
+test.each([true, false])("a marked edit stays out of the sealed patch and earns no passing check (configured %s)", async configured => {
+  const taskId = "hidden-diff";
+  const { store, taskRef, runId, repo, wt, evidence, sh } = makeFixture(taskId, { checkLevel: "full" });
   try {
-    sh("update-index", "--skip-worktree", "--", "names.test.ts");
-    writeFileSync(join(wt, "names.test.ts"), "// disabled\n");
-    const diff = await checkoutGit()("git", ["--no-optional-locks", "diff", "--quiet", sh("rev-parse", "HEAD"), "--"], { cwd: wt });
-    expect.soft(refusal(diff)).toContain("names.test.ts");
-    expect.soft(() => viewedGitSync(wt, ["status", "--porcelain=v1", "-z"], {})).toThrow(/names\.test\.ts/);
-    expect.soft(refusal(await teardownGit()(wt, ["status", "--porcelain"]))).toContain("names.test.ts");
+    if (configured) store.setVerifyCommand({ repo, command: "full-check", timeoutMs: 30_000, approvedBy: "test" }, T0);
+    let checks = 0;
+    const result = await build(store, {
+      taskId, taskRef, runId, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a",
+      now: T0, clock: () => T0, evidenceRoot: evidence,
+      agent: async (_file, args) => {
+        sh("update-index", "--skip-worktree", "--", "names.test.ts");
+        writeFileSync(join(wt, "names.test.ts"), "// disabled\n");
+        writeFileSync(join(wt, "names.ts"), 'export const name = "new";\n');
+        writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
+        return { ...OK, stdout: JSON.stringify({ result: "Built." }) };
+      },
+      verify: async () => { checks++; return OK; },
+    });
+    expect(result).toMatchObject({ ok: true, committed: true });
+    expect(checks).toBe(0);
+    expect(store.runCheckFor(runId)).toMatchObject({ status: "not-run", exitCode: null });
+    const artifacts = store.artifactsFor(runId);
+    const read = (kind: "check-log" | "terminal-diff") => {
+      const saved = readVerifiedArtifact(evidence, artifacts.find(one => one.kind === kind)!);
+      if (!saved.ok) throw Error(saved.problem);
+      return saved.content.toString("utf8");
+    };
+    if (configured) expect(read("check-log")).toContain('"names.test.ts" (skip-worktree)');
+    else expect(artifacts.some(one => one.kind === "check-log")).toBe(false);
+
+    const head = store.getRun(runId)!.headRevision!;
+    expect(sh("show", head + ":names.test.ts")).toBe("// names test");
+    expect(sh("diff", "--name-only", "main", head)).toBe("names.ts");
+    expect(read("terminal-diff").trim()).toBe(sh("diff", "main", head));
   } finally {
     store.close();
   }

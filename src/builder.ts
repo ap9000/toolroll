@@ -11,7 +11,9 @@ import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
-import { checkoutGit, refusal as gitRefusal } from "./teardown-git.js";
+import { lstat } from "node:fs/promises";
+import { ENV_ALLOWLIST } from "./remote-main.js";
+import { checkoutGit, CONFIG_READ_MS, resolveGitExecutable, refusal as gitRefusal } from "./teardown-git.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { buildCatchUpOf, catchUpRevision, onlyBringsUpToDate, recordBuildCatchUp } from "./revision-catch-up.js";
 import { landsOn } from "./merge-checklist.js";
@@ -77,7 +79,7 @@ import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
+import { PIPES_HELD_NOTE, run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
 import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
@@ -623,6 +625,100 @@ function buildCheckoutGit(given: Runner, worktree: string, mainCheckout: string 
     const query = BRANCH_QUERIES.some(one => one.length === args.length && one.every((word, index) => args[index] === word));
     return trusted !== null && at === trusted && at !== own && query ? given(file, args, options) : hardened(file, args, options);
   };
+}
+
+class CheckoutRefused extends Error { finished = false; }
+
+/** Read stored marks even for materialized files. Keep sparse directories collapsed and retain
+ * only the marked paths, across arbitrary chunk boundaries in Git's NUL-delimited listing. */
+export async function checkBuildIndex(git: Runner, worktree: string, repo: string | null): Promise<void> {
+  const hidden = (path: string, flag = "skip-worktree") =>
+    new CheckoutRefused(`Git can hide edits to ${JSON.stringify(path)} (${flag}). Clear the flag before continuing.`);
+  const unreadable = new CheckoutRefused("Git couldn't list the files marked to ignore changes.");
+  const tooMany = new CheckoutRefused("Too many paths are marked for Git to ignore. Reduce the number of marked paths and try again.");
+  const skipped: string[] = [];
+  const maxPaths = 4096;
+  let rest = "", problem: Error | undefined;
+  const consume = (chunk: string) => {
+    if (problem) return;
+    const entries = (rest + chunk).split("\0");
+    rest = entries.pop()!;
+    for (const entry of entries) {
+      if (entry[1] !== " " || entry.length < 3) { problem = unreadable; break; }
+      if (/^[a-z]/.test(entry)) { problem = hidden(entry.slice(2), "assume-unchanged"); break; }
+      if (entry[0] !== "S") continue;
+      if (skipped.length >= maxPaths) { problem = tooMany; break; }
+      skipped.push(entry.slice(2));
+    }
+    if (rest.length > 4096) problem = unreadable;
+  };
+  const options = { envAllowlist: ENV_ALLOWLIST, timeoutMs: CONFIG_READ_MS };
+  const index = await git(GIT, ["-c", "sparse.expectFilesOutsideOfPatterns=true", "ls-files", "--sparse", "-v", "-z", "--full-name"],
+    { ...options, cwd: worktree, processGroup: true, streamStdout: true, onStdout: consume });
+  if (index.code !== 0 || index.heldOutput || index.timedOut || index.notFound || index.stderr.includes(PIPES_HELD_NOTE)) throw unreadable;
+  if (index.stdout) consume(index.stdout);
+  if (problem) throw problem;
+  if (rest) throw unreadable;
+  const first = skipped[0];
+  if (!first) return;
+  if (!repo || !(await lstat(join(repo, ".git", "info")).catch(() => null))?.isDirectory()) throw hidden(first);
+
+  // Check the switch and the rules in the same frozen main checkout. The build's own patterns
+  // cannot authorize omissions, and stale rules after sparse checkout was disabled grant nothing.
+  const project = checkoutGit(async (file, args, opts) => {
+    const bin = resolveGitExecutable(file);
+    if (args.at(-2) === "check-rules") {
+      const common = opts?.env?.["GIT_COMMON_DIR"];
+      if (!common || !existsSync(join(common, "info", "sparse-checkout"))) throw hidden(first);
+      // A non-cone pattern can include a single file inside an otherwise excluded directory.
+      const keys = ["core.sparseCheckout"];
+      if (skipped.some(path => path.endsWith("/"))) keys.push("core.sparseCheckoutCone");
+      for (const key of keys) {
+        const config = await run(bin, [...args.slice(0, -3), "config", "--no-includes", "--bool", "--get", key], opts);
+        if (config.code !== 0 || config.heldOutput || config.stdout !== "true\n") throw hidden(first);
+      }
+      return run(bin, args, { ...opts, processGroup: true, stdin: skipped.join("\0") + "\0" });
+    }
+    return run(bin, args, opts);
+  }, "read", { repo });
+  const rules = await project(GIT, ["sparse-checkout", "check-rules", "-z"], { ...options, cwd: repo });
+  if (rules.code !== 0 || rules.stderr || rules.heldOutput || rules.timedOut || rules.notFound) throw hidden(first);
+  if (rules.stdout) throw hidden(rules.stdout.split("\0", 1)[0]!);
+
+  // Never follow a symlink. A missing directory proves its entire subtree absent.
+  const inspected = new Map<string, boolean>();
+  for (const path of skipped) {
+    const parts = path.replace(/\/$/, "").split("/");
+    if (path.includes("\ufffd") || parts.some(p => !p || p === "." || p === "..")) throw hidden(path);
+    let at = worktree;
+    for (const [i, part] of parts.entries()) {
+      at = join(at, part);
+      if (!inspected.has(at)) {
+        if (inspected.size >= maxPaths) throw tooMany;
+        const entry = await lstat(at).catch(error => {
+          if (error.code !== "ENOENT") throw hidden(path);
+          return null;
+        });
+        if (entry && !entry.isDirectory()) throw hidden(path);
+        inspected.set(at, entry !== null);
+      }
+      if (!inspected.get(at)) break;
+      if (i === parts.length - 1) throw hidden(path);
+    }
+  }
+}
+
+/** Both the quick self-check and the final project check must start and finish on a visible index. */
+async function runBuildCheck({ git, worktree, store }: CapturedBuild, launch: InlineCheckLaunch): Promise<ExecResult> {
+  const repo = store.getWorktree(worktree)?.repo ?? null;
+  await checkBuildIndex(git, worktree, repo);
+  const result = await launchInlineCheck(launch);
+  try { await checkBuildIndex(git, worktree, repo); }
+  catch (error) {
+    if (error instanceof CheckoutRefused) error.finished = true;
+    throw error;
+  }
+  return result;
 }
 
 /** A run's setup and check commands, in its build's fence, writing where the approval this build runs under sealed
@@ -1937,7 +2033,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       const exact = await git(GIT, ["--no-optional-locks", "diff", "--quiet", prepared, "--"], { cwd: worktree });
       if (exact.code !== 0) return { ok: false, reason: "setup", message: exact.code === 1
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
-        : `The prepared candidate could not be verified after setup (${gitFailureWords(exact)}). The checkout is preserved.` };
+        : "The prepared candidate could not be verified after setup. The checkout is preserved." };
       try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
       catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? error.message : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
@@ -3468,7 +3564,6 @@ async function settleProof(
     if (head.notFound || head.timedOut || head.code !== 0) return "unavailable";
     if (head.stdout.trim() !== sealedHead) return "head-moved";
     const diff = await gitRunner(GIT, ["--no-optional-locks", "diff", "--quiet", sealedHead, "--"], { cwd: worktree });
-    if (gitRefusal(diff) !== null) recordCheckNote(gitFailureWords(diff));
     if (diff.notFound || diff.timedOut || (diff.code !== 0 && diff.code !== 1)) return "unavailable";
     return diff.code === 0 ? "clean" : "changed";
   };
@@ -3567,7 +3662,7 @@ async function settleProof(
       // The check runs under the stop watch (v52), owned by this run.
       const ended: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
-        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return launchInlineCheck({
+        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return runBuildCheck(captured, {
           store,
           runId,
           profile: captured.effective.profile,
@@ -3640,7 +3735,7 @@ async function settleProof(
       noteCheckSuite(label, installed);
       checkLog.push(attemptLog(label, live.command, installed));
       if (installed.notFound || installed.timedOut || installed.code !== 0) return "own-install-failed";
-      return await sealedTreeState(captured.git) === "clean" ? null : "setup-changed-files";
+      return await sealedTreeState(buildCheckoutGit(request.git ?? run, worktree)) === "clean" ? null : "setup-changed-files";
     };
     const ownInstall = baselineUnverifiable === null ? await ownInstallIfChanged() : null;
     // A missing program short-circuits the first launch; never execute build code and then infer that nothing ran.
@@ -3682,7 +3777,7 @@ async function settleProof(
       } else if (!store.proveRunnerCustodyForSpawn(runId, now())) {
         verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "custody-lost" };
       } else {
-        const gitRunner = captured.git;
+        const gitRunner = buildCheckoutGit(request.git ?? run, worktree);
         const beforeSetup = await sealedTreeState(gitRunner);
         if (beforeSetup === "head-moved") {
           verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "checkout-moved" };
@@ -3798,6 +3893,12 @@ async function settleProof(
       verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "no-result" };
       recordCheckNote("The release check ran without a sealed attempt (its commit couldn't be read before it ran), so it has no result that can count.");
     }
+    } catch (error) {
+      if (!(error instanceof CheckoutRefused)) throw error;
+      loadWatch?.finish();
+      if (error.finished) checkOutcomes.push("The command finished, but its result cannot count.");
+      recordCheckNote(error.message);
+      verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "cleanliness-unavailable" };
     } finally { removeDeployCopy(); }
   }
   if (configured !== null && checkLog.length > 0) {
@@ -4009,13 +4110,9 @@ function handoffResumePrompt(done: string, problem: string): string {
   ].join("\n");
 }
 
-class CheckoutRefused extends Error {}
-
-/** The agent's work in the tree: protocol files and the lease note aside. A refusal must stop
- * settlement even where an unavailable list of edits would only skip saving a patch. */
+/** The agent's work in the tree: protocol files and the lease note aside. Null when git cannot say. */
 async function unhandedChanges(git: Runner, worktree: string): Promise<string[] | null> {
   const status = await git(GIT, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], { cwd: worktree });
-  if (gitRefusal(status) !== null) throw new CheckoutRefused(gitFailureWords(status));
   if (status.code !== 0) return null;
   return status.stdout
     .split("\n")
@@ -4284,7 +4381,7 @@ async function selfCheckBuild(
       return { passed: false, exitCode: null, output: "", stopped: true, failLabel: "stopped" };
     }
     const shell = approvedCommandShell(quickCommand.command);
-    const ran = await underStopWatch(store, request.runId, () => launchInlineCheck({
+    const ran = await underStopWatch(store, request.runId, () => runBuildCheck(captured, {
       store,
       runId: request.runId,
       profile: effective.profile,
@@ -4447,7 +4544,7 @@ async function selfCheckBuild(
   if (second === null || second.status !== "completed") {
     const left = await unhandedChanges(git, worktree);
     if (left !== null && left.length > 0) {
-      const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
+      const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "self-check-unfinished.patch"), `# self-check changes left uncommitted in ${worktree}\n# kept ${clock().toISOString()}\n`);
       store.addRunNote(request.runId, "Toolroll", `The self-check repair didn't finish; its changes stay uncommitted in ${worktree}${saved.ok ? ` and are saved as ${saved.file}` : ""}.`, clock());
     }
     const why = second !== null ? `unfinished: ${second.conclusion}` : !ranTurn ? "the self-check repair turn didn't finish" : "the self-check repair turn ended without a valid handoff";
@@ -4498,12 +4595,9 @@ async function stoppedWords(captured: Pick<CapturedBuild, "store" | "request" | 
   if (store.applicableStopFor(request.runId) !== null) {
     return stopWords(store, request.runId, worktree, `stopped while the agent ran — the work is preserved uncommitted in ${worktree}`);
   }
-  const changes = await unhandedChanges(git, worktree).catch(error => {
-    if (error instanceof CheckoutRefused) return null;
-    throw error;
-  });
+  const changes = await unhandedChanges(git, worktree);
   const saved = changes === null || changes.length === 0 ? null
-    : await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "service-stop-work.patch"),
+    : await saveWorkPatch(git, worktree, join(root, String(request.runId), "service-stop-work.patch"),
       `# work in ${worktree} when Toolroll stopped\n# kept ${captured.clock().toISOString()}\n`);
   const kept = changes !== null && changes.length === 0 ? "It had not changed any files yet"
     : saved !== null && saved.ok ? `Its work is kept in ${worktree} and saved as ${saved.file}` : `Its work is kept uncommitted in ${worktree}`;
@@ -4526,7 +4620,7 @@ async function keepUnhandedWork(captured: CapturedBuild, sessionId: string | und
   const { store, request, git, worktree, branch, taskId, scope, root, clock } = captured;
   const changes = await unhandedChanges(git, worktree);
   if (changes === null || changes.length === 0) return null;
-  const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
+  const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
     `# work left without a handoff in ${worktree}\n# kept ${clock().toISOString()}\n`);
   if (!saved.ok) {
     return { ok: false, reason: "no-handoff", message: `${NO_HANDOFF_WORDS} Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
@@ -4672,7 +4766,7 @@ async function keepForNextAgent(captured: CapturedBuild): Promise<BuildResult | 
   const changes = await unhandedChanges(git, worktree);
   if (changes === null) return { ok: false, reason: "git", message: `could not read the changes in ${worktree}` };
   if (changes.length === 0 || scope === null) return null;
-  const saved = await saveWorkPatch(store, git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
+  const saved = await saveWorkPatch(git, worktree, join(root, String(request.runId), "unhanded-work.patch"),
     `# work left when the agent ran out of its plan, in ${worktree}\n# kept ${clock().toISOString()}\n`);
   if (!saved.ok) return { ok: false, reason: "commit-failure", message: `The agent ran out of its plan. Its changes stay uncommitted in ${worktree}; ${saved.message}.` };
   if (stopRequestedFor(store, request.runId, request.shouldStop)) return null;

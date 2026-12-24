@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { build } from "../../src/builder.js";
-import { checkoutGit, refusal, teardownGit, viewedGitSync } from "../../src/teardown-git.js";
+import { build, checkBuildIndex } from "../../src/builder.js";
+import { checkoutGit, viewedGitSync } from "../../src/teardown-git.js";
 import { WorktreePool } from "../../src/worktree.js";
 import { doneFrom, makeFixture, OK, promptOf, T0 } from "../build-checkout.js";
 
@@ -45,17 +45,14 @@ test.each([true, false])("a sparse lease builds and passes its check (cone %s)",
   expect(await pool.inspect(wt)).toBe("clean");
   expect((await pool.release(wt, T0)).ok).toBe(true);
   expect(viewedGitSync(repo, ["status", "--porcelain"], { binding: { repo } }).stdout).toBe("");
-  expect(refusal(await checkoutGit()("git", ["status", "--porcelain"], { cwd: wt }))).toContain("b/f");
+  await expect(checkBuildIndex(checkoutGit(), wt, null)).rejects.toThrow('"b/f" (skip-worktree)');
 });
 
 test.each([true, false])("only the project's missing, excluded files may be skipped (cone %s)", async cone => {
-  const { wt, repo, sh, repoSh, pool } = await sparseBuild(cone);
-  const binding = { repo };
-  const status = ["status", "--porcelain"];
+  const { wt, repo, sh, repoSh } = await sparseBuild(cone);
+  const git = checkoutGit(undefined, "build", { repo });
   const check = async (path: string, flag = "skip-worktree") => {
-    const problem = refusal(await pool.runCheckoutGit(repo, wt, status));
-    expect.soft(problem).toContain(path);
-    expect.soft(problem).toContain(flag);
+    await expect.soft(checkBuildIndex(git, wt, repo)).rejects.toThrow(`"${path}" (${flag})`);
   };
 
   // An excluded path can carry both flags. An ordinary skipped file must not mask a later one.
@@ -84,8 +81,6 @@ test.each([true, false])("only the project's missing, excluded files may be skip
   expect(sh("ls-files", "-v", "--", "a/f")).toBe("S a/f");
   expect(existsSync(join(wt, "a/f"))).toBe(false);
   await check("a/f");
-  expect.soft(() => viewedGitSync(wt, status, { binding })).toThrow(/a\/f/);
-  expect.soft(refusal(await teardownGit(undefined, binding)(wt, status))).toContain("a/f");
 
   // A redirected project info directory must not let the build supply the patterns.
   const info = join(repo, ".git", "info");
@@ -99,4 +94,11 @@ test.each([true, false])("only the project's missing, excluded files may be skip
   repoSh("config", "--worktree", "core.sparseCheckout", "false");
   sh("update-index", "--no-skip-worktree", "a/f");
   await check("b/f");
+});
+
+test("a compact directory cannot hide a file selected by non-cone project rules", async () => {
+  const { wt, sh, repo } = await sparseBuild(false);
+  sh("sparse-checkout", "set", "--cone", "--sparse-index", "b");
+  expect(sh("ls-files", "-v", "--sparse")).toContain("S a/");
+  await expect(checkBuildIndex(checkoutGit(undefined, "build", { repo }), wt, repo)).rejects.toThrow(/a\//);
 });

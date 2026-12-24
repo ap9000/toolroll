@@ -417,8 +417,8 @@ export function worktreeProcessOccupancy(path: string, requireExisting = false):
  * to `file`. Nothing in the checkout is touched. Every road that is about to
  * reset or clean a tree saves this first.
  */
-export async function saveWorkPatch(store: Store, runner: Runner, path: string, file: string, header: string): Promise<{ ok: true; file: string } | { ok: false; message: string }> {
-  const git = teardownGit(runner, { sparseRepo: () => store.getWorktree(path)?.repo ?? null });
+export async function saveWorkPatch(runner: Runner, path: string, file: string, header: string): Promise<{ ok: true; file: string } | { ok: false; message: string }> {
+  const git = teardownGit(runner);
   const status = await git(path, [...READ_ONLY, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
   if (status.code !== 0) return { ok: false, message: `${path} could not be inspected before its work was saved` };
   const untracked = status.stdout
@@ -935,7 +935,7 @@ export class WorktreePool {
     const lastRun = this.store.latestRunInWorktree(path);
     const dir = lastRun === null ? join(evidenceRoot, "leftover") : join(evidenceRoot, String(lastRun));
     const file = join(dir, lastRun === null ? `${now.toISOString().replace(/[:.]/g, "-")}.patch` : "leftover.patch");
-    return saveWorkPatch(this.store, this.runner, path, file, `# leftover from ${path}\n# kept ${now.toISOString()} before the tree was reset for the next attempt\n`);
+    return saveWorkPatch(this.runner, path, file, `# leftover from ${path}\n# kept ${now.toISOString()} before the tree was reset for the next attempt\n`);
   }
 
   /** Back to HEAD, untracked gone, our lease note kept; proven clean after. */
@@ -1504,7 +1504,7 @@ export class WorktreePool {
   }
 
   /** All disposal and inspection paths share the hardened teardown boundary. */
-  private readonly teardown: Git = (cwd, args, beforeRemove) => teardownGit(this.runner, { sparseRepo: () => this.store.getWorktree(cwd)?.repo ?? null })(cwd, args, beforeRemove);
+  private readonly teardown: Git = (cwd, args, beforeRemove) => teardownGit(this.runner)(cwd, args, beforeRemove);
 
   /** Run hardened git in the main repository (shared by warm-pool housekeeping and claim). */
   runRepoGit(repo: string, args: readonly string[], prefix: readonly string[] = []): Promise<ExecResult> {
