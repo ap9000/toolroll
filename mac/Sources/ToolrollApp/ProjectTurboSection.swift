@@ -9,7 +9,6 @@ struct ProjectTurboSection: View {
     let settings: TurboSettings
     let finished: (Bool, String) async -> Void
     @Environment(\.toolrollSecondary) private var muted
-    @State private var confirmingReleases = false
     @State private var enabled: Bool
     @State private var selection: Set<String>
     @State private var password = ""
@@ -32,7 +31,7 @@ struct ProjectTurboSection: View {
                 Text("Applies to Claude chats in this project.")
             }
             .toggleStyle(.switch)
-            .disabled(!settings.canChange || confirmingReleases)
+            .disabled(!settings.canChange)
             if enabled {
                 if let who = settings.pausedBy {
                     Text("Paused by \(who). Every step asks until you resume.")
@@ -59,41 +58,10 @@ struct ProjectTurboSection: View {
                 }
                 .toggleStyle(.switch)
                 .padding(.leading, 16)
-                .disabled(!settings.canChange || confirmingReleases)
-                if let releases = settings.releases, settings.enabled {
-                    Toggle(isOn: Binding(
-                        get: { releases.enabled },
-                        set: { on in
-                            password = ""
-                            if releases.enabled { Task { await save(releases: false) } }
-                            else { confirmingReleases = on }
-                        }
-                    )) {
-                        Text("Ship safe releases automatically")
-                        Text("Sensitive changes still need your approval.")
-                        if let note = releases.note { Text(verbatim: note) }
-                        else if releases.enabled && !releases.active { Text("Automatic releases are inactive.") }
-                    }
-                    .toggleStyle(.switch)
-                    .disabled(!releases.canChange || confirmingReleases || selection != settings.selection)
-                    if confirmingReleases {
-                        Text("Toolroll approves a release when GitHub's checks pass and nothing sensitive changed. Changes to sign-in, permissions, security or data still wait for you.")
-                            .fixedSize(horizontal: false, vertical: true)
-                        SecureField("Toolroll password", text: $password)
-                        HStack {
-                            Button("Turn on") { Task { await save(releases: true) } }
-                                .buttonStyle(ThemeButtonStyle())
-                                .disabled(password.isEmpty)
-                            Button("Cancel") {
-                                confirmingReleases = false
-                                password = ""
-                            }
-                        }
-                    }
-                }
+                .disabled(!settings.canChange)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Always asks before \(TurboWords.alwaysAsks.lowercased())")
-                    if confirmingReleases || enabled != settings.enabled || selection != settings.selection {
+                    if enabled != settings.enabled || selection != settings.selection {
                         permissionDetails
                     } else {
                         DisclosureGroup("Other permissions") { permissionDetails }
@@ -133,20 +101,14 @@ struct ProjectTurboSection: View {
         }
     }
 
-    private func save(releases: Bool? = nil) async {
+    private func save() async {
         guard !saving, let client = store.client, snapshot == store.projectSettingsSnapshot else { return }
         saving = true
         defer { saving = false }
         let proof = password
         password = ""
         do {
-            let message: String
-            if let releases {
-                message = try await client.setTurboReleases(snapshot, enabled: releases, password: proof)
-                confirmingReleases = false
-            } else {
-                message = try await client.setProjectTurbo(snapshot, enabled: enabled, selection: selection, password: proof)
-            }
+            let message = try await client.setProjectTurbo(snapshot, enabled: enabled, selection: selection, password: proof)
             guard store.client === client else { return }
             await store.refreshDirectChats()
             if store.projectSettingsSnapshot == snapshot { await finished(false, message) }

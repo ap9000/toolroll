@@ -3248,9 +3248,8 @@ public struct DirectChatGuardrails: Codable, Equatable, Sendable {
     public let canResume: Bool
     public let autoCount: Int
     public let pending: [TurboRequest]
-    public let releases: TurboReleases?
 
-    public init(state: String, governed: Bool, scopes: [TurboScope] = [], line: String, note: String? = nil, canPause: Bool, canResume: Bool, autoCount: Int, pending: [TurboRequest] = [], releases: TurboReleases? = nil) {
+    public init(state: String, governed: Bool, scopes: [TurboScope] = [], line: String, note: String? = nil, canPause: Bool, canResume: Bool, autoCount: Int, pending: [TurboRequest] = []) {
         self.state = state
         self.governed = governed
         self.scopes = scopes
@@ -3260,7 +3259,6 @@ public struct DirectChatGuardrails: Codable, Equatable, Sendable {
         self.canResume = canResume
         self.autoCount = autoCount
         self.pending = pending
-        self.releases = releases
     }
 }
 

@@ -1,5 +1,4 @@
 import Foundation
-import struct ToolrollShared.TurboReleases
 
 public struct TurboSettings: Decodable, Equatable, Sendable {
     public struct Scope: Decodable, Equatable, Sendable, Identifiable {
@@ -13,7 +12,6 @@ public struct TurboSettings: Decodable, Equatable, Sendable {
     public let canChange: Bool
     public let pausedBy: String?
     public let scopes: [Scope]
-    public let releases: TurboReleases?
     public var selection: Set<String> { Set(scopes.filter(\.enabled).map(\.id)) }
 
     static func parse(_ html: String, repo: String) -> TurboSettings? {
@@ -42,21 +40,6 @@ public struct TurboSettings: Decodable, Equatable, Sendable {
 }
 
 extension ToolrollClient {
-    public func setTurboReleases(_ snapshot: ProjectSettingsSnapshot, enabled: Bool, password: String) async throws -> String {
-        guard case .localSession(let local) = transport, local.authMethod != .localOwnerProver,
-              let settings = snapshot.turbo, settings.enabled, let releases = settings.releases,
-              releases.canChange, releases.enabled != enabled else {
-            throw ToolrollClientError.refused("Open project settings in your browser to change automatic releases.")
-        }
-        var fields = [("repo", snapshot.repoPath), ("action", "releases"), ("value", enabled ? "on" : "off"),
-                      ("version", String(settings.version))]
-        if enabled {
-            guard !password.isEmpty else { throw ToolrollClientError.refused("Enter your Toolroll password to turn on automatic releases.") }
-            fields.append(("password", password))
-        }
-        return try await sendFormAct(path: "/settings/project/turbo", fields: fields, defaultDone: "Saved.")
-    }
-
     public func setProjectTurbo(_ snapshot: ProjectSettingsSnapshot, enabled: Bool, selection: Set<String>, password: String) async throws -> String {
         guard case .localSession(let local) = transport, local.authMethod != .localOwnerProver,
               let settings = snapshot.turbo, settings.canChange,

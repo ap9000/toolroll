@@ -74,23 +74,9 @@ struct TurboModeSheet: View {
                 }
                 .accessibilityIdentifier("turbo.activity")
             }
-            if let releases = rails.releases {
-                Section {
-                    LabeledContent("Automatic releases", value: releaseStatus(releases))
-                        .fixedSize(horizontal: false, vertical: true)
-                } footer: {
-                    if let note = releases.note { Text(verbatim: note) }
-                }
-            }
         } else {
             Text(verbatim: rails.note ?? "Turbo mode covers Claude chats only for now.")
         }
-    }
-
-    private func releaseStatus(_ releases: TurboReleases) -> String {
-        if releases.active { return "On" }
-        guard releases.enabled else { return "Off" }
-        return rails.state == "paused" ? "Paused" : "Inactive"
     }
 }
 

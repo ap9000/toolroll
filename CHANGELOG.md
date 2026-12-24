@@ -5,9 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.217 — 2026-12-24
 
-- **Turbo mode** lets Claude's routine steps in a chat run on their own. Choose which in project settings.
+Let Claude handle routine steps in Direct Chat.
+
+### New
+- **Turbo mode.** In Settings → Project, choose whether Claude can read or edit files, run tests and builds,
+  or use local Git without asking. Pause Turbo mode in the chat at any time.
 
 ## 0.9.215 — 2026-12-23
 

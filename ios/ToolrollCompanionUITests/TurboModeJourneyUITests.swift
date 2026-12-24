@@ -34,7 +34,6 @@ final class TurboModeJourneyUITests: JourneyCase {
                 tap("Turbo mode on")
                 waitFor("Runs on its own")
                 waitFor("Always asks")
-                waitFor("Automatic releases")
                 waitFor("Activity")
                 waitFor("3 automatic")
                 shot("turbo-\(scheme)-details")

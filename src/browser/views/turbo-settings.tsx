@@ -7,28 +7,7 @@ const reminder = "Always asks before " + alwaysAsks.toLowerCase();
 const otherPermissions = "Claude also asks about project tools, pushes, merges, publishing, deployments, changes to Git, hooks or agent settings and steps Toolroll can’t verify.";
 const projectCode = "Tests and builds run project code.";
 const agentPermissions = "Other agents run without asking. Claude asks separately in Terminal.";
-const releaseTerms = "Toolroll approves a release when GitHub's checks pass and nothing sensitive changed. Changes to sign-in, permissions, security or data still wait for you.";
 type Settings = NonNullable<ProjectSettingsView["turbo"]>;
-
-function ReleaseToggle({ repo, turbo }: { repo: string; turbo: Settings }) {
-  const { enabled, active, canChange, note } = turbo.releases;
-  const label = "Ship safe releases automatically";
-  const id = "turbo-releases";
-  const action = "/settings/project/turbo";
-  const hidden = { repo, action: "releases", value: enabled ? "off" : "on", version: String(turbo.version) };
-  const status = note ?? (enabled && !active ? "Automatic releases are inactive." : null);
-  const row = <KFormRow label={label} variant="inline"
-    hint={<>Sensitive changes still need your approval.{status && <> {status}</>}</>}>
-    <KSwitch label={label} on={enabled} disabled={!canChange}
-      onChange={() => (document.getElementById(id) as HTMLFormElement | null)?.requestSubmit()} />
-  </KFormRow>;
-  if (!canChange) return row;
-  if (enabled) return <HiddenPostForm id={id} action={action} hiddenFields={hidden}>{row}</HiddenPostForm>;
-  return <SettingsSectionForm confirmation={{ title: "Turn on automatic releases?", action: "Turn on" }}
-    form={{ id, action, hidden, proof: "project-turbo", confirm: releaseTerms, save: null, fields: [] }}>
-    {row}
-  </SettingsSectionForm>;
-}
 
 export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }) {
   const action = "/settings/project/turbo";
@@ -69,7 +48,6 @@ export function TurboSettings({ repo, turbo }: { repo: string; turbo: Settings }
         {scopes.map(scope => toggle(scope))}
         {!scopes.some(scope => scope.enabled) && <KNote>No routine steps selected.</KNote>}
       </div>
-      {turbo.releases && <ReleaseToggle repo={repo} turbo={turbo} />}
       <KNote>{reminder}</KNote>
       <KDisclose summary="Other permissions">
         <KNote>{otherPermissions}</KNote>

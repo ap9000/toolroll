@@ -218,6 +218,8 @@ test("local check binaries and read globs stay inside the clone",() => {
 
 test("a move can't hide a protected folder or change what a later path means",() => {
   const verdict = (command: string) => classifyStep("Bash",{command},clean).verdict;
+  expect(verdict("cp a b")).toBe("ask");
+  expect(verdict("mv a b")).toBe("ask");
   expect(verdict("mv .github gh")).toBe("ask");
   expect(verdict("cp -r .github gh")).toBe("ask");
   expect(verdict("mv a src/new && cat src/new")).toBe("ask");

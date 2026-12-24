@@ -178,8 +178,7 @@ func renderWindowsForReview() async throws {
     let turbo = try JSONDecoder().decode(TurboSettings.self, from: Data(#"""
         {"enabled":true,"version":1,"canChange":true,
          "scopes":[{"id":"read","label":"Read files","enabled":true},{"id":"edit","label":"Edit files","enabled":true},
-                   {"id":"checks","label":"Run tests and builds","enabled":true},{"id":"git","label":"Local git","enabled":false}],
-         "releases":{"enabled":false,"canChange":true,"active":false,"note":null}}
+                   {"id":"checks","label":"Run tests and builds","enabled":true},{"id":"git","label":"Local git","enabled":false}]}
         """#.utf8))
     let snapshot = ToolrollClient.ProjectSettingsSnapshot(repoPath: "/shop", projectName: "Shop",
         liveCommandsShown: false, liveViewNonce: nil, networkOpen: false, networkLocalAny: false,

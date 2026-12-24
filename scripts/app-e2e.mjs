@@ -5725,8 +5725,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
               const a = light(style.color), b = light(style.backgroundColor);
               if (!((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5)) return "low contrast on " + button.innerText;
             }
-            if (el.matches("#turbo") && getComputedStyle(el.querySelector(".turbo-scopes")).borderBottomColor !==
-                getComputedStyle(el.querySelector(".k-frow")).borderBottomColor) return "scope divider";
+            if (el.matches("#turbo") && getComputedStyle(el.querySelector(".turbo-scopes")).borderBottomWidth !== "0px") return "trailing scope divider";
             const toggle = el.querySelector(".dc-activity-toggle");
             if (toggle && getComputedStyle(toggle).borderTopColor !== getComputedStyle(document.querySelector(".dc-header")).borderBottomColor) return "activity divider";
             if (el.matches(".dc-ask")) {
@@ -5760,19 +5759,12 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
     await Promise.all([on.waitForNavigation(), set.locator('button[type="submit"]').click()]);
     const { settings, mode } = await turnOnTurbo(on, install.base, password);
     if (await mode.getAttribute("aria-checked") !== "true" || await settings.getByRole("switch", { checked: true }).count() !== 5) throw Error("Turbo scopes not enabled");
+    if (await settings.getByRole("switch").count() !== 5) throw Error("Expected only Turbo mode and its four routine steps");
     await pictures("settings", settings);
     if (!(await settings.innerText()).includes("Always asks before " + alwaysAsks.toLowerCase())) throw Error("Missing Turbo limits in settings");
     await settings.getByText("Other permissions", { exact: true }).click();
     await waitFor(settings.locator("details").getByText(/Tests and builds run project code/), "project code disclosure");
     await settings.getByText("Other permissions", { exact: true }).click();
-    const releases = settings.getByRole("switch", { name: "Ship safe releases automatically" });
-    await waitFor(releases, "automatic release setting");
-    if (await releases.getAttribute("aria-checked") !== "false") throw Error("Expected release approval to start off");
-    await releases.click();
-    const confirmation = on.locator("#turbo-releases-pop");
-    await waitFor(confirmation.getByText(/Changes to sign-in, permissions, security or data still wait for you/), "release terms");
-    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
-    if (await releases.getAttribute("aria-checked") !== "false") throw Error("Cancelling changed release approval");
 
     const prompt = "Check the discount and push the fix";
     await on.goto(`${install.base}/direct-chats`);
