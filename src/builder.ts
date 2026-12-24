@@ -11,9 +11,9 @@ import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
-import { lstat } from "node:fs/promises";
-import { ENV_ALLOWLIST } from "./remote-main.js";
-import { checkoutGit, CONFIG_READ_MS, resolveGitExecutable, refusal as gitRefusal } from "./teardown-git.js";
+import { checkBuildIndex, CheckoutRefused, IndexTimeout } from "./build-index.js";
+export { checkBuildIndex } from "./build-index.js";
+import { checkoutGit, refusal as gitRefusal } from "./teardown-git.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { buildCatchUpOf, catchUpRevision, onlyBringsUpToDate, recordBuildCatchUp } from "./revision-catch-up.js";
 import { landsOn } from "./merge-checklist.js";
@@ -79,7 +79,7 @@ import { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync,
 import { homedir, tmpdir } from "node:os";
 import { purposeCheckMode } from "./contracts/release-terms.js";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { PIPES_HELD_NOTE, run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
+import { run, runClaudeStreamJsonl, runOwnerTag, streamsInput, type ExecResult, type RunOptions } from "./exec.js";
 import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
@@ -627,94 +627,17 @@ function buildCheckoutGit(given: Runner, worktree: string, mainCheckout: string 
   };
 }
 
-class CheckoutRefused extends Error { finished = false; }
-
-/** Read stored marks even for materialized files. Keep sparse directories collapsed and retain
- * only the marked paths, across arbitrary chunk boundaries in Git's NUL-delimited listing. */
-export async function checkBuildIndex(git: Runner, worktree: string, repo: string | null): Promise<void> {
-  const hidden = (path: string, flag = "skip-worktree") =>
-    new CheckoutRefused(`Git can hide edits to ${JSON.stringify(path)} (${flag}). Clear the flag before continuing.`);
-  const unreadable = new CheckoutRefused("Git couldn't list the files marked to ignore changes.");
-  const tooMany = new CheckoutRefused("Too many paths are marked for Git to ignore. Reduce the number of marked paths and try again.");
-  const skipped: string[] = [];
-  const maxPaths = 4096;
-  let rest = "", problem: Error | undefined;
-  const consume = (chunk: string) => {
-    if (problem) return;
-    const entries = (rest + chunk).split("\0");
-    rest = entries.pop()!;
-    for (const entry of entries) {
-      if (entry[1] !== " " || entry.length < 3) { problem = unreadable; break; }
-      if (/^[a-z]/.test(entry)) { problem = hidden(entry.slice(2), "assume-unchanged"); break; }
-      if (entry[0] !== "S") continue;
-      if (skipped.length >= maxPaths) { problem = tooMany; break; }
-      skipped.push(entry.slice(2));
-    }
-    if (rest.length > 4096) problem = unreadable;
-  };
-  const options = { envAllowlist: ENV_ALLOWLIST, timeoutMs: CONFIG_READ_MS };
-  const index = await git(GIT, ["-c", "sparse.expectFilesOutsideOfPatterns=true", "ls-files", "--sparse", "-v", "-z", "--full-name"],
-    { ...options, cwd: worktree, processGroup: true, streamStdout: true, onStdout: consume });
-  if (index.code !== 0 || index.heldOutput || index.timedOut || index.notFound || index.stderr.includes(PIPES_HELD_NOTE)) throw unreadable;
-  if (index.stdout) consume(index.stdout);
-  if (problem) throw problem;
-  if (rest) throw unreadable;
-  const first = skipped[0];
-  if (!first) return;
-  if (!repo || !(await lstat(join(repo, ".git", "info")).catch(() => null))?.isDirectory()) throw hidden(first);
-
-  // Check the switch and the rules in the same frozen main checkout. The build's own patterns
-  // cannot authorize omissions, and stale rules after sparse checkout was disabled grant nothing.
-  const project = checkoutGit(async (file, args, opts) => {
-    const bin = resolveGitExecutable(file);
-    if (args.at(-2) === "check-rules") {
-      const common = opts?.env?.["GIT_COMMON_DIR"];
-      if (!common || !existsSync(join(common, "info", "sparse-checkout"))) throw hidden(first);
-      // A non-cone pattern can include a single file inside an otherwise excluded directory.
-      const keys = ["core.sparseCheckout"];
-      if (skipped.some(path => path.endsWith("/"))) keys.push("core.sparseCheckoutCone");
-      for (const key of keys) {
-        const config = await run(bin, [...args.slice(0, -3), "config", "--no-includes", "--bool", "--get", key], opts);
-        if (config.code !== 0 || config.heldOutput || config.stdout !== "true\n") throw hidden(first);
-      }
-      return run(bin, args, { ...opts, processGroup: true, stdin: skipped.join("\0") + "\0" });
-    }
-    return run(bin, args, opts);
-  }, "read", { repo });
-  const rules = await project(GIT, ["sparse-checkout", "check-rules", "-z"], { ...options, cwd: repo });
-  if (rules.code !== 0 || rules.stderr || rules.heldOutput || rules.timedOut || rules.notFound) throw hidden(first);
-  if (rules.stdout) throw hidden(rules.stdout.split("\0", 1)[0]!);
-
-  // Never follow a symlink. A missing directory proves its entire subtree absent.
-  const inspected = new Map<string, boolean>();
-  for (const path of skipped) {
-    const parts = path.replace(/\/$/, "").split("/");
-    if (path.includes("\ufffd") || parts.some(p => !p || p === "." || p === "..")) throw hidden(path);
-    let at = worktree;
-    for (const [i, part] of parts.entries()) {
-      at = join(at, part);
-      if (!inspected.has(at)) {
-        if (inspected.size >= maxPaths) throw tooMany;
-        const entry = await lstat(at).catch(error => {
-          if (error.code !== "ENOENT") throw hidden(path);
-          return null;
-        });
-        if (entry && !entry.isDirectory()) throw hidden(path);
-        inspected.set(at, entry !== null);
-      }
-      if (!inspected.get(at)) break;
-      if (i === parts.length - 1) throw hidden(path);
-    }
-  }
-}
-
 /** Both the quick self-check and the final project check must start and finish on a visible index. */
-async function runBuildCheck({ git, worktree, store }: CapturedBuild, launch: InlineCheckLaunch): Promise<ExecResult> {
+async function runBuildCheck({ git, worktree, store, clock }: CapturedBuild, launch: InlineCheckLaunch): Promise<ExecResult> {
   const repo = store.getWorktree(worktree)?.repo ?? null;
   await checkBuildIndex(git, worktree, repo);
   const result = await launchInlineCheck(launch);
   try { await checkBuildIndex(git, worktree, repo); }
   catch (error) {
+    if (error instanceof IndexTimeout) {
+      error.message = "The check finished, but Toolroll discarded its result because the second look for hidden files ran out of time.";
+      store.addRunNote(launch.runId, "Toolroll", error.message, clock());
+    }
     if (error instanceof CheckoutRefused) error.finished = true;
     throw error;
   }

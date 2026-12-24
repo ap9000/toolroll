@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Large sparse projects.** Build checks now work when Git leaves out thousands of files.
 - A build's check now stops and names the file if Git was told to ignore changes to it.
 
 ## 0.9.220 — 2026-12-24

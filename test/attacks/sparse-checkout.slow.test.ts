@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
@@ -101,4 +102,68 @@ test("a compact directory cannot hide a file selected by non-cone project rules"
   sh("sparse-checkout", "set", "--cone", "--sparse-index", "b");
   expect(sh("ls-files", "-v", "--sparse")).toContain("S a/");
   await expect(checkBuildIndex(checkoutGit(undefined, "build", { repo }), wt, repo)).rejects.toThrow(/a\//);
+});
+
+test.each([true, false])("a large sparse index allows absent files and names a present one (cone %s)", async cone => {
+  const { wt, repo, repoSh, sh, store } = makeFixture("large-sparse");
+  onTestFinished(() => store.close());
+  const blob = sh("rev-parse", "HEAD:names.ts");
+  const paths = Array.from({ length: 20_000 }, (_, i) =>
+    i < 10_000 ? `absent/sub-${i}/file` : `partial/file-${i}`);
+  paths[0] = "absent/valid-\ufffd-名";
+  execFileSync("git", ["-C", wt, "update-index", "-z", "--index-info"], {
+    input: paths.map(path => `100644 ${blob}\t${path}\0`).join(""),
+  });
+  const rules = cone ? ["--cone", "included"] : ["--no-cone", "/names*"];
+  repoSh("sparse-checkout", "set", ...rules);
+  sh("sparse-checkout", "set", ...rules);
+  expect(sh("ls-files", "--sparse", "-v").split("\n").filter(line => line.startsWith("S "))).toHaveLength(paths.length);
+  mkdirSync(join(wt, "partial"), { recursive: true });
+  const git = checkoutGit(undefined, "build", { repo });
+  await expect.soft(checkBuildIndex(git, wt, repo)).resolves.toBeUndefined();
+  const last = paths.at(-1)!;
+  writeFileSync(join(wt, last), "present\n");
+  await expect(checkBuildIndex(git, wt, repo)).rejects.toThrow(`"${last}" (skip-worktree)`);
+
+  // An absent file in the last batch must still reach the project's rules.
+  rmSync(join(wt, last));
+  repoSh("sparse-checkout", "set", "--no-cone", "/names*", "/" + last);
+  await expect(checkBuildIndex(git, wt, repo)).rejects.toThrow(`"${last}" (skip-worktree)`);
+});
+
+test("a skipped path with invalid UTF-8 explains why the check stopped", async () => {
+  const { wt, repo, sh, store } = makeFixture("sparse-bytes");
+  onTestFinished(() => store.close());
+  const path = Buffer.from([0x62, 0x2f, 0xff, 0]);
+  execFileSync("git", ["-C", wt, "update-index", "-z", "--index-info"], {
+    input: Buffer.concat([Buffer.from(`100644 ${sh("rev-parse", "HEAD:names.ts")}\t`), path]),
+  });
+  execFileSync("git", ["-C", wt, "update-index", "--skip-worktree", "-z", "--stdin"], { input: path });
+  await expect(checkBuildIndex(checkoutGit(undefined, "build", { repo }), wt, repo)).rejects.toThrow(/UTF-8/);
+});
+
+test.each(["quick", "full"] as const)("a timeout after a finished %s check explains the discarded result", async level => {
+  const taskId = "index-timeout";
+  const { store, repo, wt, taskRef, runId, evidence } = makeFixture(taskId,
+    level === "quick" ? { quickCommand: "quick-check", checkLevel: level } : { checkLevel: level });
+  onTestFinished(() => store.close());
+  if (level === "full") store.setVerifyCommand({ repo, command: "full-check", timeoutMs: 30_000, approvedBy: "test" }, T0);
+  const git = checkoutGit(undefined, "build", { repo });
+  let finished = false;
+  const result = await build(store, {
+    taskId, taskRef, runId, runner: "builder-1", leaseId: "lease-sc", worktree: wt, branch: "feat/a",
+    now: T0, clock: () => T0, evidenceRoot: evidence,
+    agent: async (_file, args) => {
+      writeFileSync(join(wt, "names.ts"), 'export const name = "new";\n');
+      writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
+      return { ...OK, stdout: JSON.stringify({ result: "Built." }) };
+    },
+    git: async (file, args, options) => finished && args.includes("ls-files")
+      ? { ...OK, code: 124, timedOut: true } : git(file, args, options),
+    verify: async () => { finished = true; return OK; },
+  });
+  expect(finished).toBe(true);
+  if (level === "full") expect(store.runCheckFor(runId)).toMatchObject({ status: "not-run", exitCode: null });
+  else expect(result).toMatchObject({ ok: false, reason: "git" });
+  expect(store.notesForRun(runId).map(one => one.note).join("\n")).toMatch(/finished.*result.*ran out of time/i);
 });
