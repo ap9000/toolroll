@@ -24,7 +24,12 @@ extension Array where Element == NotePart {
 
 public struct WhatsNewView: View {
     public static let releases = URL(string: "https://github.com/ap9000/toolroll/releases")!
-    @Environment(\.toolrollSecondary) private var secondary
+    private let secondary = Color.primary.opacity(0.74)
+    @Environment(\.toolrollThemeColors) private var colors
+    #if os(macOS)
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.colorScheme) private var scheme
+    #endif
     @State private var feed: WhatsNewFeed
     @State private var request = 0
     private let load: @MainActor (String?) async throws -> WhatsNew?
@@ -36,9 +41,9 @@ public struct WhatsNewView: View {
 
     public var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
-                ForEach(feed.days, id: \.date) { day in
-                    UpdateSection(day: day, currentYear: feed.currentYear)
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ForEach(feed.versions, id: \.version) { entry in
+                    UpdateCard(entry: entry, currentYear: feed.currentYear, fill: surfaces.card)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     switch feed.phase {
@@ -48,10 +53,10 @@ public struct WhatsNewView: View {
                         Text("Couldn’t load updates.").foregroundStyle(secondary)
                         Button { loadPage() } label: { Text("Try again").frame(minHeight: 44) }
                     case .ready:
-                        if feed.days.isEmpty {
-                            Text("No updates to show yet.").foregroundStyle(secondary)
-                        } else if feed.earlier != nil {
+                        if feed.earlier != nil {
                             Button { loadPage() } label: { Text("Show earlier").frame(minHeight: 44) }
+                        } else if feed.versions.isEmpty {
+                            Text("No updates to show yet.").foregroundStyle(secondary)
                         }
                     case .unsupported:
                         Text("Updates are available on GitHub.").foregroundStyle(secondary)
@@ -69,12 +74,14 @@ public struct WhatsNewView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             #if os(macOS)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: 680)
             .padding(24)
+            .frame(maxWidth: .infinity)
             #else
             .padding(16)
             #endif
         }
+        .background(surfaces.page)
         .task(id: request) {
             guard feed.phase == .loading else { return }
             let next = await feed.loaded(using: load)
@@ -86,81 +93,99 @@ public struct WhatsNewView: View {
         }
     }
 
+    private var surfaces: (page: Color, card: Color) {
+        #if os(macOS)
+        // The Mac's own window and cell colors match, so the gray field color sets page and card apart.
+        if !themed {
+            return scheme == .light ? (colors.surfaceField, colors.surfaceCell) : (colors.surfaceWindow, colors.surfaceField)
+        }
+        #endif
+        return (colors.surfaceWindow, colors.surfaceCell)
+    }
+
     private func loadPage() {
         feed.beginLoading()
         request += 1
     }
 }
 
-private struct UpdateSection: View {
-    let day: UpdateDay
+private struct UpdateCard: View {
+    let entry: UpdateVersion
     let currentYear: Int?
-    @Environment(\.toolrollSecondary) private var secondary
-    #if os(macOS)
-    @ScaledMetric(relativeTo: .headline) private var gutter: CGFloat = 140
-    #endif
-    @State private var expanded: Bool
-
-    init(day: UpdateDay, currentYear: Int?) {
-        self.day = day
-        self.currentYear = currentYear
-        _expanded = State(initialValue: day.actions.isEmpty && day.additions.isEmpty)
-    }
+    let fill: Color
+    @State private var expanded = false
 
     private var dateLabel: String {
-        guard let date = try? Date.ISO8601FormatStyle().year().month().day().parse(day.date) else { return day.date }
+        guard let date = try? Date.ISO8601FormatStyle().year().month().day().parse(entry.date) else { return entry.date }
         var style = Date.FormatStyle.dateTime.month(.wide).day()
-        if Int(day.date.prefix(4)) != currentYear { style = style.year() }
+        if Int(entry.date.prefix(4)) != currentYear { style = style.year() }
         style.timeZone = .gmt
         return date.formatted(style)
     }
 
-    private var heading: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: dateLabel)
-                .font(.headline)
-                .accessibilityHeading(.h2)
-                .accessibilityIdentifier("whatsNew.date")
-            let versions = [day.firstVersion, day.lastVersion].compactMap { $0 }
-            if let first = versions.first, let last = versions.last {
-                Text(verbatim: first == last ? first : "\(first) to \(last)")
-                    .font(.footnote).monospacedDigit().foregroundStyle(secondary)
-            }
-        }
+    private var version: some View {
+        Text(verbatim: entry.version)
+            .font(DesignTokens.typeTitle2).monospacedDigit()
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHeading(.h2)
+            .accessibilityIdentifier("whatsNew.version")
+    }
+
+    private var date: some View {
+        Text(verbatim: dateLabel)
+            .font(.footnote).foregroundStyle(Color.primary.opacity(0.74))
+            .accessibilityIdentifier("whatsNew.date")
     }
 
     var body: some View {
-        #if os(macOS)
-        HStack(alignment: .firstTextBaseline, spacing: 24) {
-            heading.frame(width: gutter, alignment: .leading)
-            content.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        #else
         VStack(alignment: .leading, spacing: 16) {
-            heading
-            content
-        }
-        #endif
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !day.actions.isEmpty {
-                Text("Action needed").font(.headline).accessibilityHeading(.h3)
-                items(day.actions, heading: .h4)
-            }
-            items(day.additions)
-            if !day.improvements.isEmpty {
-                DisclosureGroup(isExpanded: $expanded) {
-                    VStack(alignment: .leading, spacing: 16) { items(day.improvements) }
-                        .padding(.top, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } label: {
-                    Text("Improvements · \(day.improvements.count)")
-                        .frame(minHeight: 44)
-                        .accessibilityLabel("Improvements, \(day.improvements.count)")
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    version.fixedSize()
+                    Spacer(minLength: 16)
+                    date.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    version
+                    date
                 }
             }
+            Divider()
+            if !entry.actions.isEmpty {
+                group("Action needed", entry.actions)
+            }
+            items(entry.additions)
+            if !entry.improvements.isEmpty {
+                if entry.actions.isEmpty && entry.additions.isEmpty {
+                    group("Improvements", entry.improvements)
+                } else {
+                    VStack(spacing: 8) {
+                        Divider()
+                        DisclosureGroup(isExpanded: $expanded) {
+                            VStack(alignment: .leading, spacing: 16) { items(entry.improvements) }
+                                .padding(.top, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } label: {
+                            Text("Improvements · \(entry.improvements.count)")
+                                .frame(minHeight: 44)
+                                .accessibilityLabel("Improvements, \(entry.improvements.count)")
+                        }
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .padding(24)
+        #else
+        .padding(20)
+        #endif
+        .background(fill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+    }
+
+    private func group(_ title: LocalizedStringKey, _ notes: [NoteItem]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityHeading(.h3)
+            VStack(alignment: .leading, spacing: 16) { items(notes, heading: .h4) }
         }
     }
 
@@ -170,10 +195,10 @@ private struct UpdateSection: View {
             let sentence = notes[index].sentence.attributed()
             VStack(alignment: .leading, spacing: 4) {
                 if let title, !title.characters.isEmpty {
-                    Text(title).accessibilityHeading(heading)
+                    Text(title).accessibilityAddTraits(.isHeader).accessibilityHeading(heading)
                 }
                 if !sentence.characters.isEmpty {
-                    Text(sentence).font(.body).foregroundStyle(secondary)
+                    Text(sentence).font(.body)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

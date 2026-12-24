@@ -1,13 +1,18 @@
 {
-  "days": [{
+  "versions": [{
+    "version": "0.9.214",
     "date": "2026-12-23",
-    "firstVersion": "0.9.213",
-    "lastVersion": "0.9.214",
     "actions": [{ "title": null, "sentence": ["Review ", { "strong": ["your ", { "code": "config" }] }, "."] }],
     "additions": [{ "title": ["Follow Toolroll updates"], "sentence": ["Open What's new in Settings."] }],
     "improvements": [{ "title": ["Faster search"], "sentence": [] }]
+  }, {
+    "version": "0.9.213",
+    "date": "2026-12-23",
+    "actions": [],
+    "additions": [],
+    "improvements": [{ "title": null, "sentence": ["Search keeps your place when you return."] }]
   }],
   "before": null,
-  "earlier": "2026-12-23",
+  "earlier": "0.9.213",
   "currentYear": 2026
 }

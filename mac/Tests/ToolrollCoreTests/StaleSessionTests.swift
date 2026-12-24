@@ -37,12 +37,12 @@ struct StaleSessionTests {
     func whatsNewRenews() async throws {
         let (client, old, fresh, _) = await setUp(refuseReconnect: false, old: { _, _ in
             StubReply(status: 303, body: Data(), headers: ["Location": "/login?next=%2Fengine%2Fwhats-new"])
-        }, resend: { _ in .json(200, #"{"before":"2026-01-01","days":[]}"#) })
-        let page = try await client.fetchWhatsNew(before: "2026-01-01")
-        #expect(page?.before == "2026-01-01")
+        }, resend: { _ in .json(200, #"{"before":"0.9.202","versions":[]}"#) })
+        let page = try await client.fetchWhatsNew(before: "0.9.202")
+        #expect(page?.before == "0.9.202")
         #expect(old.requests.map(\.path) == ["/engine/whats-new"])
         #expect(fresh.requests.map(\.path) == ["/login/once", "/engine/whats-new"])
-        #expect(fresh.requests.last?.query == "before=2026-01-01")
+        #expect(fresh.requests.last?.query == "before=0.9.202")
         #expect(fresh.requests.last?.header("Cookie") == "tr_s=fresh")
     }
 

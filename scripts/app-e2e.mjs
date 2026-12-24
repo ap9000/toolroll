@@ -338,39 +338,54 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
 
 await journey("pages", SCRIPTED, "What's new from the account menu on desktop and phone", [], async () => {
   const { parseChangelog } = await import("../dist/whats-new.js");
-  const { days } = parseChangelog(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"));
-  const mixed = days.findIndex(day => day.additions.length && day.improvements.length);
+  const { versions } = parseChangelog(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"));
+  const latest = versions.slice(0, 10);
+  const sameDay = latest.findIndex((v, i) => i && versions[i - 1].date === v.date);
+  const olderDate = latest.findIndex(v => v.date < versions[0].date);
+  const mixed = versions.findIndex(v => (v.additions.length || v.actions.length) && v.improvements.length);
   const phone = await alexPhone("dark");
   for (const on of [page, phone]) {
     await watchHydration(on);
     await on.goto(base);
     await untilHydrated(on);
-    // Exercise a visit between published days as well as one on a published day.
-    const gap = days.slice(0, 14).findIndex((day, i) => i && Date.parse(days[i - 1].date) - Date.parse(day.date) > 86_400_000);
-    const boundary = on === phone && gap > 0 ? gap : 1;
-    const visited = boundary === gap && on === phone ? new Date(Date.parse(days[gap].date) + 86_400_000).toISOString().slice(0, 10) : days[boundary].date;
-    await on.evaluate(date => localStorage.setItem("toolroll.whats-new.seen", date), visited);
+    // Split two releases from the same day, and migrate a date saved by the old page.
+    const legacy = on === phone && olderDate > 0;
+    const boundary = legacy ? olderDate : Math.max(1, sameDay);
+    const visited = legacy ? versions[boundary].date : versions[boundary].version;
+    await on.evaluate(value => localStorage.setItem("toolroll.whats-new.seen", value), visited);
     if (on === phone) await on.locator('.so-ph button[aria-label="Settings"]').click();
     await on.getByRole("button", { name: "Account", exact: true }).click();
     await on.locator(".k-menu").getByRole("button", { name: "What's new" }).click();
     await on.waitForURL(base + "/whats-new");
     await untilHydrated(on);
     if (on === phone) await on.locator(".so-ph").getByRole("heading", { level: 1, name: "What's new" }).waitFor();
-    const divider = on.locator(`main section:has(time[datetime="${days[boundary].date}"])`).getByText("You've seen the updates below");
+    const cards = on.locator("main .whats-new > section");
+    if (await cards.count() !== 10) throw Error("Expected one card for each of the latest 10 versions");
+    for (const [i, v] of latest.entries()) {
+      const header = cards.nth(i).locator("header");
+      if (await header.locator("h2").innerText() !== v.version || await header.locator("time").getAttribute("datetime") !== v.date) {
+        throw Error("Wrong version or date on card " + i);
+      }
+      if (v.improvements.length && !v.additions.length && !v.actions.length) {
+        if (await cards.nth(i).locator("details").count()) throw Error("Improvements alone must stay visible");
+        await cards.nth(i).getByRole("heading", { name: "Improvements", exact: true }).waitFor();
+      }
+    }
+    const divider = on.getByText("You've seen the updates below");
     await divider.waitFor();
-    const dates = on.locator("main time[datetime]");
-    if (await dates.count() !== 14 || await dates.first().getAttribute("datetime") !== days[0].date) throw Error("Expected the latest 14 days");
+    if (await divider.evaluate(node => node.nextElementSibling?.querySelector("h2")?.textContent) !== versions[boundary].version) throw Error("Wrong last visit boundary");
+    if (await on.evaluate(() => localStorage.getItem("toolroll.whats-new.seen")) !== versions[0].version) throw Error("Latest version was not saved");
     await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}.png`) });
-    const fold = on.locator(`main section:has(time[datetime="${days[mixed].date}"]) details`);
-    await fold.getByText(`Improvements · ${days[mixed].improvements.length}`, { exact: true }).waitFor();
+    const fold = cards.nth(mixed).locator("details");
+    await fold.getByText(`Improvements · ${versions[mixed].improvements.length}`, { exact: true }).waitFor();
     if (await fold.evaluate(node => node.open)) throw Error("Improvements should start closed");
     await fold.locator("summary").click();
     await fold.locator("p").first().waitFor();
     if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Updates overflow the viewport");
     await on.screenshot({ path: join(w.out, `whats-new-${on === phone ? "phone" : "desktop"}-open.png`) });
     await on.getByRole("link", { name: "Show earlier" }).click();
-    await on.waitForURL(base + "/whats-new?before=" + days[13].date);
-    await on.locator(`main time[datetime="${days[14].date}"]`).waitFor();
+    await on.waitForURL(base + "/whats-new?before=" + versions[9].version);
+    await cards.first().getByRole("heading", { level: 2, name: versions[10].version, exact: true }).waitFor();
     if (await on.getByText("You've seen the updates below").count()) throw Error("The divider repeated on an earlier page");
     await on.goBack();
     await on.waitForURL(base + "/whats-new");
@@ -378,7 +393,7 @@ await journey("pages", SCRIPTED, "What's new from the account menu on desktop an
     await on.reload();
     await untilHydrated(on);
     await divider.waitFor();
-    await on.goto(base + "/whats-new?before=0001-01-01");
+    await on.goto(base + "/whats-new?before=0.0.0");
     await on.getByText("No updates to show yet.").waitFor();
     await on.getByRole("link", { name: "All release notes" }).waitFor();
   }

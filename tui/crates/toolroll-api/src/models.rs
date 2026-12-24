@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "749500b23336f3bbfe344cc584879366c020a7d457086e2568941733d109f4a4";
+    "11e0e2d044e7f657bf10db5060aa55f0145a058910dc72df24cc2f6a0b2a6896";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1134,11 +1134,10 @@ pub struct NoteItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct UpdateDay {
+#[serde(deny_unknown_fields)]
+pub struct UpdateVersion {
+    pub version: String,
     pub date: String,
-    pub first_version: String,
-    pub last_version: String,
     pub actions: Vec<NoteItem>,
     pub additions: Vec<NoteItem>,
     pub improvements: Vec<NoteItem>,
@@ -1147,7 +1146,7 @@ pub struct UpdateDay {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WhatsNew {
-    pub days: Vec<UpdateDay>,
+    pub versions: Vec<UpdateVersion>,
     pub before: Option<String>,
     pub earlier: Option<String>,
     pub current_year: i64,

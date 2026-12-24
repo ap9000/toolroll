@@ -552,10 +552,14 @@ final class CompanionJourneyUITests: JourneyCase {
         search.typeText("new")
         tap("What's new")
         XCTAssertTrue(app.navigationBars["What's new"].waitForExistence(timeout: 10))
+        let version = app.staticTexts["whatsNew.version"].firstMatch
+        XCTAssertTrue(version.waitForExistence(timeout: 10))
+        XCTAssertNotNil(version.label.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/))
         let date = app.staticTexts["whatsNew.date"].firstMatch
         XCTAssertTrue(date.waitForExistence(timeout: 10))
         XCTAssertFalse(date.label.isEmpty)
         XCTAssertFalse(button("Try again").exists)
+        shot("35-whats-new")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         tap("settings.close")

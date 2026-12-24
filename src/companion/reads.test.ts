@@ -313,8 +313,10 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.workRows(principal, { order: "sideways" }))).toMatchObject({ code: "invalid_params" });
     // Oldest first reads like any other view (the Mac sorts and pages it).
     expect(JSON.stringify(await reads.workRows(principal, { view: "needs-you", order: "oldest" }))).toContain('"room":"workspace"');
-    expect(await reads.whatsNew!(principal, { before: "2000-01-01" })).toMatchObject({ days: [], before: "2000-01-01", earlier: null });
-    expect(await refusal(() => reads.whatsNew!(principal, { before: "invalid" }))).toMatchObject({ code: "invalid_params" });
+    expect(await reads.whatsNew!(principal, { before: "0.0.0" })).toMatchObject({ versions: [], before: "0.0.0", earlier: null });
+    for (const before of ["invalid", "2026-01-01", "0.9.2.1"]) {
+      expect(await refusal(() => reads.whatsNew!(principal, { before }))).toMatchObject({ code: "invalid_params" });
+    }
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });

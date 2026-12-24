@@ -23,7 +23,7 @@
  *                                    or lines of that file around its hunks with ?run=&file=&from=&count= (resultDiffContext)
  *   POST /login/once                 a local-owner one-time link redeemed for a terminal client (linkRedemption)
  *   GET  /engine/hello               the handshake: this build and the contract's digest (hello)
- *   GET  /engine/whats-new[?before=YYYY-MM-DD]  user-facing updates by day, newest first (whatsNew)
+ *   GET  /engine/whats-new[?before=0.9.202]  user-facing updates by version, newest first (whatsNew)
  *   GET  /engine/agents              the coding agents on this computer and who the first task goes to (agents)
  *   GET  /engine/models              the installation's planner, builder and reviewer and what each may be (models)
  *   GET  /engine/automations         the flows the caller can see, as the web /flows list groups them (automations)
@@ -39,7 +39,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { NoteText, WhatsNew } from "../whats-new.js";
+import { versionPattern, type NoteText, type WhatsNew } from "../whats-new.js";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
@@ -1941,12 +1941,13 @@ const noteText: z.ZodType<NoteText> = z.array(z.union([
   z.string(), z.strictObject({ code: z.string() }), z.strictObject({ strong: z.lazy(() => noteText) }),
 ]));
 const notes = z.array(z.strictObject({ title: noteText.nullable(), sentence: noteText }));
+const updateVersion = z.string().regex(versionPattern);
 export const whatsNewSchema = z.strictObject({
-  days: z.array(z.strictObject({
-    date: z.iso.date(), firstVersion: z.string(), lastVersion: z.string(),
+  versions: z.array(z.strictObject({
+    version: updateVersion, date: z.iso.date(),
     actions: notes, additions: notes, improvements: notes,
   })),
-  before: z.iso.date().nullable(), earlier: z.iso.date().nullable(), currentYear: z.number().int(),
+  before: updateVersion.nullable(), earlier: updateVersion.nullable(), currentYear: z.number().int(),
 }) satisfies z.ZodType<WhatsNew>;
 
 export const ENGINE_RESPONSES = {

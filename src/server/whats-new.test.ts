@@ -22,8 +22,8 @@ test("What's new serves the same packaged pages to every signed-in reader", asyn
     const signedOut = await serverRequest(server, path, headers);
     expect(signedOut.status).toBe(303);
     expect(signedOut.headers.get("location")).toMatch(/^\/login/);
-    const { days } = packagedChangelog();
-    const first = whatsNewPage(days, null, 2027);
+    const { versions } = packagedChangelog();
+    const first = whatsNewPage(versions, null, 2027);
     let owner;
     for (const name of ["operator", "approver", "limited", "viewer"]) {
       const account = addApprover(store, name, now, owner);
@@ -39,10 +39,11 @@ test("What's new serves the same packaged pages to every signed-in reader", asyn
       const response = await read("");
       expect(response.status, name).toBe(200);
       expect(JSON.parse(response.body)).toEqual(first);
-      const before = days[0]!.date;
-      expect(JSON.parse((await read("?before=" + before)).body)).toEqual(whatsNewPage(days, before, 2027));
+      const before = versions[0]!.version;
+      expect(JSON.parse((await read("?before=" + before)).body)).toEqual(whatsNewPage(versions, before, 2027));
       if (name === "viewer") {
-        for (const query of ["?extra=1", "?before=2026-02-30", "?before=2026-01-01&before=2026-02-01"]) {
+        for (const query of ["?extra=1", "?before=2026-01-01", "?before=0.9", "?before=v0.9.2",
+          "?before=0.9.2-beta", "?before=0.9.2&before=0.9.1"]) {
           expect((await read(query)).status).toBe(400);
         }
       }

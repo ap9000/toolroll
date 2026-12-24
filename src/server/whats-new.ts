@@ -16,6 +16,6 @@ export function packagedChangelog() {
 
 /** Engine reads refuse an invalid cursor instead of appending the first page again. */
 export function readWhatsNew(before: string | null, now: Date) {
-  const page = whatsNewPage(packagedChangelog().days, before, now.getUTCFullYear());
+  const page = whatsNewPage(packagedChangelog().versions, before, now.getUTCFullYear());
   return page.before === before ? page : null;
 }

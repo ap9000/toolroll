@@ -1042,7 +1042,6 @@ public actor ToolrollClient {
         } catch ToolrollClientError.httpStatus(403, _), ToolrollClientError.httpStatus(404, _) {
             return nil
         } catch ToolrollClientError.httpStatus(303, _) {
-            // A scoped remote connection cannot read hello. Never follow it to the login page.
             if !transport.isLocalSession { return nil }
             throw ToolrollClientError.unauthenticated
         }

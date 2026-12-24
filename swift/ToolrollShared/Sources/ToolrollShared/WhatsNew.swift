@@ -59,12 +59,12 @@ private extension NoteItem {
     }
 }
 
-/// Only append a matching page in descending day order. A failed load leaves the cursor available for retry.
+/// Only append a matching page in descending version order. A failed load leaves the cursor available for retry.
 public struct WhatsNewFeed: Sendable {
     public enum Phase: Sendable { case loading, ready, failed, unsupported }
     public private(set) var phase = Phase.loading
     public enum PagingError: Error { case unexpectedPage }
-    public private(set) var days: [UpdateDay] = []
+    public private(set) var versions: [UpdateVersion] = []
     public private(set) var earlier: String?
     public private(set) var currentYear: Int?
 
@@ -88,17 +88,23 @@ public struct WhatsNewFeed: Sendable {
     }
 
     public mutating func append(_ page: WhatsNew) throws {
-        guard page.before == earlier, days.isEmpty || earlier != nil else { throw PagingError.unexpectedPage }
+        guard page.before == earlier, versions.isEmpty || earlier != nil else { throw PagingError.unexpectedPage }
         var previous = earlier
-        for day in page.days {
-            if let previous, day.date >= previous { throw PagingError.unexpectedPage }
-            previous = day.date
+        for entry in page.versions {
+            guard entry.version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil else { throw PagingError.unexpectedPage }
+            if let previous, entry.version.compare(previous, options: .numeric) != .orderedAscending {
+                throw PagingError.unexpectedPage
+            }
+            previous = entry.version
         }
-        if let next = page.earlier, next != page.days.last?.date { throw PagingError.unexpectedPage }
-        days += page.days.map { day in
-            UpdateDay(date: day.date, firstVersion: day.firstVersion, lastVersion: day.lastVersion,
-                      actions: day.actions.filter(\.hasText), additions: day.additions.filter(\.hasText),
-                      improvements: day.improvements.filter(\.hasText))
+        if let next = page.earlier, next != page.versions.last?.version { throw PagingError.unexpectedPage }
+        versions += page.versions.compactMap { entry in
+            let actions = entry.actions.filter(\.hasText)
+            let additions = entry.additions.filter(\.hasText)
+            let improvements = entry.improvements.filter(\.hasText)
+            guard !actions.isEmpty || !additions.isEmpty || !improvements.isEmpty else { return nil }
+            return UpdateVersion(version: entry.version, date: entry.date, actions: actions,
+                                 additions: additions, improvements: improvements)
         }
         phase = .ready
         earlier = page.earlier

@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import type { NoteItem, NoteText, WhatsNew } from "../../whats-new.js";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { compareVersions, versionPattern, type NoteItem, type NoteText, type WhatsNew } from "../../whats-new.js";
 import { KDisclose, KPageHeader } from "../ui/kit/index.js";
 
 const dateLabel = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
@@ -19,48 +19,59 @@ function Items({ items, Heading = "h3" }: { items: NoteItem[]; Heading?: "h3" | 
 }
 
 export function WhatsNewView({ view }: { view: WhatsNew }) {
-  const { days, before, earlier } = view;
-  const newest = days[0]?.date;
+  const { versions, before, earlier } = view;
+  const newest = versions[0]?.version;
   const [seen, setSeen] = useState<string | null>(null);
   useEffect(() => {
     if (!newest) return;
     try {
-      // Snapshot even a first visit ("") before advancing the date for the next tab.
+      // Snapshot even a first visit ("") before advancing the version for the next tab.
       const last = localStorage.getItem(seenKey) ?? "";
-      const previous = sessionStorage.getItem(seenKey) ?? last;
+      const saved = sessionStorage.getItem(seenKey) ?? last;
+      // A date from the old page covers every release that day.
+      const previous = /^\d{4}-\d\d-\d\d$/.test(saved)
+        ? versions.find(v => v.date <= saved)?.version ?? "" : saved;
       sessionStorage.setItem(seenKey, previous);
       setSeen(previous);
-      if (!before && last < newest) localStorage.setItem(seenKey, newest);
+      if (!before && (!versionPattern.test(last) || compareVersions(last, newest) < 0)) localStorage.setItem(seenKey, newest);
     } catch { /* Reading still works with storage disabled. */ }
-  }, [newest, before]);
-  const boundary = seen && (!before || seen < before) ? days.find(day => day.date <= seen) : undefined;
-  // Nothing new: no line above the newest day.
-  const divider = !before && boundary === days[0] ? undefined : boundary;
+  }, [newest, before, versions]);
+  const boundary = seen && versionPattern.test(seen) && (!before || compareVersions(seen, before) < 0)
+    ? versions.find(v => compareVersions(v.version, seen) <= 0) : undefined;
+  const divider = !before && boundary === versions[0] ? undefined : boundary;
 
   return <>
     <KPageHeader title="What's new" />
     <div className="whats-new">
-      {!days.length && <p>No updates to show yet.</p>}
-      {days.map(day => <section key={day.date}>
-        {day === divider && <p className="whats-new-seen">You've seen the updates below</p>}
-        <header>
-          <h2><time dateTime={day.date}>
-            {(day.date.startsWith(`${view.currentYear}-`) ? dateLabel : fullDateLabel).format(new Date(day.date))}
-          </time></h2>
-          <small>{day.firstVersion === day.lastVersion ? day.firstVersion : day.firstVersion + " to " + day.lastVersion}</small>
-        </header>
-        <div className="whats-new-items">
-          {day.actions.length > 0 && <div className="whats-new-actions">
-            <h3>Action needed</h3>
-            <Items items={day.actions} Heading="h4" />
-          </div>}
-          <Items items={day.additions} />
-          {day.improvements.length > 0 && <KDisclose summary={`Improvements · ${day.improvements.length}`}
-            open={!day.additions.length && !day.actions.length}>
-            <div className="whats-new-items"><Items items={day.improvements} /></div>
-          </KDisclose>}
-        </div>
-      </section>)}
+      {!versions.length && <p>No updates to show yet.</p>}
+      {versions.map(entry => {
+        const { version, date, actions, additions, improvements } = entry;
+        const onlyImprovements = !actions.length && !additions.length;
+        return <Fragment key={version}>
+          {entry === divider && <p className="whats-new-seen">You've seen the updates below</p>}
+          <section>
+            <header>
+              <h2>{version}</h2>
+              <time dateTime={date}>
+                {(date.startsWith(`${view.currentYear}-`) ? dateLabel : fullDateLabel).format(new Date(date))}
+              </time>
+            </header>
+            {actions.length > 0 && <div className="whats-new-group">
+              <h3>Action needed</h3>
+              <div className="whats-new-items"><Items items={actions} Heading="h4" /></div>
+            </div>}
+            <Items items={additions} />
+            {improvements.length > 0 && (onlyImprovements
+              ? <div className="whats-new-group">
+                <h3>Improvements</h3>
+                <div className="whats-new-items"><Items items={improvements} Heading="h4" /></div>
+              </div>
+              : <KDisclose summary={`Improvements · ${improvements.length}`}>
+                <div className="whats-new-items"><Items items={improvements} /></div>
+              </KDisclose>)}
+          </section>
+        </Fragment>;
+      })}
       <nav className="whats-new-more" aria-label="More updates">
         {earlier && <a className="k-link" href={`/whats-new?before=${earlier}`}>Show earlier</a>}
         <a className="k-link" href="https://github.com/ap9000/toolroll/releases">All release notes</a>

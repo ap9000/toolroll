@@ -4,6 +4,7 @@ import Testing
 import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.AppearancePreference
+import struct ToolrollShared.WhatsNew
 @testable import ToolrollApp
 import ToolrollRoadmapUI
 
@@ -51,6 +52,13 @@ func renderWindowsForReview() async throws {
             let view = try! JSONDecoder().decode(FlowDecisionView.self, from: Data(contentsOf: url))
             let session = FlowDecisionSession(flow: view.flow, card: view.cards.first { $0.id == 6 }!)
             return AnyView(FlowDecisionSheet(store: s, session: session))
+        }, { _ in }),
+        ("whats-new", CGSize(width: 768, height: 680), { _ in
+            let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../../test/fixtures/engine-api/whats-new.json").standardizedFileURL
+            let notes = env["TOOLROLL_WINDOW_NOTES"].map { URL(fileURLWithPath: $0) } ?? sample
+            return AnyView(WhatsNewView { _ in try JSONDecoder().decode(WhatsNew.self, from: Data(contentsOf: notes)) }
+                .foregroundStyle(ToolrollPalette.ink).tint(ToolrollPalette.signal).workspaceTheme())
         }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),

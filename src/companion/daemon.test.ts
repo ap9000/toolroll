@@ -191,7 +191,7 @@ test("a paired phone can read What's new when advertised", async () => {
   const phone = await pair();
   const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
   expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["watches.v2", "whats-new.v1"] } });
-  expect(await s.call("whats-new", { before: "2026-01-01" })).toMatchObject({ ok: true, result: { kind: "paired-device", before: "2026-01-01" } });
+  expect(await s.call("whats-new", { before: "0.9.202" })).toMatchObject({ ok: true, result: { kind: "paired-device", before: "0.9.202" } });
 });
 
 describe("lead chat routes (ADR 0006)", () => {

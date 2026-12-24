@@ -2,8 +2,11 @@
 export type NoteText = (string | { code: string } | { strong: NoteText })[];
 export type NoteItem = { title: NoteText | null; sentence: NoteText };
 type Features = { actions: NoteItem[]; additions: NoteItem[]; improvements: NoteItem[] };
-export type UpdateDay = Features & { date: string; firstVersion: string; lastVersion: string };
-export type WhatsNew = { days: UpdateDay[]; before: string | null; earlier: string | null; currentYear: number };
+export type UpdateVersion = Features & { version: string; date: string };
+export type WhatsNew = { versions: UpdateVersion[]; before: string | null; earlier: string | null; currentYear: number };
+
+export const versionPattern = /^\d+\.\d+\.\d+$/;
+export const compareVersions = new Intl.Collator("en", { numeric: true }).compare;
 
 type Release = Features & { version: string; date: string | null; fixes: NoteItem[]; legacy: NoteItem[] };
 const sections = new Map<string, keyof Features | "fixes">([
@@ -35,7 +38,7 @@ function validDay(date: string): boolean {
 }
 
 /** Keep per-version details for update headlines. Only dated, sectioned notes belong in the reader. */
-export function parseChangelog(text: string): { releases: Release[]; days: UpdateDay[] } {
+export function parseChangelog(text: string): { releases: Release[]; versions: UpdateVersion[] } {
   const releases: Release[] = [];
   let release: Release | undefined;
   let list: NoteItem[] | undefined;
@@ -83,22 +86,14 @@ export function parseChangelog(text: string): { releases: Release[]; days: Updat
   flush();
   finishRelease();
 
-  const byDate = new Map<string, UpdateDay>();
-  const order = new Intl.Collator("en", { numeric: true });
-  for (const r of releases) {
-    if (!r.date || (!r.additions.length && !r.actions.length && !r.improvements.length)) continue;
-    const day: UpdateDay = byDate.get(r.date) ?? {
-      date: r.date, firstVersion: r.version, lastVersion: r.version, actions: [], additions: [], improvements: [],
-    };
-    if (order.compare(r.version, day.firstVersion) < 0) day.firstVersion = r.version;
-    if (order.compare(r.version, day.lastVersion) > 0) day.lastVersion = r.version;
-    day.actions = day.actions.concat(r.actions);
-    day.additions = day.additions.concat(r.additions);
-    day.improvements = day.improvements.concat(r.improvements);
-    byDate.set(r.date, day);
+  const versions: UpdateVersion[] = [];
+  for (const { version, date, actions, additions, improvements } of releases) {
+    if (date && (actions.length || additions.length || improvements.length)) {
+      versions.push({ version, date, actions, additions, improvements });
+    }
   }
-  const days = [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
-  return { releases, days };
+  versions.sort((a, b) => compareVersions(b.version, a.version));
+  return { releases, versions };
 }
 
 /** An update may be all fixes. Older packages have bullets without section headings. */
@@ -109,9 +104,9 @@ export function headlines(releases: Release[], version: string): string[] {
   return [...r.actions, ...rest].map(({ title, sentence }) => plain(title ?? sentence)).filter(Boolean).slice(0, 6);
 }
 
-export function whatsNewPage(all: UpdateDay[], cursor: string | null, currentYear: number): WhatsNew {
-  const before = cursor && validDay(cursor) ? cursor : null;
-  const remaining = before ? all.filter(day => day.date < before) : all;
-  const days = remaining.slice(0, 14);
-  return { days, before, currentYear, earlier: remaining.length > days.length ? days.at(-1)!.date : null };
+export function whatsNewPage(all: UpdateVersion[], cursor: string | null, currentYear: number): WhatsNew {
+  const before = cursor && versionPattern.test(cursor) ? cursor : null;
+  const remaining = before ? all.filter(entry => compareVersions(entry.version, before) < 0) : all;
+  const versions = remaining.slice(0, 10);
+  return { versions, before, currentYear, earlier: remaining.length > versions.length ? versions.at(-1)!.version : null };
 }

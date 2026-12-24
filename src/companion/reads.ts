@@ -294,7 +294,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     whatsNew: (principal, params) => asDevice(principal, () => {
       onlyKeys(params, ["before"]);
       const page = readWhatsNew(stringParam(params, "before"), runtime.clock());
-      if (!page) refuse("invalid_params", "Use a date like 2026-01-01.");
+      if (!page) refuse("invalid_params", "Use a version like 0.9.202.");
       return checkEngineResponse("whatsNew", page);
     }),
 

@@ -204,10 +204,10 @@ const PATH_TYPE_NAMES = {
   "requests.linkRedemption": { rust: "LinkRedemptionRequest", swift: "LinkRedemptionRequest" },
   "responses.refusal": { rust: "Refusal", swift: "EngineRefusal" },
   "responses.whatsNew": { rust: "WhatsNew", swift: "WhatsNew" },
-  "responses.whatsNew.days[]": { rust: "UpdateDay", swift: "UpdateDay" },
-  "responses.whatsNew.days[].actions[]": { rust: "NoteItem", swift: "NoteItem" },
-  "responses.whatsNew.days[].additions[]": { rust: "NoteItem", swift: "NoteItem" },
-  "responses.whatsNew.days[].improvements[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[]": { rust: "UpdateVersion", swift: "UpdateVersion" },
+  "responses.whatsNew.versions[].actions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].additions[]": { rust: "NoteItem", swift: "NoteItem" },
+  "responses.whatsNew.versions[].improvements[]": { rust: "NoteItem", swift: "NoteItem" },
   "responses.hello": { rust: "Hello", swift: "EngineHello" },
 
   // Agents & Models
@@ -1135,8 +1135,6 @@ const SWIFT_COMPANION_ENRICHMENTS = {
 // Fields kept optional in Swift for older companion RPC compatibility (per existing ios EngineAPIModels.swift)
 const SWIFT_COMPAT_OPTIONAL_FIELDS = new Set([
   "WhatsNew.currentYear",
-  "UpdateDay.firstVersion",
-  "UpdateDay.lastVersion",
   "StepCards.latestRun",
   "StepCards.models",
   "StepCards.scopeDigest",
@@ -1513,8 +1511,8 @@ function generateSwift(contract, schemas, ir) {
     }
     lines.push(`${indent}    }`);
 
-    // A partial changelog can omit a section, an item's sentence or a page of days.
-    if (["WhatsNew", "UpdateDay", "NoteItem"].includes(fullName)) {
+    // A partial changelog can omit a section, an item's sentence or a page of versions.
+    if (["WhatsNew", "UpdateVersion", "NoteItem"].includes(fullName)) {
       lines.push("", "    public init(from decoder: Decoder) throws {", "        let c = try decoder.container(keyedBy: CodingKeys.self)");
       for (const f of allFields) {
         const empty = f.defaultExpr === "[]";

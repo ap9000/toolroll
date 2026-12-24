@@ -236,12 +236,12 @@ func homeFigureIdentity() {
 }
 
 @Test func whatsNewDecodesPartialNotes() throws {
-    let json = #"{"days":[{"date":"2026-12-21","extra":true,"actions":[{"sentence":["Read ",{"future":"ignored"},{"code":{"text":"x"}},{"strong":"x"},{"strong":[{"code":"**literal**"}]}]},{"title":["Only title"]}]}]}"#
+    let json = #"{"versions":[{"version":"1.2.3","date":"2026-12-21","extra":true,"actions":[{"sentence":["Read ",{"future":"ignored"},{"code":{"text":"x"}},{"strong":"x"},{"strong":[{"code":"**literal**"}]}]},{"title":["Only title"]}]}]}"#
     let page = try JSONDecoder().decode(WhatsNew.self, from: Data(json.utf8))
-    let day = try #require(page.days.first)
-    #expect(day.improvements.isEmpty && day.additions.isEmpty)
-    #expect(day.actions.first?.sentence == [.plain("Read "), .unknown, .unknown, .unknown, .strong([.code("**literal**")])])
-    #expect(day.actions.last?.sentence.isEmpty == true)
+    let entry = try #require(page.versions.first)
+    #expect(entry.improvements.isEmpty && entry.additions.isEmpty)
+    #expect(entry.actions.first?.sentence == [.plain("Read "), .unknown, .unknown, .unknown, .strong([.code("**literal**")])])
+    #expect(entry.actions.last?.sentence.isEmpty == true)
     #expect(page.earlier == nil)
 }
 
@@ -255,27 +255,31 @@ func homeFigureIdentity() {
         return first
     }
     #expect(feed.phase == .ready)
-    #expect(feed.earlier == "2026-12-23")
+    #expect(feed.earlier == "0.9.213")
     #expect(throws: WhatsNewFeed.PagingError.self) { try feed.append(first) }
-    #expect(feed.earlier == "2026-12-23")
-    let next = #"{"before":"2026-12-23","days":[{"date":"2026-12-22"}],"earlier":null}"#
+    #expect(feed.earlier == "0.9.213")
+    for version in ["0.9.213", "0.9.214", "2026-12-22"] {
+        let invalid = UpdateVersion(version: version, date: "2026-12-22", additions: first.versions[0].additions)
+        #expect(throws: WhatsNewFeed.PagingError.self) { try feed.append(WhatsNew(versions: [invalid], before: first.earlier)) }
+    }
+    let next = #"{"before":"0.9.213","versions":[{"version":"0.9.99","date":"2026-12-22","improvements":[{"sentence":["Faster search."]}]}],"earlier":null}"#
     feed = await feed.loaded { _ in throw URLError(.networkConnectionLost) }
-    #expect(feed.phase == .failed && feed.days == first.days)
+    #expect(feed.phase == .failed && feed.versions == first.versions)
     feed = await feed.loaded { before in
         #expect(before == first.earlier)
         return try decoder.decode(WhatsNew.self, from: Data(next.utf8))
     }
     #expect(feed.phase == .ready)
-    #expect(feed.days.map(\.date) == ["2026-12-23", "2026-12-22"])
+    #expect(feed.versions.map(\.version) == ["0.9.214", "0.9.213", "0.9.99"])
     #expect(feed.earlier == nil)
     let reopened = await WhatsNewFeed().loaded { before in
         #expect(before == nil)
         return first
     }
-    #expect(reopened.days == first.days)
+    #expect(reopened.versions == first.versions)
     let hidden = NoteItem(title: [.strong([.unknown])], sentence: [.unknown])
     var partial = WhatsNewFeed()
-    try partial.append(WhatsNew(days: [UpdateDay(date: "2026-12-21", actions: [hidden], additions: [hidden], improvements: [hidden])]))
-    let day = try #require(partial.days.first)
-    #expect(day.actions.isEmpty && day.additions.isEmpty && day.improvements.isEmpty)
+    let empty = UpdateVersion(version: "1.2.3", date: "2026-12-21", actions: [hidden], additions: [hidden], improvements: [hidden])
+    try partial.append(WhatsNew(versions: [empty]))
+    #expect(partial.versions.isEmpty)
 }
