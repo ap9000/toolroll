@@ -245,7 +245,12 @@ New/expanded tests should state the invariant, why current coverage cannot
 express it, platform need and measured cost in the PR. Never remove
 assertions, auto-retry a real product failure or move a native/security
 guard to an optional lane to meet a budget. A timing budget does not
-replace coverage. No extra hosted Mac job is required to report it. After each completed PR
+replace coverage. No extra hosted Mac job is required to report it.
+The cleanliness ratchet also admits its five tools in memory- and CPU-bounded
+batches instead of starting three TypeScript compilers, Knip and Oxlint all at
+once. Every original command and ceiling remains required; no queued command
+starts after a failed batch. This trades limited parallelism for reliability on
+memory-constrained runners. After each completed PR
 CI attempt `ci-metrics.yml` reads the Actions run and exact-attempt jobs
 from GitHub, on default-branch code with a read-only token. Its summary
 and JSON artifact report job/step time and a rolling first-pass sample;

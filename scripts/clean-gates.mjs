@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { availableParallelism } from "node:os";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const baselinePath = join(root, "scripts", "clean-baseline.json");
@@ -195,18 +196,47 @@ const tally = keys => {
  * @param {string} stdout */
 const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
 
+/** A full TypeScript graph and Knip can each occupy gigabytes. Admit only
+ * what the runner can fit right now; five concurrent invocations can be
+ * killed by the host even though every check passes individually.
+ * @param {number} [memory] @param {number} [cores] */
+export function cleanGateWorkers(memory = process.availableMemory(), cores = availableParallelism()) {
+  const fits = Number.isFinite(memory) && memory > 0 ? Math.floor(memory / (8 * 1024 ** 3)) : 1;
+  return Math.max(1, Math.min(3, fits, Math.max(1, cores - 1)));
+}
+
+/** Keep the existing command/result order. A failed batch throws before a
+ * queued command starts, so the caller can terminate its active children.
+ * @template T, R
+ * @param {readonly T[]} commands
+ * @param {(command: T) => Promise<R>} run
+ * @param {number} workers */
+export async function runGateBatches(commands, run, workers) {
+  if (!Number.isSafeInteger(workers) || workers < 1) throw new Error("invalid clean gate worker count");
+  /** @type {R[]} */
+  const results = [];
+  for (let at = 0; at < commands.length; at += workers) {
+    results.push(...await Promise.all(commands.slice(at, at + workers).map(run)));
+  }
+  return results;
+}
+
 async function measure() {
   const timeoutMs = resolveTimeoutMs();
   const run = (/** @type {string} */ bin, /** @type {readonly string[]} */ args) => runGateTool(bin, args, { timeoutMs });
   let results;
   try {
-    results = await Promise.all([
-      run("oxlint", ["--format", "json"]),
-      run("knip", ["--reporter", "json", "--no-progress"]),
-      run("tsc", ["-p", "tsconfig.test.json"]),
-      run("tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]),
-      run("tsc", ["-p", "tsconfig.attacks.json"]),
-    ]);
+    const workers = cleanGateWorkers();
+    console.log("clean gates: " + workers + " concurrent tools (available memory and CPU)");
+    /** @type {readonly [string, readonly string[]][]} */
+    const commands = [
+      ["oxlint", ["--format", "json"]],
+      ["knip", ["--reporter", "json", "--no-progress"]],
+      ["tsc", ["-p", "tsconfig.test.json"]],
+      ["tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]],
+      ["tsc", ["-p", "tsconfig.attacks.json"]],
+    ];
+    results = await runGateBatches(commands, ([bin, args]) => run(bin, args), workers);
   } catch (error) {
     for (const pid of [...activePids]) killProcessGroup(pid, "SIGKILL");
     throw error;
