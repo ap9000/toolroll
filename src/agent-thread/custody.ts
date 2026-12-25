@@ -131,7 +131,7 @@ export function custodySettled(custody: LaunchCustody, io: CustodyIO): CustodyOu
 export async function stopCustody(custody: LaunchCustody, io: CustodyIO, options: { deadlineMs?: number; leaderSignal?: (signal: NodeJS.Signals) => SignalResult } = {}): Promise<CustodyOutcome> {
   if (bootChanged(custody, io.bootId())) return { verified: true, how: "boot-changed", namespaces: [], witnesses: [] };
   const deadline = Date.now() + (options.deadlineMs ?? 10_000), seenNamespaces: string[] = [], seenWitnesses: ProcessWitness[] = [];
-  let current: LaunchCustody = custody, problem: string | null = null, bare = false, full = true;
+  let current: LaunchCustody = custody, problem: string | null = null, bare = false, full = true, unclear = 0;
   const frozen = new Map<number, string>(), signalled = new Map<number, string>();
   const learn = (s: CustodyScan) => {
     seenNamespaces.push(...s.namespaces); seenWitnesses.push(...s.witnesses);
@@ -160,7 +160,10 @@ export async function stopCustody(custody: LaunchCustody, io: CustodyIO, options
     if (problem !== null) return unresolved(scan);
     if (scan.members.length === 0) {
       if (!full) { full = true; continue; }
-      return scan.blockers.length === 0 && scan.incomplete === null ? { verified: true, how: bare ? "best-effort" : "none-left", namespaces: seenNamespaces, witnesses: seenWitnesses } : unresolved(scan);
+      if (scan.blockers.length === 0 && scan.incomplete === null) return { verified: true, how: bare ? "best-effort" : "none-left", namespaces: seenNamespaces, witnesses: seenWitnesses };
+      // Any program is unreadable for a moment while it starts. Look again for up to 2 s: only a whole, clean look settles.
+      if (scan.blockers.length === 0 && ++unclear < 20 && Date.now() < deadline) { await io.sleep(100); continue; }
+      return unresolved(scan);
     }
     full = false;
     const notYetFrozen = scan.members.filter(r => frozen.get(r.pid) !== r.start);
