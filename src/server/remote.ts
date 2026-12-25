@@ -26,6 +26,7 @@ import { type Who } from "./session.js";
 import { csrfMatches } from "./csrf-mask.js";
 
 export interface RemoteRuntime {
+  consoleAccess: import("../observe-cli.js").ConsoleAccess;
   identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
   store: Store;
   admitPasswordSource: (request: IncomingMessage) => Admission;
@@ -140,6 +141,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     run: async () => options.cliRunner ?? ((await import("../operate.js")) as { runOperateAs?: RunOperateAs }).runOperateAs ?? null,
     modeOf: options.cliModeOf,
     canvasRepos: runtime.codingProjects,
+    consoleAccess: runtime.consoleAccess,
     store,
   });
 

@@ -40,7 +40,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 7, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 20, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -902,6 +902,20 @@ await journey("console", SCRIPTED, "Spend: API dollars, plan usage and unknown c
   // Leave nothing that could hold later checks' work back.
   cli(["budget", "remove", "--all", ...auth]);
   return { budget: "$500 a month" };
+});
+
+await journey("console", SCRIPTED, "Read a task and wait for its cancellation from the command line", [], async () => {
+  const id = "read-receipt-labels", title = "Clarify receipt labels";
+  cli(["task", "add", title, "--id", id, "--repo", repo, ...auth]);
+  cli(["task", "hold", id, "--reason", "Review the sample receipt first", ...auth]);
+  const text = cli(["read", "task", id, ...auth], { json: false });
+  if (!text.includes(title)) throw new Error("The task title is missing.");
+  const pending = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth], { ok: [2] });
+  if (pending.reason !== "timeout") throw new Error("A held task was reported as cancelled.");
+  cli(["task", "state", id, "cancelled", "--reason", "The receipt wording is already clear."]);
+  const settled = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth]);
+  const saved = cli(["read", `task:${id}`, ...auth]);
+  if (settled.state !== "cancelled" || saved.task.id !== id || saved.state !== settled.state) throw new Error("The saved task and wait disagree.");
 });
 
 await journey("console", SCRIPTED, "The command line answers: the task list, the approvers, the project's check, and help", [], async () => {

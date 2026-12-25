@@ -3,8 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installationStatus, renderInstallationStatus, taskWaitSnapshot } from "./lead-status.js";
+import { main } from "./cli.js";
 import { runOperate } from "./operate.js";
-import { BUILT_IN, openStore, type Store } from "./store.js";
+import { BUILT_IN, openStore, recordReleaseStep, type Store } from "./store.js";
 import { workIndexPage } from "./work-index.js";
 
 const NOW = new Date("2026-09-28T18:00:00.000Z");
@@ -92,6 +93,48 @@ describe("lead status commands", () => {
     // Everything that was there before is still below it.
     for (const start of ["Tasks:", "Building:", "Queued:", "Ready:", "Release check:", "Plan windows:"]) expect(said.some(line => line.startsWith(start)), start).toBe(true);
     expect(renderInstallationStatus({ ...body, figures: { waitingOnYou: 2, running: 1, queued: 0, done: 14 } } as never)[0]).toBe("Waiting on you 2 · Running 1 · Queued 0 · Done 14");
+  });
+
+  test("read and wait report the exact task and run, including a failed check and distinct timeout and usage reasons", async () => {
+    const seed = openStore(db);
+    const ref = create(seed, "labels", "done");
+    const id = run(seed, ref, { outcome: "built" });
+    seed.recordRunCheck(id, { status: "failed", exitCode: 1, suites: [] });
+    seed.close();
+    const cli = async (code: number, ...args: string[]) => {
+      const lines: string[] = [];
+      expect(await main([...args, "--json"], line => lines.push(line), { operate: { databaseFile: db, now: NOW } }), args.join(" ")).toBe(code);
+      return JSON.parse(lines.join("\n"));
+    };
+    expect(await cli(0, "read", "task:labels")).toMatchObject({ command: "read", state: "ready", task: { title: "labels" } });
+    expect(await cli(0, "read", "run", String(id))).toMatchObject({ state: "built", check: { status: "failed" } });
+    expect(await cli(0, "wait", "--for", "task:labels:ready", "--timeout", "0")).toMatchObject({ command: "wait", run: id, check: { status: "failed" } });
+    expect(await cli(0, "wait", "run", String(id), "--for", "finished")).toMatchObject({ state: "built" });
+    expect(await cli(2, "wait", "--for", "task:labels:complete", "--timeout", "0")).toMatchObject({ reason: "timeout", state: "ready" });
+    expect(await cli(2, "wait", "--for", "task:labels:typo")).toMatchObject({ reason: "usage" });
+    expect(await cli(1, "wait", "--for", "run:999999:finished")).toMatchObject({ reason: "not-found" });
+  });
+
+  test("release wait wakes on another connection’s commit and distinguishes publication from completion", async () => {
+    const writer = openStore(db);
+    try {
+      const taskId = "release-labels";
+      create(writer, taskId);
+      const publish = { taskId, step: "publish", tag: "v1", version: "1", pr: null };
+      recordReleaseStep(writer, { ...publish, state: "running", at: NOW });
+      const lines: string[] = [];
+      const code = await runOperate("wait", ["--for", "release:release-labels:published", "--json"], line => lines.push(line), {
+        databaseFile: db, now: NOW,
+        openDatabase: file => {
+          const reader = openStore(file);
+          setImmediate(() => recordReleaseStep(writer, { ...publish, state: "done", at: LATER }));
+          return reader;
+        },
+      });
+      expect(code).toBe(0);
+      expect(JSON.parse(lines.join(""))).toMatchObject({ state: "published", tag: "v1" });
+      expect(await runOperate("wait", ["--for", "release:release-labels:done", "--timeout", "0"], line => lines.push(line), { databaseFile: db })).toBe(2);
+    } finally { writer.close(); }
   });
 
   test("task wait returns 0 after the attempt it observed becomes ready", async () => {

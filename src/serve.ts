@@ -3185,6 +3185,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const peopleHandlers = createPeopleHandlers(handlerRuntime, passkeySignIn.addressOf);
 
   const remoteRuntime: RemoteRuntime = {
+    consoleAccess: { visible, admissionList, managedRepos },
     identify, browserKeys, freshFactsOf, store, admitPasswordSource, admitBearer, allowedHost, team, teamBrowserReply, requestBudget, options,
     codingProjects, codingActorAllowed, codingProjectAllowed, liveCeiling, clock, evidenceRoot, consoleOrigin, managedRepos, joinSourceOf,
     ssoSettings, oauthTokenBudget, hookContext, teamsSourceBudget, teamsTenantBudget, taskRooms,

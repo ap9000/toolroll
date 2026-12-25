@@ -235,6 +235,8 @@ export const COMMAND_OUTPUTS = {
       mark: z.enum(["yes", "no", "waiting", "unknown", "skip"]), say: str, act: nullable(z.looseObject({ kind: z.enum(["run-checks", "retry", "fix"]) })) }) }),
   "task hold": answers("task hold", { id: str, reason: str, until: nullable(str) }),
   "task unhold": answers("task unhold", { id: str }),
+  read: answers("read", { kind: z.enum(["task", "run", "thread", "page"]), id: str, state: str }),
+  wait: answers("wait", { kind: z.enum(["task", "run", "thread", "release"]), id: str, state: str }),
   "task wait": answers("task wait", { task: str, outcome: str }),
   "flows list": answers("flows list", { flows: z.array(flowListed) }),
   "flows show": answers("flows show", { flow: z.looseObject({ id: int, name: str, repo: str, project: str, readable: z.boolean(), zones: list, triggers: list,

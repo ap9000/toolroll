@@ -31,6 +31,7 @@ vi.mock("./prompt.js", async importOriginal => {
   return { ...actual, interactive: () => true, ask: refuse, askHidden: refuse, confirm: refuse };
 });
 
+import { createPage } from "./pages.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -151,9 +152,10 @@ describe("runOperateAs", () => {
         run: async () => (argv, opts) => runOperateAs(argv, { ...opts, options: { now: NOW } }),
       });
     });
-    const execute = async (argv: string[]) => {
-      const res = await serverRequest(server, "/api/cli", { authorization: "Bearer so_test", "content-type": "application/json" },
+    const request = (argv: string[]) => serverRequest(server, "/api/cli", { authorization: "Bearer so_test", "content-type": "application/json" },
         { method: "POST", body: JSON.stringify({ argv, files: {} }) });
+    const execute = async (argv: string[]) => {
+      const res = await request(argv);
       expect(res.status, res.body).toBe(200);
       const reply = JSON.parse(res.body) as CliReply;
       expect(reply, reply.stdout).toMatchObject({ exitCode: 0, stderr: "" });
@@ -163,6 +165,15 @@ describe("runOperateAs", () => {
     const filed = JSON.parse(await execute(add));
     expect(filed).toMatchObject({ command: "task add", ok: true, task: { id: expect.any(String) } });
     expect(JSON.parse(await execute(add)).task.id).toBe(filed.task.id);
+    const task = "task:" + filed.task.id;
+    const saved = JSON.parse(await execute(["read", task, "--json"]));
+    expect(saved.task.id).toBe(filed.task.id);
+    expect(JSON.parse(await execute(["wait", "--for", task + ":" + saved.state, "--timeout", "0", "--json"]))).toMatchObject({ state: saved.state });
+    for (const flags of [[], ["--timeout", "26"], ["--timeout", "1", "--timeout=90"]]) {
+      const denied = await request(["wait", "--for", task + ":" + saved.state, ...flags]);
+      expect(denied.status).toBe(400);
+      expect(JSON.parse(denied.body).code).toBe("wait-too-long");
+    }
     const steer = ["task", "steer", filed.task.id, "--note", "Keep cents", "--key", "b".repeat(32)];
     await execute(steer);
     await execute(steer);
@@ -202,6 +213,54 @@ describe("runOperateAs", () => {
     // The server's store is the caller's: still open, and local commands carry on.
     expect(store.accountOf("sam")).not.toBeNull();
     expect(loginReads).toEqual([]);
+  });
+
+  it("read and wait keep project limits, private history and revocation across a wake", async () => {
+    store.upsertProject(A, "First", NOW);
+    store.upsertProject(B, "Second", NOW);
+    for (const repo of [A, B]) {
+      expect(createPage(repo, "notes", { title: "Notes", body: repo === A ? "Public notes" : "Private notes",
+        now: NOW, actor: alex.account, rationale: "Record progress" }).ok).toBe(true);
+    }
+    expect(await as(samRead, ["read", "page:notes", "--json"])).toBe(0);
+    expect(last()).toMatchObject({ kind: "page", repo: A, page: { body: expect.stringContaining("Public notes") } });
+    expect(await as(samRead, ["read", "page:notes", "--repo", B, "--json"])).toBe(3);
+    const consoleAccess = { visible: () => true, admissionList: () => [B], managedRepos: () => [B] };
+    expect(await runOperateAs(["read", "page:notes", "--json"], { principal: samRead, store, write, consoleAccess, options: { now: NOW } })).toBe(1);
+    expect(last()).toMatchObject({ reason: "not-found" });
+    const { thread } = store.openLeadThread(alex.account, "private", NOW);
+    const key = "thread:lead:" + thread.id;
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: "Private reply" }, NOW);
+    expect(await as(alex, ["read", key, "--json"])).toBe(0);
+    expect(last()).toMatchObject({ items: [{ text: "Private reply" }] });
+    expect(await as(alex, ["wait", "--for", key + ":answered", "--timeout", "0", "--json"])).toBe(0);
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "Any updates?", pending: true }, NOW);
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: "Earlier answer" }, NOW);
+    expect(await as(alex, ["wait", "--for", key + ":idle", "--timeout", "0", "--json"])).toBe(2);
+    expect(last()).toMatchObject({ state: "queued" });
+    const hiddenRun = runFor(taskB);
+    for (const target of [key, "task:" + taskB, "run:" + hiddenRun]) {
+      expect(await as(samRead, ["read", target, "--json"])).toBe(1);
+      expect(last()).toMatchObject({ reason: "not-found" });
+      expect(await as(samRead, ["wait", "--for", target + ":running", "--timeout", "0", "--json"])).toBe(1);
+      expect(last()).toMatchObject({ reason: "not-found" });
+    }
+    expect(await as(samRead, ["read", "task:" + taskA, "--json"])).toBe(0);
+    const code = await runOperateAs(["wait", "--for", "task:" + taskA + ":complete", "--timeout", "1", "--json"], {
+      principal: samRead, store, write, options: { now: NOW, waitSleep: async () => {
+        expect(store.revokeApiToken(samRead.tokenId, samRead.account, NOW)).toBe(true);
+      } },
+    });
+    expect(code).toBe(3);
+    expect(last()).toMatchObject({ reason: "unauthenticated" });
+    expect(last()).not.toHaveProperty("state");
+    expect(loginReads).toEqual([]);
+
+    const local = (credential: string) => runOperate("read", [key, "--as", alex.account, "--token", credential, "--db", file], write, { now: NOW });
+    expect(await local("invalid")).toBe(3);
+    expect(out.at(-1)).not.toContain("Private reply");
+    expect(await local(passwords[alex.account]!)).toBe(0);
+    expect(out.at(-1)).toContain("Private reply");
   });
 
   it("lets a read token run only reads", async () => {

@@ -4,7 +4,8 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { runObservation, type ConsoleAccess } from "./observe-cli.js";
+import { CARD_HELP, READ_HELP, WAIT_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
 import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
@@ -447,7 +448,7 @@ import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
 import { beads } from "./beads.js";
 import { githubIssues } from "./issues.js";
-import { installationStatus, renderInstallationStatus, renderTaskWait, repairStaleStatuses, taskWaitSnapshot } from "./lead-status.js";
+import { installationStatus, renderInstallationStatus, repairStaleStatuses } from "./lead-status.js";
 import { latestRelease, newerRelease, notifySecurityRelease, notifyVersionLive, recordRunnerVersion, startUpdateChecks, updateLine, type ReleaseIo } from "./releases.js";
 import { installMethod } from "./install-method.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -643,6 +644,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll task tidy --apply --digest <d> [--except <id,...>]   put away exactly that list
   toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]
                                         move non-running tasks to the Roadmap (preview-first; a person's act)
+  toolroll read <kind>:<id> [--json]
+  toolroll wait --for <kind>:<id>:<state> [--timeout <seconds>]
   toolroll task show <id>
   toolroll task wait <id> [--timeout <seconds>]
                                         wait for this attempt to finish or need a person
@@ -1342,6 +1345,7 @@ async function runOperateLocal(
     const helpText =
       command === "task" && (positional.length === 0 || positional[0] === "add")
         ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
+        : command === "read" ? READ_HELP : command === "wait" ? WAIT_HELP
         : command === "canvas" ? CANVAS_HELP
         : command === "plugin"
           ? `toolroll plugin list | install <github-url|folder|name> | update [id] | rollback <id> | remove <id> | validate <folder>\nRecommended: ${RECOMMENDED_PLUGINS.map(plugin => plugin.name).join(", ")} (toolroll plugin install <name>).\nAdd --json for a machine-readable envelope.`
@@ -1610,7 +1614,7 @@ export type { Principal };
  */
 export async function runOperateAs(
   argv: string[],
-  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null },
+  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null; consoleAccess?: ConsoleAccess },
 ): Promise<number> {
   const { principal, store, write } = opts;
   const source: RemoteSource = opts.source === "mcp" ? "mcp" : "api";
@@ -1682,6 +1686,17 @@ export async function runOperateAs(
   // The task a `task add` filed is only known once it runs; the final history line names it.
   let filed: string | null = null;
   const run: RemoteRun = Object.freeze({ account: principal.account, scope: proved.scope, tokenName: proved.tokenName, source, secret: remoteSecret(), allows,
+    reader: () => {
+      const at = options.clock?.() ?? options.now ?? new Date();
+      if (!reproveRemote(store, principal, at).ok || !oauthTokenAllowed(store, principal.tokenId, source === "mcp" ? RESOURCE_PATH : "/api/cli", at)) return null;
+      const grant = oauthProjects(store, principal.tokenId);
+      const limitedTo = grant === null ? principal.projects : grant.filter(repo => allows(repo));
+      const enrolled = opts.consoleAccess?.managedRepos ?? (() => canvasEnrollment(store));
+      return { viewer: { name: principal.account, generation: principal.generation }, limitedTo, enrolled,
+        ...(opts.consoleAccess && { pageRepos: opts.consoleAccess.admissionList }),
+        allows: repo => allows(repo) && (grant === null || repo !== null && grant.includes(repo))
+          && (opts.consoleAccess === undefined || opts.consoleAccess.visible(repo)) };
+    },
     lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...opts.files }) });
   record("requested", project.repo, project.taskId, null);
   let code: number;
@@ -1703,7 +1718,7 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
@@ -11225,52 +11240,38 @@ async function integrationsCommand(positional: readonly string[], flags: Map<str
   return succeed(context.write, context.json, command, { integrations: list, counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
 }
 
-async function waitTask(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const command = "task wait";
-  const allowed = new Set(["db", "json", "timeout"]);
-  for (const name of flags.keys()) {
-    if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a task wait option.`, EXIT.usage);
-  }
-  if (positional.length !== 1) return fail(context.write, context.json, command, "usage", "Use `toolroll task wait <id> [--timeout <seconds>]`.", EXIT.usage);
-  const givenTimeout = text(flags, "timeout");
-  const timeoutSeconds = givenTimeout === undefined ? null : Number(givenTimeout);
-  if (timeoutSeconds !== null && (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 0)) return fail(context.write, context.json, command, "usage", "--timeout must be zero or a positive number of seconds.", EXIT.usage);
-
-  const task = positional[0]!;
-  const startedAt = Date.now();
-  const timeoutMs = timeoutSeconds === null ? null : timeoutSeconds * 1_000;
-  const sleep = context.waitSleep ?? ((milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds)));
-  let watchedRun: number | undefined;
-  while (true) {
-    const snapshot = taskWaitSnapshot(context.store, task, context.clock(), watchedRun);
-    if (snapshot === null) return fail(context.write, context.json, command, "unknown-task", `No task named ${task}.`, EXIT.failed, { task });
-    if (watchedRun === undefined && snapshot.outcome === "Running" && snapshot.run !== null) watchedRun = snapshot.run;
-    const data = {
-      task: snapshot.task,
-      outcome: snapshot.outcome,
-      run: snapshot.run,
-      replacedRun: snapshot.replacedRun,
-      phase: snapshot.phase,
-      check: snapshot.check,
-      next: snapshot.next,
+function observation(command: "read" | "wait" | "task wait"): Handler {
+  return (args, flags, context) => runObservation(command, args, flags, context, () => {
+    const { store, principal, leadToken } = context;
+    if (principal) return principal.reader ?? (() => null);
+    const enrolled = () => canvasEnrollment(store);
+    const actor = currentActor();
+    const local = currentLocalOwner();
+    // The original local task wait is a database read. A named caller always keeps its own limits.
+    if (command === "task wait" && !actor && !local) return () => ({ viewer: null, allows: () => true, enrolled });
+    if (actor?.grok || envValue(process.env, "COORDINATOR") || process.env["TOOLROLL_REMOTE_TOKEN"]) return () => null;
+    const credentials = credentialsFrom(flags, context);
+    const solo = credentials.name === undefined && credentials.token === undefined && !actor && !local ? soloOperatorOf(store) : null;
+    let name = actor?.account ?? local?.account ?? solo;
+    let generation = name ? store.accountOf(name)?.generation : undefined;
+    if (name === null) {
+      if (credentials.name === undefined && credentials.token === undefined && !store.accountFacts().length) {
+        return () => store.accountFacts().length ? null : { viewer: null, allows: () => true, enrolled };
+      }
+      if (!credentials.name || !credentials.token) return () => null;
+      // Use the same verified sign-in for explicit and saved credentials. Never trust the saved name alone.
+      generation = noteActingPerson(new Map([["as", credentials.name], ["token", credentials.token]]), context);
+      name = currentActor()?.account ?? null;
+    }
+    if (!name || generation === undefined) return () => null;
+    return () => {
+      const account = store.accountOf(name);
+      if (!account || account.revokedAt !== null || account.generation !== generation) return null;
+      if (solo && soloOperatorOf(store) !== name || leadToken && store.leadFor(leadToken)?.owner !== name) return null;
+      if (local && localOwnerBinding(store)?.localGeneration !== local.localGeneration) return null;
+      return { viewer: actor?.lead || solo ? null : { name, generation }, allows: repo => store.accountCanAccess(name, repo), enrolled };
     };
-    if (snapshot.terminal) {
-      const line = renderTaskWait(snapshot);
-      if (snapshot.exitCode === EXIT.ok) return succeed(context.write, context.json, command, data, () => [line]);
-      return fail(context.write, context.json, command, snapshot.reason ?? "failed", line, EXIT.failed, data);
-    }
-    const elapsed = Date.now() - startedAt;
-    if (timeoutMs !== null && elapsed >= timeoutMs) {
-      const line = renderTaskWait(snapshot, "Timed out");
-      return fail(context.write, context.json, command, "timeout", line, EXIT.usage, { ...data, outcome: "Timed out" });
-    }
-    const remaining = timeoutMs === null ? 250 : Math.max(1, Math.min(250, timeoutMs - elapsed));
-    await sleep(remaining);
-  }
+  });
 }
 
 function taskCommand(
@@ -11357,7 +11358,7 @@ function taskAction(
     case "attach":
       return attachTaskCommand(rest, flags, context);
     case "wait":
-      return waitTask(rest, flags, context);
+      return observation("task wait")(rest, flags, context);
     case "evidence":
       return taskEvidenceCommand(rest, flags, context);
     case "state":
@@ -12462,12 +12463,15 @@ async function stateTask(
 }
 
 /** Who acts in this command, for pings: a lead is already known; a person only by a sign-in that verifies here (never asked for). */
-function noteActingPerson(flags: Map<string, string | true>, context: Context): void {
+function noteActingPerson(flags: Map<string, string | true>, context: Context): number | undefined {
   if (currentActor() !== null) return;
   const name = text(flags, "as"), token = text(flags, "token");
   // A typed password is checked (a success names the person); the remembered login was checked when it was saved.
   if (token !== undefined) {
-    if (name !== undefined && name !== "" && token !== "") authenticateAccount(context.store, name, token);
+    if (name !== undefined && name !== "" && token !== "") {
+      const verified = authenticateAccount(context.store, name, token);
+      if (verified.ok) return verified.generation;
+    }
     return;
   }
   const remembered = readLoginFile(savedLoginFile(dirname(context.databaseFile)));
@@ -19278,6 +19282,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   grok: grokCommand,
   plugin: pluginCommand,
   status: statusCommand,
+  read: observation("read"), wait: observation("wait"),
   needs: needsCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
