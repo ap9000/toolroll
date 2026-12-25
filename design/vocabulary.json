@@ -72,6 +72,7 @@
     "nextUp": "text.line.first.and.arrowtriangle.forward"
   },
   "verbs": {
+    "workflow": "Workflow",
     "reviewPlan": "Review plan",
     "approve": "Approve",
     "sendBack": "Send back",
@@ -124,9 +125,9 @@
     "leadProvider": "Lead runs on…",
     "agentSignIn": "Sign in to…",
     "fleetShow": "Live fleet",
-    "flowRun": "Run flow…",
-    "flowPause": "Pause flow",
-    "flowResume": "Resume flow",
+    "flowRun": "Run workflow…",
+    "flowPause": "Pause workflow",
+    "flowResume": "Resume workflow",
     "chatStatus": "What needs me",
     "chatNext": "What next",
     "chatSummary": "Summarise",

@@ -5,6 +5,37 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.222 — 2026-12-25
+
+Workflows from every screen, a Lead that shows its answers, and a console that doesn't freeze.
+
+### New
+
+- **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
+  The review shows what starts it and every step before you say yes.
+- **Work in progress.** Ask the Lead what's running to see busy computers, failed tasks and queued work by project.
+- **Lead chat views.** Read tables, charts, facts and notes right in chat on iPhone and Mac.
+- **Live build updates.** iPhone Live Activities follow builds in the background.
+  Mac and terminal views catch up after a disconnect.
+
+### Changed
+
+- **Calmer Needs you.** Shared blockers appear once and reviews file fewer follow-ups.
+  Select similar tasks to accept, retry or archive together.
+- **Faster Work page.** It loads sooner, and says why a selected task couldn't be retried or archived.
+- **Quick under load.** Pausing tasks, claiming work and opening pages stay responsive during background upkeep.
+
+### Fixed
+
+- **Starts after a busy moment.** An approved task that met a busy database is tried again in a second, not fifteen.
+- **Home while signed out.** Each sign-in check that still found an agent signed out made Home read its lists again. Not any more.
+- **No freeze while checking integrations.** Pages stay responsive when a check is saved while the database is busy.
+- **Selected tasks stay selected** on Home when the page updates while you're choosing.
+- **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes, or Toolroll can't tell.
+- **Hidden changes in builds.** A build's check stops and names the file if Git was told to ignore changes to it.
+- **Large sparse projects.** Build checks now work when Git leaves out thousands of files.
+- **Lead's cache report** counts the last reply even when you close Toolroll right away.
+
 ## 0.9.221 — 2026-12-24
 
 Calmer reviews, clearer task status and a steadier chat.

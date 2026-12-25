@@ -303,8 +303,12 @@ describe("completion trusts nothing a build can write", () => {
 });
 
 describe("c1: a merged result is completed automatically and torn down", () => {
-  test("a merged pull request: one completion saying why, checks unchanged, checkout and local branches gone, remotes and tags untouched", async () => {
+  test.each(["full", "sparse"])("a merged pull request: one completion saying why, checks unchanged, %s checkout and local branches gone, remotes and tags untouched", async checkout => {
     const work = await built("cart", { "src/cart.ts": "export const cart = [];\n" }, ago(DAY), { failedCheck: true });
+    if (checkout === "sparse") {
+      sh(work.path, ["sparse-checkout", "set", "--cone", "--sparse-index", "docs"]);
+      expect(sh(work.path, ["ls-files", "-v", "src/cart.ts"])).toBe("S src/cart.ts");
+    }
     merged(work, 12);
     sh(repo, ["tag", "v1", work.head]);
     sh(repo, ["update-ref", "refs/remotes/origin/toolroll/cart", work.head]);

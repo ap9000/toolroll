@@ -19,6 +19,7 @@ struct ChatCardView: View {
     var approvalAsksPasskey = true
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var onOpenCardPath: (String) -> Void
     var taskLink: (String) -> URL? = { _ in nil }
     var onDirect: ((String) -> Void)?
     var onConfirm: (() -> Void)? = nil
@@ -37,7 +38,19 @@ struct ChatCardView: View {
 
     var body: some View {
         Group {
-            if settled {
+            if let view = card.card {
+                LeadInformationView(card: view) { onOpenCardPath($0.path) }
+                    .padding(view.activity == nil ? 14 : 18)
+                    .card(radius: 22)
+            } else if card.data {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: title).font(.headline)
+                    Text(verbatim: card.lines.isEmpty ? "This view can’t be shown." : card.lines.joined(separator: "\n"))
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card(radius: 22)
+            } else if settled {
                 if let id = card.direct?.threadId, let onDirect {
                     Button { onDirect(id) } label: { receipt }.buttonStyle(.plain).accessibilityHint("Open chat")
                 } else if let task = card.task {

@@ -29,6 +29,7 @@ for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
   canvas: { source: "src/browser/canvas/canvas.css", parts: [], define: "__SO_CANVAS_CSS__" },
+  "workflow-picker": { source: "src/browser/workflow-picker.css", parts: [], define: "__SO_WORKFLOW_PICKER_CSS__" },
   "kit-gallery": { source: "src/browser/views/kit-gallery.css", parts: ["kit-gallery"], define: "__SO_KIT_GALLERY_CSS__" },
   library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
@@ -153,7 +154,8 @@ async function joinAtOnce(built) {
   for (const [name, info] of meta) {
     const sources = Object.keys(info.inputs);
     if (!index.has(name) && !info.entryPoint && sources.length === 1 &&
-        ["src/browser/canvas/attached.tsx", "src/browser/direct-chat/markdown.tsx", "src/browser/direct-chat/turbo-words.ts"].includes(sources[0])) inline.add(name);
+        ["src/browser/canvas/attached.tsx", "src/browser/canvas/pane.ts", "src/browser/direct-chat/markdown.tsx", "src/browser/direct-chat/turbo-words.ts",
+          "src/browser/lazy-style.ts", "src/browser/workflow-button.tsx", "src/browser/workflow-picker.tsx"].includes(sources[0])) inline.add(name);
   }
   const exportsOf = piece => meta.get(piece)?.exports ?? [];
   const CORE = "chunk-core-JOINED00.js";

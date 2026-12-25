@@ -61,6 +61,12 @@ export type HomeFacts = {
   leadMessage?: { text: string; at: string } | null;
 };
 
+/** A task that already asks for this setup step is the way in. */
+function remainingSetup(asks: HomeAsks, page: WorkIndexPage) {
+  return asks.setup.filter(one => one.key === "builder" ? page.builderWaits === 0 :
+    one.key !== "agent" || !page.items.some(item => item.primaryAction?.code === "sign-in" && !item.signInProvider));
+}
+
 /** "19 tasks need you", "3 tasks and 2 other things need you", "2 things need you": the heading, said once. Tasks
  * are the same total as the rail's count; `others` are the rows that aren't tasks (a held publication, a flow card, a
  * setup step). */
@@ -119,8 +125,9 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   // A plan that can't take a yes never offers one: the reason, and the one act that opens it, as the task page says.
   const door = state === "needs" && action?.code === "approve-scope" ? closedDoor(action.target.taskId) : null;
   return {
+    ...(item.blocker ? { blocker: item.blocker } : {}),
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
-    project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
+    project: item.blocker && item.signInProvider ? null : multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
     age: relativeAge(item.listedAt, now), at: item.listedAt, line: door === null ? line : door.title,
     action: door !== null ? { label: door.road === "agents" ? "Change the agents" : "Edit the plan", href: `${taskHref(action!.target.taskId)}#${door.road === "agents" ? "agents" : "scope"}` }
       : href === null || action === null ? null : { label: action.label, href }, question,
@@ -175,7 +182,7 @@ export function homeView(facts: HomeFacts): BrowserHomeView {
   const turbo = approver ? asks.turbo ?? [] : [];
   const held = approver ? asks.held : [], flows = approver ? asks.flows : [], blockedProjects = approver ? (asks.projects ?? []) : [], harnessProblems = approver ? (asks.harnessProblems ?? []) : [];
   // The builder step waits behind a task row that already asks for a builder: that row says it.
-  const setup = approver ? asks.setup.filter(one => one.key !== "builder" || needs.builderWaits === 0) : [];
+  const setup = approver ? remainingSetup(asks, needs) : [];
   const extra = [...turbo, ...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup];
   const multi = project === null && new Set([...yours, ...live, ...queued, ...done].map(one => one.repo ?? "").concat(extra.flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
   const row = (item: WorkIndexItem, state: BrowserHomeRow["state"]) => rowOf(store, item, now, multi, facts.canAnswer, facts.closedDoor, state, approver ? asks.release : null);
@@ -244,7 +251,7 @@ export function workNeeds(facts: HomeFacts, page: WorkIndexPage, filtered: boole
   // the builder step waits behind a task row that already asks for a builder. They are no task's row: listed once, on the first page.
   const turbo = askable && !filtered ? asks.turbo ?? [] : [];
   const held = askable && !filtered ? asks.held : [], flows = askable && !filtered ? asks.flows : [], blockedProjects = askable && !filtered ? (asks.projects ?? []) : [], harnessProblems = askable && !filtered ? (asks.harnessProblems ?? []) : [];
-  const setup = askable && !filtered ? asks.setup.filter(one => one.key !== "builder" || page.builderWaits === 0) : [];
+  const setup = askable && !filtered ? remainingSetup(asks, page) : [];
   const multi = project === null && new Set(yours.map(one => one.repo ?? "").concat([...turbo, ...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup].flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
   const rows = [
     ...yours.map(one => rowOf(store, one, now, multi, facts.canAnswer, facts.closedDoor, "needs", approver ? asks.release : null)),

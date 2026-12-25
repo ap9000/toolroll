@@ -902,6 +902,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       canSend,
       problem: past !== null ? null : problem,
       project: chatProject,
+      repos: current.repos.filter(repo => runtime.visible(repo)),
       messages: rows.messages,
       proposals: rows.proposals,
       decisions: rows.decisions,

@@ -13,11 +13,13 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { describeTrigger, triggerConfigOf } from "./flow-triggers.js";
+import { saveScript } from "./flow-scripts.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { reachableWithout, validateFlowDefinition } from "./flows.js";
 import { NewFlowView, GalleryUseView } from "./browser/views/flows-extra-view.js";
 import { newFlowViewData, galleryUseViewData } from "./server/flows.js";
-import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
+import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, useGalleryTemplate, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
 import { codeOutput } from "./flow-code.js";
 import { addToolTo } from "./project-tools.js";
 import { connectedSpec, connectionsOf, ONE_CLICK } from "./mcp-connect.js";
@@ -36,6 +38,7 @@ beforeEach(() => {
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/alex/shop.git"]);
   execFileSync("git", ["init", "-q", plain]);
   store = openStore(join(dir, "orders.db"));
+  store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -43,7 +46,7 @@ describe("flow gallery", () => {
   test("c2: every template validates, its triggers check out, and nothing merges without a person", () => {
     for (const template of [...GALLERY, BLANK]) {
       for (const answers of [{}, SAMPLE]) {
-        const preview = previewGallery(store, template, repo, answers, "alex", T0);
+        const preview = previewGallery(store, template, repo, answers, "alex");
         const { definition } = preview.built;
         expect(validateFlowDefinition(JSON.parse(JSON.stringify(definition))), template.id).toEqual(definition);
         expect(preview.startsFrom, template.id).toHaveLength(template.triggers.length);
@@ -66,12 +69,35 @@ describe("flow gallery", () => {
     expect(bash.definition.stages[0]).toMatchObject({ kind: "wait", wait: { for: "hours", from: "23:00", to: "06:00" } });
     expect(bash.triggers).toEqual([{ kind: "github", watch: "issues", label: "bug-report" }]);
     expect(bash.does[0]).toBe("Watches issues labelled “bug-report” in alex/shop, from people with write access.");
+    const issues = GALLERY.find(one => one.id === "issues-to-prs")!;
+    const original = previewGallery(store, issues, repo, SAMPLE, "alex");
+    store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/shop/other.git" });
+    expect(previewGallery(store, issues, repo, SAMPLE, "alex").digest).not.toBe(original.digest);
+    const input = { by: "alex", now: T0, dir, previewed: original.digest };
+    expect(useGalleryTemplate(store, issues, repo, SAMPLE, input).ok).toBe(false);
+    expect(store.listFlows([repo])).toHaveLength(0);
+    store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
+    for (const template of [...GALLERY, BLANK]) {
+      const preview = previewGallery(store, template, repo, SAMPLE, "alex");
+      // Named after the preview was drawn: the name is typed beside the button, so it creates at once.
+      const installed = useGalleryTemplate(store, template, repo, SAMPLE, { ...input, previewed: preview.digest, name: `My ${template.name}`,
+        ...(galleryAdmitsAnyone(template) ? { widening: "proved" as const } : {}) });
+      if (!installed.ok) throw Error(installed.said);
+      expect(store.getFlow(installed.flow)!.name).toBe(`My ${template.name}`);
+      const starts = store.flowTriggers(installed.flow).map(row => describeTrigger(triggerConfigOf(row)!, store));
+      expect(starts, template.id).toEqual(preview.startsFrom);
+      expect(flowDefinitionOf(store.getFlow(installed.flow)!), template.id).toEqual(preview.built.definition);
+    }
     const upkeep = buildFromGallery(store, GALLERY.find(one => one.id === "weekly-upkeep")!, repo, SAMPLE);
     expect(upkeep.scripts[0]!.body).toContain("pip list --outdated");
+    const reviewed = previewGallery(store, upkeep.template, repo, SAMPLE, "alex");
+    const script = upkeep.scripts[0]!;
+    expect(saveScript(store, repo, { ...script, timeoutMinutes: 5 }, "alex", T0).ok).toBe(true);
+    expect(useGalleryTemplate(store, upkeep.template, repo, SAMPLE, { ...input, previewed: reviewed.digest }).ok).toBe(false);
     expect(upkeep.does[0]).toBe("Checks for outdated pip packages every weekday at 03:00, with no AI.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, repo, { branch: "no spaces please" })).toThrow("That branch name isn't valid.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "nightly-journeys")!, repo, { schedule: "whenever" })).toThrow("Say when like");
-    expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, plain, {})).toThrow("This project isn't on GitHub");
+    expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, plain, {})).toThrow("doesn't have this project's GitHub address yet");
   });
 
   test("c2: the integration templates put each tool to work: existing zones and triggers, a person decides, research only reads, nothing merges", () => {
@@ -98,7 +124,7 @@ describe("flow gallery", () => {
       // Laid out from steps by flowFromSteps, never drawn by hand.
       expect(template.steps, template.id).toBeDefined();
       expect(template.definition, template.id).toBeUndefined();
-      const preview = previewGallery(store, template, repo, SAMPLE, "alex", T0);
+      const preview = previewGallery(store, template, repo, SAMPLE, "alex");
       const { definition, triggers } = preview.built;
       expect(definition.stages.map(one => one.kind), template.id).toEqual(want.kinds);
       expect(triggers.map(one => one["kind"]), template.id).toEqual([want.trigger]);
@@ -136,7 +162,7 @@ describe("flow gallery", () => {
     expect(buildFromGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, SAMPLE).triggers).toEqual([{ kind: "schedule", schedule: expect.stringMatching(/^weekdays 03:00/), title: "Metrics digest" }]);
     // Connected, the preview says so and names no missing tool.
     expect(addToolTo(store, repo, connectedSpec("posthog")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
-    expect(previewGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, {}, "alex", T0).tools).toEqual([{ id: "posthog", label: "PostHog", state: "connected", zones: ["Read the numbers"] }]);
+    expect(previewGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, {}, "alex").tools).toEqual([{ id: "posthog", label: "PostHog", state: "connected", zones: ["Read the numbers"] }]);
     // The card: each tool's mark and state for the chosen project; without one, the mark alone.
     const emptyRecipes = { error: null, rows: [], project: null, projectName: null, revision: 0, recent: [] };
     const html = renderToStaticMarkup(createElement(NewFlowView, {
@@ -220,7 +246,7 @@ describe("flow gallery", () => {
       const count = store.listFlows([repo]).length;
       const changed = await post("/flows/new/fix-ci", { csrf, repo, name: "", intent: "create", previewed: stale, branch: "develop" });
       expect(changed.status).toBe(200);
-      expect(await changed.text()).toContain("Your answers changed. Check the preview, then create the flow.");
+      expect(await changed.text()).toContain("This workflow changed. Check the preview before creating it.");
       expect(store.listFlows([repo])).toHaveLength(count);
       // "Send me the result": off by default on every template's page; ticked, the flow ends with it.
       const research = await get(`/flows/new/research?repo=${encodeURIComponent(repo)}`);
@@ -233,14 +259,14 @@ describe("flow gallery", () => {
       expect(made.status).toBe(303);
       const answers = flowDefinitionOf(store.getFlow(Number(/^\/flows\/(\d+)$/.exec(made.headers.get("location") ?? "")?.[1]))!)!;
       expect(answers.stages.map(one => [one.id, one.kind, one.next])).toEqual([["inbox", "inbox", "research"], ["research", "report", "check"], ["check", "approval", "share"], ["share", "notify", "send-result"], ["send-result", "send", "done"], ["done", "done", null]]);
-      // A project that isn't on GitHub can't use a GitHub template: the page says why and offers no Create.
+      // A project with no recorded GitHub address can't use a GitHub template: the page says why and offers no Create.
       const fixCi = GALLERY.find(one => one.id === "fix-ci")!;
       let problem = "";
-      try { previewGallery(store, fixCi, plain, {}, "alex", T0); } catch (error) { problem = (error as Error).message; }
+      try { previewGallery(store, fixCi, plain, {}, "alex"); } catch (error) { problem = (error as Error).message; }
       const offGitHub = renderToStaticMarkup(createElement(GalleryUseView, {
         view: galleryUseViewData({ template: fixCi, projects: [plain], repo: plain, answers: {}, name: fixCi.name, preview: null, problem, diagram: galleryDiagram(fixCi), tools: galleryToolsOf(fixCi, galleryDiagram(fixCi), null), said: null, canAct: true }),
       }));
-      expect(offGitHub).toContain("This project isn&#x27;t on GitHub, so this can&#x27;t watch it.");
+      expect(offGitHub).toContain("Toolroll doesn&#x27;t have this project&#x27;s GitHub address yet.");
       expect(offGitHub).not.toContain('value="create"');
     } finally {
       server.closeAllConnections();

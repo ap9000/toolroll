@@ -1444,12 +1444,14 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
+    public let workflow: Bool?
     public let id: Int
     public let taskHeadline: String?
     public let kind: String
     public let label: String
     public let state: String
     public let data: Bool
+    public let card: ChatCard?
     public let lines: [String]
     public let said: String?
     public let note: String?
@@ -1468,14 +1470,16 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = [], taskHeadline: String? = nil
+        links: [LeadChatLink] = [], taskHeadline: String? = nil, workflow: Bool? = nil
     ) {
+        self.workflow = workflow
         self.id = id
         self.taskHeadline = taskHeadline
         self.kind = kind
         self.label = label
         self.state = state
         self.data = data
+        self.card = nil
         self.lines = lines
         self.said = said
         self.note = note
@@ -1487,11 +1491,13 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        workflow = try? c.decodeIfPresent(Bool.self, forKey: .workflow)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "card"
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
         data = try c.decodeIfPresent(Bool.self, forKey: .data) ?? false
+        card = data ? try? c.decodeIfPresent(ChatCard.self, forKey: .card) : nil
         lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
         said = try? c.decodeIfPresent(String.self, forKey: .said)
         note = try? c.decodeIfPresent(String.self, forKey: .note)

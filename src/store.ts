@@ -130,6 +130,7 @@ import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRul
 import { WalCheckpointer, type WalCheckpointOptions } from "./wal-checkpointer.js";
 export * from "./wal-checkpointer.js";
 import { RequestWriter, insertAction, MERGE_FIRING_ADMITTED, TOKEN_DUE } from "./request-writer.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -1542,6 +1543,19 @@ export const CONCURRENT_WRITER_WAIT_MS = 15_000;
 export const BRIEF_WRITER_WAIT_MS = 500;
 /** Each connection's wait while briefly() runs on it (read by Store.transact); absent: the connection's own wait. */
 const briefBudgets = new WeakMap<object, number>();
+
+// Carry only the identity of the background job's connection across awaits. Each synchronous write
+// borrows the short wait separately, so requests sharing the connection keep their normal budget.
+const backgroundWriter = new AsyncLocalStorage<Database>();
+const BACKGROUND_WRITE_MS = 25;
+export function backgroundWrites<T>(store: Store, body: () => T): T {
+  return backgroundWriter.run(store.raw(), body);
+}
+/** Work a background job starts that must be saved, such as a paid answer: it keeps the normal wait. */
+export function lastingWrites<T>(body: () => T): T {
+  return backgroundWriter.exit(body);
+}
+
 /** A connection's own wait at the lock when not CONCURRENT_WRITER_WAIT_MS (shortWriterWait). */
 const ownWaits = new WeakMap<object, number>();
 const ownWait = (db: object): number => ownWaits.get(db) ?? CONCURRENT_WRITER_WAIT_MS;
@@ -2324,7 +2338,10 @@ export class Store {
       assertWriteAllowed: () => this.assertWriteAllowed(),
     });
     this.walDatabase = walTracked;
-    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, { cacheStatements: true });
+    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, {
+      cacheStatements: true,
+      standaloneWrite: body => backgroundWriter.getStore() === this.db ? briefly(this, body, BACKGROUND_WRITE_MS) : body(),
+    });
     if (checkpointer !== null) {
       const toggle = (disabled: boolean) => {
         if (this.requestWriter?.running) this.requestWriter.setDisabled(disabled);
@@ -2379,10 +2396,28 @@ export class Store {
     return this.cachedDatabaseFile === null || this.openedFileIdentity !== null && this.fileIdentity() === this.openedFileIdentity;
   }
 
+  // A reply need not wait for its usage report, but a short-lived caller can close
+  // this connection before the next turn. Run each pending report once while it is open.
+  private readonly pendingTelemetry = new Map<NodeJS.Immediate, () => void>();
+  deferTelemetry(write: () => void): void {
+    if (this.closed) return;
+    const pending = setImmediate(() => {
+      this.pendingTelemetry.delete(pending);
+      write();
+    });
+    this.pendingTelemetry.set(pending, write);
+  }
+
   private closed = false;
   get isClosed(): boolean { return this.closed; }
   close(): void {
     if (this.closed) return;
+    const reports = [...this.pendingTelemetry];
+    this.pendingTelemetry.clear();
+    for (const [pending, write] of reports) {
+      clearImmediate(pending);
+      try { write(); } catch (error) { console.error("Could not save a usage report", error); }
+    }
     try { this.requestWriter?.stop(); }
     catch (error) { console.error("Could not save pending requests", error); }
     finally {
@@ -2945,7 +2980,7 @@ export class Store {
     this.assertWriteAllowed();
     // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
-    beginWriteWithin(this.db, budget, budget);
+    beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
     this.transacting = true;
     let result: T;
     try {
@@ -7140,6 +7175,25 @@ export class Store {
                          IS NOT NULL AND (? = 1 OR task_ref.repo IN (${(admitted ?? []).map(() => "?").join(",")})))) ${taskIds === undefined ? "" : "AND task.id IN (SELECT value FROM json_each(?))"} AND (EXISTS (SELECT
                          1 FROM claim WHERE claim.task_ref = task_ref.id AND claim.released_at IS NULL AND claim.expires_at > ?) OR EXISTS (SELECT 1 FROM run WHERE run.task_ref = task_ref.id AND run.outcome IS NULL AND
                          run.role = 'reviewer'))`, row => ({ ...readTask(row), repo: optStr(row["repo"]), refId: Number(row["ref_id"]) }), BUILT_IN, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []), ...(taskIds === undefined ? [] : [JSON.stringify(taskIds)]), now.toISOString());
+  }
+
+  /** One snapshot for the Lead's project totals and computer loads, before pagination.
+   * Only a current, live claim can attribute a running task to a computer. An older version still running
+   * counts its family as running, once, as taskFamilyCounts does. */
+  projectActivity(repos: readonly string[], now: Date) {
+    const projection = this.taskFamilyProjection(repos, false);
+    return this.mapAll(`${projection.sql}
+      , picked AS (SELECT o.repo, o.state, o.ref_id, c.runner,
+        ROW_NUMBER() OVER (PARTITION BY o.root_ref ORDER BY c.runner IS NOT NULL DESC, o.version_rank) AS pick FROM ordered o
+      LEFT JOIN claim c ON o.state = 'running' AND c.task_ref = o.ref_id AND c.released_at IS NULL AND c.expires_at > ?
+        AND c.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref = o.ref_id))
+      SELECT repo, state, runner, COUNT(*) AS n FROM picked
+      WHERE pick = 1 AND state IN ('running','queued','failed')
+        AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_ref = picked.ref_id)
+      GROUP BY repo, state, runner`, row => ({
+        repo: String(row["repo"]), state: row["state"] as "running" | "queued" | "failed",
+        runner: optStr(row["runner"]), count: Number(row["n"]),
+      }), ...projection.params, now.toISOString());
   }
 
   /** Aggregate families in SQL. A live older sibling counts the family once

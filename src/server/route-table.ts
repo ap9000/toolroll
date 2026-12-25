@@ -720,6 +720,8 @@ post("pages", "engine.browser.fill", "/engine/browser/fill", { ...SHARED_BROWSER
 post("pages", "engine.browser.close", "/engine/browser/close", { ...SHARED_BROWSER, jsonBody: true });
 // The engine API's Lead chat read: the person's central Lead conversation as structured data (no HTML), admitted as /chat is.
 // The engine API's Automations read: the flows the web /flows list shows, as data, admitted as /flows is.
+get("flows", "engine.workflows", "/engine/workflows", { limited: "collection", callers: ["cookie"], ...free });
+post("flows", "engine.workflow", "/engine/workflows", { limited: "collection", callers: ["cookie"], ...approver("Sign in to start a workflow.") });
 get("flows", "engine.automations", "/engine/automations", { limited: "resource", ...free });
 // The engine API's Projects read: the projects the person can see (as /projects lists them) and, for an approver from a
 // browser or this computer's session, the repositories the picker's own look finds that they could add. Writes nothing.

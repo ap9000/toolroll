@@ -167,7 +167,7 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
     }
   });
 
-  test("a commit handed over in Secure mode doesn't hide Land after a switch to Fast", async () => {
+  test.each(["clean", "marked"])("a commit handed over in Secure mode lands after a switch to Fast with a %s file in main", async file => {
     const { repo, evidenceRoot, store, taskId, head } = setupCompletedTask("so-land-switch-");
     try {
       setOwnerMode(store, "secure", "alex", NOW);
@@ -181,9 +181,15 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       };
       expect(await land1()).toMatchObject({ ok: true, mode: "handoff" });
       expect(keptHandoffOf(store, repo, taskId, head)).not.toBeNull();
+      if (file === "marked") {
+        execFileSync("git", ["update-index", "--assume-unchanged", "app.txt"], { cwd: repo });
+        writeFileSync(join(repo, "app.txt"), "local draft\n");
+      }
       setOwnerMode(store, "fast", "alex", NOW);
       expect(keptHandoffOf(store, repo, taskId, head)).toBeNull();
       expect(await land1()).toMatchObject({ ok: true, mode: "files" });
+      expect(readFileSync(join(repo, "app.txt"), "utf8")).toBe(file === "marked" ? "local draft\n" : "v1\n");
+      expect(readFileSync(join(repo, "feature.txt"), "utf8")).toBe("hello world\n");
     } finally { store.close(); }
   });
 

@@ -221,7 +221,7 @@ export function noteSignInProbe(store: Store, provider: string, state: string, n
   const pause = authPauseOf(store, provider);
   if (pause === null) return null;
   if (state === "signed-out" || state === "key-refused" || state === "missing-key") {
-    store.handle.prepare("UPDATE provider_auth_pause SET probe_saw_out = 1 WHERE id = ?").run(pause.id);
+    store.handle.prepare("UPDATE provider_auth_pause SET probe_saw_out = 1 WHERE id = ? AND probe_saw_out = 0").run(pause.id);
     return null;
   }
   if (state !== "connected" && state !== "key-works") return null;

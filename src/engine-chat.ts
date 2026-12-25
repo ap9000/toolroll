@@ -1,3 +1,4 @@
+import { workflowOperation } from "./chat-actions.js";
 /**
  * The engine API's Lead chat read (`GET /engine/chat`, contracts/engine-api.ts): the same central Lead conversation
  * `/chat` renders, projected as structured plain text, validated `ChatCard` blocks, and confirmable proposals — never
@@ -10,7 +11,8 @@ import type { Scope } from "./scope.js";
 import { projectName } from "./project.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
-import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
+import { cardPlainText } from "./card-render.js";
+import { cardInReach, publicCard, cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "./chat-controls.js";
 import { CHAT_TASK_ACTIONS, isChatTaskAction } from "./chat-task-actions.js";
 import { isCheckLevel } from "./check-levels.js";
@@ -340,6 +342,34 @@ export function phoneCardDisplay(proposal: LeadProposal, card: LeadChatCard, pre
   return undefined;
 }
 
+export const APP_CARD_BYTES = 24 * 1024;
+
+/** The parsed card belongs to this read. Remove whole trailing records, preserving each block's prefix and count. */
+function fitInformationCard(view: LeadChatCard): LeadChatCard {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  let size = bytes(view);
+  if (size <= APP_CARD_BYTES) return view;
+  // Prefer the original records to a second copy for text clients when space is tight.
+  if (view.card?.activity && view.lines.length) {
+    view.lines = [];
+    size = bytes(view);
+    if (size <= APP_CARD_BYTES) return view;
+  }
+  const blocks = view.card?.blocks ?? [];
+  for (const block of [...blocks].reverse()) {
+    if (block.kind !== "table" && block.kind !== "notes") continue;
+    const rows = block.kind === "table" ? block.rows : block.items;
+    const minimum = block.kind === "notes" ? 1 : 0;
+    while (rows.length > minimum && size > APP_CARD_BYTES && block.more < Number.MAX_SAFE_INTEGER) {
+      size -= bytes(rows.pop()) + (rows.length ? 1 : 0);
+      size += String(block.more + 1).length - String(block.more).length;
+      block.more++;
+    }
+    if (size <= APP_CARD_BYTES) return view;
+  }
+  return { ...view, card: null, lines: ["This view is too long. Ask the Lead for a smaller view."], links: [] };
+}
+
 export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision: Decision | null): LeadChatCard {
   const payload = proposal.payload;
   const text = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
@@ -363,22 +393,23 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   }
 
   if (isCardProposal(proposal)) {
-    const shown = cardOfProposal(proposal);
+    const saved = cardOfProposal(proposal);
+    const shown = saved && publicCard(saved, proposal.id);
     const links = shown?.buttons.map(one => parseLeadLink(one.label, one.path)) ?? [];
-    return {
+    return fitInformationCard({
       id: proposal.id,
       kind: proposal.kind,
       label: shown?.title ?? "Card",
       state: "pending",
       data: true,
-      lines: shown === null ? [cardPlainOf(proposal)] : [],
+      lines: shown === null ? [cardPlainOf(proposal)] : shown.activity ? cardPlainText(shown).split("\n") : [],
       card: shown,
       said: null,
       note: null,
       primary: null,
       dismissable: false,
       links,
-    };
+    });
   }
 
   if (proposal.kind === "control") {
@@ -413,6 +444,16 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   const flowHref = proposal.state === "confirmed" && outcome !== null && typeof outcome.href === "string" && FLOW_HREF.test(outcome.href) ? outcome.href : null;
   const reviewAction = proposal.kind === "action" ? sharedActionPayload(payload) : null;
   const pending = proposal.state === "pending" && !inert;
+  if (flowHref && workflowOperation(reviewAction?.operation)) return {
+    id: proposal.id, kind: "action", label: reviewAction.operation === "flow_create" ? "Workflow created" : "Workflow started",
+    state: "confirmed", data: false, lines: [], card: null, said: null, note: null, primary: null, dismissable: false,
+    links: [parseLeadLink("Open workflow", flowHref)],
+  };
+  if (pending && workflowOperation(reviewAction?.operation)) return {
+    id: proposal.id, kind: "action", workflow: true, label: reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
+    state: "pending", data: false, lines: [], card: null, said: null, note: null, links: [], dismissable: true,
+    primary: { kind: "link", label: "Review workflow", href: sharedActionReviewPath(proposal.id), task: null, tab: null },
+  };
 
   let primary: LeadChatCard["primary"] = null;
   if (pending) {
@@ -446,7 +487,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
       links.push(parseLeadLink(proposal.kind === "task" ? "Open the new task" : "Open the task", taskHref(filedTask)));
     }
     if (flowHref !== null) {
-      links.push(parseLeadLink("Open the flow", flowHref));
+      links.push(parseLeadLink("Open workflow", flowHref));
     }
   } else if (task !== "" && TASK_ID_RE.test(task)) {
     links.push(parseLeadLink(`Peek ${task}`, taskHref(task)));
@@ -480,6 +521,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
 }
 
 export type LeadChatReadInput = {
+  repos?: readonly string[];
   room: string;
   session: number | null;
   leadName: string;
@@ -520,7 +562,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
   const messages: LeadChat["messages"] = displayLeadMessages(input.messages.filter(m => m.text !== "" || !removed.has(m.id))).map(m => {
     const cards: LeadChatCard[] = m.role === "operator" || (m.turn === null && !m.carried)
       ? []
-      : cardsFirst(proposalsFor(m, input.proposals)).map(p => {
+      : cardsFirst(proposalsFor(m, input.proposals).filter(p => cardInReach(p, input.repos ?? []))).map(p => {
           const decision = typeof p.payload["decision"] === "number" ? input.decisions.get(p.payload["decision"]) ?? null : null;
           const card = projectLeadCard(p, inert, decision);
           if (!card.data && card.state === "pending" && card.primary?.kind === "confirm") {

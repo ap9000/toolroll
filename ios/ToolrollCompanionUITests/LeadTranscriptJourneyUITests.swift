@@ -13,6 +13,47 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         return app.descendants(matching: .any)["Message"].firstMatch
     }
 
+    func testBuildersAndProjects() {
+        for mode in ["light", "dark"] {
+            launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])
+            let first = waitFor("Design Studio, 3 of 8 running")
+            if !first.isHittable { app.swipeDown() }
+            XCTAssertTrue(first.isHittable)
+            XCTAssertTrue(waitFor("Office Mini, 0 of 4 running").isHittable)
+            waitFor("3 running")
+            waitFor("1 failed · 4 queued")
+            waitFor("2 running, 1 queued")
+            XCTAssertFalse(element(containing: "Automatic approvals").exists)
+            XCTAssertFalse(app.staticTexts["Builders"].exists)
+            XCTAssertFalse(app.staticTexts["Projects"].exists)
+            XCTAssertFalse(element(containing: "Customer support and order history").exists)
+            XCTAssertFalse(button("Open on Mac").exists)
+            XCTAssertFalse(button("More: Builders").exists)
+            shot("lead-builders-\(mode)")
+            let expand = button("5 more")
+            if !expand.isHittable { expand.scrollIntoViewIfNeeded(in: app) }
+            XCTAssertGreaterThanOrEqual(expand.frame.height, 44)
+            expand.tap()
+            let last = waitFor("Customer support and order history")
+            last.scrollIntoViewIfNeeded(in: app)
+            XCTAssertTrue(last.isHittable)
+            expand.scrollIntoViewIfNeeded(in: app)
+            expand.tap()
+            waitGone("Customer support and order history")
+
+            launch(["--demo", "--lead-tab", "--sample-quiet", "--scheme", mode, "--lead-scroll-message", "56"])
+            waitFor("0 running")
+            waitFor("16 queued")
+            waitFor("Mac Studio, 0 of 8 running")
+            XCTAssertFalse(element(containing: "0 failed").exists)
+            shot("lead-quiet-\(mode)")
+            let more = button("8 more")
+            XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+            more.tap()
+            waitFor("Inventory")
+        }
+    }
+
     func testKeyboardKeepsLastRowVisible() {
         for direct in [false, true] {
             launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))

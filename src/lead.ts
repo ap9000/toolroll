@@ -1074,7 +1074,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const pendingLedger: LeadStepInput[] = [];
   const flushStepLedger = (): void => {
     if (pendingLedger.length === 0) return;
-    setImmediate(() => {
+    store.deferTelemetry(() => {
       try {
         briefly(store, () => {
           const state = store.getLeadTurn(turnId)?.state;

@@ -10,8 +10,8 @@ export function canvasEscape(event: KeyboardEvent, history = false) {
     !document.querySelector('[role=dialog]:not([data-canvas-pane]):not([hidden]),dialog[open],[role=menu]:not([hidden]),[aria-expanded=true][aria-haspopup]');
 }
 
-export function move(card: HTMLElement, opening: boolean, update: () => void) {
-  const pane = () => document.querySelector<HTMLElement>("[data-canvas-pane]");
+export function move(card: HTMLElement, opening: boolean, update: () => void, selector = "[data-canvas-pane]") {
+  const pane = () => document.querySelector<HTMLElement>(selector);
   const from = opening ? card : pane();
   if (!from || document.hidden) { flushSync(update); return; }
   if (reduced()) {

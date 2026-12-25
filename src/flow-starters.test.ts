@@ -15,6 +15,7 @@ import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { flowFromSteps, validateFlowDefinition, withinHours } from "./flows.js";
 import { addFlowTriggerTo, runFlowTriggers, type TriggerIo } from "./flow-triggers.js";
 import { starterForWork, starterOf, startersFor, switchOnStarter, STARTER_FLOWS } from "./flow-starters.js";
+import { PROVENANCE_REPOSITORY } from "./toolroll-update.js";
 import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-09-30T09:00:00.000Z");
@@ -30,6 +31,7 @@ beforeEach(() => {
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/alex/shop.git"]);
   execFileSync("git", ["init", "-q", plain]);
   store = openStore(join(dir, "orders.db"));
+  store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -55,9 +57,12 @@ describe("starter flows", () => {
     expect(flowDefinitionOf(store.getFlow(issues.flow)!)!.stages.find(one => one.kind === "update")).toMatchObject({ close: false });
 
     // Not on GitHub: the GitHub starters say so and make nothing; the overnight queue still works.
-    expect(startersFor(store, plain).map(one => one.blocked)).toEqual(["This project isn't on GitHub, so this can't watch it.", "This project isn't on GitHub, so this can't watch it.", null, null]);
-    expect(switchOnStarter(store, starterOf("ci-fix")!, plain, "alex", T0, dir)).toEqual({ ok: false, said: "This project isn't on GitHub, so this can't watch it." });
+    const NO_ADDRESS = "Toolroll doesn't have this project's GitHub address yet. Add it with toolroll repos add <folder> --remote <address>.";
+    expect(startersFor(store, plain).map(one => one.blocked)).toEqual([NO_ADDRESS, NO_ADDRESS, null, null]);
+    expect(switchOnStarter(store, starterOf("ci-fix")!, plain, "alex", T0, dir)).toEqual({ ok: false, said: NO_ADDRESS });
     expect(store.listFlows([plain])).toEqual([]);
+    store.upsertProject(plain, "plain", T0, { remoteUrl: "https://gitlab.com/example/plain.git" });
+    expect(startersFor(store, plain)[0]!.blocked).toBe("This project isn't on GitHub, so this can't watch it.");
     expect(switchOnStarter(store, starterOf("overnight")!, plain, "alex", T0, dir)).toMatchObject({ ok: true });
     // Only the plane review opens pull requests, and none merges.
     for (const starter of STARTER_FLOWS) expect(starter.steps.some(step => step.kind === "pull-request")).toBe(starter.id === "plane-review");
@@ -83,6 +88,8 @@ describe("starter flows", () => {
     const own = join(dir, "own");
     mkdirSync(own);
     writeFileSync(join(own, "package.json"), JSON.stringify({ name: "toolroll" }));
+    expect(startersFor(store, own).find(row => row.id === "plane-review")!.does.join(" ")).toContain("Toolroll's settings");
+    store.upsertProject(own, "own", T0, { remoteUrl: PROVENANCE_REPOSITORY });
     const ours = switchOnStarter(store, starterOf("plane-review")!, own, "alex", T0, dir) as { flow: number };
     const ourStages = flowDefinitionOf(store.getFlow(ours.flow)!)!.stages;
     expect(ourStages[0]!.instructions).toContain("This project is Toolroll itself, so the fix belongs here.");

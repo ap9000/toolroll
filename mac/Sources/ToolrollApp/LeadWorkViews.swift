@@ -325,6 +325,7 @@ struct LeadTranscript: View {
     @State private var scroll = ScrollState()
     @State private var pages = CanvasPageSession()
     @State private var window = LeadPageWindow()
+    @State private var workflow: LeadChatCard?
     @Namespace private var pageTransition
     @FocusState private var pageFocus: String?
     @FocusState private var composer: Bool
@@ -459,6 +460,7 @@ struct LeadTranscript: View {
             }
             .onChange(of: store.leadChat.session) { before, _ in
                 guard before != nil else { return }
+                workflow = nil
                 memory = LeadThreadMemory()
                 sentHere = false
                 scroll.follow.resume()
@@ -466,8 +468,13 @@ struct LeadTranscript: View {
             }
         }
         .modifier(CanvasPageSplit(store: store, pages: pages, scope: .project(""), running: store.leadIsWorking,
-                                  namespace: pageTransition, composer: $composer, hasComposer: false, reply: true))
-        .onChange(of: store.pageSessionID) { pages.close(); window = LeadPageWindow() }
+                                  namespace: pageTransition, composer: $composer, hasComposer: false, reply: true,
+                                  workflow: workflow, closeWorkflow: {
+            if let workflow { pageFocus = "workflow-\(workflow.id)" }
+            workflow = nil
+            if !store.activeProfile.isDemo { Task { await store.refreshLeadChat() } }
+        }))
+        .onChange(of: store.pageSessionID) { workflow = nil; pages.close(); window = LeadPageWindow() }
         .onChange(of: pages.open) { _, open in
             if !open { pageFocus = pages.opener; window.revision += 1 }
         }
@@ -525,6 +532,7 @@ struct LeadTranscript: View {
             LeadPageRows(refs, window: $window) { page in
                 let id = "reply-\(page.id)"
                 Button {
+                    workflow = nil
                     pages.showReply(page, client: store.activeProfile.isDemo ? nil : store.client,
                                     demo: store.activeProfile.isDemo, editable: window.canEdit)
                 } label: { LeadPageLabel(page) }
@@ -553,6 +561,21 @@ struct LeadTranscript: View {
             isTakingBack: store.isTakingBackLeadMessage,
             onTakeBack: { Task { _ = await store.takeBackLeadMessage(messageId: message.id) } },
             onSelectAskOption: { option in Task { _ = await store.sendLeadMessage(option) } },
+            workflowLabel: { card in
+                let id = "workflow-\(card.id)"
+                return AnyView(Button {
+                    pages.close()
+                    workflow = card
+                } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
+                .buttonStyle(.plain)
+                .focused($pageFocus, equals: id)
+                .disabled(pages.writing || pages.applying)
+                .background {
+                    if !reduceMotion && workflow?.id != card.id {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    }
+                })
+            },
             onConfirmProposal: { card in Task { await store.confirmLeadProposal(card) } },
             onDismissProposal: { card in Task { await store.dismissLeadProposal(card) } },
             onOpenLink: { link in Task { await store.openLeadLink(link) } },

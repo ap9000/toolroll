@@ -220,6 +220,8 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
+            if http.statusCode == 409, type == WorkflowReview.self,
+               let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["words"] as? String)
                 ?? (obj?["message"] as? String)
@@ -434,12 +436,12 @@ public actor ToolrollClient {
         sessionRenewed = handler
     }
 
-    private func renewingStaleSession<T>(renewOnRedirect: Bool = false, _ op: () async throws -> T) async throws -> T {
+    private func renewingStaleSession<T>(renewOnStatus: Int? = nil, _ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
         } catch {
             if !Self.isStaleSession(error) {
-                guard renewOnRedirect, case ToolrollClientError.httpStatus(303, _) = error else { throw error }
+                guard case ToolrollClientError.httpStatus(let status, _) = error, status == renewOnStatus else { throw error }
             }
             guard await reconnectLocalSession() else { throw error }
             return try await op()
@@ -1028,7 +1030,7 @@ public actor ToolrollClient {
     public func fetchWhatsNew(before: String?) async throws -> WhatsNew? {
         struct Hello: Decodable { let responses: [String]? }
         do {
-            return try await renewingStaleSession(renewOnRedirect: true) {
+            return try await renewingStaleSession(renewOnStatus: 303) {
                 if before == nil {
                     let hello = try await send(makeRequest(path: "/engine/hello"), as: Hello.self,
                                                allowRedirects: false, preserveForbidden: true)
@@ -1700,7 +1702,34 @@ public actor ToolrollClient {
         return Self.parseProjectSettingsHTML(html, repo: repo, nativeTurbo: canEditTurboHere)
     }
 
-    private var canEditTurboHere: Bool {
+    private var canEditTurboHere: Bool { canConfirmWorkflow }
+
+    public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
+        let query = Self.formEncoded([("offset", String(offset))] + (project.map { [("project", $0)] } ?? []))
+        return try await send(try makeRequest(path: "/engine/workflows?" + query), as: WorkflowList.self, allowRedirects: false)
+    }
+
+    public func workflowReview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        try await workflowPost(input, nil, WorkflowReview.self)
+    }
+
+    public func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview) async throws -> WorkflowResult {
+        try await workflowPost(input, review, WorkflowResult.self)
+    }
+
+    private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type) async throws -> T {
+        guard canConfirmWorkflow, case .localSession(let session) = transport else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in locally to use workflows.")
+        }
+        var fields = [("csrf", session.csrf), ("step", review == nil ? "preview" : "confirm"),
+                      ("workflow", String(decoding: try JSONEncoder().encode(input), as: UTF8.self))]
+        if let review { fields += [("nonce", review.nonce), ("digest", review.digest)] }
+        let request = try makeRequest(path: "/engine/workflows", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: type, allowRedirects: false, fields: fields)
+    }
+
+    public var canConfirmWorkflow: Bool {
         guard case .localSession(let local) = transport else { return false }
         return local.authMethod != .localOwnerProver
     }
@@ -2823,33 +2852,32 @@ public actor ToolrollClient {
         }
     }
 
+    private func liveBytes(rooms: [String]) async throws -> URLSession.AsyncBytes {
+        var comps = URLComponents()
+        comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
+        let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await renewingStaleSession(renewOnStatus: 401) {
+            try Task.checkCancellation()
+            var request = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
+            request.timeoutInterval = LiveStreamPolicy.tickTimeout
+            request.setValue("1", forHTTPHeaderField: "x-toolroll-live")
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirectSessionDelegate.shared)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                bytes.task.cancel()
+                throw ToolrollClientError.httpStatus(status, "")
+            }
+            return bytes
+        }
+    }
+
     public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
         await renewAfterRestart()
-        let reqResult = Result { () throws -> URLRequest in
-            var comps = URLComponents()
-            comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
-            let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
-            var r = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
-            r.timeoutInterval = 3600
-            // Named frames: a `hello` first and a `tick` every 15 s, so a dead stream is told from a quiet one.
-            r.setValue("1", forHTTPHeaderField: "x-toolroll-live")
-            return r
-        }
-        let urlSession = self.session
         return AsyncStream { continuation in
             let task = Task {
-                guard case .success(let request) = reqResult else {
-                    continuation.yield(.ended)
-                    continuation.finish()
-                    return
-                }
                 do {
-                    let (bytes, response) = try await urlSession.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        continuation.yield(.ended)
-                        continuation.finish()
-                        return
-                    }
+                    let bytes = try await self.liveBytes(rooms: rooms)
+                    defer { bytes.task.cancel() }
                     var eventName = ""
                     var dataLines: [String] = []
                     var lineBytes: [UInt8] = []

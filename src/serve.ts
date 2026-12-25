@@ -53,6 +53,7 @@ import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFol
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
+import { writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
@@ -239,7 +240,7 @@ import { settleInterruptedDirectCards } from './direct-chat-card.js';
 import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
-import { createCompanionPush } from './companion/push.js';
+import { createCompanionPush, getOrCreateStoreApnsCoordinator } from './companion/push.js';
 import { terminalAccess } from './companion/terminal-access.js';
 import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
@@ -277,6 +278,8 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+backgroundWrites,
+briefly,
 isDatabaseBusy,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
@@ -943,7 +946,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
     const flushBudget = () => {
       try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
-      if (!leadClosing && options.rehearsal !== true) engineHandlers.upkeep();
+      if (!leadClosing && options.rehearsal !== true) {
+        // Like the queue timers, let busy upkeep retry next tick without holding up HTTP.
+        backgroundWrites(store, () => engineHandlers.upkeep());
+        void backgroundWrites(store, updateActivities);
+      }
     };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
@@ -2731,13 +2738,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (!options.backgroundChecks) void syncLibrary();
     team.start();
     personalQueue.start();
-    const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
-      live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
-        end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
-      provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
-      fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
-      // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
-      ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    const runFollow = async (trigger: "receipt" | "sweep") => {
+      // Even an idle pass opens a write transaction to settle expired turns. Wait off the console thread.
+      if (!await writerFree(store, WRITER_WAIT_MS, { shouldStop: () => leadClosing })) return;
+      return runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
+        live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
+          end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
+        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
+        // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
+        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    };
     // Safety fallback sweep (10 s) for commitments and non-worker transitions; worker done receipts wake immediately via WakeHub below.
     leadMaintenance = startMaintenance({ intervalMs: 10_000, shouldStop: () => leadClosing,
       run: () => runFollow("sweep"),
@@ -2769,8 +2780,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   let libraryFirstAt = Number.POSITIVE_INFINITY;
   let libraryFirst: ReturnType<typeof setTimeout> | null = null;
   const LIBRARY_FIRST_DELAY_MS = 15_000;
+  // The first timer and the recurring pass must not interleave projections from different snapshots.
+  let indexing = false;
   async function syncLibrary() {
-    if (leadClosing || store.isDemo()) return;
+    if (leadClosing || indexing || store.isDemo()) return;
+    indexing = true;
     try {
       const file = store.databaseFile();
       const shown = visibleNow();
@@ -2781,7 +2795,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } catch {
       // The next maintenance pass retries. Reads still recheck the native source.
       libraryState = "delayed";
-    }
+    } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
@@ -2819,9 +2833,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // grant past its expiry, a stalled update, old coordinator proposals. (Lead turns past their deadline are the
         // follow pass's, which settles them even while an update drains.)
         const at = clock();
-        store.closeExpiredModes(at);
-        closeExpiredUnattendedGrants(store, at);
-        store.sweepCoordinatorProposals(at);
+        try {
+          briefly(store, () => {
+            store.closeExpiredModes(at);
+            closeExpiredUnattendedGrants(store, at);
+            store.sweepCoordinatorProposals(at);
+          }, 25);
+        } catch (error) { if (!isDatabaseBusy(error)) throw error; } // Still expired. Retry cleanup next pass.
         // The demo's scripted story, if a beat timer missed (its pages only read it).
         try { options.demoLead?.advance(at); } catch { /* the next pass tries again */ }
         const databaseFile = store.databaseFile();
@@ -3074,6 +3092,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     credentials: sharedCredentialBroker,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
+  // Only the console knows which projects this phone can see. Use the same Work page and extra asks as work.rows.
+  let sendingActivities = false;
+  async function updateActivities() {
+    if (sendingActivities) return;
+    sendingActivities = true;
+    try {
+      if (store.isDemo() || !phoneAccessRef?.enabled()) return;
+      if (!store.handle.prepare("SELECT 1 FROM companion_push_token WHERE kind='liveactivity' LIMIT 1").get()) return;
+      const configDir = options.configDir ?? (readFile === null ? undefined : dirname(readFile));
+      if (configDir === undefined) return;
+      const sender = getOrCreateStoreApnsCoordinator(store, { configDir, clock: () => clock().getTime() });
+      await sender?.syncLiveActivities(name => asActor(name, () => {
+        if (leadClosing || !phoneAccessRef?.enabled()) return null;
+        const access = workAccess();
+        // Read every few seconds while a phone shows it, so nothing is counted again until something changes.
+        return chromeReads.read(`activity:${name}:${JSON.stringify(access)}`, () => {
+          const page = sharedIndexPage(access, { limit: 1, root: evidenceRoot });
+          const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
+            { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
+          const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || visible(one.repo));
+          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length };
+        });
+      }));
+    } catch { /* Best effort. The next upkeep retries without logging phone data. */ }
+    finally { sendingActivities = false; }
+  }
   const companionPush = createCompanionPush({ store });
   const companionUpdate = createCompanionUpdate({
     runtime: handlerRuntime,

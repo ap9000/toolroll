@@ -51,6 +51,7 @@ const LIMITED_ACCESS = {
   'flows.new': 'resource', 'flows.gallery': 'resource', 'flows.page': 'resource',
   // The engine API's Automations read, admitted as /flows is.
   'engine.automations': 'resource',
+  'engine.workflows': 'collection', 'engine.workflow': 'collection',
   // The engine API's Projects read, admitted as /projects is.
   'engine.projects': 'unscoped',
   'flow.insights': 'resource', 'flow.scripts': 'resource', 'flow.export': 'resource', 'flow.page': 'resource',

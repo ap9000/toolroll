@@ -286,25 +286,25 @@ async function newFlow(name, stages, start) {
 const zone = (x, y = 0) => ({ x, y, w: 260, h: 300, color: "blue" });
 const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
 async function addCard(title, details) {
-  // New card is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
-  // The primary can turn from New card into Review between looking and pressing (a subagent's card starts waiting on
-  // you, live): whatever opened then is closed and New card is asked for again. Each press is bounded: the button found
-  // as New card can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
-  // and a menu opened while New card still holds as the primary has no New card of its own.
+  // New run is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
+  // The primary can turn from New run into Review between looking and pressing (a subagent's card starts waiting on
+  // you, live): whatever opened then is closed and New run is asked for again. Each press is bounded: the button found
+  // as New run can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
+  // and a menu opened while New run still holds as the primary has no New run of its own.
   const titleField = page.locator('[data-view="flow-drawer"] input[aria-label="Title"]');
   const press = one => one.click({ timeout: 5_000 }).then(() => true, () => false);
   for (let attempt = 1; ; attempt += 1) {
     const primary = page.locator('[data-flow-new-card]:visible');
     const pressed = await primary.count() > 0 ? await press(primary.first())
-      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New card")'));
+      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New run")'));
     if (pressed && await titleField.waitFor({ timeout: 5_000 }).then(() => true, () => false)) break;
-    if (attempt === 3) throw new Error(`New card didn't open (tried ${attempt} times)`);
+    if (attempt === 3) throw new Error(`New run didn't open (tried ${attempt} times)`);
     await page.keyboard.press("Escape");
     await page.locator('[data-view="flow-drawer"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
   }
   await titleField.fill(title);
   if (details) await page.fill('textarea[aria-label="Details"]', details);
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   // The card is on the canvas before anything else happens: the canvas re-renders live as a subagent moves cards, and a
   // click in the middle of that re-render can miss (gate run 2059: the second of three cards in a row).
   await page.locator("[data-card]", { hasText: title }).first().waitFor({ timeout: 30_000 });
@@ -956,6 +956,63 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
   await phone.locator("form#put-away").waitFor({ timeout: 15_000 });
   await settle(phone);
   await phone.screenshot({ path: join(w.out, "put-away-preview-phone.png") });
+  // The same tasks can be selected and archived by hand on both screens. Search appears once the list is long.
+  const others = ["one", "two", "three", "four"].map(name => `tidy-other-${name}`);
+  for (const id of others) {
+    cli(["task", "add", `Spare note ${id.slice(11)}`, "--id", id, "--repo", repo]);
+    sql(`UPDATE task SET state = 'done', updated_at = '2026-01-05T10:00:00.000Z' WHERE id = '${id}'`);
+  }
+  for (const screen of [page, phone]) {
+    await watchHydration(screen);
+    for (const stale of [true, false]) {
+      await gotoSettled(screen, `${base}/?view=needs-you`);
+      await untilHydrated(screen);
+      const search = screen.getByRole("searchbox", { name: "Search this page" });
+      await search.fill("no such task here");
+      await screen.getByText("No matches on this page.").waitFor();
+      await search.fill("Old");
+      if (!(await screen.locator("[data-work-select-toggle]").count())) await screen.getByLabel("More task tools").click();
+      await screen.getByRole("button", { name: "Select", exact: true }).first().click();
+      if (stale) {
+        // A ticked task that a change takes out of the search is dropped: no act reaches a task that isn't on screen.
+        const title = (id, words) => { sql(`UPDATE task SET title = '${words}' WHERE id = '${id}'`); return screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge"))); };
+        await title("tidy-old-copy", "Notice one");
+        await title("tidy-old-banner", "Notice two");
+        await search.fill("notice");
+        for (const id of ["tidy-old-copy", "tidy-old-banner"]) await screen.locator(`[data-work-pick="${id}"]`).check();
+        await title("tidy-old-copy", "Old onboarding copy");
+        await screen.locator('[data-row="tidy-old-copy"]').waitFor({ state: "detached" });
+        await screen.locator("[data-work-select-bar]").getByText("1 selected", { exact: true }).waitFor();
+        await title("tidy-old-banner", "Old launch banner");
+        await search.fill("Old");
+      }
+      await screen.locator('[data-work-pick="tidy-old-copy"]').check();
+      // The page takes in a change between the two ticks: the first tick stays.
+      sql(`UPDATE task SET title = 'Old launch banner, renamed' WHERE id = 'tidy-old-banner'`);
+      await screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge")));
+      await screen.locator('[data-row="tidy-old-banner"]').getByText("Old launch banner, renamed").waitFor();
+      await screen.locator('[data-work-pick="tidy-old-banner"]').check();
+      await screen.locator("[data-work-select-bar]").getByRole("button", { name: "Archive", exact: true }).click();
+      const confirm = screen.getByRole("button", { name: "Archive 2 tasks" });
+      await confirm.waitFor();
+      if (stale) sql(`UPDATE task SET title = 'Old launch banner for ${"international subscribers ".repeat(5)}' WHERE id = 'tidy-old-banner'`);
+      if (await screen.evaluate(() => document.querySelector(".so-work-batch").scrollWidth > document.querySelector(".so-work-batch").clientWidth)) throw new Error("Archive preview overflowed");
+      await confirm.click();
+      if (stale) {
+        await screen.locator("[data-work-said]").filter({ hasText: "Stopped at" }).waitFor();
+        if (archivedNow().length) throw new Error("A changed selection was archived");
+      }
+    }
+    await screen.locator("[data-work-said]").getByText("2 archived.").waitFor();
+    sql("UPDATE task SET title = 'Old launch banner' WHERE id = 'tidy-old-banner'");
+    if (archivedNow().length !== 2) throw new Error("The selection was not archived");
+    if (await screen.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Work overflowed");
+    for (const id of ["tidy-old-copy", "tidy-old-banner"]) {
+      await screen.goto(`${base}/?view=archived`);
+      await Promise.all([screen.waitForNavigation(), screen.locator(`[data-row="${id}"] [data-tidy-act="restore"] button`).click()]);
+    }
+  }
+  sql("UPDATE task SET state = 'cancelled' WHERE id LIKE 'tidy-other-%'");
   await putPhoneDown();
 });
 
@@ -3861,7 +3918,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.reload(); await page.waitForSelector("[data-zone]");
     // Edit flow is in the flow's More menu.
     await page.locator("[data-flow-menu]:visible").first().click();
-    await page.click('.k-menu button:has-text("Edit flow")');
+    await page.click('.k-menu button:has-text("Edit workflow")');
     await page.locator('[data-zone="wait"]').click({ position: { x: 24, y: 14 } });
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");
@@ -4751,7 +4808,9 @@ await journey("pages", SCRIPTED, "The demo starts with flows already moving, and
     await visitor.fill('input[name="name"]', started.login.name); await visitor.fill('input[name="token"]', password);
     await Promise.all([visitor.waitForNavigation(), visitor.press('input[name="token"]', "Enter")]);
     await visitor.goto(`${started.url}/flows`);
-    const text = await visitor.locator("body").innerText();
+    await visitor.getByLabel("Project", { exact: true }).selectOption({ label: "web-console" });
+    await visitor.locator("[data-workflow-picker] [data-flow]", { hasText: "Support desk" }).waitFor();
+    const text = await visitor.locator("[data-workflow-picker]").innerText();
     await context.close();
     if (!/Customer replies/.test(text) || !/Support desk/.test(text)) throw new Error(`the demo's flows: ${text.slice(0, 300)}`);
   } finally { await stopGroups([demo.pid]); }
@@ -5860,17 +5919,16 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
   const install = fresh.laptop, on = install.page;
   try {
     if (laptopRows("SELECT COUNT(*) AS n FROM web_session WHERE authority = 'local-owner'")[0].n === 0) await on.goto(install.link);
-    // Flows → Try an example: making a flow is more than attended work on a task, which a local owner can't do.
+    // Workflows: making one is more than attended work on a task, which a local owner can't do.
     const flowsBefore = laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n;
-    const tryExample = async () => {
-      await on.goto(`${install.base}/flows`);
-      const button = on.locator('form[action="/flows/example"] button[type="submit"]');
-      await waitFor(button, "Try an example", { timeoutMs: 15_000, seen: () => saysNow(on) });
-      return Promise.all([on.waitForNavigation(), button.click()]);
-    };
-    await tryExample();
+    await on.goto(`${install.base}/flows`);
+    await waitFor(on.locator("[data-workflow-picker] .wf-row").first(), "the workflow templates", { timeoutMs: 15_000, seen: () => saysNow(on) });
+    // The act itself, posted as the page would: refused with the same words, and nothing made.
+    const act = await on.request.post(`${install.base}/flows/example`, { form: { csrf: await csrfOf(on) }, headers: await keyedHeaders(on, { origin: install.base }), maxRedirects: 0 });
+    const words = await act.text();
+    if (act.status() !== 403 || !words.includes("Set a password to do this.")) throw new Error(`the refusal: ${act.status()} ${words.slice(0, 300)}`);
     const refused = await saysNow(on);
-    if (!refused.includes("Set a password to do this.")) throw new Error(`the refusal says: ${refused}`);
+    if (!refused.includes("Set a password to do this.")) throw new Error(`Workflows says: ${refused}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore) throw new Error("a refused act made a flow");
     const setLink = on.locator('a[href^="/password/set"]', { hasText: "Set a password" }).first();
     await waitFor(setLink, "Set a password", { timeoutMs: 10_000 });
@@ -5896,12 +5954,17 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     const sessions = laptopRows("SELECT authority FROM web_session");
     if (sessions.length !== 1 || sessions[0].authority !== "full") throw new Error(`after setting it, sessions are ${JSON.stringify(sessions)}`);
     if (laptopRows("SELECT password_set FROM approver")[0]?.password_set !== 1) throw new Error("the password wasn't recorded as set");
-    // The example flow drafts a reply to its sample card at once. The install stops a moment later, so the draft usually
-    // never starts; when it does, it is answered here, like every other model call in a scripted run.
-    script({ role: "draft", when: [/Do you ship to Canada\?/], answer: { text: "Hi Sam,\n\nYes, we ship to Toronto. Orders to Canada take about a week to arrive." } });
     // The act, again: now it goes through, as a full session with this browser's fresh key.
-    await tryExample();
-    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Try an example went to ${on.url()}: ${await saysNow(on)}`);
+    const picker = on.locator("[data-workflow-picker]"), search = await picker.locator(".wf-search").boundingBox();
+    // The list keeps the page's margins: it touches neither the sidebar nor the window's edge.
+    if (search === null || search.x < 208 + 16 || search.x + search.width > on.viewportSize().width - 16) throw new Error(`the list runs to the edge: ${JSON.stringify(search)}`);
+    await picker.locator(".wf-row", { hasText: "Coding workflow" }).first().click();
+    await picker.getByRole("textbox").first().fill("Shop replies");
+    await picker.getByRole("button", { name: "Review", exact: true }).click();
+    await picker.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await picker.getByText("Workflow created.", { exact: true }).waitFor();
+    await Promise.all([on.waitForNavigation(), picker.getByRole("link", { name: "Open", exact: true }).click()]);
+    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Open went to ${on.url()}: ${await saysNow(on)}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore + 1) throw new Error("no flow was made after setting a password");
     await bothSizes(on, "11-act-done", "easy-start");
     return { password: "set", flow: new URL(on.url()).pathname };

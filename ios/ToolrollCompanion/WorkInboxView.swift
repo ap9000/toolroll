@@ -148,7 +148,12 @@ struct WorkInboxView: View {
             }
             .softTopScrollEdge()
             .composerBar {
-                if !appState.isTerminal { homeComposer }
+                if !appState.isTerminal {
+                    VStack(alignment: .leading, spacing: 0) {
+                        PhoneWorkflowButton(app: appState)
+                        homeComposer
+                    }
+                }
             }
             .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
             .onDisappear { promptFocused = false }

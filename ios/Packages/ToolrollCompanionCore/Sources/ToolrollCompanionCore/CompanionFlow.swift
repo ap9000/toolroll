@@ -304,3 +304,55 @@ extension DemoCompanionSource {
         }
     }
 }
+
+private struct WorkflowQuery: Encodable, Sendable {
+    let project: String?
+    let offset: Int
+}
+
+private struct WorkflowParams: Encodable, Sendable {
+    let workflow: WorkflowInput
+    var verb: String?
+    var action: String?
+    var digest: String?
+    var nonce: String?
+    var challenge: String?
+    var assertion: WebAuthnAssertion?
+    var idempotencyKey: String?
+}
+
+public extension CompanionDataSource {
+    func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+}
+
+extension LiveCompanionSource {
+    public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
+        try await client.call("workflow.list", params: WorkflowQuery(project: project, offset: offset))
+    }
+    public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
+        catch let error as CompanionRPCError where error.code == "invalid_params" {
+            if let issue = try? JSONDecoder().decode(WorkflowFieldError.self, from: Data(error.message.utf8)) { throw issue }
+            throw error
+        }
+    }
+    public func workflowChallenge(_ input: WorkflowInput, review: WorkflowReview) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: WorkflowParams(workflow: input, verb: "flow", action: "workflow",
+            digest: review.digest, nonce: review.nonce))
+    }
+    public func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview, challenge: String, assertion: WebAuthnAssertion) async throws -> WorkflowResult {
+        try await client.call("workflow.confirm", params: WorkflowParams(workflow: input, digest: review.digest,
+            nonce: review.nonce, challenge: challenge, assertion: assertion, idempotencyKey: UUID().uuidString.lowercased()))
+    }
+}

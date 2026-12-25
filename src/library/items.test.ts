@@ -10,7 +10,8 @@ import { canvasIdKey } from "../companion/canvas.js";
 import { libraryActor, libraryIdentity } from "./access.js";
 import { prepareWorkspaceRevision } from "../workspace-revision.js";
 import { libraryList } from "./search.js";
-import { indexLibrary, indexLibraryOffThread } from "./indexer.js";
+import { raceWrite } from "../../test/writer-race.js";
+import { indexLibrary, indexLibraryOffThread, stopLibraryIndexing } from "./indexer.js";
 import { libraryDetail, libraryImage } from "./items.js";
 import { AttachmentFiles, chatAttachmentsRootFor } from "../companion/attachments.js";
 import { storeEvidence } from "../evidence.js";
@@ -54,7 +55,19 @@ test("native origins survive repeated indexing, preserve pins, task IDs and capt
     storeEvidence(store,w.base,run,"report","report.json",Buffer.from(JSON.stringify(report)),"scout report",now);
     const alex = libraryActor(store,"alex",1,()=>true,"chat")!;
     const index = () => indexLibrary(store,w.base,()=>true,()=>w.home);
-    await indexLibraryOffThread(store,join(w.base,"test.db"),w.base,[w.repo],w.home);
+    const offThread = () => indexLibraryOffThread(store,join(w.base,"test.db"),w.base,[w.repo],w.home);
+    const elapsed = await raceWrite(store, () => expect(offThread()).rejects.toMatchObject({ errcode: 5 }));
+    expect.soft(elapsed).toBeLessThan(250);
+    expect(db.prepare("SELECT id FROM library_item").all()).toEqual([]);
+    // Shutdown between items leaves only a complete item. The next pass picks up the rest.
+    const detach = store.onCommit(() => {
+      detach();
+      setImmediate(() => { void stopLibraryIndexing(); });
+    });
+    await expect(offThread()).rejects.toThrow(/stopped/);
+    expect(db.prepare("SELECT id FROM library_item").all()).toHaveLength(1);
+    expect(db.prepare("SELECT item_id FROM library_origin JOIN library_search_doc USING(item_id)").all()).toHaveLength(1);
+    await offThread();
     const rows = libraryList(alex,{},now).items;
     expect(rows.map(i=>i.kind).sort()).toEqual(["canvas","file","reference","report"]);
     const previous = revision.current();

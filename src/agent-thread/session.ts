@@ -11,7 +11,7 @@ import { userFrame } from "../live-input.js";
 import { cleanLiveText, createLiveRecorder, HIDDEN_LINE, liveSecretHit, parseLiveRecords, serializeLiveRecord, type LiveRecord, type LiveRecorder } from "../live-records.js";
 import { CLAUDE_EXACT } from "../model-catalog.js";
 import { agentModelName } from "../model-names.js";
-import type { Store } from "../store.js";
+import { lastingWrites, type Store } from "../store.js";
 import { primaryResultEvent } from "../stream-scope.js";
 import {
   decideFlexibleAnswer, expireFlexibleAnswers, flexibleRequestsOf, noteFlexibleToolActivity, openFlexibleAnswerCatalog,
@@ -661,7 +661,8 @@ export async function tidyEndedFlexibleThreads(store: Store, input: { now: Date 
   for (const r of qAll(store, "SELECT m.thread AS thread, t.created_by AS owner FROM flexible_thread_meta m JOIN flexible_thread t ON t.id = m.thread WHERE m.ended_at IS NOT NULL AND m.ended_at <= ? AND m.tidied_at IS NULL AND t.state IN ('ready', 'removing') ORDER BY m.ended_at LIMIT 20", before)) {
     const thread = String(r["thread"]), owner = String(r["owner"]);
     try { if (!(await removeFlexibleThread(store, { id: thread, by: owner, now: input.now })).ok) { left++; continue; } } catch { left++; continue; }
-    store.transact(() => { qRun(store, "UPDATE flexible_thread_meta SET tidied_at = ? WHERE thread = ? AND tidied_at IS NULL", input.now.toISOString(), thread); });
+    // Its folder is gone already, so this last mark must be saved.
+    lastingWrites(() => store.transact(() => { qRun(store, "UPDATE flexible_thread_meta SET tidied_at = ? WHERE thread = ? AND tidied_at IS NULL", input.now.toISOString(), thread); }));
     tidied++;
   }
   return { tidied, left };

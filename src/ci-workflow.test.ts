@@ -87,6 +87,7 @@ const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && ne
 const CI_METRICS_IF = "${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.repository.full_name == github.repository }}";
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
+const IOS_BUILD = "${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
   "${{ !cancelled() }}": () => true,
@@ -103,6 +104,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UPGRADE]: event => event.kind !== "pull_request" || upgradeScope(event.paths).run,
   // main-push.yml: the full CI whenever the merge commit isn't proven tested (these tests take it unproven).
   [UNPROVEN]: () => true,
+  [IOS_BUILD]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-") && !event.fork),
   [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
   // GitHub's startsWith ignores case.
   [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
@@ -548,7 +550,7 @@ describe("the CI workflows", () => {
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
-      "ios.yml: core-tests ${{ !cancelled() }}", "ios.yml: app-build ${{ !cancelled() }}",
+      "ios.yml: core-tests ${{ !cancelled() }}", `ios.yml: app-build ${IOS_BUILD}`,
       "mac-screenshots.yml: screenshots ${{ !cancelled() }}",
       ...RELEASE_PR_SKIP_JOBS.map(job => `${job} ${NOT_RELEASE_PR}`),
     ].sort());
@@ -1262,7 +1264,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
       expect(jobs["priority"]).toMatchObject({ uses: "./.github/workflows/mac-priority.yml", permissions: { actions: "read" } });
       for (const [id, job] of Object.entries(jobs).filter(([, job]) => job["runs-on"]?.startsWith("macos"))) {
         expect(job.needs).toBe("priority");
-        expect(job.if, `${file} ${id}`).toBe("${{ !cancelled() }}");
+        expect(job.if).toBe(file === "ios.yml" && id === "app-build" ? IOS_BUILD : "${{ !cancelled() }}");
       }
     }
     const wait = workflow("mac-priority.yml").jobs["wait"]!;
@@ -1288,14 +1290,14 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(wait.steps?.[0]?.if).toBe("${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') }}");
   });
 
-  test("every iPhone pull request builds the app, and none reports screenshots", () => {
+  test("only this repository's release pull requests skip the iPhone app build, and no pull request reports screenshots", () => {
     for (const path of ["ios/App.swift", "swift/Shared.swift", "test/fixtures/companion-a/x.json", ".github/workflows/ios.yml"]) {
       const fork: Event = { kind: "pull_request", paths: [path], branch: "release-x", fork: true };
-      for (const event of [pr([path]), release([path]), fork]) {
+      for (const [event, build] of [[pr([path]), true], [release([path]), false], [fork, true]] as const) {
         const jobs = reported(event);
         expect(jobs.map(job => job.name)).not.toContain("iOS Simulator screenshots");
         expect(jobs.filter(job => job.workflow === ".github/workflows/ios.yml").map(job => [job.name, job.runs]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
-          .toEqual([["App build (Simulator, unsigned)", true], ["Core tests (swift test)", true]]);
+          .toEqual([["App build (Simulator, unsigned)", build], ["Core tests (swift test)", true]]);
       }
     }
   });

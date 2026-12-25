@@ -4,15 +4,13 @@
  * and its trigger, exactly as drawing them by hand would; it is on while that flow is. Each says in plain words
  * what it will do and what it never does: no starter merges or ships anything without a person.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { PROVENANCE_REPOSITORY } from "./toolroll-update.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { addFlowTriggerTo, githubRepoOf } from "./flow-triggers.js";
 import { flowFromSteps, ISSUE_LABEL, type FlowStepInput } from "./flows.js";
 import type { TriggerInput } from "./contracts/flow.js";
 import { publishingOf } from "./pull-request-flow.js";
 import type { FlowRow, Store } from "./store.js";
-import { folderAnswers } from "./folder-gate.js";
 
 export const STARTER_IDS = ["ci-fix", "issue-task", "overnight", "plane-review"] as const;
 type StarterId = (typeof STARTER_IDS)[number];
@@ -111,9 +109,8 @@ export function planeReviewSteps(own: boolean): FlowStepInput[] {
 }
 
 /** Whether a project is Toolroll's own source. */
-export function isToolrollRepo(repo: string): boolean {
-  if (!folderAnswers(repo)) return false;
-  try { return (JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { name?: unknown }).name === "toolroll"; } catch { return false; }
+export function isToolrollRepo(github: string | null): boolean {
+  return github !== null && "https://github.com/" + github.toLowerCase() === PROVENANCE_REPOSITORY;
 }
 
 export const starterOf = (id: string): StarterFlow | null => STARTER_FLOWS.find(one => one.id === id) ?? null;
@@ -125,15 +122,20 @@ export function starterFlowOf(store: Store, starter: StarterFlow, repo: string):
 
 export type StarterView = { id: StarterId; name: string; summary: string; does: string[]; never: string; on: { flow: number } | null; blocked: string | null };
 
+/** Why a GitHub starter can't watch a project. Its address is one a person recorded, never read from its folder here. */
+export const noGithub = (store: Store, repo: string): string => store.projectRemote(repo) === null
+  ? "Toolroll doesn't have this project's GitHub address yet. Add it with toolroll repos add <folder> --remote <address>."
+  : "This project isn't on GitHub, so this can't watch it.";
+
 /** Each starter for a project: what it does there, whether it's on, and why it can't be switched on when it can't. */
 export function startersFor(store: Store, repo: string): StarterView[] {
-  const github = githubRepoOf(repo);
+  const github = githubRepoOf(store, repo);
   const publishing = publishingOf(store, repo);
   const branch = publishing.on ? publishing.base : "main";
   return STARTER_FLOWS.map(starter => {
     const flow = starterFlowOf(store, starter, repo);
-    return { id: starter.id, name: starter.name, summary: starter.summary, does: starter.does({ github, branch, own: isToolrollRepo(repo) }), never: starter.never,
-      on: flow === null ? null : { flow: flow.id }, blocked: starter.github && github === null ? "This project isn't on GitHub, so this can't watch it." : null };
+    return { id: starter.id, name: starter.name, summary: starter.summary, does: starter.does({ github, branch, own: isToolrollRepo(github) }), never: starter.never,
+      on: flow === null ? null : { flow: flow.id }, blocked: starter.github && github === null ? noGithub(store, repo) : null };
   });
 }
 
@@ -143,14 +145,16 @@ export type SwitchedOn = { ok: true; flow: number; said: string; already: boolea
 export function switchOnStarter(store: Store, starter: StarterFlow, repo: string, by: string, now: Date, dir: string | null): SwitchedOn {
   const had = starterFlowOf(store, starter, repo);
   if (had !== null) return { ok: true, flow: had.id, said: `${starter.name} is already on.`, already: true };
-  if (starter.github && githubRepoOf(repo) === null) return { ok: false, said: "This project isn't on GitHub, so this can't watch it." };
+  const github = githubRepoOf(store, repo);
+  if (starter.github && github === null) return { ok: false, said: noGithub(store, repo) };
   const publishing = publishingOf(store, repo);
   try {
     const flow = store.transact(() => {
-      const steps = starter.ownSteps !== undefined && isToolrollRepo(repo) ? starter.ownSteps : starter.steps;
+      const steps = starter.ownSteps !== undefined && isToolrollRepo(github) ? starter.ownSteps : starter.steps;
       const id = store.createFlow({ repo, name: starter.name, definitionJson: JSON.stringify(flowFromSteps(steps, null)), by }, now);
       const made = store.getFlow(id)!;
-      const trigger = addFlowTriggerTo(store, made, { ...starter.trigger({ branch: publishing.on ? publishing.base : "main" }), zone: flowDefinitionOf(made)!.start }, by, now, dir);
+      const source = starter.trigger({ branch: publishing.on ? publishing.base : "main" });
+      const trigger = addFlowTriggerTo(store, made, { ...source, ...(source.kind === "github" ? { repo: github } : {}), zone: flowDefinitionOf(made)!.start }, by, now, dir);
       if (!trigger.ok) throw new Error(trigger.message);
       return id;
     });

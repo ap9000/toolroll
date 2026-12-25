@@ -122,7 +122,7 @@ import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,markAgentSeen,releaseOwnAgentView } from "../agent-board.js";
-import { WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
+import { archiveVersionOf,WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
 
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
@@ -2131,6 +2131,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), note, now), now, typedNote);
           if (!filed.ok) return taskScreen(response, who, taskId, "Retried. The note wasn't saved; add it under Steering.", 409);
         }
+        if (answersInPlace(request)) return answerActInPlace(response, "done", "Retried.", 200);
         // Allow-listed return only — never an arbitrary URL from the form.
         return redirect(response, body.get("return") === "inbox" || body.get("return") === "next" ? "/" : taskHref(taskId));
       }
@@ -3747,6 +3748,8 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     const act = matchTaskPath(url.pathname, `/${kind}$`);
     if (act === null) return refuse(response, who, 404, "There's no page at this address.", "/");
     const body = readForm(posted, kind === "archive" ? CONSOLE_FORMS.taskArchive : CONSOLE_FORMS.taskRestore);
+    const version = kind === "archive" ? body.get("version") : null;
+    let changed = false;
     const standing = (refs: readonly number[], itemRepos: readonly (string | null)[] = []) => {
       const taskRepos = [...new Set(refs.map(ref => store.refById(ref)?.repo ?? null))];
       for (const taskRepo of taskRepos.length > 0 ? taskRepos : [familyRepoOf(store, refs)]) {
@@ -3759,13 +3762,19 @@ export function createTidyHandlers(runtime: ServerRuntime) {
           return `${who.name} can't restore this task because its linked Roadmap item is outside their projects.`;
         }
       }
+      if (version != null && version !== archiveVersionOf(store, refs)) {
+        changed = true;
+        return "This task changed. Review it again.";
+      }
       return null;
     };
     const done = kind === "archive"
       ? archiveTaskFamily(store, act.taskId, { by: who.name, byKind: "person", rule: null, reason: (body.get("reason") ?? "").trim() || "Put away by hand" }, now, { guard: standing })
       : restoreTaskFamily(store, act.taskId, who.name, now, standing);
+    if (!done.ok && changed) return answerActInPlace(response, "refused", done.message, 409);
     if (!done.ok) return refuse(response, who, done.reason === "unknown-task" ? 404 : done.reason === "blocked" ? 403 : 409, done.message, taskHref(act.taskId));
     bustBadge();
+    if (version != null && answersInPlace(ctx.request)) return answerActInPlace(response, "done", "Archived.", 200);
     const to = safeReturn(body.get("return"));
     return redirect(response, to === "/" ? taskHref(act.taskId) : to);
   };
