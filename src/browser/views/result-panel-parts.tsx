@@ -305,7 +305,7 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
     try {
       const separator = file.lazyHref.includes("?") ? "&" : "?";
       const response = await fetch(`${file.lazyHref}${separator}format=json`, {
-        credentials: "same-origin",
+        credentials: "same-origin", redirect: "error", cache: "no-store",
         headers: { accept: "application/json" },
       });
       if (!response.ok) throw new Error(String(response.status));
@@ -347,6 +347,12 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
     window.addEventListener("hashchange", maybeOpen);
     return () => { observer?.disconnect(); window.removeEventListener("hashchange", maybeOpen); };
   }, [file.lazyHref, file.anchor]);
+
+  // A link to one of its lines: the line exists only now.
+  useEffect(() => {
+    const line = window.location.hash.slice(1);
+    if (loaded !== null && file.anchor !== null && line.startsWith(`${file.anchor}-L`)) document.getElementById(line)?.scrollIntoView({ block: "start" });
+  }, [loaded, file.anchor]);
 
   const counts = file.additions === null || file.deletions === null
     ? (file.additions === null && file.deletions === null ? null : <span className="diff-file-counts">binary</span>)

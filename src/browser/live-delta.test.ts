@@ -543,6 +543,13 @@ describe("LiveHub strict cursor sequencing (M3), handover, and reconnect", () =>
         expect((await ahead.pending)?.path ?? null).toBe(rootId === "other" ? "/t/t-run" : null);
         expect(prefetchedKeys()).toEqual([]);
       }
+      for (const event of ["gone", "lost", "reload"]) {
+        prefetch(task);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(prefetchedKeys()).toHaveLength(1);
+        window.dispatchEvent(new CustomEvent("so:live", { detail: { room: "workspace", event, data: {} } }));
+        expect(prefetchedKeys()).toEqual([]);
+      }
       // A hover over Changes must not read the patch before the section opens.
       expect(mayPrefetch(new URL("/t/t-run?tab=result&section=changes", task))).toBe(false);
     } finally { stop(); leave(); }

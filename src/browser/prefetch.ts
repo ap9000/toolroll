@@ -153,7 +153,10 @@ export function installPrefetch(linkOf: (anchor: Element) => URL | null, warmPar
   };
   const changed = (event: Event) => {
     const detail = (event as CustomEvent<{ room?: unknown; event?: unknown; data?: { delta?: unknown } }>).detail;
-    if (detail?.room === "workspace" && detail.event === "change") dropPrefetched(detail.data?.delta);
+    if (detail?.room !== "workspace") return;
+    if (detail.event === "change") dropPrefetched(detail.data?.delta);
+    // Signed out, access taken away, or a gap in what was heard: nothing read before it is shown.
+    else if (detail.event === "gone" || detail.event === "lost" || detail.event === "reload") dropPrefetched();
   };
   document.addEventListener("pointerover", over, { passive: true });
   document.addEventListener("pointerout", out, { passive: true });
