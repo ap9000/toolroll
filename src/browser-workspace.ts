@@ -321,7 +321,7 @@ export type BrowserTaskRow = {
   reviewCheck?: string;
   action: BrowserLink | null; detail: string | null; problem: string | null; notes: string[];
   /** Put away, or Restore in Archived (task-tidy.md): a POST to the task's own route; null for a viewer or live work. */
-  tidy?: { action: string; label: 'Archive' | 'Restore'; returnTo: string; version?: string } | null;
+  tidy?: { action: string; label: 'Archive' | 'Restore'; returnTo: string } | null;
   /** True when an approver can select this row to move to the Roadmap (not archived, moved, or running). */
   movable?: boolean;
   /** Present when this task was moved to the Roadmap. */
@@ -765,6 +765,8 @@ export type BrowserPlanDocEditor = {
 export type BrowserTaskDetailGroup = { title: 'Work' | 'Links' | 'Review' | 'About'; facts: BrowserTaskFact[] };
 export type BrowserTaskView = {
   kind: 'task';
+  /** The family as read for a batch preview. */
+  archiveVersion?: string;
   id: string; title: string; project: string | null; scout: boolean;
   tabs: (BrowserLink & { active: boolean })[];
   version: { label: string; current: BrowserLink } | null;
