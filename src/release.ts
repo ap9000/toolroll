@@ -2388,7 +2388,10 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
       const skipped = `${name} (skipped: a release needs it run on this exact commit)`;
       // Our release branches build the app on this Mac before push. A skip proves nothing, so it never hides an attempt on this commit that failed or didn't finish.
       if (name === IOS_APP_BUILD) {
-        const unproven = valid.some(run => run.name === IOS_APP_BUILD && !standing.has(run) && run.conclusion !== "skipped"
+        // Core tests also build Debug, except in a run that skipped the app build. There they are swift test alone.
+        const swiftOnly = new Set(valid.filter(run => run.name === IOS_APP_BUILD && run.conclusion === "skipped").map(run => run.suite));
+        const unproven = valid.some(run => (run.name === IOS_APP_BUILD || (run.name === "Core tests (swift test)" && !swiftOnly.has(run.suite)))
+          && !standing.has(run) && run.conclusion !== "skipped"
           && (run.status !== "completed" || run.conclusion !== "success"));
         if (optional && !unproven && workflowIs(latest.workflowPath, ".github/workflows/ios.yml")) iosBuildSkipped = true;
         else failed.push(skipped);

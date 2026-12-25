@@ -1653,6 +1653,16 @@ describe("toolroll release: approve automatically when checks pass", () => {
         expect(prChecksVerdict([app, { ...earlier, ...change }], SHA, [], options).state, JSON.stringify(change)).toBe("failed");
       }
       for (const conclusion of ["success", "skipped"]) expect(prChecksVerdict([app, { ...earlier, conclusion }], SHA, [], options).state).toBe("passed");
+      // On a release PR the core job runs swift test alone. Its success cannot replace a failed Debug build.
+      const core = { ...app, id: 3, name: "Core tests (swift test)", conclusion: "success" };
+      for (const change of [{ conclusion: "failure" }, { status: "in_progress", conclusion: null }]) {
+        const old = { ...core, id: 1, suite: 2, ...change };
+        expect(prChecksVerdict([app, core, old], SHA, [], options).state).toBe("failed");
+      }
+      expect(prChecksVerdict([app, core], SHA, [], options).state).toBe("passed");
+      // In the release PR's own run no app was built, so a rerun that passes answers a failed swift test for a person.
+      // An automatic approval still stops at any earlier failure.
+      expect(prChecksVerdict([app, core, { ...core, id: 1, conclusion: "failure" }], SHA, [], options).state).toBe("auto" in options ? "failed" : "passed");
     }
   });
 
