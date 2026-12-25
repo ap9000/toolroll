@@ -9438,7 +9438,7 @@ async function onboardCommand(flags: Map<string, string | true>, context: Contex
       const actor = commandLineActor(store, { databaseFile: context.databaseFile });
       if ("ok" in actor) return { ok: false, message: actor.message };
       const before = await loadProjectRegistry(registryPath);
-      const admitted = await admitProject(store, { registryFile: registryPath, path: repo, actor, now: clock(), captureOrigin: true });
+      const admitted = await admitProject(store, { registryFile: registryPath, path: repo, actor, now: clock() });
       if (!admitted.ok) return { ok: false, message: admitted.message };
       return { ok: true, added: "error" in before || !before.repos.includes(admitted.repo) };
     },

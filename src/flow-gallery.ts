@@ -19,7 +19,7 @@ import { viewerZone } from "./when.js";
 import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
-import { isToolrollRepo, planeReviewSteps } from "./flow-starters.js";
+import { isToolrollRepo, noGithub, planeReviewSteps } from "./flow-starters.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, rawAdmitsAnyone, scheduleFromWords, validateTriggerConfig } from "./flow-triggers.js";
 import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowStage, type FlowStepInput } from "./flows.js";
 import { connectionsOf, localConnectOf, oneClickOf } from "./mcp-connect.js";
@@ -615,7 +615,7 @@ export type GalleryBuilt = {
 /** A template made concrete for a project and its answers: its zones, triggers and scripts, checked. Throws in plain words. */
 export function buildFromGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers): GalleryBuilt {
   const github = githubRepoOf(store, repo);
-  if (template.github === true && github === null) throw new Error("This project isn't on GitHub, so this can't watch it.");
+  if (template.github === true && github === null) throw new Error(noGithub(store, repo));
   const answers = checkAnswers(template, given);
   // A script keeps its name unless the project already has a different one by that name; then it gets a free one.
   const names: Record<string, string> = {};

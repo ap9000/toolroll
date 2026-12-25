@@ -407,7 +407,7 @@ describe("the lead builds and runs a flow", () => {
     expect(store.flowTriggers(1).map(one => JSON.parse(one.configJson))).toEqual([expect.objectContaining({ kind: "button", label: "Queue for tonight", zone: "tonight" })]);
     // Once on, it isn't offered again; a GitHub starter on a project that isn't on GitHub says why.
     expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "overnight" })).toMatchObject({ ok: false, message: expect.stringContaining("Overnight queue is already on in") });
-    expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "ci-fix" })).toMatchObject({ ok: false, message: expect.stringContaining("This project isn't on GitHub") });
+    expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "ci-fix" })).toMatchObject({ ok: false, message: expect.stringContaining("doesn't have this project's GitHub address yet") });
   });
 
   test("browser use: the lead only proposes it; only a person's own yes allows it, for exactly what the card showed", () => {

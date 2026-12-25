@@ -122,6 +122,11 @@ export function starterFlowOf(store: Store, starter: StarterFlow, repo: string):
 
 export type StarterView = { id: StarterId; name: string; summary: string; does: string[]; never: string; on: { flow: number } | null; blocked: string | null };
 
+/** Why a GitHub starter can't watch a project. Its address is one a person recorded, never read from its folder here. */
+export const noGithub = (store: Store, repo: string): string => store.projectRemote(repo) === null
+  ? "Toolroll doesn't have this project's GitHub address yet. Add it with toolroll repos add <folder> --remote <address>."
+  : "This project isn't on GitHub, so this can't watch it.";
+
 /** Each starter for a project: what it does there, whether it's on, and why it can't be switched on when it can't. */
 export function startersFor(store: Store, repo: string): StarterView[] {
   const github = githubRepoOf(store, repo);
@@ -130,7 +135,7 @@ export function startersFor(store: Store, repo: string): StarterView[] {
   return STARTER_FLOWS.map(starter => {
     const flow = starterFlowOf(store, starter, repo);
     return { id: starter.id, name: starter.name, summary: starter.summary, does: starter.does({ github, branch, own: isToolrollRepo(github) }), never: starter.never,
-      on: flow === null ? null : { flow: flow.id }, blocked: starter.github && github === null ? "This project isn't on GitHub, so this can't watch it." : null };
+      on: flow === null ? null : { flow: flow.id }, blocked: starter.github && github === null ? noGithub(store, repo) : null };
   });
 }
 
@@ -141,7 +146,7 @@ export function switchOnStarter(store: Store, starter: StarterFlow, repo: string
   const had = starterFlowOf(store, starter, repo);
   if (had !== null) return { ok: true, flow: had.id, said: `${starter.name} is already on.`, already: true };
   const github = githubRepoOf(store, repo);
-  if (starter.github && github === null) return { ok: false, said: "This project isn't on GitHub, so this can't watch it." };
+  if (starter.github && github === null) return { ok: false, said: noGithub(store, repo) };
   const publishing = publishingOf(store, repo);
   try {
     const flow = store.transact(() => {

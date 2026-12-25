@@ -95,7 +95,7 @@ describe("flow gallery", () => {
     expect(upkeep.does[0]).toBe("Checks for outdated pip packages every weekday at 03:00, with no AI.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, repo, { branch: "no spaces please" })).toThrow("That branch name isn't valid.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "nightly-journeys")!, repo, { schedule: "whenever" })).toThrow("Say when like");
-    expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, plain, {})).toThrow("This project isn't on GitHub");
+    expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, plain, {})).toThrow("doesn't have this project's GitHub address yet");
   });
 
   test("c2: the integration templates put each tool to work: existing zones and triggers, a person decides, research only reads, nothing merges", () => {
@@ -257,14 +257,14 @@ describe("flow gallery", () => {
       expect(made.status).toBe(303);
       const answers = flowDefinitionOf(store.getFlow(Number(/^\/flows\/(\d+)$/.exec(made.headers.get("location") ?? "")?.[1]))!)!;
       expect(answers.stages.map(one => [one.id, one.kind, one.next])).toEqual([["inbox", "inbox", "research"], ["research", "report", "check"], ["check", "approval", "share"], ["share", "notify", "send-result"], ["send-result", "send", "done"], ["done", "done", null]]);
-      // A project that isn't on GitHub can't use a GitHub template: the page says why and offers no Create.
+      // A project with no recorded GitHub address can't use a GitHub template: the page says why and offers no Create.
       const fixCi = GALLERY.find(one => one.id === "fix-ci")!;
       let problem = "";
       try { previewGallery(store, fixCi, plain, {}, "alex", T0); } catch (error) { problem = (error as Error).message; }
       const offGitHub = renderToStaticMarkup(createElement(GalleryUseView, {
         view: galleryUseViewData({ template: fixCi, projects: [plain], repo: plain, answers: {}, name: fixCi.name, preview: null, problem, diagram: galleryDiagram(fixCi), tools: galleryToolsOf(fixCi, galleryDiagram(fixCi), null), said: null, canAct: true }),
       }));
-      expect(offGitHub).toContain("This project isn&#x27;t on GitHub, so this can&#x27;t watch it.");
+      expect(offGitHub).toContain("Toolroll doesn&#x27;t have this project&#x27;s GitHub address yet.");
       expect(offGitHub).not.toContain('value="create"');
     } finally {
       server.closeAllConnections();
