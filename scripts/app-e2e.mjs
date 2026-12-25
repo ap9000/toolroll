@@ -1823,15 +1823,6 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
         ...fields, title: "Checkout pricing", body: "## Discounts\nOne per order.\n\n## Refunds\nWithin 14 days." } }] },
       { hold: "checkout-policy", text: "The policy is ready for review.", calls: [] },
     ] } },
-    { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
-      { text: "", calls: [{ name: "find_tools", arguments: { query: "create and edit a page" } }] },
-      { text: "", calls: [{ name: "page_write", arguments: { ...fields,
-        title: "Checkout pricing for returning customers and international orders during the winter sale",
-        body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } },
-        { name: "page_create", arguments: { ...fields, slug: "refund-checks", title: "Refund checks",
-          body: "Check the refund window.\n\n[[live:tasks limit=8]]" } }] },
-      { text: "Both changes are in.", calls: [] },
-    ] } },
   );
   const original = page.viewportSize();
   const send = async prompt => {
@@ -1858,6 +1849,25 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
     await page.goBack();
     await until("Back from the live Page focuses the saved card", async () => !await pane.count() &&
       await cards.first().evaluate(el => el === document.activeElement));
+    const { readPage } = await import("../dist/pages.js");
+    const { pageSections } = await import("../dist/page-sections.js");
+    const readPolicy = () => {
+      const saved = readPage(repo, slug);
+      if (!saved.ok) throw Error(saved.message);
+      return saved.page;
+    };
+    script(
+      { role: "lead", when: [/^Allow two discounts/], answer: { steps: [
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_create page_write page_read" } }] },
+        { text: "", calls: [{ name: "page_read", arguments: { repo: fields.repo, slug } }] },
+        { text: "", calls: [{ name: "page_write", arguments: { ...fields, expected_digest: readPolicy().digest,
+          title: "Checkout pricing for returning customers and international orders during the winter sale",
+          body: "## Discounts\nTwo per order.\n\n## Refunds\nWithin 30 days." } },
+          { name: "page_create", arguments: { ...fields, slug: "refund-checks", title: "Refund checks",
+            body: "Check the refund window.\n\n[[live:tasks limit=8]]" } }] },
+        { text: "Both changes are in.", calls: [] },
+      ] } },
+    );
     await send("Allow two discounts and extend refunds to 30 days.");
     await waitFor(page.getByText("Both changes are in.", { exact: true }).first(), "second reply");
     const collapsed = async () => cards.evaluateAll(nodes => nodes.length === 2 && nodes[0].dataset.latest === "false" &&
@@ -1934,6 +1944,48 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
     await pane.getByRole("button", { name: "Edit", exact: true }).waitFor();
     await page.goBack();
     await until("Back closes the first Page", async () => !await pane.count());
+    // Synthetic Lead. Wait for the actual read before saving a competing edit in Canvas.
+    for (const [width, height, days] of [[1280, 800, 45], [390, 844, 60]]) {
+      await page.setViewportSize({ width, height });
+      const current = readPolicy();
+      const { sectionId, sectionDigest } = pageSections(current.body)[0];
+      const prompt = "Add a delivery date under Discounts for the " + days + " day policy.";
+      const hold = "discounts-" + width;
+      const [rule] = script({ role: "lead", when: [new RegExp("^Add a delivery date under Discounts for the " + days)], answer: { steps: [
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_read page_edit" } }] },
+        { text: "", calls: [{ name: "page_read", arguments: { repo: fields.repo, slug } }] },
+        { text: "", calls: [{ name: "find_tools", arguments: { query: "page_edit" } }] },
+        { hold, text: "", calls: [{ name: "page_edit", arguments: { ...fields, sectionId, sectionDigest,
+          expected_digest: current.digest, operation: "append", value: "Delivery on Friday." } }] },
+        { text: "I added the delivery date.", calls: [] },
+      ] } });
+      await send(prompt);
+      const human = current.body.replace(/Within \d+ days/, "Within " + days + " days");
+      try {
+        await until("Lead read the policy", () => w.provider.journal().some(e => e.rule === rule && e.step === 2));
+        await cards.last().click();
+        await pane.getByRole("button", { name: "Edit", exact: true }).click();
+        await draft.fill(human);
+        await pane.getByRole("button", { name: "Save", exact: true }).click();
+        await until("the new refund period was saved", () => readPolicy().body === human);
+        if (await pane.count()) await page.goBack();
+        await until("the Page closed", async () => !await pane.count());
+      } finally { writeFileSync(join(w.provider.dir, "release-" + hold), ""); }
+      await until("both edits survived", () => readPolicy().body === human.replace("## Refunds", "Delivery on Friday.\n## Refunds"));
+      const slot = page.locator('[data-page-slot]:has(.lc-page[data-canvas-card="checkout-pricing"])').last();
+      const undo = slot.getByRole("button", { name: "Undo", exact: true });
+      await waitFor(undo, "Undo on this reply");
+      await undo.scrollIntoViewIfNeeded();
+      if (await slot.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("Undo overflows its card");
+      await shot("lead-page-undo-" + width);
+      await undo.press("Enter");
+      await waitFor(slot.getByText("Undone", { exact: true }), "the confirmed Undo");
+      if (readPolicy().body !== human) throw Error("Undo changed the refund period");
+      await cards.last().click();
+      await waitFor(pane.getByText("Within " + days + " days.", { exact: true }), "the saved refund period");
+      await page.goBack();
+      await until("Back after Undo", async () => !await pane.count());
+    }
     rmSync(join(repo, "docs", "pages", "refund-checks.md"));
     rmSync(join(repo, "docs", "pages", slug + ".md"));
     await page.reload();

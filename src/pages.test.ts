@@ -485,3 +485,51 @@ test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.js
   expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
     Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)?/, "")]));
 });
+
+test("two processes saving the same digest cannot both pass the final comparison", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { checkedEnv } = await import("../scripts/e2e-kit.mjs");
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "race", { ...who, body: "original" });
+  if (!made.ok) throw Error(made.message);
+  const writer = (first: boolean) => {
+    const code = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { DatabaseSync } from "node:sqlite";
+      import { updatePage } from ${JSON.stringify(new URL("../dist/pages.js", import.meta.url).href)};
+      const rename = fs.renameSync, exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function(sql) {
+        if (!${first} && sql.includes("BEGIN EXCLUSIVE")) process.send("waiting");
+        return exec.call(this, sql);
+      };
+      fs.renameSync = (...args) => {
+        process.send("renaming");
+        if (${first}) fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+        rename(...args);
+      };
+      syncBuiltinESMExports();
+      const result = updatePage(${JSON.stringify(repo)}, "race", {
+        now: new Date(0), actor: "editor", rationale: "Notes", body: "${first ? "one" : "two"}",
+        expectedDigest: "${made.page.digest}" });
+      process.exitCode = result.ok ? 0 : result.error === "stale" ? 2 : 1;
+      process.disconnect();
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code],
+      { env: checkedEnv(process.env), stdio: ["pipe", "inherit", "inherit", "ipc"] });
+    const exit = once(child, "exit");
+    return { child, exit, ready: Promise.race([once(child, "message"), exit]) };
+  };
+  const first = writer(true);
+  try {
+    expect((await first.ready)[0]).toBe("renaming");
+    const other = writer(false);
+    await other.ready;
+    first.child.stdin!.end("1");
+    expect((await first.exit)[0]).toBe(0);
+    expect((await other.exit)[0]).toBe(2);
+    expect(readPage(repo, "race")).toMatchObject({ page: { body: "one" } });
+  } finally { first.child.stdin!.destroy(); }
+});

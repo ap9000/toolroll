@@ -200,6 +200,28 @@ struct CanvasPageTests {
         #expect(fields["repo"] == nil && fields["rationale"]?.isEmpty == false)
     }
 
+    @Test func undoIsOfferedOnlyForTheExactReplyEdit() async throws {
+        let token = UUID().uuidString
+        let server = StubServer { _, index in
+            switch index {
+            case 0: return .json(200, #"{"canEdit":true,"cards":[{"id":1},{"id":2,"slug":"plan","project":"p1","undo":"\#(token)"},{"id":3,"undone":true}]}"#)
+            case 1: return .json(200, #"{"ok":true,"undone":true}"#)
+            default: return .json(409, #"{"error":"stale"}"#)
+            }
+        }
+        let port = StubRegistry.register(server)
+        defer { StubRegistry.bind(port: port, to: nil) }
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let cards = try await client.replyPages([1, 2, 3]).cards
+        #expect(cards[0].undoFields == nil && cards[2].undone == true && cards[2].undoFields == nil)
+        try await client.undoReplyPage(cards[1])
+        let post = try #require(server.requests.last)
+        #expect(post.path == "/engine/canvas/pages/plan" && post.header("x-toolroll-key") == "key-1")
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(post.body.utf8))
+        #expect(fields == ["project": "p1", "reply": "2", "undo": token, "csrf": "csrf-1"])
+        await #expect(throws: CanvasPageConflict.self) { try await client.undoReplyPage(cards[1]) }
+    }
+
     @Test func editingUsesTheDisplayedVersion() async throws {
         let server = StubServer { _, _ in .json(409, #"{"error":"stale"}"#) }
         let port = StubRegistry.register(server)

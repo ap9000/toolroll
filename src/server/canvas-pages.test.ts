@@ -372,6 +372,19 @@ test("Page selectors follow current thread ownership, project membership and wri
     expect(JSON.parse(saved.body)).toMatchObject({ project: { id: project }, page: { frontmatter: { chosen_option: "B", status: "decided" } } });
     const stale = await choose(alex, { task: "plan", chosenOption: "A" });
     expect([stale.status, JSON.parse(stale.body).error]).toEqual([409, "stale"]);
+    const { editedReply } = await import("../../test/page-reply.js");
+    const receiptEdit = editedReply(store, w.repo, made.page.frontmatter.updated_by!, now, "policy");
+    const listCards = async () => JSON.parse((await serverRequest(server, root + "?replies=" + receiptEdit.reply, alex)).body).cards;
+    const [{ undo }] = await listCards();
+    expect(undo).toBeTruthy();
+    const reverse = (headers: typeof alex) => serverRequest(server, root + "/" + receiptEdit.slug, headers, {
+      method: "POST", body: JSON.stringify({ project, reply: receiptEdit.reply, undo }),
+    });
+    expect((await reverse(viewer)).status).toBe(403);
+    expect((await reverse(alex)).status).toBe(200);
+    expect((await reverse(alex)).status).toBe(200);
+    expect(await listCards()).toMatchObject([{ undone: true }]);
+    expect(readPage(w.repo, receiptEdit.slug)).toMatchObject({ page: { body: receiptEdit.body } });
     store.recordInstallationFact("demo", "yes", now);
     expect(JSON.parse((await serverRequest(server, root + "?project=" + project, alex)).body).canEdit).toBe(false);
     expect((await choose(alex, { project, expectedDigest: JSON.parse(saved.body).page.digest, chosenOption: "A" })).status).toBe(403);

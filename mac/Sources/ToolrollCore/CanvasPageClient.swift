@@ -47,6 +47,19 @@ extension ToolrollClient {
         return try await send(makeRequest(path: "/engine/canvas/pages?replies=" + query), as: LeadPageBatch.self)
     }
 
+    public func undoReplyPage(_ page: LeadPage) async throws {
+        guard let slug = page.slug, var fields = page.undoFields else { throw CanvasPageSaveFailure.readOnly }
+        if case .localSession(let credentials) = transport { fields["csrf"] = credentials.csrf }
+        let request = try makeRequest(path: Self.pagesPath(slug), method: "POST",
+                                      body: JSONSerialization.data(withJSONObject: fields), includeMutationKey: true)
+        let result = try await send(request, as: LeadPage.UndoReceipt.self, allowRedirects: false,
+                                    conflictError: { code, _ in
+            if code == "stale" { return CanvasPageConflict() }
+            return CanvasPageSaveFailure.reconnect
+        }, preserveForbidden: true)
+        guard result.undone else { throw CanvasPageSaveFailure.reconnect }
+    }
+
     public func canvasPages(_ scope: CanvasPageScope) async throws -> CanvasPageList {
         try await send(makeRequest(path: Self.pagesPath(scope: scope)), as: CanvasPageList.self)
     }

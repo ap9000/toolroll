@@ -151,3 +151,8 @@ export function applyLine(page: { path: string; frontmatter: { title: string } }
   return (option ? `Go with option ${option.key}: ${option.title} (${page.path}).` : `Use ${page.path}: ${title}.`)
     .replace(/[\r\n\u2028\u2029]+/g, " ");
 }
+
+export type PageSectionRef = { sectionId: string; sectionDigest: string; path: string[] };
+export type SectionChange = Pick<PageSectionRef, "sectionId" | "sectionDigest"> & {
+  operation: "append" | "replace" | "toggle"; value: string;
+};

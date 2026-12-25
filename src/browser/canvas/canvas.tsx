@@ -545,3 +545,35 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     </>}
   </section>;
 }
+
+/** Loaded with the card, after chat paint. The opaque operation belongs to this reply. */
+export function UndoPage({ card, disabled, refresh }: {
+  card: { id: number; project: string; slug: string; undo?: string | undefined; undone?: boolean | undefined };
+  disabled: boolean; refresh: () => void;
+}) {
+  const csrf = useContext(FormToken);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
+  if (card.undone || done) return <span className="lc-undo" role="status">Undone</span>;
+  if (!card.undo) return null;
+  const undo = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await pageRequest(api + "/" + encodeURIComponent(card.slug), {
+        method: "POST", headers: keyed({ "content-type": "application/json", "x-csrf-token": csrf }),
+        body: JSON.stringify({ project: card.project, reply: String(card.id), undo: card.undo }),
+      });
+      const result = await response.json();
+      if (response.ok && result.undone === true) setDone(true);
+      else if (result.error === "stale") setError("This part of the page has changed since the Lead edited it.");
+      else setError("Couldn’t undo this edit. Try again.");
+    } catch { setError("Couldn’t undo this edit. Try again."); }
+    finally { setBusy(false); refresh(); }
+  };
+  return <>
+    <button type="button" className="lc-undo" disabled={disabled || busy} onClick={undo}>Undo</button>
+    {error && <span role="alert">{error}</span>}
+  </>;
+}

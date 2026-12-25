@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Undo Page edits.** The Lead can edit one section while you work elsewhere on the Page. Choose Undo on its reply to restore that section.
+
 ## 0.9.224 — 2026-12-25
 
 Quicker to start, and quicker to move between tasks while builds run.

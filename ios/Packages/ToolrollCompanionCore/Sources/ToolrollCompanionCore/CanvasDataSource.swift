@@ -81,6 +81,7 @@ public struct RecentPages: Decodable, Sendable {
 public protocol CanvasDataSource: Sendable {
     func recentPages() async throws -> RecentPages
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch
+    func undoReplyPage(_ page: LeadPage) async throws
     func pages(canvas: String) async throws -> CanvasPageList
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
@@ -109,6 +110,7 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
+    func undoReplyPage(_ page: LeadPage) async throws { throw CanvasPageSaveFailure.reconnect }
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch { throw CanvasPageSaveFailure.reconnect }
 
     func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
@@ -170,6 +172,17 @@ public struct LiveCanvasSource: CanvasDataSource {
 
     public func recentPages() async throws -> RecentPages {
         try await client.call("canvas.pages.list", params: ["recent": true])
+    }
+
+    public func undoReplyPage(_ page: LeadPage) async throws {
+        guard let slug = page.slug, var fields = page.undoFields else { throw CanvasPageSaveFailure.readOnly }
+        fields["slug"] = slug
+        fields["operation"] = "undo"
+        fields["idempotencyKey"] = page.undo
+        do {
+            let result: LeadPage.UndoReceipt = try await client.call("canvas.page.choose", params: fields)
+            guard result.undone else { throw CanvasPageSaveFailure.reconnect }
+        } catch let error as CompanionRPCError where error.code == "stale" { throw CanvasPageConflict() }
     }
 
     public func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {

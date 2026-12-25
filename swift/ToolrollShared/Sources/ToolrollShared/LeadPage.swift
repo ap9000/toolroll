@@ -32,6 +32,17 @@ public struct LeadPage: Codable, Identifiable, Hashable, Sendable {
     public let at: String?
     public var chosenOption: String?
     public var options: [CanvasPageOption]?
+    public var undo: String? = nil
+    public var undone: Bool? = nil
+
+    public struct UndoReceipt: Decodable, Sendable {
+        public let undone: Bool
+    }
+
+    public var undoFields: [String: String]? {
+        guard undone != true, let project, let slug, let undo, UUID(uuidString: undo) != nil else { return nil }
+        return ["project": project, "reply": String(id), "undo": undo]
+    }
 
     public static let examples: [LeadPage] = (1...3).map { id in
         LeadPage(id: id, deleted: nil, latest: id != 2, project: "demo-shop",

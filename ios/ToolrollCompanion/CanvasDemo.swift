@@ -75,6 +75,17 @@ private actor DemoPage {
     let slug = "discounts"
     var title = "How should we round discounts?"
     var editedBody: String?
+    let editID = UUID().uuidString
+    var undone = false
+    func undo(_ card: LeadPage) throws {
+        guard card.id == 3, card.undo == editID else { throw CanvasPageSaveFailure.readOnly }
+        if undone { return }
+        guard editedBody == nil, selection == nil else { throw CanvasPageConflict() }
+        editedBody = try read(project.id, slug, false).page.body.replacingOccurrences(
+            of: "The receipt should match the amount charged.", with: "Check the receipt before launch.")
+        digest = UUID().uuidString
+        undone = true
+    }
     let payments = CanvasPageProject(id: "demo-payments", name: "payments-api")
     var notes: [String: CanvasPageDetail] = [:]
     let owner = "demo"
@@ -187,11 +198,19 @@ private actor DemoPage {
 struct DemoCanvasSource: CanvasDataSource {
     private let demoPage = DemoPage()
 
+    func undoReplyPage(_ page: LeadPage) async throws {
+        try await demoPage.undo(page)
+    }
+
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch {
         var cards = LeadPage.examples.filter { ids.contains($0.id) }
         for index in cards.indices {
             if let slug = cards[index].slug {
                 let detail = try await demoPage.read("demo-shop", slug, false)
+                if cards[index].id == 3 {
+                    cards[index].undo = demoPage.editID
+                    cards[index].undone = await demoPage.undone
+                }
                 cards[index].title = detail.page.frontmatter.title
                 cards[index].chosenOption = detail.page.frontmatter.chosenOption
                 cards[index].options = detail.options

@@ -361,6 +361,7 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("chat_focus", IN("task"), K);
   del("team_task_owner", IN("task_ref"), T);
   del("team_mate_session", IN("thread"), H);
+  del("installation_fact", "key IN (SELECT 'page-revision:' || id FROM lead_turn_page_ref WHERE repo = ?)", repo);
   del("lead_turn_page_ref", "repo = ?", repo);
   del("lead_turn_evidence", `${IN("turn")} OR ${IN("run")} OR ${IN("task_ref")} OR ${IN("artifact")}`, U, R, T, A);
   del("chat_turn", IN("mate_turn"), U);

@@ -79,12 +79,20 @@ public struct LeadPageRows<Row: View>: View {
     let refs: [LeadPageRef]
     @Binding var window: LeadPageWindow
     let row: (LeadPage) -> Row
+    let inactive: Bool
+    let undo: (@MainActor (LeadPage) async throws -> Void)?
+    @Environment(\.toolrollThemeColors) private var colors
+    @State private var pending: Int?
+    @State private var failure: String?
     @State private var expanded = false
 
-    public init(_ refs: [LeadPageRef], window: Binding<LeadPageWindow>, @ViewBuilder row: @escaping (LeadPage) -> Row) {
+    public init(_ refs: [LeadPageRef], window: Binding<LeadPageWindow>, inactive: Bool = false,
+                undo: (@MainActor (LeadPage) async throws -> Void)? = nil, @ViewBuilder row: @escaping (LeadPage) -> Row) {
         self.refs = refs
         _window = window
         self.row = row
+        self.inactive = inactive
+        self.undo = undo
     }
 
     public var body: some View {
@@ -93,7 +101,36 @@ public struct LeadPageRows<Row: View>: View {
                 let page = window.cards.first { $0.id == ref.id }
                 Group {
                     if page?.deleted == true { Text("This page was deleted.").foregroundStyle(.secondary) }
-                    else if let page, page.slug != nil, page.project != nil { row(page) }
+                    else if let page, page.slug != nil, page.project != nil {
+                        HStack(spacing: 0) {
+                            row(page)
+                            if page.undone == true {
+                                Text("Undone").fixedSize().foregroundStyle(.secondary).padding(.horizontal, 12)
+                            } else if let undo, window.canEdit, page.undoFields != nil {
+                                Button {
+                                    pending = page.id
+                                    Task { @MainActor in
+                                        defer { pending = nil; window.revision += 1 }
+                                        do {
+                                            try await undo(page)
+                                            if let i = window.cards.firstIndex(where: { $0.id == page.id && $0.undo == page.undo }) {
+                                                window.cards[i].undone = true
+                                            }
+                                        } catch is CanvasPageConflict {
+                                            failure = "This part of the page has changed since the Lead edited it."
+                                        } catch { failure = "Couldn’t undo this edit. Try again." }
+                                    }
+                                } label: {
+                                    Text("Undo").fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 8)
+                                .disabled(inactive || pending != nil)
+                                .accessibilityIdentifier("lead.undo.\(page.id)")
+                            }
+                        }
+                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        .background(page.latest == true ? colors.surfaceField : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+                    }
                     else if window.failed || page != nil { Button("Retry page") { window.revision += 1 } }
                     else if window.read.contains(ref.id) { Text("Page unavailable").foregroundStyle(.secondary) }
                     else { Color.clear.accessibilityHidden(true) }
@@ -105,5 +142,8 @@ public struct LeadPageRows<Row: View>: View {
                 Button("\(refs.count - 3) more") { expanded = true }.frame(minHeight: 44)
             }
         }
+        .alert(Text(verbatim: failure ?? ""), isPresented: Binding(
+            get: { failure != nil }, set: { if !$0 { failure = nil } }
+        )) { Button("OK", role: .cancel) {} }
     }
 }

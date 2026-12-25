@@ -2,9 +2,14 @@
  * Canvas Phase 1, slice 1: Pages are plain git files, docs/pages/<slug>.md in a project, with a
  * "toolroll: page/v1" frontmatter. This module reads, lists, creates and edits them, parses wiki-links
  * ([[page-slug]], [[rm-N]]) and live roadmap embeds ([[roadmap:board=<id> view=<view>]]), and computes backlinks.
- * Nothing here is copied into the database: the files are the only store.
+ * The project file remains authoritative.
  */
 import { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
+import { homedir } from "node:os";
+import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
+import { acquireDeploymentLock } from "./deploy-lock.js";
+import { changeSection } from "./page-sections.js";
+import type { SectionChange } from "./contracts/canvas-page.js";
 import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, opendirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
@@ -81,6 +86,14 @@ export function pageDraftScope(store: Store, person: string): string {
   return digestOf(JSON.stringify([store.workspaceIdentity().id, person, store.accountOf(person)?.generation]));
 }
 
+// Never expose unrecognized YAML or its raw spelling on a read response.
+const headers = new WeakMap<PageRecord, string>();
+export function pageHeader(page: PageRecord): string {
+  const header = headers.get(page);
+  if (header === undefined) throw Error("Read this page again.");
+  return header;
+}
+
 /** Splits and validates a page file. */
 export function parsePage(slug: string, text: string): Result<{ page: PageRecord }> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
@@ -108,9 +121,11 @@ export function parsePage(slug: string, text: string): Result<{ page: PageRecord
   const ids = (key: string, shape: RegExp) => (Array.isArray(data[key])
     ? [...new Set(data[key].filter((one): one is string => typeof one === "string" && shape.test(one)))].slice(0, MAX_ATTACHMENTS) : []);
   const chosen = typeof data["chosen_option"] === "string" && OPTION_KEY.test(data["chosen_option"]) ? data["chosen_option"] : null;
-  return { ok: true, page: { slug, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
+  const page: PageRecord = { slug, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
     frontmatter: { title, genre, status: status as PageStatus, updated_at: updatedAt, updated_by: str("updated_by"), rationale: str("rationale"), links,
-      thread_ids: ids("thread_ids", THREAD_ID), task_ids: ids("task_ids", TASK_ID), chosen_option: chosen } } };
+      thread_ids: ids("thread_ids", THREAD_ID), task_ids: ids("task_ids", TASK_ID), chosen_option: chosen } };
+  headers.set(page, text.slice(0, text.length - page.body.length));
+  return { ok: true, page };
 }
 
 /** docs/pages under the project, only when every folder on the way is a real folder (never a link). Null when absent. */
@@ -294,13 +309,16 @@ export function pageOptions(body: string): PageOption[] {
 }
 
 export type PageWrite = {
+  allowed?: () => boolean;
+  prepare?: (before: PageRecord, after: PageRecord) => () => void;
+  section?: { change: SectionChange; header: string };
   published?: (before: PageRecord | null, after: PageRecord) => void;
   title?: string; genre?: string; status?: string; body?: string; links?: string[];
   /** Replace the attached threads / tasks (empty list detaches all). */
   threadIds?: string[]; taskIds?: string[];
   /** "A".."Z" chooses an option; null reopens the decision; undefined keeps it. */
   chosenOption?: string | null;
-  /** Required on every write: who wrote and why, kept in the file's frontmatter. */
+  /** Body-only edits preserve the file header, including its original attribution. */
   actor: string; rationale: string; now: Date;
   /** Optimistic concurrency: the digest read earlier. */
   expectedDigest?: string;
@@ -328,7 +346,25 @@ function pageTooLarge(): PageFailure {
   return fail(413, "too-large", PAGE_TOO_LARGE);
 }
 
-function writeAtomic(dir: string, slug: string, text: string, previous?: string): ParsedPage {
+const denied = () => fail(403, "unavailable", "You no longer have access to this page.");
+const stale = () => fail(409, "stale", "The page changed. Read it again before editing.");
+const conflict = () => fail(409, "stale", "The section changed or isn’t unique. Read the page again and tell the person what changed.");
+
+/** A dedicated OS coordination file under the fenced views root, never the store or the checkout. */
+export function withPageLock<T>(project: string, slug: unknown, work: (name: string) => T): T | PageFailure {
+  const problem = pageSlugProblem(slug);
+  if (problem) return fail(400, "bad-slug", problem);
+  let lock;
+  try {
+    const home = realpathSync(homedir());
+    if (gitViewsRoot(home) === project || gitViewsRoot(home).startsWith(project + "/")) return denied();
+    const root = ensureGitViewsRoot(home);
+    lock = acquireDeploymentLock(join(root, "page-" + digestOf(JSON.stringify([project, slug]))));
+  } catch { return fail(409, "busy", "The page is busy. Try again."); }
+  try { return work(slug as string); } finally { lock.release(); }
+}
+
+function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, previous?: PageRecord): ParsedPage {
   if (Buffer.byteLength(text) > MAX_PAGE_BYTES) return pageTooLarge();
   if (Buffer.from(text).toString() !== text) return fail(400, "bad-body", "Check the page for invalid characters.");
   const parsed = parsePage(slug, text);
@@ -338,6 +374,7 @@ function writeAtomic(dir: string, slug: string, text: string, previous?: string)
   writeFileSync(tmp, text, { flag: "wx", mode: 0o644 });
   try {
     if (realpathSync(dir) !== dir) return fail(409, "pages-folder", "The Pages folder moved.");
+    if (input.allowed && !input.allowed()) return denied();
     if (previous === undefined) {
       // Publish only if absent, including when two clients create at once.
       try { linkSync(tmp, path); }
@@ -346,9 +383,12 @@ function writeAtomic(dir: string, slug: string, text: string, previous?: string)
         return fail(409, "exists", "This page already exists.");
       }
     } else {
+      const commit = input.prepare?.(previous, parsed.page);
+      if (input.allowed && !input.allowed()) return denied();
       const current = pageFile(dir, slug)?.parsed;
-      if (!current?.ok || current.page.digest !== previous) return fail(409, "stale", "The page changed. Read it again.");
+      if (!current?.ok || current.page.digest !== previous.digest) return stale();
       renameSync(tmp, path);
+      commit?.();
     }
     return parsed;
   } finally {
@@ -357,11 +397,13 @@ function writeAtomic(dir: string, slug: string, text: string, previous?: string)
 }
 
 export function createPage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
-  const slugProblem = pageSlugProblem(slug);
-  if (slugProblem) return fail(400, "bad-slug", slugProblem);
+  return withPageLock(project, slug, name => createLocked(project, name, input));
+}
+
+function createLocked(project: string, name: string, input: PageWrite): ParsedPage {
+  if (input.allowed && !input.allowed()) return denied();
   const problem = checkWrite(input);
   if (problem) return problem;
-  const name = slug as string;
   const dir = pagesDir(project, true);
   if (dir === null) return fail(409, "pages-folder", "docs/pages is not a real folder in this project.");
   if (lstatSync(join(dir, name + ".md"), { throwIfNoEntry: false }) !== undefined) return fail(409, "exists", "A page with this slug already exists.");
@@ -370,44 +412,77 @@ export function createPage(project: string, slug: unknown, input: PageWrite): Re
   const body = input.body ?? TEMPLATES[genre].replaceAll("{{title}}", title);
   const result = writeAtomic(dir, name, renderPage({ title, genre, status: (input.status ?? "draft") as PageStatus, updated_at: input.now.toISOString(),
     updated_by: input.actor.trim(), rationale: input.rationale.trim(), links: [...new Set(input.links ?? [])],
-    thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body));
+    thread_ids: [...new Set(input.threadIds ?? [])], task_ids: [...new Set(input.taskIds ?? [])], chosen_option: input.chosenOption ?? null }, body), input);
   if (result.ok) input.published?.(null, result.page);
   return result;
 }
 
 export function updatePage(project: string, slug: unknown, input: PageWrite): Result<{ page: PageRecord }> {
-  const problem = checkWrite(input);
-  if (problem) return problem;
-  const current = readPage(project, slug);
-  if (!current.ok) return current;
-  if (input.expectedDigest !== undefined && input.expectedDigest !== current.page.digest) return fail(409, "stale", "The page changed since you read it. Read it again.");
-  if (input.chosenOption != null && !pageOptions(input.body ?? current.page.body).some(o => o.key === input.chosenOption)) {
-    return fail(400, "unknown-option", "Choose an option on this page.");
-  }
+  return withPageLock(project, slug, name => updateLocked(project, name, input));
+}
+
+/** Called only inside withPageLock. Restore a journaled preimage through the same final comparison. */
+export function replaceLockedPage(project: string, before: PageRecord, text: string, input: PageWrite): ParsedPage {
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
-  const f = current.page.frontmatter;
-  const result = writeAtomic(dir, slug as string, renderPage({
-    title: (input.title ?? f.title).trim(), genre: (input.genre ?? f.genre) as PageGenre, status: (input.status ?? f.status) as PageStatus,
-    updated_at: input.now.toISOString(), updated_by: input.actor.trim(), rationale: input.rationale.trim(),
-    links: input.links !== undefined ? [...new Set(input.links)] : f.links,
-    thread_ids: input.threadIds !== undefined ? [...new Set(input.threadIds)] : f.thread_ids,
-    task_ids: input.taskIds !== undefined ? [...new Set(input.taskIds)] : f.task_ids,
-    chosen_option: input.chosenOption !== undefined ? input.chosenOption : f.chosen_option,
-  }, input.body ?? current.page.body), current.page.digest);
-  if (result.ok) input.published?.(current.page, result.page);
+  const result = writeAtomic(dir, before.slug, text, input, before);
+  if (result.ok) input.published?.(before, result.page);
   return result;
+}
+
+function updateLocked(project: string, slug: string, input: PageWrite): ParsedPage {
+  const problem = checkWrite(input);
+  if (problem) return problem;
+  if (input.allowed && !input.allowed()) return denied();
+  const current = readPage(project, slug);
+  if (!current.ok) return current;
+  const page = current.page, f = page.frontmatter, header = pageHeader(page);
+  if (input.section) {
+    if (!input.expectedDigest || header !== input.section.header) return stale();
+    const body = changeSection(page.body, input.section.change);
+    if (body === null) return conflict();
+    if (body === page.body) return current;
+    return replaceLockedPage(project, page, header + body, input);
+  }
+  if (input.expectedDigest !== undefined && input.expectedDigest !== page.digest) return stale();
+  const body = input.body ?? page.body;
+  if (input.chosenOption != null && !pageOptions(body).some(o => o.key === input.chosenOption)) {
+    return fail(400, "unknown-option", "Choose an option on this page.");
+  }
+  const fields = { title: input.title?.trim(), genre: input.genre, status: input.status, links: input.links,
+    thread_ids: input.threadIds, task_ids: input.taskIds, chosen_option: input.chosenOption };
+  const changes = Object.entries(fields).filter(([key, value]) =>
+    value !== undefined && JSON.stringify(value) !== JSON.stringify(f[key as keyof typeof fields]));
+  if (!changes.length) {
+    if (body === page.body) return current;
+    return replaceLockedPage(project, page, header + body, input);
+  }
+  const doc = parseDocument(header.replace(/^---\r?\n/, "").replace(/\r?\n---\r?\n?$/, ""));
+  for (const [key, value] of changes) {
+    if (value === null || (key.endsWith("_ids") && Array.isArray(value) && !value.length)) doc.delete(key);
+    else doc.set(key, Array.isArray(value) ? [...new Set(value)] : value);
+  }
+  doc.set("updated_at", input.now.toISOString());
+  doc.set("updated_by", input.actor.trim());
+  doc.set("rationale", input.rationale.trim());
+  return replaceLockedPage(project, page, "---\n" + doc.toString() + "---\n" + body, input);
 }
 
 /** Adds target to the page's frontmatter links (idempotent). The body is untouched. */
 export function linkPage(project: string, slug: unknown, target: unknown, input: PageWrite): Result<{ page: PageRecord; added: boolean }> {
+  return withPageLock(project, slug, name => linkPageLocked(project, name, target, input));
+}
+
+function linkPageLocked(project: string, slug: string, target: unknown, input: PageWrite): Result<{ page: PageRecord; added: boolean }> {
   const problem = pageSlugProblem(target);
   if (problem) return fail(400, "bad-target", "target: " + problem);
+  if (input.allowed && !input.allowed()) return denied();
   const current = readPage(project, slug);
   if (!current.ok) return current;
+  if (input.expectedDigest !== undefined && input.expectedDigest !== current.page.digest) return stale();
   if (target === slug) return fail(400, "self-link", "A page can't link to itself.");
   if (current.page.frontmatter.links.includes(target as string)) return { ok: true, page: current.page, added: false };
-  const written = updatePage(project, slug, { ...input, links: [...current.page.frontmatter.links, target as string] });
+  const written = updateLocked(project, slug, { ...input, expectedDigest: current.page.digest, links: [...current.page.frontmatter.links, target as string] });
   return written.ok ? { ok: true, page: written.page, added: true } : written;
 }
 
@@ -415,15 +490,21 @@ export type PageAttachment = { threadId?: string; taskId?: string };
 
 /** Attaches (or detaches) a Page to one Direct Chat thread and/or one task, keeping its other attachments. Idempotent. */
 export function attachPage(project: string, slug: unknown, target: PageAttachment, detach: boolean, input: PageWrite): Result<{ page: PageRecord; changed: boolean }> {
+  return withPageLock(project, slug, name => attachPageLocked(project, name, target, detach, input));
+}
+
+function attachPageLocked(project: string, slug: string, target: PageAttachment, detach: boolean, input: PageWrite): Result<{ page: PageRecord; changed: boolean }> {
   if (target.threadId === undefined && target.taskId === undefined) return fail(400, "target-required", "Name a threadId or a taskId.");
+  if (input.allowed && !input.allowed()) return denied();
   const current = readPage(project, slug);
   if (!current.ok) return current;
+  if (input.expectedDigest !== undefined && input.expectedDigest !== current.page.digest) return stale();
   const f = current.page.frontmatter;
   const next = (list: string[], id: string | undefined) => id === undefined ? list : detach ? list.filter(one => one !== id) : list.includes(id) ? list : [...list, id];
   const threadIds = next(f.thread_ids, target.threadId), taskIds = next(f.task_ids, target.taskId);
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((one, i) => one === b[i]);
   if (same(threadIds, f.thread_ids) && same(taskIds, f.task_ids)) return { ok: true, page: current.page, changed: false };
-  const written = updatePage(project, slug, { ...input, threadIds, taskIds });
+  const written = updateLocked(project, slug, { ...input, expectedDigest: current.page.digest, threadIds, taskIds });
   return written.ok ? { ok: true, page: written.page, changed: true } : written;
 }
 
