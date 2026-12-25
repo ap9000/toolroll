@@ -1220,6 +1220,9 @@ async function checkRunModel(id, runId) {
 await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, and the result shows what changed on the task's own page; mark it complete", ["File a task in the console; the planner (Claude) drafts its scope; approve it with your password"], async () => {
   const run = await builtAndChecked(firstTask);
   if (w.scripted) {
+    const { inspectResultProof } = await import("./result-proof-journey.mjs");
+    try { await inspectResultProof(w, await alexPhone("dark"), firstTask, run.id); }
+    finally { await putPhoneDown(); }
     const call = w.provider.journal().find(entry => entry.role === "builder" && entry.rule === buildRule);
     if (!call || call.provider !== "claude" || call.effort !== buildEffort) throw Error(`The scripted builder received --effort ${call?.effort ?? "(missing)"}, expected ${buildEffort}`);
   }

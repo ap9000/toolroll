@@ -9,6 +9,7 @@
  * those terms, and a press whose selection moved on reports against its own task. Only a sensitive document asks for a password.
  */
 import { FileOverlap } from "./file-overlap.js";
+import { ResultProof } from "../result-proof.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
@@ -988,6 +989,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
     {/* What the agent says about its own work, and what a person said (one-workspace S5): before the act. */}
     {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} selfCheck={result.selfCheck} />}
     {item.home && <CardFacts item={item} view={view} status={status} facts={facts} />}
+    {run != null && result && <ResultProof key={run} task={result.taskId} run={run} />}
     {act !== null && <div className="so-work-act-dock" data-work-act-dock="">{act}</div>}
     {!item.home && view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
     {!item.home && view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>

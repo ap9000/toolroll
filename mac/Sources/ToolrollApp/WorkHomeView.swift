@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
@@ -920,6 +921,10 @@ struct WorkHomeView: View {
             if inline, let client = store.client {
                 HomeTaskActions(store: store, client: client, row: row, visible: visible)
                     .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.at ?? "", row.need?.action?.href ?? ""])
+            }
+            if review, let run, let client = store.client {
+                ResultProofLine(client: client, task: row.id, run: run)
+                    .padding([.horizontal, .bottom], 16)
             }
         }
         .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))

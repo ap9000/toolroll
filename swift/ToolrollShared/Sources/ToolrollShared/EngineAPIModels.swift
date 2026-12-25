@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "fc70210c5811883915a90a7101069e838eeb4b530b693113cd10db5436a72c69"
+    public static let engineContractDigest = "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9"
     public static let engineAPIVersion = 1
 }
 
@@ -1928,6 +1928,18 @@ public struct TaskResultScreenshot: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct ResultCheckRow: Codable, Equatable, Sendable {
+    public let label: String
+    public let result: String
+    public let artifact: Int?
+
+    public init(label: String, result: String, artifact: Int? = nil) {
+        self.label = label
+        self.result = result
+        self.artifact = artifact
+    }
+}
+
 public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
@@ -1940,8 +1952,11 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let report: TaskResultReport?
     public let handoff: TaskResultHandoff?
     public let screenshots: [TaskResultScreenshot]
+    public let revision: String?
+    public let proof: [ResultCheckRow]?
+    public let unavailableScreens: Int?
 
-    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = []) {
+    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
         self.version = version
         self.task = task
         self.deliverable = deliverable
@@ -1953,6 +1968,9 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
         self.report = report
         self.handoff = handoff
         self.screenshots = screenshots
+        self.revision = revision
+        self.proof = proof
+        self.unavailableScreens = unavailableScreens
     }
 }
 

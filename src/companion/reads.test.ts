@@ -298,6 +298,15 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
   });
 
+  test("a zero in an unverified log cannot make the phone report a passing check", async () => {
+    store.recordOutcomeFacts(visibleRun, { headRevision: "a".repeat(40) });
+    storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from("$ npm test\n(exit 0)"), "npm test", T0);
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    const result = await reads.taskResult!(principal, { task: "t-mine", run: String(visibleRun) });
+    expect(result).toMatchObject({ proof: [{ result: expect.stringMatching(/unavailable/i) }] });
+    expect(JSON.stringify(result)).not.toMatch(/passed/i);
+  });
+
   test("a result with nothing saved sends no screenshots and no checks", async () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });

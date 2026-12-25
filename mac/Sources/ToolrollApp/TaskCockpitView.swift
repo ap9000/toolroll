@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollRoadmapUI.ResultProofLine
 import ToolrollSharedUI
 
 private struct TaskEvidenceShotPreview: Identifiable, Equatable {
@@ -262,6 +263,9 @@ public struct TaskCockpitView: View {
                                 .id("living-overview-card")
                         }
 
+                        if let client = store.client, let run = store.stepCards?.review?.run ?? store.taskResult?.run {
+                            ResultProofLine(client: client, task: row.id, run: run)
+                        }
                         if let result = store.taskResult, let report = result.report {
                             scoutReportSection(row: row, result: result, report: report)
                                 .id("review-card")

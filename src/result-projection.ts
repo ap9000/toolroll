@@ -534,7 +534,7 @@ function sharedResultFactsOf(
   };
 }
 
-export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string): ProofBundleView | null {
+export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string, includeChecks = true): ProofBundleView | null {
   const verdictRow = store.proofVerdictFor(run.id);
   const acceptanceRow = store.proofAcceptance(run.id);
   const proofView = readVerifiedProofForRun(store, root, run.id);
@@ -565,7 +565,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   const uncapturedScreenshots = (proof?.screenshots ?? []).map(one => one.path).filter(path => !stored.has(path));
 
   let checkLog: ProofBundleView["checkLog"] = null;
-  if (checkLogArtifact !== null) {
+  if (includeChecks && checkLogArtifact !== null) {
     let read: ReturnType<typeof readVerifiedArtifact>;
     try {
       read = readVerifiedArtifact(root, checkLogArtifact);
@@ -579,7 +579,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   }
 
   return {
-    ...(run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: savedChecksOf(store, root, run, new Date()) } : {}),
+    ...(includeChecks && run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: savedChecksOf(store, root, run, new Date()) } : {}),
     verdict: verdictRow?.verdict ?? null,
     reasons: verdictRow?.reasons ?? [],
     accepted: acceptanceRow === null ? null : { by: acceptanceRow.approver, note: acceptanceRow.note, at: acceptanceRow.acceptedAt },

@@ -655,6 +655,7 @@ export type BrowserTaskFact = { label: string; vital?: string; parts: (string | 
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
 export type BrowserTaskThreadItem = {
+  proof?: { task: string; run: number };
   key: string; at: string; kind: 'filed' | 'plan' | 'progress' | 'result' | 'question' | 'reply';
   who: 'agent' | 'person'; author: string; title: string; text: string | null;
   link: BrowserLink | null; progress?: import('./task-projection.js').MilestoneProgressView[] | null;

@@ -1028,6 +1028,10 @@ struct WorkInboxView: View {
                 .id([scope, row.id, details.task.id, details.waitingTerms?.key ?? "", String(details.question?.id ?? 0)])
                 .padding([.horizontal, .bottom], 16)
             }
+            if showFigure, let run {
+                ResultEvidenceSection(appState: appState, task: row.id, run: run, latestRun: run, onDemand: true).id(key)
+                    .padding([.horizontal, .bottom], 16)
+            }
         }
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         .task(id: visible ? deckKey([.task(row)]) : []) {

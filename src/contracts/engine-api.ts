@@ -1111,6 +1111,9 @@ export const taskResultSchema = z.object({
   report: taskResultReportSchema.nullable(),
   handoff: taskResultHandoffSchema.nullable(),
   screenshots: z.array(taskResultScreenshotSchema),
+  revision: z.string().nullable().optional(),
+  proof: z.array(z.object({ label: z.string(), result: z.string(), artifact: z.number().int().nullable() })).optional(),
+  unavailableScreens: z.number().int().optional(),
 });
 
 // ---- Local-owner link redemption ------------------------------------------------------------------------------------

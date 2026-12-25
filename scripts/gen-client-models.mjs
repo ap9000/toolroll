@@ -196,6 +196,7 @@ const PATH_TYPE_NAMES = {
   "responses.taskResult.report#ok=true.followUps[]": { rust: "TaskResultReportFollowUp", swift: "TaskResultReportFollowUp" },
   "responses.taskResult.report#ok=true.shots[]": { rust: "TaskResultReportShot", swift: "TaskResultReportShot" },
   "responses.taskResult.handoff": { rust: "TaskResultHandoff", swift: "TaskResultHandoff" },
+  "responses.taskResult.proof[]": { rust: "ResultCheckRow", swift: "ResultCheckRow" },
   "responses.taskResult.screenshots[]": { rust: "TaskResultScreenshot", swift: "TaskResultScreenshot" },
 
   // Sign-in, refusals, handshake

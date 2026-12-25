@@ -1287,6 +1287,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     thread.push({ key: `run-${run.id}`, at: run.finishedAt ?? run.startedAt, kind: "result", who: "agent", author: run.runner,
       title: `${title}${revision}`, text: run.handoff === null ? (run.outcome === "failed" ? failedAttemptSentence(run.reason) : run.reason === null || run.outcome === "built" ? null : reasonWords(run.reason)) : oneLineOf(run.handoff, 600),
       link: href,
+      ...(run.finishedAt !== null && (run.role === "builder" || run.role === "scout") ? { proof: { task: run.taskId, run: run.id } } : {}),
       more: previousResultData !== null && run.id === newestBuilt?.id && run.taskId === task.id ? { summary: STATUS_MORE, receipt: previousResultData.receipt } : null });
   }
   const liveAt = liveRun?.startedAt ?? task.updatedAt;

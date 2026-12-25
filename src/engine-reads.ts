@@ -33,6 +33,7 @@ import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { prefetchResultRuns } from "./work-index.js";
 import { workReadsOf } from "./work-reads.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
+import { resultProof } from "./result-proof.js";
 import { parseReviewDiff, proofBundleView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -624,7 +625,7 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
 }
 
 /** `GET /t/<task>/result[?run=<id>]`: the task's human-readable verified deliverable (scout report, builder handoff, and verified screenshots). */
-export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFamily, run: Run | null): TaskResult {
+export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFamily, run: Run | null, now = new Date()): TaskResult {
   const ref = store.lookupRef(family.current.id);
   const deliverable: "code" | "report" = ref?.deliverable === "report" || run?.role === "scout" ? "report" : "code";
   if (run === null) return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: null, role: null, outcome: null, verdict: null, summary: null, report: null, handoff: null, screenshots: [] };
@@ -681,17 +682,19 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
     notDone: handoffView.report.notDone,
     risks: handoffView.report.risks,
   };
-  const proof = proofBundleView(store, run, artifacts, evidenceRoot);
+  const proof = proofBundleView(store, run, artifacts, evidenceRoot, false);
   const screenshots = (proof?.screenshots ?? [])
-    .filter(one => one.problem === null)
+    .filter(one => one.problem === null && artifacts.some(file => file.id === one.artifactId && !file.truncated && file.captureStatus !== "failed"))
     .map(one => ({
       caption: one.caption,
       path: one.path,
       url: `/r/${run.id}/evidence/${one.artifactId}`,
     }));
+  const unavailableScreens = (proof?.uncapturedScreenshots.length ?? 0) + (proof?.screenshots.length ?? 0) - screenshots.length;
   const verdictRow = store.proofVerdictFor(run.id);
   const summary = (report !== null && report.ok ? report.summary : null) ?? handoff?.conclusion ?? null;
-  return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots };
+  return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots,
+    ...resultProof(store, evidenceRoot, run, artifacts, now), ...(unavailableScreens ? { unavailableScreens } : {}) };
 }
 
 /** An agent's setup as the agents read says it: Toolroll's own commands (agent-detect.ts AGENT_SETUP). */

@@ -14,8 +14,11 @@ public struct DecideDeckMacView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var noteDraft: String = ""
 
-    public init(controller: DecideDeckController, onOpenCard: ((DecideCard) -> Void)? = nil) {
+    private let proofClient: ToolrollClient?
+
+    public init(controller: DecideDeckController, proofClient: ToolrollClient? = nil, onOpenCard: ((DecideCard) -> Void)? = nil) {
         self.controller = controller
+        self.proofClient = proofClient
         self.onOpenCard = onOpenCard
     }
 
@@ -358,6 +361,10 @@ public struct DecideDeckMacView: View {
                             .foregroundStyle(muted)
                     }
                 }
+            }
+
+            if card.kind == "result", let client = proofClient, let task = card.taskId, let run = card.mainChoice?.runId {
+                ResultProofLine(client: client, task: task, run: run)
             }
 
             if !presentation.visibleCaveats.isEmpty {

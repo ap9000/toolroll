@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "fc70210c5811883915a90a7101069e838eeb4b530b693113cd10db5436a72c69";
+    "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1082,6 +1082,14 @@ pub struct TaskResultScreenshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResultCheckRow {
+    pub label: String,
+    pub result: String,
+    pub artifact: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskResult {
     pub version: u32,
     pub task: String,
@@ -1094,6 +1102,12 @@ pub struct TaskResult {
     pub report: Option<TaskResultReport>,
     pub handoff: Option<TaskResultHandoff>,
     pub screenshots: Vec<TaskResultScreenshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Vec<ResultCheckRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_screens: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

@@ -474,6 +474,18 @@ pub(super) fn layout_steps(
         }
         lines.push(Line::raw(""));
     }
+    let selected_result = app.result.as_ref().filter(|r| {
+        r.task == steps.task.root
+            && r.run
+                == steps.review.as_ref().map(|r| r.run).or_else(|| {
+                    steps
+                        .cards
+                        .iter()
+                        .flatten()
+                        .find(|c| c.key == "build")
+                        .and_then(|c| c.runs.iter().copied().max())
+                })
+    });
     let cards = chain_cards(steps);
     if cards.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -589,7 +601,14 @@ pub(super) fn layout_steps(
         if let Some(button) = second_line {
             c.push(button);
         }
-        let sentence = if waiting_approval && card.key == "plan" {
+        let proof = selected_result.filter(|r| card.key == "checks" && r.proof.is_some());
+        let sentence = if proof.is_some() && card.mark == "done" {
+            if expanded {
+                ""
+            } else {
+                "Checks and screenshots"
+            }
+        } else if waiting_approval && card.key == "plan" {
             card.sentence
                 .strip_suffix(" · shown below")
                 .unwrap_or(&card.sentence)
@@ -618,6 +637,31 @@ pub(super) fn layout_steps(
             }
         }
         if expanded {
+            if let Some(result) = proof {
+                let mut detail = |text: String| {
+                    for line in wrap(&clean(&text), w.saturating_sub(2)) {
+                        c.push(Line::raw(format!("  {line}")));
+                    }
+                };
+                if let Some(head) = &result.revision {
+                    detail(format!(
+                        "Version {}",
+                        head.chars().take(8).collect::<String>()
+                    ));
+                }
+                for row in result.proof.iter().flatten() {
+                    detail(format!("{} — {}", row.label, row.result));
+                }
+                for shot in &result.screenshots {
+                    detail(shot.caption.clone());
+                }
+                if let Some(count) = result.unavailable_screens {
+                    detail(format!("Screenshots unavailable ({count})"));
+                } else if result.screenshots.is_empty() {
+                    detail("No screenshots saved".into());
+                }
+                detail("Press w to open the task, then Activity for the files.".into());
+            }
             if card.key == "plan" && waiting_approval {
                 if let Some(terms) = cards
                     .iter()
@@ -820,18 +864,7 @@ pub(super) fn layout_steps(
         }
         ranges.push((start..lines.len() - usize::from(fills), link));
     }
-    if let Some(result) = app.result.as_ref().filter(|r| {
-        r.task == steps.task.root
-            && r.run
-                == steps.review.as_ref().map(|r| r.run).or_else(|| {
-                    steps
-                        .cards
-                        .iter()
-                        .flatten()
-                        .find(|c| c.key == "build")
-                        .and_then(|c| c.runs.iter().copied().max())
-                })
-    }) {
+    if let Some(result) = selected_result {
         if let Some(report) = &result.report {
             match report {
                 toolroll_api::TaskResultReport::Ok { title, summary, .. } => {
@@ -863,7 +896,7 @@ pub(super) fn layout_steps(
                 }
             }
         }
-        if !result.screenshots.is_empty() {
+        if result.proof.is_none() && !result.screenshots.is_empty() {
             lines.push(Line::raw(
                 "Screenshots saved · press w to view in the browser.",
             ));
