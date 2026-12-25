@@ -516,11 +516,20 @@ private struct PageDocument<Footer: View>: View {
         .navigationDestination(isPresented: $history) {
             if let current = detail {
                 let session = app.canvasSession
+                let writable = editable && current.canEdit == true && current.draftScope != nil && app.canRunActions &&
+                    app.canvasCacheScope != nil && !app.usesDemoData && activity == .reading
                 CanvasPageHistoryView(detail: current, read: { reference in
                     try await guardedRead(current, session: session, visible: { history }) {
                         try await $0.pageHistory(current, reference: reference)
                     }
-                }, changes: { PageChanges(detail: $0, option: nil) })
+                }, restore: writable ? { version, ref in
+                    guard history, session == app.canvasSession, detail == current, editable, app.canRunActions,
+                          activity == .reading, let scope = app.canvasCacheScope else { throw CancellationError() }
+                    try CompanionChatBookStore.standard().pageDrafts(scope: scope).stageVersion(version, ref: ref, for: current)
+                    history = false
+                    changes = false
+                    activity = .writing
+                } : nil, changes: { PageChanges(detail: $0, option: nil) })
                 .id(current.project.id + current.page.slug + current.page.digest)
             }
         }
@@ -1050,6 +1059,7 @@ private struct PageChanges: View {
 private struct PagePreview: View {
     let markdown: String
     var citations: PageCitations?
+    var renderingImage = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -1060,23 +1070,17 @@ private struct PagePreview: View {
                 ForEach(Array(ChatMarkdown.blocks(markdown, page: true).enumerated()), id: \.offset) { _, block in
                     switch block {
                     case .prose(let text):
-                        if let citations, !citations.labels.isEmpty {
-                            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
-                                let value = citations.links(in: Self.prose(paragraph))
-                                if let url = value.link, PageCitations.index(url) != nil {
-                                    Button { openURL(url) } label: {
-                                        Text(verbatim: String(value.characters))
-                                            .multilineTextAlignment(.leading)
-                                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }.buttonStyle(.plain).foregroundStyle(.tint)
-                                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
-                                    CitedParagraph(value: value)
-                                } else {
-                                    Text(value).font(.body).lineSpacing(4)
-                                }
+                        let parts = renderingImage ? [CanvasPageTable.Part.prose(text)] : CanvasPageTable.parts(text)
+                        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                            switch part {
+                            case .table(let table):
+                                CanvasPageTableView(table) { raw in
+                                    let value = Self.prose(raw)
+                                    return citations?.links(in: value) ?? value
+                                }.id(table)
+                            case .prose(let paragraph): proseBlock(paragraph)
                             }
-                        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
+                        }
                     case .code(_, let text):
                         Text(verbatim: text).font(.callout.monospaced()).padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1087,6 +1091,26 @@ private struct PagePreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
         }
+    }
+
+    @ViewBuilder private func proseBlock(_ text: String) -> some View {
+        if let citations, !citations.labels.isEmpty {
+            ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
+                let value = citations.links(in: Self.prose(paragraph))
+                if let url = value.link, PageCitations.index(url) != nil {
+                    Button { openURL(url) } label: {
+                        Text(verbatim: String(value.characters))
+                            .multilineTextAlignment(.leading)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.tint)
+                } else if value.runs.contains(where: { $0.link.flatMap(PageCitations.index) != nil }) {
+                    CitedParagraph(value: value)
+                } else {
+                    Text(value).font(.body).lineSpacing(4)
+                }
+            }
+        } else { Text(Self.prose(text)).font(.body).lineSpacing(4) }
     }
 
     private static let pageLink = try! NSRegularExpression(
@@ -1246,7 +1270,7 @@ private struct PageImage: Transferable {
         let (content, cut) = CanvasPageParts.forImage(markdown.hasPrefix(heading + "\n") ? String(markdown.dropFirst(heading.count + 1)) : markdown)
         let preview = VStack(alignment: .leading, spacing: 16) {
             Text(verbatim: title).font(.title.bold())
-            if !content.isEmpty { PagePreview(markdown: content) }
+            if !content.isEmpty { PagePreview(markdown: content, renderingImage: true) }
         }
         .padding(24)
         .frame(width: 720)

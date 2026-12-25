@@ -529,7 +529,9 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
       <Suspense fallback={<p role="status">Opening…</p>}>
         {citation ? citation.detail === detail ? <Evidence detail={detail} index={citation.index} unavailable={() => { unavailable(); leave(); }} />
           : <p role="status">This item is unavailable.</p> :
-        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest} detail={detail} unavailable={() => { unavailable(); leave(); }} />}
+        <History render={Changes} key={detail.project.id + card.slug + detail.page.digest + owner} detail={detail}
+          edit={owner && !busy ? () => { leave(); setChanges(false); write("edit"); } : undefined}
+          unavailable={() => { unavailable(); leave(); }} />}
       </Suspense>
     </div>}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>

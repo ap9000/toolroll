@@ -102,11 +102,21 @@ struct CanvasPagePane: View {
         .sheet(isPresented: Binding(get: { history == session }, set: { if !$0 { history = nil } })) {
             if history == session, session == store.pageSessionID,
                let detail = pages.detail, let client = pages.source?.client, client === store.client {
+                let writable = detail.canEdit == true && pages.list?.canEdit == true && detail.draftScope != nil &&
+                    detail.draftScope == pages.list?.draftScope && !store.activeProfile.isDemo && store.pageDrafts != nil && !pages.applying
                 CanvasPageHistoryView(detail: detail, read: { reference in
                     try await guardedRead(detail, client: client, session: session, visible: { history == session }) {
                         try await client.canvasPageHistory(detail, reference: reference)
                     }
-                }, changes: { CanvasPageChanges(detail: $0, key: nil) })
+                }, restore: writable ? { version, ref in
+                    guard history == session, session == store.pageSessionID, client === store.client, pages.detail == detail,
+                          !pages.applying, pages.list?.canEdit == true, pages.list?.draftScope == detail.draftScope,
+                          let drafts = store.pageDrafts else { throw CancellationError() }
+                    try drafts.stageVersion(version, ref: ref, for: detail)
+                    history = nil
+                    pages.changes = false
+                    pages.writing = true
+                } : nil, changes: { CanvasPageChanges(detail: $0, key: nil) })
                 .id(detail.project.id + detail.page.slug + detail.page.digest)
             }
         }

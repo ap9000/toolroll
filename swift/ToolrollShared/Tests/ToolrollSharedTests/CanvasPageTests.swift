@@ -158,10 +158,25 @@ private final class DraftTextView: UITextView {
     #expect(CanvasPageDraftStore(directory: folder).load(owner: "one", project: "shop", slug: "p-8") == nil)
 }
 
-@Test func pageHistoryMatchesRequestedVersion() throws {
+@MainActor @Test func pageHistoryMatchesRequestedVersion() throws {
     let response = ###"{"state":"version","ref":"first","title":"Receipts","body":"## A: Short\nTotal\n## B: Long\nDetails"}"###
     let version = try JSONDecoder().decode(CanvasPageHistory.self, from: Data(response.utf8))
     #expect(throws: CanvasPageHistory.Failure.self) { try version.document(for: "other") }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = CanvasPageDraftStore(directory: folder)
+    var detail = CanvasPageDetail(project: .init(id: "shop", name: "Shop"),
+        page: .init(slug: "receipt", path: "docs/pages/receipt.md",
+                    frontmatter: .init(title: "Now", genre: "note", status: "active"), digest: "current", body: "Latest"),
+        canEdit: true, options: [], returns: [])
+    detail.draftScope = "reader"
+    try store.stageVersion(version, ref: "first", for: detail)
+    #expect(throws: CanvasPageHistory.Failure.self) {
+        try store.stageVersion(.demo("bbbb2222"), ref: "bbbb2222", for: detail)
+    }
+    let draft = try #require(store.load(owner: "reader", project: "shop", slug: "receipt"))
+    #expect(draft.edit.title == version.title && draft.edit.body == version.body)
+    #expect(draft.edit.expectedDigest == "current")
     let before = try version.document(for: "first")
     let after = try CanvasPageHistory.demo("bbbb2222").document(for: "bbbb2222")
     let lines = CanvasPageDiff.lines(old: before.title + "\n" + before.body, new: after.title + "\n" + after.body)
@@ -169,6 +184,16 @@ private final class DraftTextView: UITextView {
     #expect(lines.contains(.removed("Total")))
     #expect(lines.contains(.removed("Details")))
     #expect(lines.contains(.added("Discount totals")))
+}
+
+@Test func pageTableKeepsMissingAmountsAndUnitsDistinct() throws {
+    let lines = ["| Method | Cost |", "| --- | ---: |", #"| Express \| next day | $10 |"#, "| Standard | |", "| Credit | -$2.50 |"]
+    let table = try #require(CanvasPageTable.read(lines, at: 0))
+    #expect(table.rows[0][0] == "Express | next day")
+    #expect(CanvasPageTable.amounts(table.rows.map { $0[1] }) == [10, nil, -2.5])
+    for cells in [["$2", "10"], ["£7", "$5"], ["12%", "12"], ["=1+1", "2"], ["12", "unknown"], ["", ""]] {
+        #expect(CanvasPageTable.amounts(cells) == nil)
+    }
 }
 
 @Test func pageCitationGrammar() throws {

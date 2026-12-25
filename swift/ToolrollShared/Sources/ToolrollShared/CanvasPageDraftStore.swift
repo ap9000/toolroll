@@ -65,6 +65,21 @@ public struct CanvasPageDraft: Codable, Equatable, Sendable {
         return result
     }
 
+    /// Keep the current file as the save base, including when the version predates its attachments.
+    public func stageVersion(_ version: CanvasPageHistory, ref: String, for detail: CanvasPageDetail) throws {
+        guard detail.canEdit == true, let owner = detail.draftScope else { throw CanvasPageHistory.Failure("invalid") }
+        let text = try version.document(for: ref)
+        let project = detail.project.id, page = detail.page
+        guard load(owner: owner, project: project, slug: page.slug) == nil,
+              !FileManager.default.fileExists(atPath: file(owner, project, page.slug).path) else {
+            throw CanvasPageHistory.Failure("draft")
+        }
+        let edit = CanvasPageEdit(project: project, owner: owner, slug: page.slug,
+                                  title: text.title, body: text.body, expectedDigest: page.digest)
+        do { try save(CanvasPageDraft(edit: edit)) }
+        catch { throw CanvasPageHistory.Failure("storage") }
+    }
+
     public func save(_ draft: CanvasPageDraft) throws {
         guard !ended, draft.fits, try whileLive({ try write(draft) }) else { throw CancellationError() }
     }

@@ -10,6 +10,12 @@ export function pageLink(project: string, slug: string, option?: string) {
 export const Preview = memo(function Preview({text, project}: {text:string; project:string}) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    const root = ref.current!;
+    if (root.querySelector("table")) {
+      void import("./tables.js").then(({ enhanceTables }) => {
+        if (ref.current === root) enhanceTables(root);
+      }).catch(() => { /* The original Markdown table remains readable. */ });
+    }
     const walker = document.createTreeWalker(ref.current!, NodeFilter.SHOW_TEXT);
     const nodes: Text[] = [];
     while (walker.nextNode()) {

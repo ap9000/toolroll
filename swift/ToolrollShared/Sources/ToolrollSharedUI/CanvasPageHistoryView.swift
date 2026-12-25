@@ -1,11 +1,11 @@
 import SwiftUI
 import ToolrollShared
 
-/// The original reader stays mounted under this view: a sheet on Mac, the next screen on iPhone. Only the existing plain line comparison
-/// sees historical text. No preview, links, option filtering or actions apply to it.
+/// The original reader stays mounted under this view: a sheet on Mac, the next screen on iPhone. Restore opens the regular editor with a local draft.
 public struct CanvasPageHistoryView<Changes: View>: View {
     let detail: CanvasPageDetail
     let read: @MainActor (String) async throws -> CanvasPageHistory
+    let restore: (@MainActor (CanvasPageHistory, String) throws -> Void)?
     let changes: (CanvasPageDetail) -> Changes
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [CanvasPageHistory.Version] = []
@@ -21,12 +21,15 @@ public struct CanvasPageHistoryView<Changes: View>: View {
     struct Request: Equatable {
         let id = UUID()
         let cursor: String?
+        var restoring = false
     }
 
     public init(detail: CanvasPageDetail, read: @escaping @MainActor (String) async throws -> CanvasPageHistory,
+                restore: (@MainActor (CanvasPageHistory, String) throws -> Void)? = nil,
                 @ViewBuilder changes: @escaping (CanvasPageDetail) -> Changes) {
         self.detail = detail
         self.read = read
+        self.restore = restore
         self.changes = changes
     }
 
@@ -63,7 +66,14 @@ public struct CanvasPageHistoryView<Changes: View>: View {
                         Button("Look further back") { start(next) }.disabled(busy).frame(minHeight: 44)
                     }
                     if limited { Text("History stops at 1,000 commits.").foregroundStyle(.secondary) }
-                    if let comparison { changes(comparison).id(request.id) }
+                    if let comparison {
+                        if restore != nil, to.isEmpty, comparison.base?.body != detail.fullText {
+                            Button { start(nil, restoring: true) } label: {
+                                Text("Restore as draft").frame(minHeight: 44)
+                            }
+                        }
+                        changes(comparison).id(request.id)
+                    }
                 }
                 .frame(maxWidth: 680, alignment: .leading).padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -112,6 +122,10 @@ public struct CanvasPageHistoryView<Changes: View>: View {
 
     @ViewBuilder private func failure(_ code: String) -> some View {
         switch code {
+        case "draft": Text("You have an unsaved draft. Go back and open Edit to finish it first.")
+        case "storage":
+            Text("Couldn’t keep a draft on this device.")
+            Button("Try again") { start(nil) }.frame(minHeight: 44)
         case "no-git": Text("This project doesn’t use Git.")
         case "unborn": Text("This project has no commits yet.")
         case "invalid": Text("This version isn’t a readable Page.")
@@ -123,11 +137,11 @@ public struct CanvasPageHistoryView<Changes: View>: View {
         }
     }
 
-    private func start(_ cursor: String?) {
+    private func start(_ cursor: String?, restoring: Bool = false) {
         busy = true
         problem = nil
         comparison = nil
-        request = Request(cursor: cursor)
+        request = Request(cursor: cursor, restoring: restoring)
     }
 
     private func load(_ current: Request) async {
@@ -150,8 +164,13 @@ public struct CanvasPageHistoryView<Changes: View>: View {
                 }
             }
             guard !left.isEmpty else { return }
-            let old = try await read(left).document(for: left)
+            let version = try await read(left)
             guard active() else { return }
+            if current.restoring, right.isEmpty, let restore {
+                try restore(version, left)
+                return
+            }
+            let old = try version.document(for: left)
             var value = detail
             if !right.isEmpty {
                 let target = try await read(right).document(for: right)
@@ -164,7 +183,7 @@ public struct CanvasPageHistoryView<Changes: View>: View {
         } catch {
             guard active() else { return }
             let code = (error as? CanvasPageHistory.Failure)?.code ?? "unreadable"
-            if !["oversized", "invalid"].contains(code) {
+            if !["oversized", "invalid", "draft", "storage"].contains(code) {
                 entries = []
                 from = ""
                 to = ""

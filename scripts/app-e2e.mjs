@@ -7143,6 +7143,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
         if (await versions.locator("option").count() !== 3) throw Error("Expected exactly three committed versions");
         await versions.selectOption({ index: 2 });
         await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "current file");
+        if (name === "library-history" && await button(history, "Restore as draft").count()) throw Error("Read-only restore offered");
         await history.getByLabel("Compare with", { exact: true }).selectOption({ index: 2 });
         await waitFor(history.locator(".cv-removed", { hasText: "Receipt plan" }), "earlier title");
         await waitFor(history.locator(".cv-added", { hasText: "Show tax after discounts." }), "unselected option");
@@ -7326,6 +7327,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await capture("read-failed");
       await button(pane, "Try again").click();
       await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
+      await (await import("../test/page-restore.mjs")).restorePageDraft({ on, pane, button, capture, file, original, git });
     }
     // Turbo mode's own line stays in the chat's header, and opens, with a Page beside it.
     await on.setViewportSize({ width: 1280, height: 800 });

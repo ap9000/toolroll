@@ -76,6 +76,17 @@
 .cv-pane .cv-document :is(.dc-table-wrap,pre) { overflow: auto; }
 .cv-pane .cv-document table { width: 100%; border-collapse: collapse; }
 .cv-pane .cv-document :is(th,td) { padding: 8px; border-bottom: 1px solid var(--tr-separator); text-align: start; }
+.cv-document th :is(.cv-sort,.cv-chart) {
+  min-width: 44px; min-height: 44px; padding-inline: 4px; font: inherit; color: var(--tr-tint-action); cursor: pointer;
+  max-width: 24ch; white-space: normal; overflow-wrap: anywhere;
+}
+.cv-sort::after { content: " ↕"; }
+[aria-sort=ascending] .cv-sort::after { content: " ↑"; }
+[aria-sort=descending] .cv-sort::after { content: " ↓"; }
+.cv-chart::after { content: "Chart"; }
+.cv-chart[aria-pressed=true] { text-decoration: underline; text-underline-offset: 4px; }
+.cv-bar { display: block; min-width: 80px; margin-top: 4px; height: 8px; background: var(--tr-surface-raised); }
+.cv-bar::before { content: ""; display: block; margin-left: var(--start); width: var(--width); height: 100%; background: var(--tr-tint-action); }
 .cv-document hr { border: 0; border-top: 1px solid var(--tr-separator); }
 .cv-lines { font: var(--tr-type-mono); line-height: 1.7; white-space: pre-wrap; }
 .cv-lines > div { padding: 2px 8px 2px 28px; min-height: 1.7em; }
