@@ -493,6 +493,8 @@ test("Check now cannot turn a worker crash into a second launch and a signed-in 
   expect(JSON.parse((await check).body).agent).toBe(false);
   expect(existsSync(join(dir, "runs"))).toBe(false);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("unknown");
+  // The crash ended every worker, so recovery needs loaded ones too (loadWorkers).
+  await loadWorkers();
   expect((await post("/settings/lead/on", { agent: "claude" })).status).toBe(303);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("signed-in");
 });
