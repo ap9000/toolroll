@@ -23,7 +23,7 @@ export function statusStateOf({ tone, verified, word }: { tone?: string | null; 
   if (word === "Needs you" || word === "Blocked") return "needs";
   if (verified) return "done";
   if (tone === "needs" || tone === "ask" || tone === "attention" || word === "Needs you" || word === "Blocked") return "needs";
-  if (tone === "live" || tone === "working" || word === "Building" || word === "Planning" || word === "Running" || word === "Working") return "working";
+  if (tone === "live" || tone === "working" || word === "Building" || word === "Checking" || word === "Reviewing" || word === "Planning" || word === "Running" || word === "Working") return "working";
   if (tone === "done" || tone === "success" || tone === "ready" || word === "Complete" || word === "Ready" || word === "Done" || word === "Finished") return "done";
   return "idle";
 }

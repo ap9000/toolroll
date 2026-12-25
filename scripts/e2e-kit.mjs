@@ -455,7 +455,8 @@ function initBaseRepo(repo, { seed = null, env }) {
   execFileSync("git", ["-C", repo, "config", "user.name", "E2E"], { env });
   execFileSync("git", ["-C", repo, "config", "user.email", "e2e@example.invalid"], { env });
   execFileSync("git", ["-C", repo, "add", "."], { env });
-  execFileSync("git", ["-C", repo, "commit", "-qm", "seed"], { env });
+  // No background maintenance: its lock can vanish while the template folder is copied.
+  execFileSync("git", ["-C", repo, "-c", "maintenance.auto=false", "commit", "-qm", "seed"], { env });
 }
 
 /** Seed approvers, phase configs, runner registration, and verify command into a fresh SQLite DB. */

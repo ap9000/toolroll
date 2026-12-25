@@ -315,7 +315,7 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
       version: 1, thread: read.window.thread, threads: [...read.window.threads], role: read.window.role, leadName: admission.leadName || leadNameOf(store, viewer.name),
       items: enrichItems(runtime, viewer.name, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread]), access, runtime.visible),
       older: read.window.older, newer: read.window.newer,
-      readMark: readMarkOf(store, read.window.threads[0] ?? key, viewer.name),
+      readMark: readMarkOf(store, read.window.threads.at(-1) ?? key, viewer.name),
     };
     const reqFacts = requestContext.getStore();
     respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)),
@@ -336,15 +336,19 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     const facts = factsOf(ctx);
     const admission = admitThread(store, viewer, parseThreadKey(key)!, facts);
     if (admission === null) return refusal(ctx, 404, "thread");
-    const storageKey = admission.threads[0]?.key ?? key;
+    // Scoped aliases include closed threads, oldest first. The open thread owns the live read mark.
+    const storageKey = admission.threads.at(-1)?.key ?? key;
     const now = ctx.now.toISOString();
-    store.transact(() => {
+    const marked = store.transact(() => {
       // Checked and written together: admitted above, re-proved here, and a mark only ever moves forward.
-      if (admitThread(store, viewer, parseThreadKey(key)!, facts) === null) return;
+      const current = admitThread(store, viewer, parseThreadKey(key)!, facts);
+      if (current === null || (current.threads.at(-1)?.key ?? key) !== storageKey) return false;
       store.handle.prepare(`INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at
         WHERE excluded.last_read_at >= thread_read.last_read_at`).run(storageKey, viewer.name, itemKey, at, now);
+      return true;
     });
+    if (!marked) return refusal(ctx, 404, "thread");
     respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true, readMark: readMarkOf(store, storageKey, viewer.name) }));
   }
 

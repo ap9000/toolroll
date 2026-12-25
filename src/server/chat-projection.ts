@@ -748,6 +748,7 @@ export type LeadThreadRows = {
   previous?: ReplacedThread | null;
   /** Chat v2: the lead thread the rows came from, and where this person has read to in it. */
   thread?: number | null;
+  threadKey?: string | null;
   readMark?: { key: string; at: string } | null;
   older?: string | null;
   extras?: BrowserThreadExtra[];

@@ -5,19 +5,10 @@
 # Usage: ios/scripts/capture-ci-screenshots.sh <path-to-ToolrollCompanion.app> <output-dir> [derived-data]
 set -euo pipefail
 
-app_path="${1:?usage: capture-ci-screenshots.sh <ToolrollCompanion.app> <output-dir>}"
-out_dir="${2:?usage: capture-ci-screenshots.sh <ToolrollCompanion.app> <output-dir>}"
-bundle_id="dev.toolroll.ios"
-
-if [ ! -d "$app_path" ]; then
-  echo "error: app bundle not found at $app_path" >&2
-  exit 1
-fi
-
-mkdir -p "$out_dir"
-
-# Pick the newest available iOS Simulator runtime and a preferred iPhone device type.
-sim_info="$(python3 - <<'PY'
+# --boot prints the new device ID. The caller passes it back as SIMULATOR_ID for capture and teardown.
+boot_phone() {
+  # Pick the newest available iOS Simulator runtime and a preferred iPhone device type.
+  sim_info="$(python3 - <<'PY'
 import json, subprocess, sys
 
 runtimes_raw = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True))
@@ -52,13 +43,34 @@ print(f"{chosen}\t{runtime}")
 PY
 )"
 
-device_type="$(printf '%s' "$sim_info" | cut -f1)"
-runtime_id="$(printf '%s' "$sim_info" | cut -f2)"
-sim_name="toolroll-ci-screens-$$"
+  device_type="$(printf '%s' "$sim_info" | cut -f1)"
+  runtime_id="$(printf '%s' "$sim_info" | cut -f2)"
+  sim_name="toolroll-ci-screens-$$"
 
-echo "Creating Simulator ($sim_name) with device=$device_type runtime=$runtime_id"
-udid="$(xcrun simctl create "$sim_name" "$device_type" "$runtime_id")"
+  echo >&2 "Creating Simulator ($sim_name) with device=$device_type runtime=$runtime_id"
+  udid="$(xcrun simctl create "$sim_name" "$device_type" "$runtime_id")"
 
+  xcrun simctl boot "$udid" >&2
+  echo "$udid"
+}
+
+if [ "${1:-}" = --boot ]; then
+  boot_phone
+  exit 0
+fi
+
+app_path="${1:?usage: capture-ci-screenshots.sh <ToolrollCompanion.app> <output-dir>}"
+out_dir="${2:?usage: capture-ci-screenshots.sh <ToolrollCompanion.app> <output-dir>}"
+bundle_id="dev.toolroll.ios"
+
+if [ ! -d "$app_path" ]; then
+  echo "error: app bundle not found at $app_path" >&2
+  exit 1
+fi
+
+mkdir -p "$out_dir"
+
+udid="${SIMULATOR_ID:-$(boot_phone)}"
 wait_helper=""
 before_shot=""
 cleanup() {
@@ -69,7 +81,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl status_bar "$udid" override   --time "9:41"   --batteryState charged   --batteryLevel 100   --wifiBars 3 >/dev/null 2>&1 || true # guard: allow cosmetic status bar override
 
@@ -307,11 +318,11 @@ python3 "$wait_helper" verify "$out_dir" "$(IFS=,; echo "${screen_ids[*]}")"
 
 # CI reuses the booted phone for the interactive demo. JourneyCase writes PNGs beside the static shots.
 if [ -n "${3:-}" ]; then
-  TEST_RUNNER_E2E_OUT="$out_dir" xcodebuild test \
-    -project ios/ToolrollCompanion.xcodeproj -scheme ToolrollCompanion \
-    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$3" \
-    -parallel-testing-enabled NO -only-testing:ToolrollCompanionUITests/TurboModeJourneyUITests \
-    CODE_SIGNING_ALLOWED=NO
+  plans=("$3"/Build/Products/ToolrollCompanion*.xctestrun)
+  test "${#plans[@]}" -eq 1 && test -f "${plans[0]}" || { echo "Expected one built UI test plan" >&2; exit 1; }
+  TEST_RUNNER_E2E_OUT="$out_dir" xcodebuild test-without-building \
+    -xctestrun "${plans[0]}" -destination "platform=iOS Simulator,id=$udid" \
+    -parallel-testing-enabled NO -only-testing:ToolrollCompanionUITests/TurboModeJourneyUITests
   for mode in light dark; do
     for screen in status card details activity paused long hidden; do
       test -s "$out_dir/turbo-$mode-$screen.png"

@@ -27,10 +27,11 @@ import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
 import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
+import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { captureReviewContext, sealedReviewContext } from "./review-context.js";
+import { reviewBrief, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
@@ -290,6 +291,99 @@ describe("the review switch (c5)", () => {
 });
 
 describe("one review per finished build (c1)", () => {
+  test("exact repeats reuse each finished pass, including an incremental review and its independent final", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
+    fileTask("repeat");
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "alex", now());
+    const calls: { args: string[] }[] = [];
+    for (const [head, mode] of [[HEAD, "full"], ["c".repeat(40), "incremental"]] as const) {
+      const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The payout limit lacks units." };
+      for (const repeat of [false, true]) {
+        const run = finishedBuild("repeat", 0, PATCH, { head });
+        if (mode === "incremental") {
+          await captureReviewContext(store, async () => OK, {
+            runId: run, taskRef: store.lookupRef("repeat")!.id, head, base: BASE, root, now, worktree: REPO,
+            rubric: store.getScope("repeat")!.acceptance, patchPaths: new Set(["src/payouts.ts"]),
+          });
+          expect(sealedReviewContext(store, root, run, head)).not.toBeNull();
+        }
+        maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+        for (const kind of ["primary", "final"]) {
+          const before = calls.length;
+          const reports = await pass(reviewer(kind === "primary" ? [low] : [], calls));
+          expect(reports[0]).toMatchObject({ run, outcome: "reviewed" });
+          if (kind === "primary") expect(reports[0]?.detail).toContain("1 finding");
+          expect.soft(calls.length - before, `${mode} ${kind} repeat=${repeat}`).toBe(repeat ? 0 : 1);
+        }
+        expect(store.handle.prepare("SELECT pass_kind, pass_mode, state FROM review_pass WHERE source_run = ? ORDER BY id").all(run)).toEqual([
+          { pass_kind: "primary", pass_mode: mode, state: "reviewed" },
+          { pass_kind: "final", pass_mode: "full", state: "reviewed" },
+        ]);
+      }
+    }
+  });
+
+  test("closing a family finding without a candidate waiver invalidates reuse once", async () => {
+    fileTask("repeat");
+    const calls: { args: string[] }[] = [];
+    const review = async () => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      expect((await pass(reviewer([], calls)))[0]).toMatchObject({ run, outcome: "reviewed" });
+    };
+    const sent = sendFinding(store, { taskId: "repeat", source: "person", by: "operator", summary: "Confirm the payout units." }, now());
+    if (!sent.ok) throw new Error(sent.message);
+    await review();
+    expect(closeFinding(store, {
+      id: sent.id, expectedRound: sent.round, runId: null, head: null, scopeDigest: null, by: "operator", note: "Confirmed cents.",
+    }, now())).toEqual({ ok: true });
+    await review();
+    expect(calls).toHaveLength(2);
+    await review();
+    expect(calls).toHaveLength(2);
+  });
+
+  test.each(["primary", "final"] as const)("a person's decision invalidates the previous %s review", async kind => {
+    fileTask("repeat");
+    if (kind === "final") {
+      store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "operator", now());
+      store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "operator", now());
+    }
+    const issue: BuildFinding = { severity: kind === "final" ? "HIGH" : "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit is applied in cents instead of dollars." };
+    const review = async (findings: BuildFinding[]) => {
+      const run = finishedBuild("repeat");
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      if (kind === "final") await pass(reviewer([]));
+      const prompts: string[] = [];
+      const agent = reviewer(findings);
+      const reports = await pass((file, args, options) => {
+        prompts.push(options?.stdin ?? args.join(" "));
+        return agent(file, args, options);
+      });
+      expect(reports[0]).toMatchObject({ run, outcome: "reviewed" });
+      return { run, prompts };
+    };
+    const first = await review([issue]);
+    const finding = findingsOfTask(store, "repeat")[0]!;
+    const note = "The input is already in cents.";
+    expect(closeFinding(store, {
+      id: finding.id, expectedRound: finding.rounds, runId: first.run, head: HEAD,
+      scopeDigest: store.getScope("repeat")!.digest, by: "operator", note,
+    }, now())).toEqual({ ok: true });
+
+    const next = await review(kind === "final" ? [issue] : []);
+    expect(next.prompts).toHaveLength(1);
+    if (kind === "final") {
+      expect(next.prompts[0]).not.toContain(note);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "open", waivedRun: null }]);
+      expect(candidateReviewStanding(store, next.run, HEAD, store.getScope("repeat")!.digest).passed).toBe(false);
+    } else {
+      expect(next.prompts[0]).toContain(note);
+      expect((await review([])).prompts).toHaveLength(0);
+      expect(findingsOfTask(store, "repeat")).toMatchObject([{ id: finding.id, state: "closed" }]);
+    }
+  });
+
   test("nothing is queued while the switch is explicitly off or when the check failed", () => {
     store.setReviewSwitch(REPO, false, "alex", now());
     fileTask("off");
@@ -536,16 +630,20 @@ describe("HIGH findings (c2)", () => {
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${high.scenario}`);
   });
 
-  test("a security HIGH on the last review goes to the person, and the LOW beside it is filed as the one follow-up task", async () => {
+  test.each([
+    ["HIGH", "Any signed-in user can raise the payout limit without approval."],
+    ["MEDIUM", "An existing restore path deletes all saved payouts."],
+    ["LOW", "An older publish path skips the required check."],
+  ] as const)("a protected risk reported as %s on the last review goes to the person, and only the LOW beside it is filed as a follow-up", async (severity, scenario) => {
     const { second: round2 } = await revisionOfSendBack();
     // Round 2 still has a HIGH: the second (last) automatic send-back.
     await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." }]));
     const revision = buildReviewOf(store, round2)!.sentBackAs!;
     const second = finishedBuild(revision);
     maybeRequestAutoReview(store, REPO, second, true, false, now(), root);
-    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "Any signed-in user can raise the payout limit without approval." };
+    const security: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario };
     const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 1, scenario: "The limit has no unit in its name." };
-    const reports = await pass(reviewer([security, low]));
+    const reports = await pass(reviewer([severity === "HIGH" ? security : { ...security, severity, invariantClass: "trust-boundary" }, low]));
     const [followUp] = followUpTasks();
     expect(reports).toEqual([{ run: second, outcome: "reviewed", detail: `2 findings, 1 high; follow-up ${followUp}` }]);
     expect(followUpTasks()).toHaveLength(1);
@@ -667,6 +765,13 @@ describe("MEDIUM and LOW never block (c3)", () => {
       note: "Verified payout limit fix",
     }, now())).toEqual({ ok: true });
     expect(assignment("work").readiness?.blockers.map(one => one.key) ?? []).not.toContain("high");
+    const brief = reviewBrief("Cap payouts", null, PATCH, [], "", null, {
+      priorClosedFindings: findingsOfTask(store, revision).filter(one => one.state === "closed"),
+    });
+    expect(brief).toContain("Verified payout limit fix");
+    expect(brief).toContain("101 is accepted");
+    expect(brief).toContain("introduced or worsened");
+    expect(brief).toContain("even if pre-existing");
   });
 
   test("filing is idempotent per reviewed run", async () => {

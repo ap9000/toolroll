@@ -1,4 +1,5 @@
 import { describe, test, expect, vi } from "vitest";
+import * as quietCheck from "./quiet-check.js";
 import { fakePid } from "../test/fake-pid.js";
 import { createHash } from "node:crypto";
 import { createServer, type AddressInfo, type Socket } from "node:net";
@@ -112,6 +113,8 @@ describe("run", () => {
 
 describe("the provider process group (M6.12)", () => {
   test("the computer sleeping isn't an agent going quiet: one late tick never uses up the limit", async () => {
+    // Keep ps and its own kill timer off the simulated clock. A silent process uses no CPU.
+    const sample = vi.spyOn(quietCheck, "sampleCpu").mockResolvedValue(new Map([[1, 0]]));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const pending = runStreamJsonl(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { idleTimeoutMs: 90_000, processGroup: true });
@@ -122,10 +125,16 @@ describe("the provider process group (M6.12)", () => {
       expect(vi.getTimerCount()).toBeGreaterThan(0);
       vi.advanceTimersByTime(59_999);
       expect(stopped).toBe(false);
-      vi.advanceTimersByTime(1);
-      vi.useRealTimers();
+      expect(sample).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sample).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(quietCheck.QUIET_SAMPLE_MS - 1);
+      expect(sample).toHaveBeenCalledTimes(quietCheck.QUIET_LOOKS);
+      expect(stopped).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sample).toHaveBeenCalledTimes(quietCheck.QUIET_LOOKS + 1);
       expect((await pending).timedOut).toBe(true);
-    } finally { vi.useRealTimers(); }
+    } finally { vi.useRealTimers(); sample.mockRestore(); }
   });
 
   test("an idle watchdog resets on observable progress and stops a silent provider", async () => {
@@ -998,6 +1007,7 @@ describe("transient spawn failures are retried, bounded — a process that never
     expect(attempts).toBe(4);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("EAGAIN");
+    expect(result).toMatchObject({ transientSpawnFailure: true });
   });
 
   test("a real failure is answered at once — no retry hides an exit code or a missing binary", async () => {
@@ -1038,7 +1048,8 @@ describe("a live Claude session's account across several results", () => {
   });
 });
 
-describe("a plain command whose output something it started still holds", () => {
+// Each case owns its shell and pipes. Overlap their real drain windows without changing the clock.
+describe.concurrent("a plain command whose output something it started still holds", () => {
   const killHolder = (stdout: string) => {
     const holder = Number(/pid=(\d+)/.exec(stdout)?.[1]);
     if (Number.isSafeInteger(holder) && holder > 1) { try { process.kill(holder, "SIGKILL"); } catch { /* gone */ } }

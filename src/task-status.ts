@@ -15,7 +15,7 @@ import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { FAILED_CHECK } from "./result-acts.js";
-import { CODE_READING, NEEDS, needSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
+import { CODE_READING, NEEDS, needSentence, reviewSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
 export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
@@ -29,7 +29,7 @@ export const HEADLINES = Object.freeze(Object.values(VOCABULARY.status)
 export type Headline = (typeof HEADLINES)[number];
 export type HeadlineTone = "neutral" | "live" | "attention" | "ready" | "success" | "danger";
 export const HEADLINE_TONE: Readonly<Record<Headline, HeadlineTone>> = {
-  Queued: "neutral", Planning: "live", "Needs you": "attention", Waiting: "neutral", Building: "live",
+  Queued: "neutral", Planning: "live", "Needs you": "attention", Waiting: "neutral", Building: "live", Checking: "live", Reviewing: "live",
   "Ready": "ready", Complete: "success", Failed: "danger", Stopped: "neutral",
 };
 
@@ -53,7 +53,6 @@ export type TaskStatus = { headline: Headline; tone: HeadlineTone; sentence: str
   /** The approved check as the Checks row shows it (`approvedCheckStateOf`): the road reads this, never the row's words. */
   check?: ApprovedCheckState | null };
 
-/** `reviewing`: the one automatic review (build-review.ts) is reading a finished build; it reads Building, not a headline of its own. */
 export type TaskStage = "queued" | "planning" | "needs-you" | "waiting" | "building" | "checking" | "reviewing" | "finished" | "complete" | "failed" | "stopped";
 export type ChecksFact = {
   status: "passed" | "failed" | "running" | "not-run" | "unavailable"; exitCode: number | null; head: string | null;
@@ -363,7 +362,9 @@ export function headlineOf(facts: Pick<TaskStatusFacts, "stage" | "checks" | "re
     case "planning": return "Planning";
     case "needs-you": return "Needs you";
     case "waiting": return "Waiting";
-    case "building": case "checking": case "reviewing": return "Building";
+    case "building": return "Building";
+    case "checking": return VOCABULARY.status.checking.word;
+    case "reviewing": return VOCABULARY.status.reviewing.word;
     case "finished":
       if (facts.report) return "Ready";
       if (facts.checks?.status === "failed") return "Failed";
@@ -431,9 +432,9 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
     // One plain sentence per need (needs-you.ts); a recorded reason only where the need keeps one.
     case "Needs you": return facts.stage === "finished" ? resultAsk(facts) ?? needSentence("review-result", reason, facts.needContext) : needSentence(facts.need ?? "other", reason, facts.needContext);
     case "Waiting": return waitSentence(facts.wait, reason, facts.needContext);
-    case "Building": return facts.stage === "checking" ? "Checks are running on the change."
-      : facts.stage === "reviewing" ? "Reviewing the change before it reaches you."
-      : facts.machine === true ? MACHINE_CHECK_RUNNING : reason ?? "An agent is working on it.";
+    case "Checking": return facts.machine === true ? MACHINE_CHECK_RUNNING : "Project checks are running.";
+    case "Reviewing": return reviewSentence(facts.needContext?.reviewer);
+    case "Building": return facts.machine === true ? MACHINE_CHECK_RUNNING : reason ?? "An agent is working on it.";
     case "Ready":
       if (facts.report) return "The report is ready to read. Read it, then accept it.";
       if (releaseStateOf(facts.checks) === "covered") return `Release checks passed on ${short(facts.checks!.release!.head) ?? "its release"}. Review the change, then accept it.`;
@@ -622,7 +623,7 @@ export function pullRequestFactOf(publication: { state: string; prNumber?: numbe
 
 /** The assignment's stage. The work status, when the caller read one, names
  * the exact reason (a running planner, a pause, a failed attempt, a sign-in). */
-export function assignmentStageOf(assignment: Pick<AssignmentSnapshot, "state" | "primaryAction"> & { review?: AssignmentSnapshot["review"]; need?: AssignmentSnapshot["need"] }, work?: { token: string; views?: readonly string[] } | null, planning = false): { stage: TaskStage; need?: TaskStatusFacts["need"]; wait?: WaitKey } {
+export function assignmentStageOf(assignment: Pick<AssignmentSnapshot, "state" | "primaryAction"> & { checking?: boolean; review?: AssignmentSnapshot["review"]; need?: AssignmentSnapshot["need"] }, work?: { token: string; views?: readonly string[] } | null, planning = false): { stage: TaskStage; need?: TaskStatusFacts["need"]; wait?: WaitKey } {
   // A finding held for a person outlives the stage the work is in, a saved result included: only a person closes it.
   if (work?.token === "finding-held" && assignment.state !== "cancelled") return { stage: "needs-you", need: "finding" };
   // The assignment's own reading (a build Toolroll can't confirm stopped) comes first.
@@ -633,10 +634,11 @@ export function assignmentStageOf(assignment: Pick<AssignmentSnapshot, "state" |
     case "complete": return { stage: "complete" };
     case "ready-to-check": return { stage: "finished" };
     case "stalled": return { stage: "needs-you", need: "other" };
-    case "checking": return assignment.review?.state === "pending" ? { stage: "waiting", wait: "review" } : { stage: "checking" };
+    case "checking": return assignment.review?.state === "pending" ? { stage: "reviewing" } : { stage: "checking" };
     case "working": {
       const token = work?.token ?? "running";
       const read = stageOfCode(token, { needsPerson: work?.views?.includes("needs-you") ?? false, planning });
+      if (read.stage === "building" && assignment.checking) return { stage: "checking" };
       return read.stage === "finished" || read.stage === "complete" ? { stage: "building" } : read;
     }
     case "needs-decision": {
@@ -812,7 +814,7 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
   const receipt = assignment.receipt;
   const finished = stage === "finished" || stage === "complete";
   // A saved result's rows show whenever it is the reason a person is needed, too.
-  const withResult = finished || stage === "failed" || ((stage === "needs-you" || stage === "waiting") && receipt !== null);
+  const withResult = finished || stage === "failed" || ((stage === "needs-you" || stage === "waiting" || stage === "reviewing") && receipt !== null);
   const report = receipt?.completionKind === "research-report";
   const checks: ChecksFact | null = receipt === null || !withResult ? null : receiptChecksOf(receipt);
   const publication = assignment.publication;
@@ -849,7 +851,7 @@ export function workToneOf(headline: Headline): "attention" | "problem" | "live"
   switch (headline) {
     case "Needs you": return "attention";
     case "Failed": return "problem";
-    case "Building": case "Planning": return "live";
+    case "Building": case "Planning": case "Checking": case "Reviewing": return "live";
     case "Ready": return "ready";
     case "Complete": return "done";
     default: return "muted";
@@ -864,7 +866,7 @@ export function statusDetailLines(status: TaskStatus): string[] {
 
 /** The headline's emoji for chat cards (colour is never the only signal: the words follow). */
 export function headlineEmoji(headline: Headline): string {
-  return ({ Queued: "🕓", Planning: "📝", "Needs you": "👋", Waiting: "⏸", Building: "⏳", "Ready": "✅", Complete: "✅", Failed: "❌", Stopped: "⏹" } as const)[headline];
+  return ({ Queued: "🕓", Planning: "📝", "Needs you": "👋", Waiting: "⏸", Building: "⏳", Checking: "⏳", Reviewing: "🔎", "Ready": "✅", Complete: "✅", Failed: "❌", Stopped: "⏹" } as const)[headline];
 }
 
 const ICON_PATHS: Record<DetailMark, Html> = {
@@ -896,7 +898,7 @@ export const STATUS_MORE = "More";
  * a refuted result whose project check failed is Failed. */
 export function stageOfDispatch(d: { code: string; condition: string; action: string | null; role?: string | null; detail?: string },
   options: { completed?: boolean } = {}): { stage: TaskStage; need?: TaskStatusFacts["need"]; wait?: WaitKey } {
-  if (d.code === "reviewing" || d.code === "review-pending") return { stage: "waiting", wait: "review" };
+  if (d.code === "review-pending") return stageOfCode(d.code);
   if (d.code === "complete" || d.code.startsWith("review-")) return { stage: options.completed ? "complete" : "finished" };
   if (d.code === "proof-refuted") return /approved check failed|checks failed/i.test(d.detail ?? "") ? { stage: "failed" } : { stage: "needs-you", need: "review-result" };
   if (d.code === "needs-verification") return { stage: "needs-you", need: "review-result" };

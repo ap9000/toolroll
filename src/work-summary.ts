@@ -159,6 +159,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
   const facts: WorkFacts = {
     id: task.id, title: task.title, repo: ref.repo, state: task.state, updatedAt: task.updatedAt,
     ...(task.state === "done" && result !== null && completionStands(store, task.id, now, result.id) ? { completed: true } : {}),
+    ...(live?.phase === "verifying-proof" ? { checking: true } : {}),
     ...(machineChecked(store, task.id) ? { machine: true } : {}),
     dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos, { state: task.state, ref }), liveRunId: live?.id ?? null,
     unfinishedRunId: runs.find(one => one.outcome === null && one.role !== "reviewer")?.id ?? null,

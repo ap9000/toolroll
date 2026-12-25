@@ -23,7 +23,7 @@ import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } f
 import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 import { keyed } from "./mutation-key.js";
 import { ReplyPages, ReplyPageBatch } from "./reply-pages.js";
-import { MessageRow, mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
+import { advanceHistory, finishHistory, type ThreadHistory, MessageRow, mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -545,17 +545,15 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : stale ? notice || "Conversation changed." : draft.pending ? notice || "Checking delivery…" : refused ? "" : normalizedNotice;
   // Chat v2: the thread's non-message items (asides, the pin, decisions), earlier cursor and read mark arrive with the
   // page (SSR and live chat-message deltas). Only clicking "Show earlier" fetches GET /engine/chat/thread/<key>.
-  const threadKey = chat.threadKey ?? null;
+  const threadPath = chat.threadKey == null ? null : `/engine/chat/thread/${encodeURIComponent(chat.threadKey)}`;
+  const threadKey = chat.threadId == null ? chat.threadKey ?? null : `lead:${chat.threadId}`;
   const threadKeyRef = useRef(threadKey);
   threadKeyRef.current = threadKey;
   const extras: ThreadItem[] = dock ? [] : (chat.extras ?? []);
-  const [earlier, setEarlier] = useState<{ threadKey: string | null; cursor: string | null; items: ThreadItem[]; loaded: boolean; loading: boolean }>({
-    threadKey, cursor: null, items: [], loaded: false, loading: false,
-  });
-  const sameEarlier = earlier.threadKey === threadKey;
-  const earlierItems = sameEarlier ? earlier.items : [];
-  const earlierCursor = sameEarlier && earlier.loaded ? earlier.cursor : (chat.older ?? null);
-  const earlierLoading = sameEarlier && earlier.loading;
+  const readingTop = useRef<number | null>(null);
+  const [history, setHistory] = useState<ThreadHistory | null>(null);
+  const earlierCursor = history ? history.older : (chat.older ?? null);
+  const earlierLoading = !!history?.pending;
   // Pin the "New" divider to the read mark captured when the thread opened so the 1.5 s POST /read never yanks rows mid-read.
   const [dividerState, setDividerState] = useState<{ threadKey: string | null; mark: ReadMark }>(() => ({ threadKey, mark: chat.readMark ?? null }));
   const dividerMark: ReadMark = dividerState.threadKey === threadKey ? dividerState.mark : (chat.readMark ?? null);
@@ -579,49 +577,41 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
       return prev.threadKey === threadKey && prev.mark?.key === next?.key && prev.mark?.at === next?.at ? prev : { threadKey, mark: next };
     });
   }, [threadKey, chat.readMark?.key, chat.readMark?.at]);
-  const loadEarlier = () => {
-    if (threadKey === null || earlierCursor === null || earlierLoading) return;
-    const targetKey = threadKey, cursor = earlierCursor;
-    setEarlier(previous => ({
-      threadKey: targetKey, cursor, items: previous.threadKey === targetKey ? previous.items : [],
-      loaded: previous.threadKey === targetKey && previous.loaded, loading: true,
-    }));
-    void fetch(`/engine/chat/thread/${encodeURIComponent(targetKey)}?limit=40&before=${encodeURIComponent(cursor)}`, { credentials: "same-origin", headers: { accept: "application/json" } })
-      .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; older: string | null } : null)
-      .then(window => {
-        if (threadKeyRef.current !== targetKey) return;
-        setEarlier(previous => {
-          if (previous.threadKey !== targetKey) return previous;
-          return window === null
-            ? { ...previous, loading: false }
-            : { threadKey: targetKey, cursor: window.older, items: [...window.items, ...previous.items], loaded: true, loading: false };
-        });
-      })
-      .catch(() => {
-        if (threadKeyRef.current !== targetKey) return;
-        setEarlier(previous => previous.threadKey === targetKey ? { ...previous, loading: false } : previous);
-      });
-  };
-  const threadItems = mergeThreadItems([...earlierItems, ...threadItemsOf(threadMessages, chat.user, leadName)], extras)
+  const threadItems = history?.detached ? history.items : mergeThreadItems(threadItemsOf(threadMessages, chat.user, leadName), extras, history?.items)
     .filter(item => {
       if (item.kind !== "message" || !item.key.startsWith("lm:")) return true;
       const id = Number(item.key.slice(3));
       return !joinedIds.has(id) && !waitingIds.has(id);
     });
+  // Reconcile before paint, including a switch away and back while a request is outstanding.
+  if (history) {
+    const next = advanceHistory(history, threadKey, chat.messages, threadItems, readingTop.current !== null);
+    if (next !== history) setHistory(next);
+  }
+  const loadEarlier = async () => {
+    if (threadKey === null || threadPath === null || earlierCursor === null || earlierLoading) return;
+    const pending = { first: !history };
+    setHistory({ threadKey, older: earlierCursor, items: threadItems, source: chat.messages, pending, detached: !!history?.detached });
+    const page: Pick<ThreadHistory, "items" | "older"> | null = await fetch(`${threadPath}?limit=40&before=${encodeURIComponent(earlierCursor)}`, {
+      credentials: "same-origin", headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000),
+    })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    setHistory(previous => finishHistory(previous, pending, Array.isArray(page?.items) ? page : null));
+  };
   // The newest item this person has seen: marked once it has been on screen a moment, never while the tab is hidden.
-  const newest = threadItems.at(-1);
+  const newest = history?.detached ? undefined : threadItems.at(-1);
   useEffect(() => {
-    if (threadKey === null || dock || newest === undefined || currentReadMark?.key === newest.key || document.visibilityState !== "visible") return;
+    if (threadKey === null || threadPath === null || dock || newest === undefined || currentReadMark?.key === newest.key || document.visibilityState !== "visible") return;
     const targetKey = threadKey, mark = { key: newest.key, at: newest.at };
     const timer = window.setTimeout(() => {
-      void fetch(`/engine/chat/thread/${encodeURIComponent(targetKey)}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify(mark) })
+      void fetch(`${threadPath}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify(mark) })
         .then(response => {
           if (!response.ok || threadKeyRef.current !== targetKey) return;
           setMarkedRead(previous => previous.threadKey === targetKey ? { threadKey: targetKey, mark } : previous);
         }).catch(() => undefined);
     }, 1_500);
     return () => window.clearTimeout(timer);
-  }, [threadKey, dock, newest?.key, newest?.at, currentReadMark?.key, workspace.csrf]);
+  }, [threadKey, threadPath, dock, newest?.key, newest?.at, currentReadMark?.key, workspace.csrf]);
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
@@ -662,7 +652,9 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
-    <LeadScroll className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
+    <LeadScroll key={threadKey} readingTop={readingTop} onLatest={history?.detached ? () => setHistory(null) : undefined}
+      rowKeys={threadItems.map(item => item.key).join()}
+      className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
@@ -683,8 +675,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
-      <ReplyPageBatch items={threadItems} offline={offline} edit={edit} key={threadKey}>
-      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
+      <ReplyPageBatch items={threadItems} offline={offline} edit={edit}>
+      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: () => void loadEarlier() }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return item.pageRefs ? <><MessageRow item={item} /><ReplyPages refs={item.pageRefs} /></> : undefined;
         if (joinedIds.has(message.id) || waitingIds.has(message.id)) return null;
@@ -705,12 +697,14 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         return <LeadMessage readOnly={readOnly || (!message.automatic && asked === null)} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={message.automatic ? null : replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
           retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
+        {!history?.detached && <>
         {showingLive && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {chat.messages.map(m => m.role === "operator" && m.pageRefs && <ReplyPages key={m.id} refs={m.pageRefs} />)}
         {waitingMessages.map(message => <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={null} onEdit={null} />)}
         {showFailure && (isStoppedText(chat.failure!)
           ? <p className="lc-stopped" data-stopped-answer>{STOPPED_ANSWER}</p>
           : <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>)}
+        </>}
       </ThreadView>
       </ReplyPageBatch>
     </LeadScroll>

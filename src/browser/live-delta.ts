@@ -110,9 +110,16 @@ export function applyLiveDelta(
     return ok({ ...workspace, view: nextView }, true);
   }
 
-  if (delta.kind === "chat-message") {
+  if (delta.kind === "chat-message" || delta.kind === "chat-read") {
     const chat = workspace.conversation;
     if (chat === null || chat.past != null) return ok(workspace, false);
+    // Landing names the conversation in its key. A task or project alias survives a new conversation.
+    if (chat.threadKey === null || (chat.threadId === undefined ? chat.threadKey !== `lead:${delta.threadId}` : chat.threadId !== delta.threadId)) return fail;
+    if (delta.kind === "chat-read") {
+      // Store receipts without redrawing: the reading tab holds its opening divider until the next send.
+      const same = chat.readMark?.key === delta.readMark?.key && chat.readMark?.at === delta.readMark?.at;
+      return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, false);
+    }
     if (chat.sessionId <= 0 || chat.sessionId !== delta.sessionId || delta.messageIds === undefined) return fail;
     const byId = new Map(chat.messages.map(one => [one.id, one] as const));
     for (const one of delta.messages) byId.set(one.id, one);
@@ -133,17 +140,6 @@ export function applyLiveDelta(
       ...(delta.extras === undefined || chat.threadKey === undefined ? {} : { extras: delta.extras }),
     };
     return ok({ ...workspace, conversation: nextConversation }, true);
-  }
-
-  if (delta.kind === "chat-read") {
-    // Stored, never drawn on its own: the tab that read keeps its own mark (lead-chat.tsx), and redrawing the
-    // conversation for a receipt moved a reader who had scrolled up (the app journey's phone chat check, under load).
-    // The stored page still equals a fresh read; the next drawn change carries the mark.
-    const chat = workspace.conversation;
-    if (chat === null || chat.past != null) return ok(workspace, false);
-    if (chat.threadKey !== `lead:${delta.threadId}`) return fail;
-    const same = chat.readMark?.key === delta.readMark?.key && chat.readMark?.at === delta.readMark?.at;
-    return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, false);
   }
 
   // delta.kind === "task-state": NEVER derive Complete/Ready/Failed/Queued/Building/Cancelled,

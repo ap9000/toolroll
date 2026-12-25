@@ -57,14 +57,15 @@ export function assignmentPresentationOf(assignment: AssignmentSnapshot, options
   const shared = { label: taskStatus.headline, tone: workToneOf(taskStatus.headline), detail: taskStatus.sentence, action: null };
   const needsYou = taskStatus.headline === 'Needs you';
   // Waiting needs no one: never listed under Needs you.
-  const waiting = taskStatus.headline === 'Waiting';
+  const waiting = taskStatus.headline === 'Waiting' || assignment.lead?.state === 'on-it';
+  const ask = !waiting && (state === 'ready-to-check' || state === 'needs-decision' || state === 'stalled');
+  const running = state === 'checking' && work?.views?.includes('running');
   const status: WorkStatus = state === 'working'
     ? { ...shared, token: `assignment-${state}`,
       views: [...new Set([...(work?.views?.filter(view => view !== 'completed' && !(waiting && view === 'needs-you')) ?? ['all' as const]), ...(needsYou ? ['needs-you' as const] : [])])], rank: needsYou ? 0 : waiting ? 2 : work?.rank ?? 2 }
     : { ...shared, token: `assignment-${state}`,
-      views: state === 'ready-to-check' || state === 'needs-decision' || state === 'stalled' ? ['all', 'needs-you'] : state === 'complete' ? ['all', 'completed']
-        : state === 'checking' && !waiting && work?.views?.includes('running') ? ['all', 'running'] : ['all'],
-      rank: state === 'needs-decision' || state === 'ready-to-check' || state === 'stalled' ? 0 : state === 'checking' ? (waiting ? 2 : 1) : state === 'complete' ? 3 : 4 };
+      views: ask ? ['all', 'needs-you'] : state === 'complete' ? ['all', 'completed'] : running ? ['all', 'running'] : ['all'],
+      rank: ask ? 0 : running ? 1 : state === 'checking' || waiting ? 2 : state === 'complete' ? 3 : 4 };
   const ready = state === 'ready-to-check' || state === 'complete';
   const checks = assignment.receipt?.checks;
   const checkReason = (detail: string) => detail === checks?.detail || /^Checks (?:failed|passed|did not finish)/.test(detail) ||

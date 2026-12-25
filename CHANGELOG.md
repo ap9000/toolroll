@@ -5,6 +5,24 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.220 — 2026-12-24
+
+Calmer reviews, clearer task status and a steadier chat.
+
+### New
+- **Busy machine.** When a builder's quick check fails because the computer was busy, it runs once more by itself.
+
+### Changed
+- **Task status.** Every app says Checking or Reviewing while that happens, and neither counts as Needs you.
+- **Calmer reviews.** Reviewers see what was already decided, and block only on new problems that matter.
+- **Builds** check against the latest main.
+
+### Fixed
+- **Chat keeps your place** as new replies arrive, and Jump to latest goes straight to the newest message.
+- **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
+- **Task and project chats** show pins and earlier messages again.
+- **Stopping a worker** frees its project within seconds, even when the database is busy.
+
 ## 0.9.219 — 2026-12-24
 
 Pages you can reach, write and watch from anywhere, including the Lead chat.

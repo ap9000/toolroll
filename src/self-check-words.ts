@@ -22,9 +22,10 @@ export function selfCheckLine(check: HandoffSelfCheckRecord | undefined | null):
     return `Not checked: ${check.reason ?? "the self-check didn't run"}${baseNote}`;
   }
   const quick = check.checkStatus === "passed"
-    ? (check.repairAttempted ? "quick check passed after 1 retry" : "quick check passed")
+    ? (check.repairAttempted ? "quick check passed after 1 retry" : check.retried ? "Passed on the second try" : "quick check passed")
     : check.checkStatus === "failed"
-      ? `quick check failed${check.checkExitCode === null ? "" : ` (exit ${check.checkExitCode})`}${check.repairAttempted ? " after 1 retry" : ""}`
+      ? check.retried && !check.repairAttempted && check.checkExitCode === 0 ? "Retry result unavailable"
+        : `quick check failed${check.checkExitCode === null ? "" : ` (exit ${check.checkExitCode})`}${check.repairAttempted ? " after 1 retry" : ""}`
       : null;
   const failed = check.tests.filter(one => one.result === "failed").length;
   const passed = check.tests.filter(one => one.result === "passed").length;
