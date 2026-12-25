@@ -3,7 +3,7 @@ import type { Store } from "./store.js";
 
 export type SessionUsage = { cpuPercent: number; rssBytes: number };
 export type GroupWitness = { id: number; run: number; pid: number; host: string; machineId: string | null; bootId: string | null; observed: string; runStart: string };
-type Session = { runId: number; local?: boolean; endedAt?: string | null };
+type Session = { runId: number; endedAt?: string | null };
 
 let reader: Worker | undefined;
 let idle: NodeJS.Timeout | undefined;
@@ -41,10 +41,10 @@ function readGroups(rows: GroupWitness[]): Promise<Map<number, SessionUsage>> {
   });
 }
 
-/** Only decorate the caller's own visible rows. Re-read open witnesses after
+/** The reader itself checks each process belongs to this computer. Only decorate the caller's own visible rows. Re-read open witnesses after
  * sampling so a finished run or retired group never inherits a cached total. */
 export async function withSessionUsage<T extends Session>(store: Store, sessions: T[], read = readGroups): Promise<(T & Partial<SessionUsage>)[]> {
-  const ids = sessions.filter(s => s.local !== false && s.endedAt == null).map(s => s.runId);
+  const ids = sessions.filter(s => s.endedAt == null).map(s => s.runId);
   if (!ids.length || process.platform === "win32") return sessions;
   try {
     const statement = store.handle.prepare(`SELECT p.id, p.run, p.pid, p.host, p.machine_id AS machineId, p.boot_id AS bootId, p.observed_at AS observed, r.started_at AS runStart

@@ -28,6 +28,14 @@ function reportedEffortOf(json: unknown): EffortLevel | undefined {
   } catch { /* incomplete usage */ }
 }
 
+/** A short name and the full name it stands for are the same model: "sonnet" and "claude-sonnet-5-6", or a name with its date. */
+function sameModel(asked: string, used: string): boolean {
+  const name = asked.replace(/\[1m\]$/, "");
+  if (name === "default" || name === "best") return true;
+  return used.split(MODELS_JOIN).every(one => one === name || one === asked || (one.startsWith(name + "-") && /^\d{8}$/.test(one.slice(name.length + 1)))
+    || (/^(?:opus|sonnet|haiku|fable)$/.test(name) && one.startsWith(`claude-${name}-`)));
+}
+
 /** Read only the admitted run ids, in one batch. A later plan must never supply an earlier run's effort. */
 export function modelChanges(store: Store, ids: number[]): Map<number, RunModelChange> {
   const changes = new Map<number, RunModelChange>();
@@ -70,7 +78,7 @@ export function modelChanges(store: Store, ids: number[]): Map<number, RunModelC
       const profile = profileFromJson(profileJson);
       if (profile?.model === requested && profile.provider === row["provider"] && profileDigestOf(profile) === row["profile_digest"]) effort = profile.effort;
     }
-    const changedModel = reported && requested !== reported;
+    const changedModel = reported && !sameModel(requested, reported);
     if (!changedModel && (!effort || !used || effort === used)) continue;
     const reason = fallback ? row["terminal_class"] === "usage-exhausted" ? "usage limit reached" : "approved fallback"
       : chosen === "override" ? "chosen for this task" : chosen === "pinned" ? "pinned"

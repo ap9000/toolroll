@@ -1022,7 +1022,7 @@ public struct AgentChatView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .onSubmit(perform: add)
+                        .onSubmit(add)
                     Button("Add", action: add)
                     .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
                     .disabled(quote == nil || diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

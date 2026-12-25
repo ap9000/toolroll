@@ -182,9 +182,12 @@ describe("per-task --builder and --reviewer", () => {
     expect(await change()).toBeUndefined();
     usage({ reasoning_tokens: 400 });
     store.setPhaseConfig(repo, "build", "claude", "opus", "operator", NOW, "low");
+    // The full name of the model asked for is no difference.
     recordRunModelReported(store, run, "claude-sonnet-4-6", false);
+    expect(await change()).toBeUndefined();
+    recordRunModelReported(store, run, "claude-haiku-5-5", false);
     const model = await change();
-    expect(model).toMatchObject({ requestedModel: "sonnet", requestedEffort: "high", reportedModel: "claude-sonnet-4-6", reason: "recommended" });
+    expect(model).toMatchObject({ requestedModel: "sonnet", requestedEffort: "high", reportedModel: "claude-haiku-5-5", reason: "recommended" });
     expect(model).not.toHaveProperty("reportedEffort");
     const steps = stepCardsOf({ store, family: store.taskFamilyOf(id, null, true)!, now: NOW, evidenceRoot,
       access: { principal: "operator", repos: null, includeUnplaced: true } });
