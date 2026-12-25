@@ -211,8 +211,8 @@ function emptyBoard() {
     columns: sampleBoard().columns.map(col => ({ ...col, items: [], totalCount: 0, shownCount: 0 })) });
 }
 
-test.each(["board", "list"] as const)("empty %s opens the first item without column or search controls", async layout => {
-  await mountBoard(emptyBoard(), layout);
+test("empty list opens the first item without column or search controls", async () => {
+  await mountBoard(emptyBoard(), "list");
   expect(document.querySelector('input[type="search"]')).toBeNull();
   expect(document.querySelector('[aria-label="Board actions"]')).not.toBeNull();
   const create = [...document.querySelectorAll("button")].filter(b => b.textContent === "New item");

@@ -354,15 +354,6 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
   expect(document.activeElement).toBe(host.querySelector('[data-live-open="4"]'));
 });
 
-test("reloading ?view=live&run= opens that agent straight away", async () => {
-  tiles = [tile(5, { taskId: "t-5", title: "Reloaded one" })];
-  history.replaceState(null, "", "/agents?view=live&run=5");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
-  await flush();
-  expect(document.querySelector('[role="dialog"] [data-live-full-title]')?.textContent).toBe("Reloaded one");
-  history.replaceState(null, "", "/agents?view=live");
-});
-
 // ---- Codex av7, round 1 ----------------------------------------------------------------------------------------------
 const openFull = async (run: number) => {
   await act(async () => { (host.querySelector(`[data-live-open="${run}"]`) as HTMLButtonElement).click(); });
@@ -516,12 +507,12 @@ test("Codex av8 #6: a lost connection is said inside the lead dialog too", async
 });
 
 test("Codex av8 #7: an address naming both a run and a lead opens one dialog, the run's", async () => {
-  tiles = [tile(1)];
+  tiles = [tile(1, { title: "Reloaded one" })];
   leads = [leadOf(9)];
   history.replaceState(null, "", "/agents?view=live&run=1&lead=9");
   await render7();
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-  expect(document.querySelector("[data-live-full-title]")?.textContent).toBe("Task 1");
+  expect(document.querySelector("[data-live-full-title]")?.textContent).toBe("Reloaded one");
   history.replaceState(null, "", "/agents?view=live");
 });
 
