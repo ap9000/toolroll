@@ -573,7 +573,7 @@ export function UndoPage({ card, disabled, refresh }: {
     finally { setBusy(false); refresh(); }
   };
   return <>
-    <button type="button" className="lc-undo" disabled={disabled || busy} onClick={undo}>Undo</button>
+    <button type="button" className="lc-undo" disabled={disabled || busy} onClick={() => void undo()}>Undo</button>
     {error && <span role="alert">{error}</span>}
   </>;
 }
