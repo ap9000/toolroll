@@ -2311,9 +2311,9 @@ impl Client {
                     .header("x-toolroll-recovery", remote.recovery_generation.as_str());
             }
         }
-        let res = req
-            .send()
+        let res = tokio::time::timeout(LIVE_TIMEOUT, req.send())
             .await
+            .map_err(|_| ApiError::Unreachable("Live stream timed out.".into()))?
             .map_err(|e| ApiError::Unreachable(e.to_string()))?;
         let status = res.status().as_u16();
         if session_gone(
@@ -2327,14 +2327,33 @@ impl Client {
                 "The live stream was refused (status {status})."
             )));
         }
-        let mut stream = res.bytes_stream();
+        Self::read_live(res.bytes_stream(), tx).await
+    }
+
+    async fn read_live<B: AsRef<[u8]>, E>(
+        mut stream: impl futures_util::Stream<Item = Result<B, E>> + Unpin,
+        tx: mpsc::UnboundedSender<LiveSignal>,
+    ) -> Result<(), ApiError> {
         let mut parser = SseParser::default();
-        while let Some(chunk) = stream.next().await {
-            let Ok(chunk) = chunk else { break };
-            for ev in parser.push(&chunk) {
+        // Only named heartbeats prove the rooms. Partial bytes cannot keep a dead stream up.
+        let mut deadline = tokio::time::Instant::now() + LIVE_TIMEOUT;
+        'frames: while let Ok(Some(Ok(chunk))) =
+            tokio::time::timeout_at(deadline, stream.next()).await
+        {
+            for ev in parser.push(chunk.as_ref()) {
                 if let Some(signal) = signal_of(&ev) {
+                    if signal == LiveSignal::Up {
+                        deadline = tokio::time::Instant::now() + LIVE_TIMEOUT;
+                    }
+                    if signal == LiveSignal::Ended {
+                        break 'frames;
+                    }
+                    let reload = signal == LiveSignal::Reload;
                     if tx.send(signal).is_err() {
                         return Ok(());
+                    }
+                    if reload {
+                        break 'frames;
                     }
                 }
             }
@@ -2343,6 +2362,8 @@ impl Client {
         Ok(())
     }
 }
+
+const LIVE_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn signal_of(ev: &SseEvent) -> Option<LiveSignal> {
     let parsed = || serde_json::from_str::<serde_json::Value>(&ev.data).ok();
@@ -2357,6 +2378,7 @@ fn signal_of(ev: &SseEvent) -> Option<LiveSignal> {
         }
         "gone" => room().map(LiveSignal::Gone),
         "reload" => Some(LiveSignal::Reload),
+        "ended" => Some(LiveSignal::Ended),
         "hello" | "tick" => Some(LiveSignal::Up),
         _ => None,
     }
@@ -2599,6 +2621,30 @@ pub struct OpenCandidatePrOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn live_stream_needs_ticks_and_releases_a_silent_socket() {
+        let (send, mut chunks) = mpsc::unbounded_channel::<Result<_, ()>>();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stream = futures_util::stream::poll_fn(move |cx| chunks.poll_recv(cx));
+        let read = tokio::spawn(Client::read_live(stream, tx));
+        for event in ["hello", "tick"] {
+            send.send(Ok(format!("event: {event}\ndata: {{}}\n\n")))
+                .unwrap();
+            assert_eq!(rx.recv().await, Some(LiveSignal::Up));
+            tokio::time::advance(Duration::from_secs(30)).await;
+        }
+        // Ignore partial data and comments while waiting for the next heartbeat.
+        send.send(Ok(": still open\n\n".to_string())).unwrap();
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap(),
+            Some(LiveSignal::Ended)
+        );
+        read.await.unwrap().unwrap();
+    }
 
     #[test]
     fn builder_password_handoff_matches_only_this_tasks_password_door() {

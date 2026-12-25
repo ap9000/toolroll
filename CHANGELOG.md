@@ -14,6 +14,7 @@ A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 - **Large sparse projects.** Build checks now work when Git leaves out thousands of files.
 - A build's check now stops and names the file if Git was told to ignore changes to it.
 - **Calmer Needs you.** Shared blockers appear once, reviews file fewer follow-ups, and you can select similar tasks to accept, retry or archive together.
+- **Live build updates.** iPhone Live Activities follow builds in the background. Mac and terminal views catch up after a disconnect.
 
 ## 0.9.220 — 2026-12-24
 

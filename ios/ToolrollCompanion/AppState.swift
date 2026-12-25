@@ -2243,6 +2243,8 @@ final class CompanionAppState {
         guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
         guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
+        // Never forward one Mac's activity token to a second Mac when switching sessions.
+        if request.kind == .liveactivity && request.action == .register && macs.count != 1 { return }
         var request = request
         let alert = request.kind == .alert && request.action == .register
         if alert { request.onlyWhenNeeded = onlyWhenNeeded }

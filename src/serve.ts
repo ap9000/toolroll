@@ -239,7 +239,7 @@ import { settleInterruptedDirectCards } from './direct-chat-card.js';
 import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
-import { createCompanionPush } from './companion/push.js';
+import { createCompanionPush, getOrCreateStoreApnsCoordinator } from './companion/push.js';
 import { terminalAccess } from './companion/terminal-access.js';
 import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
@@ -943,7 +943,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // No upkeep in a rehearsal: it would settle and stop the copy's threads, whose processes are the real computer's.
     const flushBudget = () => {
       try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
-      if (!leadClosing && options.rehearsal !== true) engineHandlers.upkeep();
+      if (!leadClosing && options.rehearsal !== true) {
+        engineHandlers.upkeep();
+        void updateActivities();
+      }
     };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
@@ -3074,6 +3077,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     credentials: sharedCredentialBroker,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
+  // Only the console knows which projects this phone can see. Use the same Work page and extra asks as work.rows.
+  let sendingActivities = false;
+  async function updateActivities() {
+    if (sendingActivities) return;
+    sendingActivities = true;
+    try {
+      if (store.isDemo() || !phoneAccessRef?.enabled()) return;
+      if (!store.handle.prepare("SELECT 1 FROM companion_push_token WHERE kind='liveactivity' LIMIT 1").get()) return;
+      const configDir = options.configDir ?? (readFile === null ? undefined : dirname(readFile));
+      if (configDir === undefined) return;
+      const sender = getOrCreateStoreApnsCoordinator(store, { configDir, clock: () => clock().getTime() });
+      await sender?.syncLiveActivities(name => asActor(name, () => {
+        if (leadClosing || !phoneAccessRef?.enabled()) return null;
+        const access = workAccess();
+        // Read every few seconds while a phone shows it, so nothing is counted again until something changes.
+        return chromeReads.read(`activity:${name}:${JSON.stringify(access)}`, () => {
+          const page = sharedIndexPage(access, { limit: 1, root: evidenceRoot });
+          const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
+            { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
+          const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || visible(one.repo));
+          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length };
+        });
+      }));
+    } catch { /* Best effort. The next upkeep retries without logging phone data. */ }
+    finally { sendingActivities = false; }
+  }
   const companionPush = createCompanionPush({ store });
   const companionUpdate = createCompanionUpdate({
     runtime: handlerRuntime,

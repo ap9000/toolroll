@@ -1,11 +1,13 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { captureRunLiveDetail, openStore, type Store } from "../store.js";
 import { attemptKeyOf, ingestStatus, recordAgentTurn } from "../agent-board.js";
 import { addApprover } from "../scope.js";
+import { createDecisionServer } from "../serve.js";
+import { FLUSH_MS } from "../request-budget.js";
 import { pushPass } from "../push.js";
 import {
   APNS_PRODUCTION_AUTHORITY,
@@ -493,7 +495,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
 
   test("Live Activity push & 410 Unregistered auto-prunes token from SQLite", async () => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
-    const { store, engine, pair } = setupHarness(nowRef);
+    const { dir, store, engine, pair } = setupHarness(nowRef);
     const phone = await pair();
     const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
     await session.call("device.hello");
@@ -521,6 +523,68 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       },
     });
 
+    setStoreApnsCoordinator(store, coordinator);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const repo = realpathSync(dir);
+    let admitted = [repo];
+    const server = createDecisionServer({ store, evidenceRoot: dir, configDir: dir, admittedRepos: () => admitted, clock: () => new Date(nowRef.value) });
+    try {
+      // Let startup see phone access off so the test never opens a listener.
+      await vi.advanceTimersByTimeAsync(0);
+      const sync = () => vi.advanceTimersByTimeAsync(FLUSH_MS);
+      const now = new Date(nowRef.value);
+      store.createTask({ id: "t-build", title: "Private title" }, now);
+      const taskRef = store.refFor("built-in", "t-build").id;
+      store.placeTask(taskRef, repo);
+      store.setTaskState("t-build", "running", now);
+      store.handle.prepare("INSERT INTO claim (task_ref, runner, lease_id, lease_generation, acquired_at, heartbeat_at, expires_at) VALUES (?, 'worker', 'lease', 1, ?, ?, ?)")
+        .run(taskRef, now.toISOString(), now.toISOString(), new Date(nowRef.value + 60_000).toISOString());
+      const run = store.startRun({ taskRef, leaseId: "lease", runner: "worker", branch: "timer", worktree: "/projects/shop", now,
+        route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+      store.setRunPhase(run, "agent-running", now);
+      store.createTask({ id: "t-hidden", title: "Outside this console" }, now);
+      store.placeTask(store.refFor("built-in", "t-hidden").id, "/projects/other");
+      store.setTaskState("t-hidden", "failed", now);
+      await sync();
+      expect(requests).toHaveLength(0);
+      store.handle.prepare("INSERT OR REPLACE INTO companion_access (singleton, enabled, changed_by, changed_at) VALUES (1, 1, 'owner', ?)").run(now.toISOString());
+      await sync();
+      await sync();
+      expect(requests).toHaveLength(1);
+      expect(JSON.parse(requests[0]!.body).aps).toMatchObject({
+        event: "update", "stale-date": nowRef.value / 1000 + 900,
+        "content-state": { topTaskId: "t-build", topTitle: null, topStatus: "Writing the change", runningCount: 1, needsCount: 0 },
+      });
+      nowRef.value += 2_000;
+      store.setRunPhase(run, "verifying-proof", new Date(nowRef.value));
+      nextResponse = { status: 503, apnsId: null, reason: "ServiceUnavailable" };
+      await sync();
+      nextResponse = { status: 200, apnsId: "la-2", reason: null };
+      await sync();
+      expect(requests.slice(1).map(req => JSON.parse(req.body).aps["content-state"].topStatus))
+        .toEqual(["Running the checks", "Running the checks"]);
+      nowRef.value += 2_000;
+      store.createTask({ id: "t-failed", title: "Another task" }, new Date(nowRef.value));
+      store.placeTask(store.refFor("built-in", "t-failed").id, repo);
+      store.setTaskState("t-failed", "failed", new Date(nowRef.value));
+      await sync();
+      expect(JSON.parse(requests[3]!.body).aps["content-state"]).toMatchObject({
+        needsCount: 1, topNeedsYou: true, topTaskId: "t-failed", runningCount: 1,
+      });
+      admitted = [];
+      nowRef.value += 2_000;
+      await sync();
+      expect(JSON.parse(requests[4]!.body).aps).toMatchObject({
+        event: "end", "content-state": { needsCount: 0, runningCount: 0, topTaskId: null },
+      });
+      expect(listActivePushTokens(store, { kind: "liveactivity" })).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+
+    requests.length = 0;
+    await session.call("push.register.v1", { kind: "liveactivity", tokenHex: LA_TOKEN, activityId: "act-43", sandbox: false });
     const content = {
       needsCount: 0,
       runningCount: 2,

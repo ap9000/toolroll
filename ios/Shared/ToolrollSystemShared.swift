@@ -56,11 +56,11 @@ final class AppGroupScrubFlag: CompanionScrubFlag, @unchecked Sendable {
     }
 }
 
-/// The Live Activity for running work and what needs you. The content state is `CompanionActivityContent`, the same
-/// Codable shape a future ActivityKit push would carry, so remote updates plug in without a new model.
+/// The app and ActivityKit pushes share the same content state.
 struct ToolrollWorkAttributes: ActivityAttributes {
     typealias ContentState = CompanionActivityContent
-    // Nothing fixed: even the workspace's name lives in the content, so turning titles off changes it.
+    // A single Mac cannot replace a combined count. Older activities lack this field.
+    var combined: Bool?
 }
 
 /// Where the next system route goes inside the app. Set by deep links and App Intents running in the app; the app's

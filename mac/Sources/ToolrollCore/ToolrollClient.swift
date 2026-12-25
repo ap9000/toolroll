@@ -434,12 +434,12 @@ public actor ToolrollClient {
         sessionRenewed = handler
     }
 
-    private func renewingStaleSession<T>(renewOnRedirect: Bool = false, _ op: () async throws -> T) async throws -> T {
+    private func renewingStaleSession<T>(renewOnStatus: Int? = nil, _ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
         } catch {
             if !Self.isStaleSession(error) {
-                guard renewOnRedirect, case ToolrollClientError.httpStatus(303, _) = error else { throw error }
+                guard case ToolrollClientError.httpStatus(let status, _) = error, status == renewOnStatus else { throw error }
             }
             guard await reconnectLocalSession() else { throw error }
             return try await op()
@@ -1028,7 +1028,7 @@ public actor ToolrollClient {
     public func fetchWhatsNew(before: String?) async throws -> WhatsNew? {
         struct Hello: Decodable { let responses: [String]? }
         do {
-            return try await renewingStaleSession(renewOnRedirect: true) {
+            return try await renewingStaleSession(renewOnStatus: 303) {
                 if before == nil {
                     let hello = try await send(makeRequest(path: "/engine/hello"), as: Hello.self,
                                                allowRedirects: false, preserveForbidden: true)
@@ -2823,33 +2823,32 @@ public actor ToolrollClient {
         }
     }
 
+    private func liveBytes(rooms: [String]) async throws -> URLSession.AsyncBytes {
+        var comps = URLComponents()
+        comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
+        let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await renewingStaleSession(renewOnStatus: 401) {
+            try Task.checkCancellation()
+            var request = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
+            request.timeoutInterval = LiveStreamPolicy.tickTimeout
+            request.setValue("1", forHTTPHeaderField: "x-toolroll-live")
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirectSessionDelegate.shared)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                bytes.task.cancel()
+                throw ToolrollClientError.httpStatus(status, "")
+            }
+            return bytes
+        }
+    }
+
     public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
         await renewAfterRestart()
-        let reqResult = Result { () throws -> URLRequest in
-            var comps = URLComponents()
-            comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
-            let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
-            var r = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
-            r.timeoutInterval = 3600
-            // Named frames: a `hello` first and a `tick` every 15 s, so a dead stream is told from a quiet one.
-            r.setValue("1", forHTTPHeaderField: "x-toolroll-live")
-            return r
-        }
-        let urlSession = self.session
         return AsyncStream { continuation in
             let task = Task {
-                guard case .success(let request) = reqResult else {
-                    continuation.yield(.ended)
-                    continuation.finish()
-                    return
-                }
                 do {
-                    let (bytes, response) = try await urlSession.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                        continuation.yield(.ended)
-                        continuation.finish()
-                        return
-                    }
+                    let bytes = try await self.liveBytes(rooms: rooms)
+                    defer { bytes.task.cancel() }
                     var eventName = ""
                     var dataLines: [String] = []
                     var lineBytes: [UInt8] = []

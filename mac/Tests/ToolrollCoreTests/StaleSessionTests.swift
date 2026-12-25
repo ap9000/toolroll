@@ -33,6 +33,22 @@ struct StaleSessionTests {
         return (client, oldServer, freshServer, renewals)
     }
 
+    @Test("Live rooms renew once after a 401 and read with the new session")
+    func liveStreamRenews() async {
+        let (client, old, fresh, _) = await setUp(refuseReconnect: false, old: { _, _ in
+            .refused(401, "Session ended")
+        }, resend: { _ in
+            StubReply(status: 200, body: Data("event: hello\ndata: {}\n\n".utf8), headers: ["Content-Type": "text/event-stream"])
+        })
+        var signals: [LiveSignal] = []
+        for await signal in await client.streamLive(rooms: ["workspace"]) { signals.append(signal) }
+        #expect(signals == [.hello, .ended])
+        #expect(old.requests.count == 1)
+        #expect(fresh.requests.map(\.path) == ["/login/once", "/live"])
+        #expect(fresh.requests.last?.header("Cookie") == "tr_s=fresh")
+        #expect(fresh.requests.last?.header("x-toolroll-live") == "1")
+    }
+
     @Test("What's New renews a redirected read once and keeps the page cursor")
     func whatsNewRenews() async throws {
         let (client, old, fresh, _) = await setUp(refuseReconnect: false, old: { _, _ in

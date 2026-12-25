@@ -8269,6 +8269,7 @@ public final class WorkbenchStore {
         if rooms == sseRooms && sseTask != nil { return }
         sseRooms = rooms
         sseTask?.cancel()
+        sseConnected = false
         guard let client else { return }
 
         sseTask = Task { [weak self] in
@@ -8276,6 +8277,7 @@ public final class WorkbenchStore {
             while !Task.isCancelled {
                 guard let self else { return }
                 let stream = await client.streamLive(rooms: rooms)
+                let reconnecting = backoffSeconds > 1
                 self.lastLiveFrameAt = Date()
                 let watchTick: @Sendable () async -> Void = { [weak self] in
                     while !Task.isCancelled {
@@ -8290,8 +8292,8 @@ public final class WorkbenchStore {
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { [weak self] in
                         for await signal in stream {
-                            guard let self, !Task.isCancelled else { return }
-                            await self.receiveLiveStreamSignal(signal)
+                            guard let self, !Task.isCancelled, signal != .ended else { return }
+                            await self.receiveLiveStreamSignal(signal, reconnecting: reconnecting)
                         }
                     }
                     group.addTask(operation: watchTick)
@@ -8307,21 +8309,18 @@ public final class WorkbenchStore {
         }
     }
 
-    private func receiveLiveStreamSignal(_ signal: LiveSignal) async {
+    private func receiveLiveStreamSignal(_ signal: LiveSignal, reconnecting: Bool) async {
+        guard !Task.isCancelled else { return }
         lastLiveFrameAt = Date()
-        await handleLiveStreamSignal(signal)
-    }
-
-    private func handleLiveStreamSignal(_ signal: LiveSignal) async {
+        if !sseConnected {
+            sseConnected = true
+            if reconnecting && signal != .reload { await refreshAll() }
+        }
         switch signal {
-        case .hello:
-            sseConnected = true
-        case .tick:
-            sseConnected = true
+        case .hello, .tick, .ended:
+            break
         case .leadTurn(let room, let turn):
             await handleLiveLeadTurn(room: room, turn: turn)
-        case .ended:
-            sseConnected = false
         case .change, .turn, .gone, .reload:
             if let route = LiveRoomRoute.of(signal) { await handleLiveRoute(route) }
         }
