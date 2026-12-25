@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- **Faster task switching.** Other builds no longer clear task previews on every update, and diffs load when you open Changes.
 - **Faster startup.** `toolroll up` starts sooner, and slow background jobs no longer delay sign-in checks.
 - **Too much text at once.** Sending more than fits is refused right away with a clear message, not left hanging.
 

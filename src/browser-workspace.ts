@@ -1114,7 +1114,7 @@ export type BrowserResultChangesView = {
     | { kind: 'none' }
     | { kind: 'problem'; problem: string }
     | { kind: 'empty' }
-    | { kind: 'raw'; text: string; truncated: boolean; downloadHref: string; downloadLabel: string }
+    | { kind: 'raw'; text: string | null; truncated: boolean; downloadHref: string; downloadLabel: string }
     | {
         kind: 'files';
         files: {

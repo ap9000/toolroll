@@ -249,7 +249,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(ordered).toEqual(["drift.ts", "big.ts", "package.json", "a.ts", "z.ts"]);
   });
 
-  test("a result draws only its first changed file's lines; each other file is read from its run when opened, inside the run's visibility", async () => {
+  test("Changes loads the first file on demand and checks each file against the visible run", async () => {
     await boot();
     const cookie = await login();
     const patch = ["a", "b", "c"].map(name => `diff --git a/${name}.ts b/${name}.ts\n--- a/${name}.ts\n+++ b/${name}.ts\n@@ -1 +1 @@\n-old ${name}\n+new ${name} <i>x</i>\n`).join("");
@@ -257,8 +257,26 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     const run = build("t-many", store.refFor("built-in", "t-many").id, { verdict: { verdict: "attested" }, patch, stat: ["a.ts", "b.ts", "c.ts"].map(path => ({ path, additions: 1, deletions: 1 })) });
     seed("t-other", "elsewhere", "/repo/other");
     const otherRun = build("t-other", store.refFor("built-in", "t-other").id, { verdict: { verdict: "attested" }, patch });
-    const page = await (await fetch(url("/t/t-many?tab=result"), { headers: { cookie, "accept-encoding": "identity" } })).text();
+    const readPage = async (path: string) => (await fetch(url(path), { headers: { cookie, "accept-encoding": "identity" } })).text();
+    for (const path of ["/t/t-many", "/t/t-many?tab=result", "/t/t-many?tab=result&section=checks", `/r/${run}?record=1`]) {
+      const summary = await readPage(path);
+      expect(summary, path).not.toContain("new a");
+      expect(summary, path).not.toContain('data-diff-file="a.ts"');
+      expect(summary, path).toContain(`/r/${run}?fragment=diff-file&amp;path=a.ts`);
+    }
+    const raw = build("t-raw", seed("t-raw", "raw patch"), { patch: "unstructured patch text" });
+    for (const path of ["/t/t-raw?tab=result", `/r/${raw}?record=1`]) {
+      expect(await readPage(path), path).not.toContain("unstructured patch text");
+    }
+    expect(await readPage("/t/t-raw?tab=result&section=changes")).toContain("unstructured patch text");
+    const failed = build("t-stopped", seed("t-stopped", "stopped build"), { outcome: "failed", patch });
+    expect(await readPage(`/r/${failed}?record=1`)).not.toContain("new a");
+    expect(await readPage(`/r/${failed}?record=1&tab=changes`)).toContain("new a");
+    const page = await readPage("/t/t-many?tab=result&section=changes");
     expect(page).toContain('data-diff-file="a.ts"');
+    const first = await readPage(`/r/${run}?fragment=diff-file&path=a.ts&format=json`);
+    expect(JSON.parse(first)).toMatchObject({ path: "a.ts", commentable: true, anchor: diffFileAnchor("a.ts") });
+    expect(first).toContain("new a <i>x</i>");
     for (const name of ["b.ts", "c.ts"]) {
       expect(page).not.toContain(`data-diff-file="${name}"`);
       expect(page).toContain(`data-diff-lazy="/r/${run}?fragment=diff-file&amp;path=${name}"`);

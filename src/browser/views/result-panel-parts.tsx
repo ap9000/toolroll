@@ -1,6 +1,7 @@
 /** Native React result panel views (`Summary`, `Changes`, `Checks`, `FamilyHistory`, `RequestChanges`, `Learning`, `WorkspaceResult`). */
+import { useLazyPatch } from "../lazy-diff.js";
 import { isToolDenied } from "../tool-denied.js";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type {
   BrowserCompletionForm,
   BrowserFamilyHistory,
@@ -294,9 +295,12 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
   const [loaded, setLoaded] = useState<{ oldPath: string | null; hunks: ReviewDiffHunk[]; anchor: string | null; commentable: boolean } | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [open, setOpen] = useState(defaultOpen);
+  const fileRef = useRef<HTMLDetailsElement>(null);
+  const requested = useRef(false);
 
   const loadJson = async () => {
-    if (file.lazyHref === null || loaded !== null || status === "loading") return;
+    if (file.lazyHref === null || requested.current) return;
+    requested.current = true;
     setStatus("loading");
     try {
       const separator = file.lazyHref.includes("?") ? "&" : "?";
@@ -304,17 +308,31 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
         credentials: "same-origin",
         headers: { accept: "application/json" },
       });
-      if (!response.ok) { setStatus("error"); return; }
+      if (!response.ok) throw new Error(String(response.status));
       const body = await response.json() as { oldPath: string | null; hunks: ReviewDiffHunk[]; anchor: string | null; commentable: boolean };
       setLoaded(body);
       setStatus("idle");
     } catch {
+      requested.current = false;
       setStatus("error");
     }
   };
 
   useEffect(() => {
     if (file.lazyHref === null || file.anchor === null) return;
+    // Both the page script and the app switch sections by toggling hidden.
+    // The first file starts open, so its initial toggle alone isn't a request.
+    const section = fileRef.current?.closest<HTMLElement>("[data-result-view]");
+    const observer = defaultOpen && section ? new MutationObserver(() => {
+      if (!section.hidden && fileRef.current?.open) {
+        observer?.disconnect();
+        void loadJson();
+      }
+    }) : null;
+    if (section && observer) {
+      if (section.hidden) observer.observe(section, { attributeFilter: ["hidden"] });
+      else void loadJson();
+    }
     const matchesHash = () => {
       const hash = window.location.hash.slice(1);
       return hash === file.anchor || hash.startsWith(`${file.anchor}-L`);
@@ -327,7 +345,7 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
     };
     maybeOpen();
     window.addEventListener("hashchange", maybeOpen);
-    return () => window.removeEventListener("hashchange", maybeOpen);
+    return () => { observer?.disconnect(); window.removeEventListener("hashchange", maybeOpen); };
   }, [file.lazyHref, file.anchor]);
 
   const counts = file.additions === null || file.deletions === null
@@ -335,15 +353,16 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
     : <span className="diff-file-counts"><b>+{file.additions}</b><i>−{file.deletions}</i></span>;
 
   return <details
+    ref={fileRef}
     className="diff-file"
     id={file.anchor ?? undefined}
     open={open}
-    {...(file.lazyHref !== null ? { "data-diff-lazy": file.lazyHref } : {})}
+    {...(!defaultOpen && file.lazyHref !== null ? { "data-diff-lazy": file.lazyHref } : {})}
     {...(file.lazyHref !== null && loaded !== null ? { "data-diff-loaded": "" } : {})}
     onToggle={event => {
       const nextOpen = event.currentTarget.open;
       setOpen(nextOpen);
-      if (nextOpen && file.lazyHref !== null && loaded === null) void loadJson();
+      if (nextOpen && !event.currentTarget.closest("[data-result-view][hidden]")) void loadJson();
     }}
   >
     <summary><span className="diff-file-name">{file.path}</span>{counts}</summary>
@@ -364,6 +383,15 @@ function LazyDiffFile({ file, defaultOpen, commentable }: {
                   }}>Show this file's changes</a>}
             </p>
           </div>}
+  </details>;
+}
+
+function RawPatch({ diff }: { diff: Extract<BrowserResultChangesView["diff"], { kind: "raw" }> }) {
+  const { text, toggle, message } = useLazyPatch(diff.downloadHref, diff.text);
+  return <details onToggle={event => void toggle(event.currentTarget.open)}>
+    <summary>The patch{diff.truncated ? " (TRUNCATED — the raw record says how much was cut)" : ""}</summary>
+    {text !== null ? <pre data-patch="" className="mono overflow-x-auto">{text}</pre>
+      : message !== null && <p className="meta">{message}</p>}
   </details>;
 }
 
@@ -410,10 +438,7 @@ export function ChangesView({ changes }: { changes: BrowserResultChangesView }) 
             : diff.kind === "problem" ? <p className="problem">Diff unavailable: {diff.problem}.</p>
             : diff.kind === "empty" ? <p className="meta">Empty diff — captured successfully, nothing changed.</p>
             : diff.kind === "raw" ? <>
-                <details>
-                  <summary>The patch{diff.truncated ? " (TRUNCATED — the raw record says how much was cut)" : ""}</summary>
-                  <pre data-patch="" className="mono overflow-x-auto">{diff.text}</pre>
-                </details>
+                <RawPatch key={diff.downloadHref} diff={diff} />
                 <p className="meta"><a href={diff.downloadHref}>{diff.downloadLabel}</a></p>
               </>
             : <>
@@ -428,7 +453,7 @@ export function ChangesView({ changes }: { changes: BrowserResultChangesView }) 
                     </div>
                     <p className="diff-review-help">Select a line, then describe what should change. Nothing is revised until you create the revision below.</p>
                   </>}
-                  {diff.files.map((file, idx) => <LazyDiffFile key={file.path} file={file} defaultOpen={idx === 0} commentable={diff.commentable} />)}
+                  {diff.files.map((file, idx) => <LazyDiffFile key={file.lazyHref ?? file.path} file={file} defaultOpen={idx === 0} commentable={diff.commentable} />)}
                   {diff.patchTruncated
                     ? <p className="diff-cut">The saved diff was shortened when it was stored: the rest of the change was never captured, here or in the download.</p>
                     : diff.linesTruncated

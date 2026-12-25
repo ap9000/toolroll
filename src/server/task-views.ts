@@ -1334,7 +1334,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // hunk in the patch gets no anchor, never a dangling one.
     const patch = terminal?.patch ?? null;
     const patchOk = patch !== null && !("problem" in patch);
-    const parsedPaths = patchOk ? parseReviewDiff(patch.text).files.filter(one => one.hunks.length > 0).map(one => one.path) : [];
+    const diffIndex = patchOk ? parseReviewDiff(patch.text, "index") : null;
+    const parsedPaths = diffIndex?.files.filter(one => one.hunks.length > 0).map(one => one.path) ?? [];
     const fileAnchors = new Map(parsedPaths.map(path => [path, diffFileAnchor(path)] as const));
     const statFiles = terminal?.stat !== null && terminal?.stat !== undefined && !("problem" in terminal.stat) ? terminal.stat.files : [];
     const cited = new Set<string>();
@@ -1472,6 +1473,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       files,
       outsideTouches: files.filter(one => one.outsideTouches).map(one => one.path),
       fileAnchors,
+      diffIndex,
       comments: runtime.store.liveDiffComments(run.id).filter(isRevisionFeedback),
       // The same check that refuses a saved note's screenshot at revision time decides when it can be removed.
       unusableImageNotes: runtime.store.liveDiffComments(run.id).filter(one => isRevisionFeedback(one) && one.image != null
