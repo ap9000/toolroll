@@ -8,6 +8,7 @@ the older format.
 ## Unreleased
 
 - **Faster startup.** `toolroll up` starts sooner, and slow background jobs no longer delay sign-in checks.
+- **Too much text at once.** Sending more than fits is refused right away with a clear message, not left hanging.
 
 ## 0.9.223 — 2026-12-25
 

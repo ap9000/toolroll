@@ -875,6 +875,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A GET or HEAD only reads (docs/plans/get-side-effects.md): store reads that would tidy up as they go don't.
     const answer = () => consoleFolders(options, identities, () => routeRequest(request, response));
     void withPasswordSource(joinSourceOf(request), () => request.method === "GET" || request.method === "HEAD" ? asReadOnlyRequest(answer) : answer()).catch(error => {
+      // The rest of this request is never read, so its connection can't be used again: left open, it was held for the
+      // whole keep-alive time, signed in or not.
+      if (error instanceof BodyTooLarge && !response.headersSent) {
+        response.setHeader("Connection", "close");
+        return respond(response, 413, "text/plain; charset=utf-8", "That's too long to send. Keep it under 64 KB.");
+      }
       // Every unhandled error is logged (v99): the path and the message, never the request's body or query. The reference
       // is what a person's error page shows, so the log line can be found from it.
       const reference = `err_${randomBytes(4).toString("hex")}`;
