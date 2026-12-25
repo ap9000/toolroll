@@ -18,8 +18,7 @@ import type { HarnessProblemKind } from "./contracts/harness-problem.js";
  *   whole-change final pass runs (bounded: one pass, no loops). Disagreement
  *   escalates directly to the person with both reviewers' views.
  * - MEDIUM and LOW never block; they ride the result as suggested follow-ups.
- *   On the revision made by that one send-back they are also filed as one
- *   follow-up task in the same project, plan first and unapproved.
+ *   Only MEDIUM findings create work, once per family, plan first and unapproved.
  * - A review that errors or times out never blocks: the result reaches the
  *   person marked "not reviewed".
  *
@@ -530,7 +529,7 @@ function mayResend(store: Store, taskId: string): boolean {
   return sendBacksUsed(store, taskId) < AUTO_SEND_BACKS;
 }
 
-/** The follow-up goal: every MEDIUM/LOW finding on its own line, cut to the task text limit with a count of the rest. */
+/** The follow-up goal: every MEDIUM finding on its own line, cut to the task text limit with a count of the rest. */
 function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildFinding[]): string {
   const head = `The automatic review of ${taskId} (build #${runId}) left these findings to fix or answer:`;
   const fits = (text: string) => text.length <= TASK_TEXT_LIMITS.text && Buffer.byteLength(text, "utf8") <= TASK_TEXT_LIMITS.textBytes;
@@ -594,14 +593,12 @@ export function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
 }
 
 /**
- * When a review ends without sending the build back (clean Round 1, post-send-back, or adopted host), its MEDIUM and
- * LOW findings become one follow-up task in the same project: plan first, filed under the automatic reviewer (never a
- * mode's signer), so it waits for its normal plan approval. Idempotent per reviewed run, guarded against recursion,
- * and never at the review's expense: a refusal or error rolls back only itself.
+ * At most one unapproved, plan-first task per reviewed family. Later findings stay on their
+ * result. The ledger check and filing share a transaction, and a refusal rolls back only this filing.
  */
 export function fileReviewFollowUp(store: Store, input: { run: number; taskId: string; repo: string; findings: readonly BuildFinding[] }, now: Date): string | null {
-  const listed = input.findings.filter(one => one.severity !== "HIGH");
-  if (listed.length === 0 || input.repo === "") return null;
+  const suggestions = input.findings.filter(one => one.severity !== "HIGH");
+  if (suggestions.length === 0 || input.repo === "") return null;
   try {
     return store.transact(() => store.savepoint(() => {
       const earlier = reviewFollowUpOf(store, input.run);
@@ -621,11 +618,19 @@ export function fileReviewFollowUp(store: Store, input: { run: number; taskId: s
             action: REVIEW_FOLLOW_UP_FOLDED_ACTION,
             outcome: foldedInto,
             source: "work",
-            detail: `${listed.length} review finding${listed.length === 1 ? "" : "s"} stay on this result; ${input.taskId} is already a follow-up of ${foldedInto}`,
+            detail: `${suggestions.length} review finding${suggestions.length === 1 ? "" : "s"} stay on this result; ${input.taskId} is already a follow-up of ${foldedInto}`,
           });
         }
         return null;
       }
+      const listed = suggestions.filter(one => one.severity === "MEDIUM");
+      if (!listed.length) return null;
+      const family = store.taskFamilyOf(input.taskId, [input.repo], false);
+      if (!family || family.problem !== null) return null;
+      const previous = store.handle.prepare(`SELECT outcome FROM action_ledger WHERE action=? AND source='work'
+        AND repo=? AND task_id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT 1`)
+        .get(REVIEW_FOLLOW_UP_ACTION, input.repo, JSON.stringify(family.versions.map(one => one.id)));
+      if (previous) return String(previous["outcome"]);
       const title = `Follow up review findings on ${store.getTask(input.taskId)?.title ?? input.taskId}`.slice(0, TASK_TEXT_LIMITS.title);
       const made = fileTaskProposal(store, {
         title, repo: input.repo, goal: followUpGoalOf(input.taskId, input.run, listed), planning: "required", filedVia: "automatic-review",
@@ -634,7 +639,7 @@ export function fileReviewFollowUp(store: Store, input: { run: number; taskId: s
       if (!made.ok) throw new Error(made.message);
       store.recordAction({ at: now.toISOString(), actor: AUTOMATIC_REVIEWER, repo: input.repo, taskId: input.taskId, runId: input.run,
         action: REVIEW_FOLLOW_UP_ACTION, outcome: made.id, source: "work", detail: `Filed ${made.id} for ${listed.length} review finding${listed.length === 1 ? "" : "s"}` });
-      const followUpRows = store.handle.prepare("SELECT id, rounds FROM finding WHERE source = 'build-review' AND source_run = ? AND tier = 'follow-up' AND follow_up_task IS NULL").all(input.run);
+      const followUpRows = store.handle.prepare("SELECT id, rounds FROM finding WHERE source = 'build-review' AND source_run = ? AND tier = 'follow-up' AND severity = 'MEDIUM' AND follow_up_task IS NULL").all(input.run);
       for (const row of followUpRows) {
         const fid = Number(row["id"]);
         store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(made.id, fid);

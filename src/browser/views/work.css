@@ -199,3 +199,17 @@
   .so-home-ask .k-composer.line { grid-template-columns: minmax(0, 1fr); }
   .so-home-ask .k-composer-bar { justify-content: space-between; }
 }
+
+.so-work-filters, .so-work-blocker { display: flex; align-items: center; flex-wrap: wrap; gap: var(--tr-space-xs); margin-bottom: var(--tr-space-md); }
+.so-work-filters .k-filter { flex: 1 1 12rem; min-width: 0; max-width: 100%; }
+.so-work-blocker, .so-work-batch { overflow-wrap: anywhere; }
+.so-work-blocker { padding: var(--tr-space-md); background: var(--tr-surface-raised); gap: var(--tr-space-sm); }
+.so-work-blocker strong { flex: 1 1 15rem; }
+.so-work-blocker details { width: 100%; }
+.so-work-blocker details a { display: block; padding-block: var(--tr-space-sm); }
+.so-work-batch li { margin-bottom: var(--tr-space-md); }
+@media (max-width: 760px) {
+  .so-work-filters .k-filter { flex-basis: 100%; height: 44px; }
+  .so-work-filters input { font-size: 16px; }
+  :is(.so-work-filters, .so-work-select-bar, .so-work-blocker) :is(.k-btn, summary, a) { min-height: 44px; }
+}

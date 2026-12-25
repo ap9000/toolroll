@@ -351,7 +351,7 @@ export const CONSOLE_FORMS = {
   revise: formContract("POST /r/<run>/revise", ["return", "batch", "source", "approve"]),
   followUp: formContract("POST /r/<run>/checks|add-tests", ["return", "level"]),
   resolveIncident: formContract("POST /i/<id>/resolve", ["return"]),
-  taskArchive: formContract("POST /t/<task>/archive", ["reason", "return"]),
+  taskArchive: formContract("POST /t/<task>/archive", ["reason", "return", "version"]),
   taskRestore: formContract("POST /t/<task>/restore", ["return"]),
   taskMoveToRoadmap: formContract("POST /t/<task>/move-to-roadmap", ["itemId", "reason", "digest", "return"]),
   workMoveToRoadmapPreview: formContract("POST /work/move-to-roadmap/preview", ["taskIds", "itemId", "reason", "digest"]),

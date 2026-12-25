@@ -14,10 +14,11 @@ import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, 
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { statusStateOf } from "../../design/kit.js";
 import { showListBadgeFor, updateWebAppBadge, useNotificationPreferences } from "../notifications.js";
-import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KField, KFilter, KOverlay, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
+import { applyBatch, type BatchItem } from "../work-batch.js";
 import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
 import type { DirectChatsList } from "../../contracts/engine-api.js";
@@ -34,6 +35,7 @@ import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
+const snoozeKey = (item: Item) => cardIdentity(item) + (item.task?.tidy?.version ?? "");
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
@@ -209,6 +211,7 @@ const OWN_PAGE: ReadonlySet<BrowserHomeAsk> = new Set(["release", "flow", "setup
  * only opens a page says where it goes (Review plan, Open result), never an act that hasn't happened. */
 const { groups, verbs } = VOCABULARY;
 const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: groups.you };
+const FILTER_LABEL: Record<BrowserHomeAsk, string> = { release: "Releases", approve: "Plans", answer: "Questions", flow: "Flows", wrong: "Failures", review: "Results", setup: "Setup", other: "Other" };
 const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: verbs.reviewPlan, answer: "Answer", flow: "Open", wrong: "Open", review: verbs.openResult, setup: "Open", other: "Open" };
 
 type Section = { key: string; label: string; count: number; items: Item[] };
@@ -306,6 +309,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const [departing, setDeparting] = useState<Item | null>(null);
   const [said, setSaid] = useState<Said>(null);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
+  const [query, search] = useState("");
+  const [ask, filter] = useState<BrowserHomeAsk | null>(null);
+  const [snoozed, snooze] = useState(new Set<string>());
+  const [batch, setBatch] = useState<{ items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement } | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [moveOpen, setMoveOpen] = useState<{ tasks: MoveTaskRef[]; trigger: HTMLElement | null } | null>(null);
@@ -319,7 +326,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const presence = useWorkspacePresence();
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
   useEffect(() => { setGone(new Set()); setPicked(new Set()); }, [view]);
-  const movableById = new Map(view.list.rows.filter(r => r.movable === true && !gone.has(r.id)).map(r => [r.id, r.title]));
+  const movableById = new Map(view.list.rows.filter(r => r.movable === true && !r.need?.blocker && !gone.has(r.id)).map(r => [r.id, r.title]));
   const togglePick = (id: string) => {
     setPicked(prev => {
       const next = new Set(prev);
@@ -353,7 +360,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const rawSections = useMemo(() => sectionsOf(view, gone, titles), [view, gone, titles]);
   const latestSections = useRef(rawSections);
   useLayoutEffect(() => { latestSections.current = rawSections; }, [rawSections]);
-  const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
+  const byTeam = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
         .map(section => {
@@ -361,6 +368,19 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           return { ...section, items: filtered, count: filtered.length };
         })
         .filter(section => section.items.length > 0);
+  const triage = view.list.tabs.some(tab => tab.active && tab.key === "needs-you") && view.list.layout === "list" && !view.deck;
+  const needle = triage ? query.trim().toLowerCase() : "";
+  const asks = new Set(byTeam.flatMap(section => section.items.flatMap(item => item.home?.ask ?? [])));
+  const blockers: Item[] = [];
+  const sections = byTeam.flatMap(section => {
+    const visible = section.items.filter(item => {
+      if (triage && (snoozed.has(snoozeKey(item)) || (ask && item.home?.ask !== ask))) return false;
+      if (needle && ![item.id, item.title, item.detail, item.meta, item.home?.line].join(" ").toLowerCase().includes(needle)) return false;
+      if (item.home?.blocker) { blockers.push(item); return false; }
+      return true;
+    });
+    return visible.length ? [{ ...section, items: visible, count: needle || (triage && ask) ? visible.length : section.count - section.items.length + visible.length }] : [];
+  });
   const items = sections.flatMap(section => section.items);
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
@@ -472,6 +492,28 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const home = !board && !deckOn && (current === "all" || current === "needs-you");
   const activeFilter = board ? "" : deckOn ? "deck" : current;
   const filters = segments.filter(one => one.key !== "needs-you" && one.key !== "all");
+  const chosen = items.filter(item => picked.has(item.id));
+  const kind = chosen[0]?.home?.ask;
+  const together = home && chosen.length > 0 && chosen.length === picked.size && kind && chosen.every(item =>
+    item.home?.ask === kind && item.task?.chip === chosen[0]?.task?.chip && item.task?.tidy?.label === "Archive" && item.task.tidy.version);
+  const batchButton = (act: BatchItem["kind"], label: string, key: string) =>
+    <KButton sm label={label} aria-keyshortcuts={key} onClick={event => setBatch({ kind: act, items: chosen, trigger: event.currentTarget })} />;
+  const changeFilter = () => setPicked(new Set());
+  useEffect(() => {
+    if (!triage && !selecting) return;
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+          document.querySelector('[aria-modal=true]:not([hidden]),dialog[open]') ||
+          (event.target instanceof Element && event.target.closest('input:not([type=checkbox]),textarea,select,[contenteditable],[role=textbox],.xterm,[role=menu]'))) return;
+      const target = event.key === "/" ? list.current?.querySelector<HTMLInputElement>('input[type=search]')
+        : ["a", "r", "e"].includes(event.key) ? list.current?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${event.key}"]`) : null;
+      if (!target) return;
+      event.preventDefault();
+      if (event.key === "/") target.focus(); else target.click();
+    };
+    document.addEventListener("keydown", keyDown);
+    return () => document.removeEventListener("keydown", keyDown);
+  }, [triage, selecting]);
   const tools = <div className="so-work-tools">
     <KLinkSeg label="Show" current={activeFilter} items={oneColumn ? baseSegments.slice(0, 2) : segments} />
     {oneColumn && filters.length > 0 && <KButton variant="ghost" lead="chevron" label={filters.find(one => one.key === activeFilter)?.label ?? "Status"}
@@ -548,7 +590,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
           <KButton key={key} sm variant={teamFilter === key ? "tinted" : "ghost"} label={label}
-            aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
+            aria-pressed={teamFilter === key} onClick={() => { setTeamFilter(key); changeFilter(); }} />
         ))}
       </div>
     )}
@@ -563,10 +605,33 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           {/* The sidebar and the Needs you filter already name the page and its count, as on Mac and iPhone. */}
           {home && <h1 className="so-sr-only">Work</h1>}
           {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+          {triage && (view.needsCount > 1 || query || ask || snoozed.size > 0) && <div className="so-work-filters">
+            <KFilter label="Search this page" value={query} onChange={value => { search(value); changeFilter(); }} />
+            {(asks.size > 1 || ask) && [null, ...new Set([...asks, ...(ask ? [ask] : [])])].map(key =>
+              <KButton sm key={key ?? "all"} variant={ask === key ? "tinted" : "ghost"} aria-pressed={ask === key}
+                label={key ? FILTER_LABEL[key] : "All"} onClick={() => { filter(key); changeFilter(); }} />)}
+            {snoozed.size > 0 && <KButton sm label="Show snoozed" onClick={() => snooze(new Set())} />}
+          </div>}
+          {blockers.map(item => {
+            const row = item.home!, blocker = row.blocker!;
+            return <section className="so-work-blocker" key={item.id}>
+              <strong>{blocker.reason}{row.project && ` · ${row.project}`}</strong>
+              {row.action && <KLinkButton sm label={row.action.label} href={row.action.href} />}
+              <KDisclose summary={`${blocker.count} tasks waiting`}>
+                {blocker.tasks.map(id => <a className="k-link" key={id} href={`/t/${encodeURIComponent(id)}`}>{id}</a>)}
+                {blocker.tasks.length < blocker.count && <a className="k-link" href={view.list.tabs.find(tab => tab.key === "queued")?.href}>More queued tasks</a>}
+              </KDisclose>
+            </section>;
+          })}
           {selecting && !board && (
             <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
               <span className="k-note">{picked.size} selected</span>
               <span className="k-grow" />
+              {together && kind === "review" && batchButton("accept", "Accept", "a")}
+              {together && kind === "wrong" && batchButton("retry", "Retry", "r")}
+              {together && batchButton("archive", "Archive", "e")}
+              {triage && chosen.length > 0 && <KButton sm variant="ghost" label="Snooze" title="Hide until you leave this page"
+                onClick={() => { snooze(new Set([...snoozed, ...chosen.map(snoozeKey)])); select.act(); }} />}
               <KButton sm label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
                 onClick={event => openMoveDialog(event.currentTarget)} />
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
@@ -574,6 +639,8 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           )}
           {view.empty ? <KEmpty title={view.empty.title} />
             : board ? <TaskBoard view={view.list} match={() => true} />
+            : sections.length === 0 && blockers.length > 0 ? null
+            : sections.length === 0 && triage && (needle || ask || snoozed.size) ? <KEmpty title={needle || ask ? "No matches on this page." : "All visible tasks snoozed."} />
             : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
               {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
             : <>
@@ -598,6 +665,13 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
+    {batch && <BatchReview {...batch} onClose={() => setBatch(null)} onFinish={({ done, stopped, error }) => {
+      setBatch(null); setPicked(new Set()); setSelecting(false);
+      if (batch.kind !== "retry") setGone(prev => new Set([...prev, ...done]));
+      const past = { accept: "accepted", retry: "retried", archive: "archived" }[batch.kind];
+      setSaid({ title: `${done.length} ${past}.`, words: stopped ? `Stopped at ${stopped}. ${error}` : "" });
+      nudge();
+    }} />}
     {moveOpen !== null && MoveDialog !== null && (
       <MoveDialog
         tasks={moveOpen.tasks}
@@ -955,6 +1029,106 @@ async function postAct(action: string, body: URLSearchParams): Promise<ActAnswer
   if ((outcome !== "done" && outcome !== "refused") || typeof words !== "string") return { kind: "elsewhere" };
   if (outcome === "done" && response.status !== 200) return { kind: "elsewhere" };
   return { kind: "answer", outcome, words };
+}
+
+const batchLabel = { accept: "Accept", retry: "Retry", archive: "Archive" };
+
+async function batchItem(item: Item, kind: BatchItem["kind"]): Promise<BatchItem | null> {
+  const { id, title } = item, tidy = item.task?.tidy;
+  if (!tidy?.version || pendingAct(id) || tidy.action !== `/t/${encodeURIComponent(id)}/archive`) return null;
+  const base = { id, title, kind, revision: tidy.version };
+  if (kind === "archive") return { ...base, task: id, action: tidy.action, fields: { version: tidy.version }, summary: item.chip.word };
+  const workspace = await selectionRead(item.href);
+  const view = taskViewOf(workspace);
+  if (!view || workspace?.sensitive || view.historical || view.archived || view.movedToRoadmap) return null;
+  const task = view.id;
+  if (kind === "retry") {
+    const retry = view.retry, pins = retry?.pins;
+    if (!pins || !retry || view.recheckStopped || view.rebuild || view.status?.status.headline !== "Failed" ||
+        !/^[a-f0-9]{32}$/.test(pins.digest) || !/^[1-9][0-9]{0,14}$/.test(String(pins.run)) || retry.action !== `/t/${encodeURIComponent(task)}/requeue`) return null;
+    const context = (retry.note ?? view.failure?.suggestion ?? "").trim();
+    return { ...base, task, action: retry.action, fields: { run: String(pins.run), digest: pins.digest, context },
+      summary: view.failure?.line ?? item.detail ?? "Build failed." };
+  }
+  const result = resultSnapshotOf(workspace);
+  if (!result?.accept || result.notesWaiting || caveatsOf(view).length || view.result?.selected.checks?.problem ||
+      String(result.run) !== searchOf(item.home?.action?.href ?? "").get("run")) return null;
+  const fields: Record<string, string> = { run: String(result.run), receipt: result.accept.receipt };
+  if (result.accept.withAcceptance) fields.accept = "1";
+  const panel = view.result?.selected.panel;
+  const summary = [panel?.outcome || panel?.summary?.agentAccount?.conclusion || item.detail, view.result?.selected.checks?.detail || item.chip.word].filter(Boolean).join(" ");
+  return { ...base, task, action: result.accept.action, fields, summary, revision: JSON.stringify([tidy.version, result.revision, result.accept.label, result.sendBack && { ...result.sendBack, request: null }]) };
+}
+
+function BatchReview({ items, kind, trigger, onClose, onFinish }: {
+  items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement; onClose: () => void;
+  onFinish: (result: Awaited<ReturnType<typeof applyBatch>>) => void;
+}) {
+  const csrf = useContext(FormToken);
+  const [preview, show] = useState<(BatchItem | null)[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = useRef(true);
+  const pressing = useRef(false);
+  useEffect(() => {
+    let current = true;
+    active.current = true;
+    void (async () => {
+      const rows = [];
+      for (const item of items) {
+        if (!current) return;
+        rows.push(await batchItem(item, kind));
+      }
+      if (current) show(rows);
+    })();
+    return () => { current = false; active.current = false; };
+  }, [items, kind]);
+  const [armed, arm] = useState(kind !== "accept");
+  useEffect(() => {
+    if (!preview || kind !== "accept") return;
+    const timer = window.setTimeout(() => arm(true), REDRAW_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [preview, kind]);
+  const allowed = preview?.filter((one): one is BatchItem => one !== null) ?? [];
+  const confirm = async () => {
+    if (!armed || pressing.current || allowed.length !== items.length) return;
+    pressing.current = true;
+    setBusy(true);
+    const latest = (await selectionRead(window.location.pathname + window.location.search))?.view;
+    const result = await applyBatch(allowed, async one => {
+      const item = items.find(row => row.id === one.id)!;
+      const row = latest?.kind === "work" ? latest.list.rows.find(row => row.id === one.id) : null;
+      if (!active.current || !row || row.tidy?.version !== item.task?.tidy?.version ||
+          row.need?.ask !== item.home?.ask || row.chip !== item.task?.chip || row.need?.action?.href !== item.home?.action?.href) return null;
+      return batchItem(item, kind);
+    }, async one => {
+      if (!active.current) return "Review closed.";
+      if (pendingAct(one.id)) return "Check the task before trying again.";
+      const identity: PendingAct = { task: one.id, run: Number(one.fields["run"]), action: one.action,
+        act: "accept", fields: Object.entries(one.fields), state: "in-flight" };
+      if (kind === "accept") setPendingAct(one.id, identity);
+      const reply = await postAct(one.action, new URLSearchParams({ ...one.fields, csrf }));
+      if (kind === "accept") setPendingAct(one.id, reply.kind === "lost" ? { ...identity, state: "unconfirmed" } : null);
+      if (reply.kind !== "answer") return "Couldn’t confirm the change. Open the task to check.";
+      return reply.outcome === "done" ? null : reply.words;
+    });
+    onFinish(result);
+  };
+  return <KOverlay kind="sheet" title={`Review before you ${kind}`} trigger={trigger} onClose={onClose}>
+    <div className="so-work-batch">
+      {preview === null ? <p role="status">Checking tasks…</p> : <>
+        <ul>{items.map((item, index) => {
+          const one = preview[index];
+          return <li key={item.id}><a className="k-link" href={kind === "accept" ? item.home?.action?.href ?? item.href : item.href}>{item.title}</a>
+            {one && <><div>{one.task}{one.fields["run"] && ` · Build #${one.fields["run"]}`}</div>{one.summary}
+              {one.fields["context"] && <p>Sent with retry · {one.fields["context"]}</p>}</>}
+            {!one && <KNotice>Open this task to review it separately.</KNotice>}
+          </li>;
+        })}</ul>
+        {allowed.length === items.length && <KButton variant="primary" label={`${batchLabel[kind]} ${items.length} task${items.length === 1 ? "" : "s"}`}
+          disabled={busy || !armed} busy={busy ? "Working…" : false} onClick={() => void confirm()} />}
+      </>}
+    </div>
+  </KOverlay>;
 }
 
 /**

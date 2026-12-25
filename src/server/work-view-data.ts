@@ -92,7 +92,7 @@ export function buildTasksView(
   type TaskRow = BrowserTasksView["rows"][number];
   const rowOf = (row: WorkIndexItem & Pick<TaskRow, "diff" | "blocked"> & { progress?: string }): TaskRow => {
     const act = tidyAct(row);
-    const tidy = act === null ? null : { action: act.action, label: act.label, returnTo };
+    const tidy = act === null ? null : { action: act.action, label: act.label, returnTo, ...(row.archiveVersion ? { version: row.archiveVersion } : {}) };
     const chip = workRowChip(row);
     if (row.movedToRoadmap !== undefined) {
       const label = movedToRoadmapLabel(row.movedToRoadmap.itemId);
