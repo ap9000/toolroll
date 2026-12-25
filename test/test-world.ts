@@ -134,6 +134,6 @@ export async function listenLocal(server: import("node:http").Server): Promise<s
   return `http://127.0.0.1:${address.port}`;
 }
 
-function closeServer(server: DecisionServer): Promise<void> {
+export function closeServer(server: import("node:http").Server): Promise<void> {
   return new Promise<void>(resolve => server.close(() => resolve()));
 }

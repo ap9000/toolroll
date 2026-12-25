@@ -35,7 +35,7 @@ import { withWorkReads } from "./work-reads.js";
 import { mintCoordinator } from "./coordinator.js";
 import { mintApiToken } from "./api-tokens.js";
 import { createDecisionServer } from "./serve.js";
-import { listenLocal } from "../test/test-world.js";
+import { closeServer, listenLocal } from "../test/test-world.js";
 import { fakePid } from "../test/fake-pid.js";
 import type { Runner } from "./builder.js";
 
@@ -45,11 +45,11 @@ const BASE = "b".repeat(40);
 const REPO = "/repos/review-pending-status";
 const MANUAL_STATEMENT = "Check the phone and desktop layout by eye";
 
-const cleanup: (() => void)[] = [];
+const cleanup: (() => void | Promise<void>)[] = [];
 beforeEach(() => { stubReviewRemote(() => "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n"); });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const fn of cleanup.splice(0)) fn();
+  for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
 function setupWorld(reviewProvider: "codex" | "claude" = "codex") {
@@ -388,8 +388,8 @@ describe("pending automatic review stays out of Needs you", () => {
     const token = mintApiToken();
     store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: "2099-01-01T00:00:00.000Z", by: "alex" }, T0);
     const server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO], clock: () => T0 });
+    cleanup.push(() => closeServer(server));
     const base = await listenLocal(server);
-    cleanup.push(() => { server.close(); });
 
     // A refused token answers with the sign-in page: fail on that, not on JSON parsing.
     const rowsOf = async (view: string): Promise<unknown> => {
@@ -654,8 +654,8 @@ describe("pending automatic review stays out of Needs you", () => {
     const token = mintApiToken();
     store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: "2099-01-01T00:00:00.000Z", by: "alex" }, T0);
     const server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO], clock: () => T0 });
+    cleanup.push(() => closeServer(server));
     const base = await listenLocal(server);
-    cleanup.push(() => { server.close(); });
     const page = await fetch(`${base}/t/question-reviewing`, { headers: { authorization: `Bearer ${token.token}` } });
     expect(page.status).toBe(200);
     const html = await page.text();

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { briefly, isDatabaseBusy, openStore, shortWriterWait, type Store } from "./store.js";
@@ -31,29 +32,39 @@ beforeEach(() => {
 afterEach(() => { try { other.handle.exec("ROLLBACK"); } catch { /* none open */ } other.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
 
 /** The longest the event loop went without a turn while `work` ran. */
-async function longestGap(work: () => Promise<unknown>): Promise<number> {
-  let last = performance.now(), longest = 0;
-  const timer = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last - 10); last = now; }, 10);
-  try { await work(); } finally { clearInterval(timer); }
+async function longestGap(work: (heartbeat: () => Promise<void>) => Promise<void>): Promise<number> {
+  let last = performance.now(), longest = 0, ticks = 0;
+  let resume: (() => void) | undefined;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    longest = Math.max(longest, now - last - 10);
+    last = now;
+    ticks++;
+    resume?.();
+  }, 10);
+  try { await work(() => new Promise<void>(done => { resume = done; })); } finally { clearInterval(timer); }
+  expect(ticks).toBeGreaterThanOrEqual(3);
   return longest;
 }
 
 test("with another connection holding the write lock, the control loop's writes fail busy within its short wait", async () => {
   shortWriterWait(store);
   store.recordAction({ at: new Date().toISOString(), actor: "t", repo: null, taskId: null, runId: null, action: "pending", outcome: "x", source: "work" });
-  other.handle.exec("BEGIN IMMEDIATE");
   const outcomes: string[] = [];
-  const gap = await longestGap(async () => {
+  // Start in an I/O callback, where setImmediate can run before a due timer.
+  await stat(file);
+  const gap = await longestGap(async heartbeat => {
     for (const write of [() => store.sealLedger(), () => store.transact(() => store.bumpWake()), () => briefly(store, () => store.sealLedger())]) {
+      other.handle.exec("BEGIN IMMEDIATE");
       const started = performance.now();
       try { write(); outcomes.push("written"); } catch (error) { outcomes.push(isDatabaseBusy(error) ? "busy" : String(error)); }
       expect(performance.now() - started).toBeLessThan(1_000);
-      await new Promise(done => setImmediate(done));
+      other.handle.exec("ROLLBACK");
+      await heartbeat();
     }
   });
   expect(outcomes).toEqual(["busy", "busy", "busy"]);
   expect(gap).toBeLessThan(1_000);
-  other.handle.exec("ROLLBACK");
   // The lock free again: the same writes go through, and the short wait stays the connection's own.
   expect(store.sealLedger()).toBeGreaterThan(0);
   expect(Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"])).toBe(250);
