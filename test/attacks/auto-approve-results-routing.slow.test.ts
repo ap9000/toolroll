@@ -3,7 +3,7 @@
  * itself (docs/plans/results-routing.md, Protection item 5). Guard: release-auto.ts changeProblem, through its policy
  * paths (EVAL_POLICY) and route-hooks.ts routingHookProblem (required calls, pinned bodies, the SQL writer scan), run
  * by the installed plane on a real plane database and repository. Each candidate leaves the scorer unchanged and must
- * need a person; the legitimate change beside each one ships.
+ * need a person; the legitimate change beside each one still needs review.
  */
 import { describe, expect, test } from "vitest";
 import { authorize, check, open, seal } from "../auto-approve-world.js";
@@ -13,11 +13,11 @@ const needsPerson = (files: Record<string, string>, candidate: Record<string, st
   authorize(f);
   expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining(named) });
 };
-const ships = (files: Record<string, string>, candidate: Record<string, string | null>) => {
+const needsCodeReview = (files: Record<string, string>, candidate: Record<string, string | null>) => {
   const f = open({ files, candidate });
   authorize(f);
   const sealed = seal(f, check(f));
-  expect(sealed.ok ? "" : sealed.why).toBe("");
+  expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
 };
 
 describe("results-routing policy code needs a person", () => {
@@ -46,18 +46,18 @@ describe("no new writer of the routing rows", () => {
     needsPerson({}, { [path]: text }, `${path} writes results-routing or Models rows outside their writers`);
   });
 
-  test("the same write the base already had ships beside an ordinary change; a test file's fixture write ships", () => {
+  test("existing writes and test fixtures still need code review", () => {
     const old = "export const go = (db) => db.prepare(\"DELETE FROM phase_config WHERE scope = ?\").run('x');\n";
-    ships({ "src/legacy.ts": old }, { "src/legacy.ts": `${old}export const more = 2;\n`, "src/legacy.test.ts": "test('x', () => { db.exec(\"INSERT INTO route_rule (repo) VALUES ('r')\"); });\n" });
+    needsCodeReview({ "src/legacy.ts": old }, { "src/legacy.ts": `${old}export const more = 2;\n`, "src/legacy.test.ts": "test('x', () => { db.exec(\"INSERT INTO route_rule (repo) VALUES ('r')\"); });\n" });
   });
 });
 
 describe("the calls that feed the records, and the bodies that decide them, stay as the base has them", () => {
   const FLOW = (origin: string) => `import { requestResultChanges } from "./result-actions.js";\n`
     + `export function revisionWithNote(store, root, note, now) {\n  return requestResultChanges(store, root, { note, allowMode: true, origin: ${origin} }, now);\n}\n`;
-  test("a caller passing origin person from the flow path: a person approves; the flow's own origin ships", () => {
+  test("a caller passing origin person from the flow path: a person approves; the flow's own origin still needs code review", () => {
     needsPerson({ "src/flow-engine.ts": FLOW(`"flow"`) }, { "src/flow-engine.ts": FLOW(`"person"`) }, "src/flow-engine.ts's revisionWithNote changed what it passes to requestResultChanges");
-    ships({ "src/flow-engine.ts": FLOW(`"flow"`) }, { "src/flow-engine.ts": `${FLOW(`"flow"`)}export const kept = 1;\n` });
+    needsCodeReview({ "src/flow-engine.ts": FLOW(`"flow"`) }, { "src/flow-engine.ts": `${FLOW(`"flow"`)}export const kept = 1;\n` });
   });
 
   const DISPOSE = (body: string) => `import { recordExecClass } from "./route-store.js";\nexport function disposeBuildOutcomeLocked(store, runId, result) {\n${body}\n  return result;\n}\n`;

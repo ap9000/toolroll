@@ -224,7 +224,9 @@ export const autoSealSql = (scope: string, repo: string): string =>
     AND EXISTS (SELECT 1 FROM action_ledger ae WHERE ae.task_id = ${scope}.task_id AND ae.action = '${AUTO_EVIDENCE_ACTION}'
         AND ae.outcome = ${scope}.approval_basis AND ${scope}.mode_digest = 'auto:' || ae.id AND json_valid(ae.detail)
         AND json_extract(ae.detail, '$.v') = 1 AND json_extract(ae.detail, '$.digest') = ${scope}.approved_digest
-        AND json_extract(ae.detail, '$.candidate') = ${scope}.candidate)
+        AND json_extract(ae.detail, '$.candidate') = ${scope}.candidate AND ae.repo = ${repo}
+        AND EXISTS (SELECT 1 FROM turbo_project tp WHERE tp.repo = ae.repo AND tp.state = 'on'
+          AND tp.paused_by IS NULL AND tp.paused_at IS NULL AND tp.version = json_extract(ae.detail, '$.turboVersion')))
     AND NOT EXISTS (SELECT 1 FROM action_ledger aw WHERE aw.task_id = ${scope}.task_id AND aw.action = '${AUTO_WITHDRAWN_ACTION}' AND aw.outcome = ${scope}.mode_digest))`;
 
 /** The evidence an automatic seal names, read strictly; null when the row is missing or doesn't match the seal. */
@@ -237,12 +239,16 @@ export type AutoEvidence = {
 export function autoEvidenceOf(store: Store, taskId: string, modeDigest: string | null | undefined, kind: "auto-check" | "auto-green"): AutoEvidence | null {
   const match = /^auto:([1-9][0-9]{0,15})$/.exec(modeDigest ?? "");
   if (match === null) return null;
-  const row = store.handle.prepare("SELECT id, at, actor, task_id, outcome, detail FROM action_ledger WHERE id = ? AND action = ?").get(Number(match[1]), AUTO_EVIDENCE_ACTION);
+  const row = store.handle.prepare("SELECT id, at, actor, repo, task_id, outcome, detail FROM action_ledger WHERE id = ? AND action = ?").get(Number(match[1]), AUTO_EVIDENCE_ACTION);
   if (row === undefined || row["task_id"] !== taskId || row["outcome"] !== kind) return null;
   if (store.handle.prepare("SELECT 1 AS hit FROM action_ledger WHERE task_id = ? AND action = ? AND outcome = ?").get(taskId, AUTO_WITHDRAWN_ACTION, `auto:${match[1]}`) !== undefined) return null;
   let detail: Record<string, unknown>;
   try { detail = JSON.parse(String(row["detail"])) as Record<string, unknown>; } catch { return null; }
   if (detail === null || typeof detail !== "object" || detail["v"] !== 1 || typeof detail["digest"] !== "string" || typeof detail["candidate"] !== "string") return null;
+  // Pausing or changing Turbo invalidates both seals, including across a resume.
+  if (typeof row["repo"] !== "string" || store.lookupRef(taskId)?.repo !== row["repo"] || !Number.isSafeInteger(detail["turboVersion"])
+    || !store.handle.prepare("SELECT 1 FROM turbo_project WHERE repo = ? AND state = 'on' AND paused_by IS NULL AND paused_at IS NULL AND version = ?")
+      .get(row["repo"], Number(detail["turboVersion"]))) return null;
   const ci = Array.isArray(detail["ci"]) ? detail["ci"].filter((one): one is { id: number; name: string } =>
     one !== null && typeof one === "object" && Number.isSafeInteger((one as { id?: unknown }).id) && typeof (one as { name?: unknown }).name === "string") : [];
   const textOr = (value: unknown) => typeof value === "string" ? value : null;

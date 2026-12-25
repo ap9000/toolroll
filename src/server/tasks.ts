@@ -9,7 +9,7 @@ import type {
   BrowserRunView,
 } from "../browser/views/extra-types.js";
 import { checkAccessWords } from "../check-access.js";
-import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
+import { releaseStatusWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
 import type { ApprovalFacts } from "../design/kit.js";
 import type { Decision } from "../store.js";
 import type { RouteStamp } from "../phase-routing.js";
@@ -4663,7 +4663,7 @@ function releaseSheetViewData(data: {
     checkKind,
     accessWarning: releaseAccessWords(id.access),
     carries,
-    ciWords: ciWords(card.ci, id.approvedSha),
+    ciWords: releaseStatusWords(card),
     stopped: card.stopped === null ? null : { step: card.stopped.step },
     approved: card.approved === null ? null : { by: card.approved.by },
     refusal: card.refusal,

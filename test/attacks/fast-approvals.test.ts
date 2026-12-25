@@ -11,7 +11,7 @@ import { setOwnerMode } from "../../src/owner-mode.js";
 import { ciProblem, releaseAutoApproves } from "../../src/release-auto.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, releaseAuthorityOfTask, type Store } from "../../src/store.js";
-import { authorize, basis, check, green, held, seal } from "../auto-approve-world.js";
+import { authorize, basis, check, green, held, LATER, optIntoTurbo, seal } from "../auto-approve-world.js";
 import { releaseFixture, RELEASE_NOW as now } from "../release-fixture.js";
 import { enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 
@@ -104,10 +104,14 @@ test("Fast never promotes a release with failed CI to auto-green", () => {
   const context = owner(f.store, f.repo);
   const { digest } = fastApprovalView(f.store, context)!;
   expect(changeFastApprovals(f.store, context, true, digest, () => "password-now")).toBeNull();
+  expect(authorize(f).ok).toBe(false);
+  optIntoTurbo(f);
+  f.store.recordAction({ at: LATER.toISOString(), actor: "toolroll", repo: f.repo, taskId: "previous-release", runId: null,
+    action: "release verified", outcome: "previous", source: "work", detail: f.base });
   expect(authorize(f).ok).toBe(true);
   const ci = green(f.approved);
   ci.runs[0]!.conclusion = "failure";
-  expect(seal(f, check(f), ci).ok).toBe(false);
+  expect(seal(f, check(f), ci)).toMatchObject({ ok: false, why: expect.stringContaining("CI:") });
   expect(basis(f)).not.toBe("auto-green");
   expect(releaseAuthorityOfTask(f.store, f.taskId)).toBeNull();
 });

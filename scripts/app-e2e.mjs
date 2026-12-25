@@ -5094,6 +5094,10 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
   cli(["project", "check-access", "--repo", repo, "unsandboxed", ...auth]);
   cli(["task", "scope", id, "--candidate", candidate, "--goal", `Verify shop 1.0.1 (release/shop-1.0.1 at ${candidate}) passes the approved release check before it is deployed, merged, tagged and published.`,
     "--acceptance", "The approved release check passes on the candidate commit|check", "--release", "1.0.1:7:release/shop-1.0.1", ...auth]);
+  // Synthetic decision from a release check that passed on retry.
+  const decision = { candidate, digest: rows(`SELECT digest FROM task_scope WHERE task_id = '${id}'`)[0].digest, reason: "The release check ran more than once" };
+  sql(`INSERT INTO action_ledger (at, actor, repo, task_id, action, outcome, source, detail)
+    VALUES ('${new Date().toISOString()}', 'toolroll', '${repo}', '${id}', 'release approval decision', 'passkey', 'work', '${JSON.stringify(decision)}')`);
   // Home (docs/plans/home-other-asks.md): the release waits in Approve a release and a flow card in an approval zone in
   // Flow decisions, each group with its exact count, and each row's one link opens its own page; neither is decided here.
   const purchases = await newFlow("Purchases", [
@@ -5127,7 +5131,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await page.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });
     await settle(page);
     const text = await page.locator("main, body").first().innerText();
-    for (const words of ["Ready for your approval", "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
+    for (const words of ["Ready for your approval", decision.reason, "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
       if (!text.includes(words)) problems.push(`the sheet doesn't say "${words}"`);
     }
     // No iPhone yet: the sheet offers its setup, not a prompt nobody can answer. Then a paired phone with its passkey.
@@ -5178,6 +5182,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await phone.goto(`${base}/approve/${ref}`);
     await phone.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });
     await settle(phone);
+    if (!(await phone.locator("body").innerText()).includes(decision.reason)) problems.push("the release sheet omits why it asks on a phone");
     await phone.locator("summary", { hasText: "What changed" }).click();
     const wide = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     if (wide > 2) problems.push(`the sheet scrolls sideways on a phone by ${wide}px`);

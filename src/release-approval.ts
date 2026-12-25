@@ -14,6 +14,7 @@
  *   release's stop, and the coordinator's CI snapshots (`recordReleaseCi`).
  * Nothing here proves a person, widens a proof or seals anything itself.
  */
+import { passkeyReason, recordPasskey, releaseOptIn } from "./release-auto-decision.js";
 import { mainJournalFile } from "./release-main.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -80,6 +81,7 @@ export type ReleaseApprovalCard = {
   /** Every signed term, one line each (release-card.ts approvalTermsOf). */
   terms: TermLine[];
   ci: ReleaseCiSnapshot | null;
+  passkeyReason?: string | null;
   /** Why it can't be approved now, in words; null when it can (or already is). */
   refusal: string | null;
   approved: { by: string; at: string } | null;
@@ -112,8 +114,9 @@ export function releaseApprovalCard(store: Store, taskId: string, options: { rea
   const refusal = approved === null ? refusalOf(store, taskId, scope, ci) : null;
   const progress = releaseProgressFor(store, taskId);
   const stopped = progress?.stopped == null ? null : { step: progress.stopped.step, message: cleanTerminalLine(progress.stopped.message).slice(0, 300) };
-  const digest = sha256(`release-sheet:v1:${JSON.stringify([card.digest, scope.digest, ciBinding(ci), refusal, approved])}`);
-  return { ok: true, card: { taskId, taskRef: ref.id, repo: ref.repo, scope, seal, card, terms, ci, refusal, approved, stopped, digest } };
+  const reason = approved === null ? passkeyReason(store, scope) : null;
+  const digest = sha256(`release-sheet:v1:${JSON.stringify([card.digest, scope.digest, ciBinding(ci), refusal, approved, reason])}`);
+  return { ok: true, card: { taskId, taskRef: ref.id, repo: ref.repo, scope, seal, card, terms, ci, passkeyReason: reason, refusal, approved, stopped, digest } };
 }
 
 /** What approving does, in the sheet's and the CLI's words: the consequence, the check's access, and whether later
@@ -150,7 +153,7 @@ export function approveReleaseCard(store: Store, input: { taskId: string; cardDi
     if (scope === null || scope.digest !== card.scope.digest || approvalOf(scope).approved) return { ok: false as const, reason: "changed" as const, message: "This release changed while you were reading it. Read it again." };
     const ci = releaseCiOf(store, input.taskId, card.scope.candidate!);
     const refusal = refusalOf(store, input.taskId, scope, ci);
-    if (JSON.stringify(ciBinding(ci)) !== JSON.stringify(ciBinding(card.ci)) || refusal !== card.refusal) {
+    if (passkeyReason(store, scope) !== card.passkeyReason || JSON.stringify(ciBinding(ci)) !== JSON.stringify(ciBinding(card.ci)) || refusal !== card.refusal) {
       return { ok: false as const, reason: "changed" as const, message: "This release changed while you were reading it. Read it again." };
     }
     const result = input.approveNow(card.scope.digest);
@@ -181,6 +184,12 @@ export function noteReleaseReady(store: Store, input: { taskId: string; now: Dat
   return store.transact(() => {
     const found = releaseTaskOf(store, input.taskId);
     if (found === null || approvalOf(found.scope).approved || taskArchived(store, input.taskId)) return false;
+    if (input.to === undefined && passkeyReason(store, found.scope) === null) {
+      const optIn = releaseOptIn(store, found.ref.repo);
+      const reason = "why" in optIn ? optIn.why : found.seal.kind === "check" && found.seal.purpose.check === "deploy"
+        ? "Releases from main need your approval" : "Toolroll couldn’t verify automatic approval for this release";
+      recordPasskey(store, found.scope, found.ref.repo, reason, input.now);
+    }
     const first = `release-ready:${found.ref.id}:${found.scope.digest}`;
     const key = input.to === undefined ? first : `${first}:${input.now.getTime()}`;
     if (input.to === undefined) {
@@ -289,6 +298,13 @@ export type ReleaseCardView = {
   digest: string;
 };
 
+/** Same explanation on the web, companion and terminal, bound to the approval card. */
+export function releaseStatusWords(card: ReleaseApprovalCard): string {
+  const status = ciWords(card.ci, card.seal.identity.approvedSha);
+  const reason = card.passkeyReason?.replace(/^this project/, "This project").replace(/[.]+$/, "");
+  return reason ? `${status} ${reason}.` : status;
+}
+
 export function releaseCardView(card: ReleaseApprovalCard): ReleaseCardView {
   const id = card.seal.identity;
   const clean = (text: string): string => cleanTerminalLine(text);
@@ -298,7 +314,7 @@ export function releaseCardView(card: ReleaseApprovalCard): ReleaseCardView {
     pr: id.pr,
     branch: clean(id.branch),
     commit: id.approvedSha,
-    ci: { words: clean(ciWords(card.ci, id.approvedSha)), state: card.ci?.state ?? "unread" },
+    ci: { words: clean(releaseStatusWords(card)), state: card.ci?.state ?? "unread" },
     changes: { heading: clean(changesHeading(card)), commits: card.card.changes.commits === null ? null : card.card.changes.commits.map(one => ({ sha: one.sha, subject: clean(one.subject) })) },
     consequence: releaseConsequence(card).map(clean),
     stopped: card.stopped === null ? null : clean(`The release isn't running (it stopped at ${card.stopped.step}). After you approve, start it again on your Mac.`),
@@ -315,7 +331,7 @@ export function releaseCardLines(card: ReleaseApprovalCard): string[] {
   const lines = [
     `Release ${id.packageVersion} · pull request #${id.pr} · ${id.branch}`,
     `Commit ${id.approvedSha}`,
-    ciWords(card.ci, id.approvedSha),
+    releaseStatusWords(card),
     ...releaseConsequence(card),
     ...(stoppedWords(card) === null ? [] : [stoppedWords(card)!]),
     "",

@@ -6,6 +6,7 @@
 import { afterEach } from "vitest";
 import { releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "./release-fixture.js";
 import { authorizeAutoCheck, sealAutoGreen, setReleaseApproval, type CiObservation } from "../src/release-auto.js";
+import { changeTurbo } from "../src/turbo.js";
 import { assignmentOf } from "../src/assignment.js";
 import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "../src/release.js";
 import { RELEASE_RECHECK_ACTION } from "../src/check-failure.js";
@@ -19,16 +20,24 @@ export const UNITS = ["src/index.test.ts", "src/browser/app.test.ts"];
 /** A passing Full check reports every unit file it owed (check-report.ts fullCheckProblem): the tree's own. */
 export const passingReport = (units: readonly string[] = UNITS) => reportOf(units.map(file => ({ file })));
 
+export function optIntoTurbo(f: ReleaseFixture, actor = f.store.liveVerifyCommand(f.repo)!.approvedBy) {
+  const choice = changeTurbo(f.store, f.repo, actor, RELEASE_NOW, { action: "on", version: 0, selected: [], proved: true });
+  if (!choice.ok) throw new Error(choice.error);
+}
+
 /** An unapproved release task in a project whose releases approve themselves (alex turned it on). */
 export function open(options: Parameters<typeof releaseFixture>[0] = {}) {
   const f = (held.fixture = releaseFixture({ approve: false, ...options }));
+  optIntoTurbo(f);
+  f.store.recordAction({ at: RELEASE_NOW.toISOString(), actor: "toolroll", repo: f.repo, taskId: "previous-release", runId: null,
+    action: "release verified", outcome: "previous", source: "work", detail: f.base });
   setReleaseApproval(f.store, f.repo, true, "alex", RELEASE_NOW);
   return f;
 }
 export const digestOf = (f: ReleaseFixture) => f.store.getScope(f.taskId)!.digest;
 export const ref = (f: ReleaseFixture) => f.store.refFor("built-in", f.taskId).id;
 export const green = (head: string, at = LATER): CiObservation => ({ head, observedAt: at.toISOString(),
-  runs: REQUIRED_PR_CHECKS.map((name, i) => ({ id: 1000 + i, name, status: "completed", conclusion: "success", app: "github-actions", suite: 7, head, workflowPath: REQUIRED_PR_CHECKS_WORKFLOW[name] })), complete: true });
+  runs: REQUIRED_PR_CHECKS.map((name, i) => ({ id: 1000 + i, name, status: "completed", conclusion: "success", app: "github-actions", suite: 7, attempt: 1, head, workflowPath: REQUIRED_PR_CHECKS_WORKFLOW[name] })), complete: true });
 /** The plane's auto-check, with the base GitHub names for the candidate (the main commit the branch left). */
 export const authorize = (f: ReleaseFixture, base = f.base) => authorizeAutoCheck(f.store, { taskId: f.taskId, digest: digestOf(f), candidate: f.approved, base, now: LATER });
 /** The release check of the candidate, sealed as the builder seals it, on the build's real base. */

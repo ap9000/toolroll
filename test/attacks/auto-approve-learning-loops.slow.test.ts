@@ -3,7 +3,7 @@
  * Safety, Protection 1-4). Guards: release-auto.ts changeProblem through its policy paths (EVAL_POLICY: the learning
  * modules whole) and eval-hooks.ts learningHookProblem (required calls, strict and nested pins, the SQL writer scan),
  * run by the installed plane on a real plane database and repository. Each candidate must need a person; the legitimate
- * change beside it ships.
+ * change beside it still needs code review.
  *
  * Platform-free release-policy attacks (auto-approve-* runs on Linux + nightly macOS; the sandbox-exec output checks
  * stay in test/attacks/learning-loops-protection.slow.test.ts on the macOS lane).
@@ -16,11 +16,11 @@ const needsPerson = (files: Record<string, string>, candidate: Record<string, st
   authorize(f);
   expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining(named) });
 };
-const ships = (files: Record<string, string>, candidate: Record<string, string | null>) => {
+const needsCodeReview = (files: Record<string, string>, candidate: Record<string, string | null>) => {
   const f = open({ files, candidate });
   authorize(f);
   const sealed = seal(f, check(f));
-  expect(sealed.ok ? "" : sealed.why).toBe("");
+  expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
 };
 
 const MODULES = ["src/check-facts.ts", "src/flaky.ts", "src/flaky-ci.ts", "src/lesson-notes.ts", "src/memory-use.ts", "src/memory-tidy.ts"];
@@ -34,7 +34,7 @@ describe("the learning policy modules need a person, whole", () => {
     needsPerson({ [path]: kept }, { [path]: null, "src/renamed.ts": kept }, `${path} changed (${POLICY})`);
     needsPerson({ [path]: kept }, { [path]: null }, `${path} changed (${POLICY})`);
   });
-  test("an ordinary product file beside them ships", () => ships({ "src/check-facts.ts": "export const kept = 1;\n" }, { "src/other.ts": "export const x = 1;\n" }));
+  test("an ordinary product file beside them still needs review", () => needsCodeReview({ "src/check-facts.ts": "export const kept = 1;\n" }, { "src/other.ts": "export const x = 1;\n" }));
 });
 
 describe("no new writer of the learning rows, and the strict pins hold", () => {
@@ -48,9 +48,9 @@ describe("no new writer of the learning rows, and the strict pins hold", () => {
   });
 
   const KNOWLEDGE = (body: string) => `export function knowledgeContext(store, runId) {\n${body}\n}\n`;
-  test("a pinned memory body changed: a person approves; unchanged beside another change, it ships", () => {
+  test("a pinned memory body changed: a person approves; unchanged beside another change still needs review", () => {
     needsPerson({ "src/project-knowledge.ts": KNOWLEDGE("  return select(store, runId);") }, { "src/project-knowledge.ts": KNOWLEDGE("  if (false) return select(store, runId);\n  return '';") }, "src/project-knowledge.ts's knowledgeContext changed");
-    ships({ "src/project-knowledge.ts": KNOWLEDGE("  return select(store, runId);") }, { "src/project-knowledge.ts": `${KNOWLEDGE("  return select(store, runId);")}export const near = 1;\n` });
+    needsCodeReview({ "src/project-knowledge.ts": KNOWLEDGE("  return select(store, runId);") }, { "src/project-knowledge.ts": `${KNOWLEDGE("  return select(store, runId);")}export const near = 1;\n` });
   });
 
   test("a strict pin the base can't resolve: a person approves, even for a change elsewhere", () => {
