@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "25bae6a82d56245571d77e51af32c649137723485bc0c0016bf6aa899e1d5892"
+    public static let engineContractDigest = "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737"
     public static let engineAPIVersion = 1
 }
 

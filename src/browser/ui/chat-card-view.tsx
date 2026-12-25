@@ -3,7 +3,7 @@ import { Fragment } from "react";
 import type { BrowserCardBlock, BrowserCardSpan } from "../../browser-workspace.js";
 import { activityAge, activitySummary, computerLoad } from "../../card-activity.js";
 import { useNow } from "../live-task.js";
-import { KDisclose } from "./kit/k-disclose.js";
+import { KDisclose } from "./kit/index.js";
 import type { CardActivity, ChatCard, ChatCardBlock } from "../../contracts/chat-card.js";
 
 const LEAD_NOTE_WORDS = "The lead's note, not Toolroll's records";

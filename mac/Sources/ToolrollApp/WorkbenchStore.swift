@@ -7043,7 +7043,6 @@ public final class WorkbenchStore {
     }
 
     public func openLeadLink(_ link: LeadChatLink) async {
-        // Keep links to exact results and findings on the page that can select them.
         let destination = URLComponents(string: link.href)
         if destination?.fragment == "findings" || destination?.queryItems?.contains(where: { ["run", "result"].contains($0.name) }) == true {
             openInBrowser(path: link.href)
