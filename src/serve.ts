@@ -949,7 +949,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (!leadClosing && options.rehearsal !== true) {
         // Like the queue timers, let busy upkeep retry next tick without holding up HTTP.
         backgroundWrites(store, () => engineHandlers.upkeep());
-        void updateActivities();
+        void backgroundWrites(store, updateActivities);
       }
     };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);

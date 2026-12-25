@@ -96,6 +96,30 @@ test("removing a terminal keeps hidden edits but allows an absent sparse file", 
   } finally { await host.stop(); }
 });
 
+test("removing a terminal keeps a commit that only its checked-out HEAD still names", async () => {
+  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(repo, "live"), processes: () => new Map(),
+    programs: { shell: { file: process.execPath, args: ["-e", ""] } }, env: () => ({ HOME: repo, PATH: process.env["PATH"] }) });
+  try {
+    const { id, worktree } = await host.start({ name: "owner", generation: 1 }, repo, "shell", undefined, undefined, { revision: head, task: "build", run: 1 });
+    await host.close(id);
+    git("-C", worktree, "checkout", "-q", "--detach");
+    writeFileSync(join(worktree, "a.txt"), "two\n");
+    git("-C", worktree, "commit", "-qam", "only here");
+    // No branch names it and no history is left: HEAD alone does.
+    rmSync(join(worktree, ".git", "logs"), { recursive: true, force: true });
+    await expect(host.remove(id)).rejects.toThrow(/only here/);
+    expect(existsSync(worktree)).toBe(true);
+    // A branch with no commit yet holds nothing by itself.
+    git("-C", worktree, "checkout", "-q", head);
+    git("-C", worktree, "checkout", "-q", "--orphan", "empty");
+    git("-C", worktree, "rm", "-rqf", "--cached", ".");
+    rmSync(join(worktree, "a.txt"));
+    rmSync(join(worktree, ".git", "logs"), { recursive: true, force: true });
+    await host.remove(id);
+    expect(existsSync(worktree)).toBe(false);
+  } finally { await host.stop(); }
+});
+
 test("comparison reports omit Git details when the package checkout is refused", async () => {
   const dist = join(repo, "dist");
   mkdirSync(dist);
