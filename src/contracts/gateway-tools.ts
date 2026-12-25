@@ -14,7 +14,6 @@ import { z } from "zod";
 import { envelopeSchema } from "./cli.js";
 import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, int, list, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, rows, scopeText, str, taskRef as ref, text, touches } from "./lead-tools.js";
 import { ASSIGNMENT_INPUTS, limit, projectPath } from "./task-fields.js";
-export { ASSIGNMENT_INPUTS, type AssignmentInput, type AssignmentOperation } from "./task-fields.js";
 
 const gatewayRepo = text("gatewayRepo").min(1);
 

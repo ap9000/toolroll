@@ -101,6 +101,7 @@ import { refreshCodeMaps } from "./code-map-build.js";
 import { sweepDeliveries } from "./code-map-admission.js";
 import { CANVAS_HELP, localCanvasReader, runCanvasCommand } from "./canvas-cli.js";
 import { canvasEnrollment } from "./canvas-agent.js";
+import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { runMapCommand } from "./code-map-cli.js";
 import { githubNightlyRepos, readGithubNightlies, type GhRead } from "./nightly-github.js";
 import { exec as releaseExec, githubReads } from "./release-adapters.js";
@@ -1301,7 +1302,7 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
  * may need before it starts (operate-services.ts). A new command is loaded in full until it is listed here. */
 const QUICK_COMMANDS: ReadonlySet<string> = new Set(["approver", "config", "mode", "project", "ready", "runner", "status", "task", "verify"]);
 const staysOpen = (command: string, argv: readonly string[]): boolean =>
-  !QUICK_COMMANDS.has(command) || (command === "task" && argv.some(one => one === "wait" || one === "attach"));
+  !QUICK_COMMANDS.has(command) || (command === "task" && argv.some(one => ["wait", "attach", "--follow", "-f"].includes(one)));
 
 /** Route a native command and return its exit code. Its password source cannot be selected by an HTTP request. */
 export async function runOperate(
@@ -1609,7 +1610,6 @@ export async function runOperateAs(
   argv: string[],
   opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null },
 ): Promise<number> {
-  const { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } = await import("./mcp-oauth.js");
   const { principal, store, write } = opts;
   const source: RemoteSource = opts.source === "mcp" ? "mcp" : "api";
   const options = opts.options ?? {};

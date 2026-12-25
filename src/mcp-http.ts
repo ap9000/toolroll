@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { PACKAGE_VERSION } from "./version.js";
 import type { Store } from "./store.js";
 import { tokenLive, tokenProjects } from "./api-tokens.js";
-import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./mcp-oauth.js";
+import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { isCanvasTool } from "./contracts/canvas.js";
 import { authenticateCoordinator } from "./coordinator.js";
 import {

@@ -17,11 +17,11 @@ import {
 } from "./telegram-chat.js";
 
 export {
-  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS, UNSENT_REPLY_MS,
+  TOKEN_ENV, PAIRING_TTL_MS, UNSENT_REPLY_MS,
   telegramHookSecret, telegramPushUrl, pushedByTelegram,
-  type TokenSource, loadBotToken, saveBotToken, clearBotToken, redactToken, scrub,
+  type TokenSource, loadBotToken, saveBotToken, redactToken, scrub,
   type TelegramTransport, type TelegramUpload, createTransport,
-  networkFence, networkFenceLine, multipartOf, hashPairingCode, mintPairingCode,
+  networkFence, multipartOf, hashPairingCode, mintPairingCode,
 } from "./telegram-api.js";
 
 export {

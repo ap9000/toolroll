@@ -149,7 +149,7 @@ describe("the bin's fast path", () => {
   // Help returns before the database opens. Even then the runtime must already be in memory:
   // an update may replace dist before a loop's first pass or a worker's first message.
   // `spend` stands for every command that isn't known to be quick.
-  test.each(["watch", "up", "serve", "mcp", "chat", "bridge", "task wait", "spend"])("%s loads its services before dispatch", command => {
+  test.each(["watch", "up", "serve", "mcp", "chat", "bridge", "task wait", "task log --follow", "spend"])("%s loads its services before dispatch", command => {
     const run = runBin([...command.split(" "), "--help"]);
     expect(services.filter(file => !run.ours.includes(file))).toEqual([]);
   });

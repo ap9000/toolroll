@@ -31,7 +31,7 @@ import { proposeFlowInputSchema } from "./flow-propose.js";
 import { HARNESS_PROBLEM_KINDS } from "./harness-problem.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
-export { int, list, LISTED_TASK_STATES, nullable, rows, str, taskNowSchema, taskRef, text } from "./task-fields.js";
+export { int, list, LISTED_TASK_STATES, rows, str, taskRef, text } from "./task-fields.js";
 
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
 const id = z.int().min(1);

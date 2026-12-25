@@ -9,7 +9,7 @@ import { guardTelegram } from "./outbound-privacy.js";
 import type { TelegramEntity } from "./reply-shape.js";
 
 /** The environment name — and therefore the name the builder strips from agents (both names; see names.ts). */
-export { TELEGRAM_TOKEN_ENV as TOKEN_ENV, TELEGRAM_TOKEN_ENVS as TOKEN_ENVS } from "./names.js";
+export { TELEGRAM_TOKEN_ENV as TOKEN_ENV } from "./names.js";
 
 /** BotFather's shape: numeric bot id, colon, secret. */
 const TOKEN_SHAPE = /^(\d+):[A-Za-z0-9_-]{20,}$/;
