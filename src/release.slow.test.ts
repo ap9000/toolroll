@@ -1633,6 +1633,29 @@ describe("toolroll release: approve automatically when checks pass", () => {
     }
   });
 
+  test("only the optional iPhone app skip from GitHub Actions in ios.yml passes, and never over an earlier failure", () => {
+    const app: CheckRun = { name: "App build (Simulator, unsigned)", head: SHA, app: "github-actions", workflowPath: ".github/workflows/ios.yml",
+      id: 2, workflow: 3, suite: 4, status: "completed", conclusion: "skipped" };
+    const earlier = { ...app, id: 1, conclusion: "failure" };
+    for (const options of [{}, { auto: true as const }]) {
+      const verdict = (change: Partial<CheckRun>) => prChecksVerdict([{ ...app, ...change }], SHA, [], options);
+      for (const change of [{ workflowPath: ".github/workflows/ci.yml" }, { workflowPath: ".github/workflows/release-candidate.yml" },
+        { name: app.name + " copy" }, { app: "other" }, { head: OTHER }, { conclusion: "failure" }, { conclusion: "cancelled" }, { conclusion: "stale" }]) {
+        expect(verdict(change).state, JSON.stringify(change)).toBe("failed");
+      }
+      expect(verdict({ status: "in_progress", conclusion: null }).state).toBe("pending");
+      expect(prChecksVerdict([app], SHA, [app.name], options).state).toBe("failed");
+      expect(verdict({}).state).toBe("passed");
+    }
+    // A later skip proves nothing: it never replaces an attempt on this commit that failed or didn't finish.
+    for (const options of [{}, { auto: true as const }]) {
+      for (const change of [{}, { conclusion: "cancelled" }, { status: "in_progress", conclusion: null }, { workflowPath: ".github/workflows/ios-nightly.yml", workflow: 9 }]) {
+        expect(prChecksVerdict([app, { ...earlier, ...change }], SHA, [], options).state, JSON.stringify(change)).toBe("failed");
+      }
+      for (const conclusion of ["success", "skipped"]) expect(prChecksVerdict([app, { ...earlier, conclusion }], SHA, [], options).state).toBe("passed");
+    }
+  });
+
   test("test-matrix: a skipped required check never passes a release, and each name counts only from its own workflow", () => {
     const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml";
     // ci.yml's run is workflow 1 (suite 5); the release candidate workflow's pull request run is workflow 2 (suite 6).

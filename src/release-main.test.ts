@@ -225,6 +225,16 @@ describe("toolroll release <version>: a release from main", () => {
     expect(s.proved[0]).toBe(`${s.gateId}@3`);
   });
 
+  test("discloses the local iPhone build once before approval, even when GitHub checks are read again", async () => {
+    const { s, adapters } = world();
+    s.headChecks.push({ ...s.headChecks[0]!, name: "App build (Simulator, unsigned)", id: 301, suite: 2,
+      workflowPath: ".github/workflows/ios.yml", conclusion: "skipped" });
+    expect(await runRelease(options(stateDir()), adapters)).toMatchObject({ ok: true });
+    const notices = s.said.filter(line => line.includes("GitHub skipped the iPhone build"));
+    expect(notices).toEqual([expect.stringMatching(/on this Mac before the push/)]);
+    expect(s.said.indexOf(notices[0]!)).toBeLessThan(s.said.findIndex(line => line.includes("needs your approval")));
+  });
+
   test.each([true, false])("earlier failures reach the approval card before the request (whole history %s)", async complete => {
     const dir = stateDir(), { s, adapters } = world();
     const job = { ...s.headChecks[0]!, name: "macos shard 3/5", id: 301 };
