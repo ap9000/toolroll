@@ -648,7 +648,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
         </div>}
         <p className="meta">
           <a href={c.auditHref}>Audit record</a>
-          {c.reuseRecipeHref !== null && <> · <a href={c.reuseRecipeHref}>Reuse recipe</a></>}
+          {c.reuseRecipeHref !== null && <> · <a href={c.reuseRecipeHref}>Reuse workflow</a></>}
         </p>
         {c.agents !== null && <AgentsCard agents={c.agents} />}
         {c.revision !== null && <div className="revision-card">

@@ -14,7 +14,7 @@ export type CommandDefinition = Owned & {
 const groups: Record<string, [string, CommandDescription["symbol"]]> = {
   nav: ["Navigation", "search"], task: ["Tasks", "thread"], release: ["Tasks", "approvals"],
   roadmap: ["Roadmap", "nextUp"], agent: ["Agents", "agents"], model: ["Agents", "agents"],
-  lead: ["Agents", "lead"], fleet: ["Agents", "agents"], flow: ["Flows", "refresh"],
+  lead: ["Agents", "lead"], fleet: ["Agents", "agents"], flow: ["Workflows", "refresh"],
   chat: ["Chat", "chat"], canvas: ["Canvas", "screen"], term: ["Terminals", "terminal"],
   integration: ["Integrations", "network"], browser: ["Browser", "screen"], computer: ["Computers", "computers"],
   theme: ["Appearance", "appearance"], appearance: ["Appearance", "appearance"], notify: ["Settings", "notifications"],

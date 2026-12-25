@@ -220,6 +220,8 @@ public actor ToolrollClient {
         }
         if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
+            if http.statusCode == 409, type == WorkflowReview.self,
+               let issue = try? decoder.decode(WorkflowFieldError.self, from: data) { throw issue }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["words"] as? String)
                 ?? (obj?["message"] as? String)
@@ -1700,7 +1702,34 @@ public actor ToolrollClient {
         return Self.parseProjectSettingsHTML(html, repo: repo, nativeTurbo: canEditTurboHere)
     }
 
-    private var canEditTurboHere: Bool {
+    private var canEditTurboHere: Bool { canConfirmWorkflow }
+
+    public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
+        let query = Self.formEncoded([("offset", String(offset))] + (project.map { [("project", $0)] } ?? []))
+        return try await send(try makeRequest(path: "/engine/workflows?" + query), as: WorkflowList.self, allowRedirects: false)
+    }
+
+    public func workflowReview(_ input: WorkflowInput) async throws -> WorkflowReview {
+        try await workflowPost(input, nil, WorkflowReview.self)
+    }
+
+    public func workflowConfirm(_ input: WorkflowInput, review: WorkflowReview) async throws -> WorkflowResult {
+        try await workflowPost(input, review, WorkflowResult.self)
+    }
+
+    private func workflowPost<T: Decodable>(_ input: WorkflowInput, _ review: WorkflowReview?, _ type: T.Type) async throws -> T {
+        guard canConfirmWorkflow, case .localSession(let session) = transport else {
+            throw ToolrollClientError.fullSignInNeeded("Sign in locally to use workflows.")
+        }
+        var fields = [("csrf", session.csrf), ("step", review == nil ? "preview" : "confirm"),
+                      ("workflow", String(decoding: try JSONEncoder().encode(input), as: UTF8.self))]
+        if let review { fields += [("nonce", review.nonce), ("digest", review.digest)] }
+        let request = try makeRequest(path: "/engine/workflows", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: type, allowRedirects: false, fields: fields)
+    }
+
+    public var canConfirmWorkflow: Bool {
         guard case .localSession(let local) = transport else { return false }
         return local.authMethod != .localOwnerProver
     }

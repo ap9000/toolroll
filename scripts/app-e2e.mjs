@@ -286,25 +286,25 @@ async function newFlow(name, stages, start) {
 const zone = (x, y = 0) => ({ x, y, w: 260, h: 300, color: "blue" });
 const none = { instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null };
 async function addCard(title, details) {
-  // New card is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
-  // The primary can turn from New card into Review between looking and pressing (a subagent's card starts waiting on
-  // you, live): whatever opened then is closed and New card is asked for again. Each press is bounded: the button found
-  // as New card can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
-  // and a menu opened while New card still holds as the primary has no New card of its own.
+  // New run is the flow's primary until cards wait on you (then Review is); otherwise it is in the More menu.
+  // The primary can turn from New run into Review between looking and pressing (a subagent's card starts waiting on
+  // you, live): whatever opened then is closed and New run is asked for again. Each press is bounded: the button found
+  // as New run can be Review by the press (an unbounded click then waits out its whole 30 s: Journeys run 45835641996),
+  // and a menu opened while New run still holds as the primary has no New run of its own.
   const titleField = page.locator('[data-view="flow-drawer"] input[aria-label="Title"]');
   const press = one => one.click({ timeout: 5_000 }).then(() => true, () => false);
   for (let attempt = 1; ; attempt += 1) {
     const primary = page.locator('[data-flow-new-card]:visible');
     const pressed = await primary.count() > 0 ? await press(primary.first())
-      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New card")'));
+      : await press(page.locator("[data-flow-menu]:visible").first()) && await press(page.locator('.k-menu button:has-text("New run")'));
     if (pressed && await titleField.waitFor({ timeout: 5_000 }).then(() => true, () => false)) break;
-    if (attempt === 3) throw new Error(`New card didn't open (tried ${attempt} times)`);
+    if (attempt === 3) throw new Error(`New run didn't open (tried ${attempt} times)`);
     await page.keyboard.press("Escape");
     await page.locator('[data-view="flow-drawer"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
   }
   await titleField.fill(title);
   if (details) await page.fill('textarea[aria-label="Details"]', details);
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   // The card is on the canvas before anything else happens: the canvas re-renders live as a subagent moves cards, and a
   // click in the middle of that re-render can miss (gate run 2059: the second of three cards in a row).
   await page.locator("[data-card]", { hasText: title }).first().waitFor({ timeout: 30_000 });
@@ -3893,7 +3893,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     await page.reload(); await page.waitForSelector("[data-zone]");
     // Edit flow is in the flow's More menu.
     await page.locator("[data-flow-menu]:visible").first().click();
-    await page.click('.k-menu button:has-text("Edit flow")');
+    await page.click('.k-menu button:has-text("Edit workflow")');
     await page.locator('[data-zone="wait"]').click({ position: { x: 24, y: 14 } });
     await page.waitForSelector('[data-flow-zone-panel="wait"]');
     await shot("wait-zone-settings");

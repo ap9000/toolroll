@@ -35,7 +35,7 @@ import { isDirectChatProvider } from "../converse.js";
 import { taskResultOf } from "../engine-reads.js";
 import { effectiveCheckLevel } from "../check-levels.js";
 import { publicChatText } from "../chat-display.js";
-import { sharedActionPayload } from "../chat-actions.js";
+import { sharedActionPayload, workflowOperation } from "../chat-actions.js";
 import { projectReplyPages } from "../lead-pages.js";
 import { prepareReplyWindow, REPLY_CARDS, REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
@@ -261,7 +261,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { workflow?: boolean; taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -298,6 +298,7 @@ function boundedCard(card: PhoneCard): PhoneCard {
   // A layout too long to show whole is left out, never cut, and an action never stands without the words it acts on: the
   // approval sheet names the task and digest only, so a plan or result whose terms aren't on the card opens its task
   // instead, where they're all shown. A one-tap card loses its action the same way.
+  if (card.workflow) return { ...head, workflow: true, lines: [], said: null, note: "Open on your Mac." };
   const wanted = card.display;
   const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
     && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
@@ -612,6 +613,14 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
+          if (proposal?.kind === "action" && card.state === "pending" && !card.data) {
+            const operation = sharedActionPayload(proposal.payload)?.operation;
+            if (workflowOperation(operation)) return {
+              id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
+              label: operation === "flow_create" ? "Create workflow" : "Start workflow",
+              ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
+            };
+          }
           const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,

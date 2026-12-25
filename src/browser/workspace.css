@@ -1,3 +1,5 @@
+@import "./workflow-picker.css";
+
 /* The workspace reads the generated design tokens in the server stylesheet. */
 :root {
   /* Colors, shadows and radii are generated tokens (src/design/tokens.css),

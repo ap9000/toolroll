@@ -3,6 +3,7 @@
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { flowFromSteps } from "../flows.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { acquire, finalize } from "../claim.js";
 import { prepareSharedAction, type ChatAction } from "../chat-actions.js";
@@ -226,6 +227,32 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
 });
 
 describe("chat.proposal.confirm and dismiss", () => {
+  test("a workflow draft links to a full review and cannot use chat’s one-tap confirmation", () => {
+    const chat = harness(), phone = pairPhone("dev-workflow");
+    const id = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check the receipt" }]) });
+    const card = cardsOf(chat, phone).find(one => one.id === id);
+    expect(card).toMatchObject({ workflow: true, lines: [], state: "pending", kind: "action" });
+    expect(card?.canConfirm).not.toBe(true);
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: id, idempotencyKey: KEY(56) }))).toBe("not_confirmable");
+    expect(store.getLeadProposal(id)?.state).toBe("pending");
+  });
+
+  test("a workflow stays visible while the Lead replies and becomes read-only in history", () => {
+    const chat = harness(), phone = pairPhone("dev-waiting");
+    const id = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check the receipt" }]) });
+    const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+    if (!turn.ok) throw Error(turn.reason);
+    const started = store.startLeadTurn(turn.id, T0);
+    if (!started.ok) throw Error("start");
+    expect.soft(cardsOf(chat, phone).find(one => one.id === id)).toMatchObject({ workflow: true });
+    store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0 }, T0);
+    store.handle.prepare("UPDATE lead_thread SET closed_at=? WHERE id=?").run(T0.toISOString(), thread);
+    const past = chat.chatRead(phone, { thread: { kind: "past", id: thread } }) as { messages: { cards: Shown[] }[] };
+    const old = past.messages.flatMap(m => m.cards).find(one => one.id === id);
+    expect(old).toMatchObject({ note: expect.stringMatching(/read.only/i) });
+    expect(old).not.toHaveProperty("workflow");
+  });
+
   test("an unchanged card survives a new project, but cannot act after its target leaves", () => {
     const repos = ["/repo/new", REPO], chat = harness(repos), phone = pairPhone("dev-a");
     const archive = action("task_archive", { task: "t-1" });

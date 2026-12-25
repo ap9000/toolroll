@@ -8,6 +8,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserReplyBlock, BrowserReplyInline, BrowserWorkspace } from "../browser-workspace.js";
 import { WAITING_FOR_ANSWER } from "../lead-work-read.js";
 import { CardBody, FormToken, PostForm, ReplyBlocks } from "./ui/index.js";
+import { WorkflowReviews } from "./workflow-button.js";
 import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
@@ -675,6 +676,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
+      <WorkflowReviews key={readOnly ? "readonly" : threadKey}>
       <ReplyPageBatch items={threadItems} offline={offline} edit={edit}>
       <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: () => void loadEarlier() }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
@@ -707,6 +709,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         </>}
       </ThreadView>
       </ReplyPageBatch>
+      </WorkflowReviews>
     </LeadScroll>
     {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
       <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>

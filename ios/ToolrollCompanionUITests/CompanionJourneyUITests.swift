@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
@@ -416,6 +417,94 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Back to Current Conversation")
         waitGone("Back to Current Conversation")
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
+    }
+
+    private func workflowShots(_ name: String) {
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            // The device setting changes before the sheet finishes its crossfade.
+            // Read the grouped background in the list margin, above the keyboard.
+            let deadline = ContinuousClock.now + .seconds(5)
+            let dark = appearance == .dark
+            var previous: UInt8?
+            repeat {
+                guard let image = app.screenshot().image.cgImage,
+                      let margin = image.cropping(to: CGRect(x: image.width / 50, y: image.height / 3, width: 4, height: 4)),
+                      let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                      let pixel = sample.data else { XCTFail("Couldn’t read the sheet background"); return }
+                sample.draw(margin, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let brightness = pixel.load(as: UInt8.self)
+                if brightness == previous && (dark ? brightness < 40 : brightness > 230) { break }
+                previous = brightness
+            } while ContinuousClock.now < deadline
+            guard ContinuousClock.now < deadline else { XCTFail("Workflow appearance didn’t settle"); return }
+            shot(name + (dark ? "-dark" : "-light"))
+        }
+    }
+
+    func test11gWorkflowPicker() throws {
+        launchLocked()
+        let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 20))
+        prompt.tap()
+        prompt.typeText("Check the return address")
+        tap("workflow.open")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Customer replies")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        workflowShots("workflow-picker")
+        let search = app.searchFields.firstMatch
+        if !search.exists { app.swipeDown() }
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("No matching example")
+        waitFor("No matching workflows.")
+        search.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let answer = app.descendants(matching: .any)["workflow.answer.0"].firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        tap("workflow.review")
+        waitFor("Answer this question.")
+        workflowShots("workflow-error")
+        answer.tap()
+        answer.typeText("Review order 52")
+        tap("workflow.review")
+        waitFor("Your request")
+        waitFor("Review order 52")
+        workflowShots("workflow-start")
+        tap("workflow.confirm")
+        waitFor("Workflow started.")
+        tap("Done")
+        XCTAssertEqual(prompt.value as? String, "Check the return address")
+        openLeadTab()
+        tap("workflow.open")
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        tap("Done")
+    }
+
+    func test11hWorkflowDraftsWithPasskey() throws {
+        launchLocked()
+        openLeadTab()
+        for (prompt, terms, outcome) in [("Draft a returns workflow", "Check the receipt", "Workflow created."),
+                                         ("Start a returns review", "Review order 83", "Workflow started.")] {
+            let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+            field.tap()
+            field.typeText(prompt)
+            tap("Send")
+            let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'lead.workflow.'")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 30))
+            card.tap()
+            waitFor(terms)
+            workflowShots("workflow-" + terms)
+            tap("workflow.confirm")
+            waitFor(outcome, timeout: 30)
+            tap("Done")
+            XCTAssertTrue(card.waitForNonExistence(timeout: 20))
+        }
     }
 
     func test11dDirectChat() throws {

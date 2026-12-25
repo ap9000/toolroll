@@ -1,9 +1,10 @@
+import WorkflowPicker from "../workflow-picker.js";
 import { useRef, useState } from "react";
 import { BRAND_ICONS, type BrandIconId } from "../../brand-icons.js";
 import { BrandIcon } from "../brand-mark.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
-  KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KOverlay, KPhoneHeader,
+  KGroup, KIcon, KInfoLine, KInput, KLinkButton, KNote, KNotice, KOverlay, KPhoneHeader,
   KPageHeader, KRow, KSelect, KTextarea,
 } from "../ui/kit/index.js";
 import { PostForm, ReauthProof, StepUpField } from "../ui/index.js";
@@ -28,11 +29,6 @@ function BrandMark({ name, label, connected }: { name: string; label: string; co
     </span>
   );
 }
-
-const NEW_FLOW_GROUPS: ReadonlyArray<readonly [string, string]> = [
-  ["all", "All"], ["track", "Watch & triage"], ["fix", "Keep things working"], ["report", "Research & reports"],
-  ["kits", "With an agent"], ["recipes", "One-time work"], ["starters", "Starter flows"],
-];
 
 const EVIDENCE_KINDS = [
   ["check", "Passing tests or commands"],
@@ -77,120 +73,31 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
   const importFormRef = useRef<HTMLFormElement>(null);
 
   const making = view.canCreate && view.projects.length > 0;
-  const projectHref = (repo: string | null) => repo === null ? "/flows" : `/flows?project=${encodeURIComponent(repo)}`;
-  const chipFor = (c: BrowserFlowsListView["groups"][number]["rows"][number]["chip"]) => {
-    if (c.tone === "running") return <KChip word={c.label} tone="live" />;
-    if (c.tone === "failed") return <KChip word={c.label} tone="failed" />;
-    if (c.tone === "finished") return <KChip word={c.label} tone="done" />;
-    if (c.tone === "ask") return <KChip word={c.label} tone="ask" />;
-    return <KChip word={c.label} dot={c.dot} />;
-  };
-
+  const importLabel = "Import a workflow file";
+  const more = <KButton variant="ghost" sm iconOnly="more" label="More" aria-haspopup="dialog"
+    aria-description={making ? importLabel + " or create a workflow with questions" : undefined} onClick={e => setMenuTrigger(e.currentTarget)} />;
   return (
     <div className="fl-page" data-kit-page="">
-      <KPageHeader
-        title="Flows"
-        right={
-          <>
-            {view.projects.length > 1 && (
-              <KLinkSeg
-                label="Project"
-                current={view.scope ?? "all"}
-                items={[{ key: "all", label: "All", href: "/flows" }, ...view.projects.map(p => ({ key: p.path, label: p.name, href: projectHref(p.path) }))]}
-              />
-            )}
-            <KButton variant="ghost" sm iconOnly="more" label="More" onClick={e => setMenuTrigger(e.currentTarget)} />
-            {making && <KLinkButton variant="primary" sm lead="plus" label="New flow" href="/flows/new" />}
-          </>
-        }
-      />
-      <div className="fl-pbar k-phone-only">
-        {view.projects.length > 1 ? (
-          <form method="get" action="/flows">
-            <KSelect
-              name="project"
-              aria-label="Project"
-              value={view.scope ?? ""}
-              wide
-              items={[["", "All projects"], ...view.projects.map(p => [p.path, p.name] as const)]}
-              onChange={e => e.currentTarget.form?.requestSubmit()}
-            />
-          </form>
-        ) : <span className="k-grow" />}
-        <KButton iconOnly="more" label="More" onClick={e => setMenuTrigger(e.currentTarget)} />
-      </div>
-      {view.problem !== null && <div className="fl-say"><KNotice>{view.problem}</KNotice></div>}
-
-      {view.totalFlows === 0 ? (
-        <>
-          <KEmpty
-            title="No flows yet."
-            text="A flow repeats work for you: run your tests every night, turn labelled issues into pull requests, draft replies to support mail."
-            action={making ? (
-              <KActs>
-                <KLinkButton sm href="/flows/new" label="Browse templates" />
-                <KButton variant="ghost" sm label="Import a flow file" onClick={e => setImportTrigger(e.currentTarget)} />
-              </KActs>
-            ) : undefined}
-          />
-          {making && (
-            <div className="fl-try">
-              <PostForm action="/flows/example">
-                <span className="k-note">Or see one work: Claude drafts a reply to a sample customer question for you to approve.</span>
-                {view.projects.length === 1 ? <input type="hidden" name="repo" value={view.projects[0]!.path} />
-                  : <KSelect name="repo" aria-label="Project" sm items={view.projects.map(p => [p.path, p.name] as const)} />}
-                <KButton sm type="submit" label="Try an example" />
-              </PostForm>
-            </div>
-          )}
-        </>
-      ) : view.groups.every(g => g.rows.length === 0) ? (
-        <KEmpty
-          title={`No flows in ${view.projects.find(p => p.path === view.scope)?.name ?? "this project"}.`}
-          action={<KLinkButton variant="ghost" sm href="/flows" label="Show all projects" />}
-        />
-      ) : (
-        <div className="fl-rows" aria-label="Flows">
-          {view.groups.filter(g => g.rows.length > 0).map(group => (
-            <div key={group.key}>
-              <KGroup label={group.label} count={<KCount n={group.rows.length} />} />
-              {group.rows.map(row => (
-                <div key={row.id} data-flow={row.id}>
-                  <KRow
-                    href={row.href}
-                    chip={chipFor(row.chip)}
-                    title={row.name}
-                    desc={row.desc}
-                    wait={row.wait}
-                    meta={
-                      <>
-                        {row.projectName !== null && <span>{row.projectName}</span>}
-                        {row.nextWords !== null && <span className="k-num">Next {row.nextWords}</span>}
-                      </>
-                    }
-                    action={row.action !== null ? <KLinkButton sm href={row.action.href} label={row.action.label} /> : undefined}
-                  />
-                </div>
-              ))}
-            </div>
-          ))}
-          {making && <p className="k-foot"><KButton variant="ghost" sm label="Import a flow file" onClick={e => setImportTrigger(e.currentTarget)} /></p>}
-        </div>
-      )}
+      <KPageHeader title="Workflows" right={<>{more}{making && <KLinkButton variant="primary" sm lead="plus" label="New workflow" href="/flows/new" />}</>} />
+      <div className="fl-pbar k-phone-only">{more}{making && <KLinkButton label="New workflow" href="/flows/new" />}</div>
+      {view.problem && <KNotice>{view.problem}</KNotice>}
+      {making ? <WorkflowPicker project={view.scope} /> : view.groups.flatMap(group => group.rows).map(row =>
+        <KRow key={row.id} href={row.href} chip={row.chip.label} title={row.name} desc={row.desc} meta={row.projectName} />)}
+      {!making && !view.totalFlows && <KEmpty title="No workflows yet." />}
 
       {menuTrigger && (
         <KOverlay kind="menu" title="More" trigger={menuTrigger} onClose={() => setMenuTrigger(null)}>
           {making && (
             <button type="button" onClick={() => { const t = menuTrigger; setMenuTrigger(null); setImportTrigger(t); }}>
-              Import a flow file…
+              {importLabel}…
             </button>
           )}
-          <a href="/flows/new?group=kits">Starter kits</a>
+          {making && <a href="/recipes/new">New workflow with questions</a>}
           <a href="/settings/lead/subagents">Subagents</a>
         </KOverlay>
       )}
       {making && importTrigger && (
-        <KOverlay kind="drawer" title="Import a flow file" trigger={importTrigger} onClose={() => setImportTrigger(null)}>
+        <KOverlay kind="drawer" title={importLabel} trigger={importTrigger} onClose={() => setImportTrigger(null)}>
           <PostForm
             ref={importFormRef}
             action="/flows/import"
@@ -199,11 +106,11 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
             onSubmit={e => {
               if (docText.trim() === "" && urlText.trim() === "") {
                 e.preventDefault();
-                setFileError("Choose a flow file or give its address.");
+                setFileError("Choose a workflow file or give its address.");
               }
             }}
           >
-            <KNote>A flow file from another Toolroll, a teammate or a gist. Nothing runs until you import it, and any script it brings waits for your approval.</KNote>
+            <KNote>A workflow file from another Toolroll, a teammate or a gist. Nothing runs until you import it, and any script it brings waits for your approval.</KNote>
             <ProjectField projects={view.projects} current={view.scope} id="fl-imp-project" />
             <div className="k-field">
               <span className="k-label">File</span>
@@ -219,7 +126,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
                       setFileError("");
                       if (!file) { setFileName("No file chosen"); return; }
                       if (file.size > view.maxFileBytes) {
-                        setFileError(`That file is too big: a flow file is at most ${view.maxFileBytes / 1024} KB.`);
+                        setFileError(`That file is too big: a workflow file is at most ${view.maxFileBytes / 1024} KB.`);
                         e.currentTarget.value = "";
                         setFileName("No file chosen");
                         return;
@@ -252,7 +159,6 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
           </PostForm>
         </KOverlay>
       )}
-      {making && <KDock><KLinkButton variant="primary" lead="plus" label="New flow" href="/flows/new" /></KDock>}
     </div>
   );
 }
@@ -262,7 +168,7 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
     <div className="fl-page" data-kit-page="">
       <KPhoneHeader title={`Import ${view.fileName}`} back="/flows" />
       <KDoc>
-        <KDocHeader title={`Import ${view.fileName}`} back={["/flows", "Flows"]} meta={`Into ${view.projectName}. Nothing is made until you import it.`} same />
+        <KDocHeader title={`Import ${view.fileName}`} back={["/flows", "Workflows"]} meta={`Into ${view.projectName}. Nothing is made until you import it.`} same />
         {view.problem !== null && <KNotice>{view.problem}</KNotice>}
         {view.plan !== null && (
           <>
@@ -313,7 +219,7 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
             </fieldset>
           )}
           <KActs>
-            {view.plan !== null && <KButton variant="primary" type="submit" className="k-desk-only" name="confirm" value="yes" label="Import flow" />}
+            {view.plan !== null && <KButton variant="primary" type="submit" className="k-desk-only" name="confirm" value="yes" label="Import workflow" />}
             {view.parameters.length > 0 && (
               <KButton variant={view.plan === null ? "primary" : "tinted"} type="submit" name="confirm" value="" label={view.plan === null ? "Preview" : "Update preview"} />
             )}
@@ -321,7 +227,7 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
           </KActs>
         </PostForm>
       </KDoc>
-      {view.plan !== null && <KDock><KButton variant="primary" type="submit" form="fl-pv-form" name="confirm" value="yes" label="Import flow" /></KDock>}
+      {view.plan !== null && <KDock><KButton variant="primary" type="submit" form="fl-pv-form" name="confirm" value="yes" label="Import workflow" /></KDock>}
     </div>
   );
 }
@@ -342,18 +248,11 @@ function StepStrip({ steps }: { steps: readonly { name: string; highlight: boole
 export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
   const [describe, setDescribe] = useState(view.ask.value);
   const [projectName, setProjectName] = useState(view.projects.find(p => p.path === view.repo)?.name ?? view.projects[0]?.name ?? "");
-  const groupKey = NEW_FLOW_GROUPS.some(([k]) => k === view.group) ? view.group : "all";
-  const show = (key: string) => groupKey === "all" || groupKey === key;
-  const keepHref = (key: string) => {
-    const q = new URLSearchParams({ ...(key === "all" ? {} : { group: key }), ...(view.repo === null ? {} : { repo: view.repo }) }).toString();
-    return `/flows/new${q ? `?${q}` : ""}`;
-  };
-
   return (
     <div className="fl-new" data-kit-page="">
-      <KPhoneHeader title="New flow" back="/flows" />
+      <KPhoneHeader title="New workflow" back="/flows" />
       <KDoc>
-        <KDocHeader title="New flow" back={["/flows", "Flows"]} meta={view.canUse ? "Describe it in a sentence, or start from a template." : "An approver creates flows."} same />
+        <KDocHeader title="New workflow" back={["/flows", "Workflows"]} meta={view.canUse ? "" : "An approver creates workflows."} same />
         {view.problem !== null ? <KNotice>{view.problem}</KNotice> : view.said !== null ? <KInfoLine>{view.said}</KInfoLine> : null}
         {view.canUse && (
           <section className="k-sec" aria-labelledby="fl-dh">
@@ -370,31 +269,20 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                 onSend={() => {}}
                 submit
                 gate={false}
-                sendLabel="Draft the flow"
+                sendLabel="Draft the workflow"
                 placeholder="Every night, run npm run e2e. When it fails, find the cause, fix it and open a pull request."
                 {...(view.projects.length > 0 ? { project: { current: projectName, items: view.projects.map(p => p.name) } } : {})}
                 onProject={setProjectName}
                 error={view.ask.error}
-                note="Opens in chat: your lead drafts it for you to check. Nothing runs until you create it."
+                note="The Lead will draft it in chat."
               />
             </form>
           </section>
         )}
         <section className="k-sec" aria-labelledby="fl-th">
-          <div className="fl-th">
-            <h3 id="fl-th">Start from a template</h3>
-            <span className="k-desk-only">
-              <KLinkSeg label="Templates" current={groupKey} items={NEW_FLOW_GROUPS.map(([key, label]) => ({ key, label, href: keepHref(key) }))} />
-            </span>
-            <span className="k-phone-only fl-tsel">
-              <form method="get" action="/flows/new">
-                {view.repo !== null && <input type="hidden" name="repo" value={view.repo} />}
-                <KSelect name="group" aria-label="Templates" value={groupKey} wide items={NEW_FLOW_GROUPS} onChange={e => e.currentTarget.form?.requestSubmit()} />
-              </form>
-            </span>
-          </div>
+          <h3 id="fl-th">Templates</h3>
           <div className="fl-tlist">
-            {view.templateGroups.filter(g => show(g.id)).map(group => (
+            {view.templateGroups.map(group => (
               <div key={group.id} data-group={group.id}>
                 <KGroup label={group.label} count={<KCount n={group.rows.length} />} />
                 {group.rows.map(row => (
@@ -422,7 +310,7 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                 ))}
               </div>
             ))}
-            {show("kits") && (
+            {view.kits.length > 0 && (
               <div data-group="kits">
                 <KGroup label="With an agent" count={<KCount n={view.kits.length} />} />
                 {view.kits.map(kit => (
@@ -437,54 +325,17 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                 ))}
               </div>
             )}
-            {show("recipes") && (
+            {view.recipes.project !== null && <KDisclose summary="Import workflow instructions">
+              <PostForm action="/recipes/import" className="fl-recipe-import">
+                <input type="hidden" name="projectRevision" value={String(view.recipes.revision)} />
+                <input type="hidden" name="repo" value={view.recipes.project} />
+                <KField label="Workflow JSON">{({ id }) => <KTextarea id={id} name="document" rows={6} required maxLength={32768} spellCheck={false} />}</KField>
+                <KButton type="submit" label="Review import" />
+              </PostForm>
+            </KDisclose>}
+            {view.starters !== null && (
               <div>
-                <KGroup label={view.recipes.projectName === null ? "One-time work" : `One-time work in ${view.recipes.projectName}`} count={<KCount n={view.recipes.rows.length} />} />
-                {view.recipes.error !== null ? <KNotice>{view.recipes.error}</KNotice> : (
-                  <>
-                    <div data-group="recipes">
-                      {view.recipes.rows.map(r => (
-                        <div key={`${r.id}-${r.revision}`} className="fl-trow" data-recipe-card="" data-recipe={r.id}>
-                          <div className="fl-tmain">
-                            <b>{r.name}</b>
-                            <span className="fl-tp">{r.description}</span>
-                            <span className="fl-tline">{r.line}</span>
-                          </div>
-                          <div className="fl-ta">{r.href !== null && <KLinkButton sm href={r.href} aria-label={`Use ${r.name}`} label="Use this" />}</div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="fl-recipe-more">
-                      {view.recipes.project === null ? <KNote>Open a project to use, save or import a recipe.</KNote> : (
-                        <>
-                          <p className="k-acts fl-recipe-acts"><KLinkButton sm href="/recipes/new" label="Create a recipe" /></p>
-                          <KDisclose summary="Import a shared recipe">
-                            <PostForm action="/recipes/import" className="fl-recipe-import">
-                              <input type="hidden" name="projectRevision" value={String(view.recipes.revision)} />
-                              <input type="hidden" name="repo" value={view.recipes.project} />
-                              <KField label="Recipe JSON" hint="Paste exported recipe JSON. You review it in this project before any work is made.">
-                                {({ id }) => <KTextarea id={id} name="document" rows={6} required maxLength={32768} spellCheck={false} />}
-                              </KField>
-                              <KActs><KButton type="submit" label="Review imported recipe" /></KActs>
-                            </PostForm>
-                          </KDisclose>
-                        </>
-                      )}
-                      {view.recipes.recent.length > 0 && (
-                        <KDisclose summary={`Made from recipes lately (${view.recipes.recent.length})`}>
-                          <div className="fl-recipe-recent">
-                            {view.recipes.recent.map((one, i) => <a key={i} href={one.href}><span>{one.name}</span><span className="k-note">{one.state}</span></a>)}
-                          </div>
-                        </KDisclose>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-            {show("starters") && view.starters !== null && (
-              <div>
-                <KGroup label={`Starter flows for ${view.starters.projectName}`} />
+                <KGroup label={`More templates for ${view.starters.projectName}`} />
                 <div data-group="starters">
                   {view.starters.rows.map(s => (
                     <div key={s.id} id={`starter-${s.id}`} className="fl-trow" data-starter={s.id} data-suggested={String(s.id === view.starters!.suggested && s.onFlowId === null)}>
@@ -498,7 +349,7 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                         </span>
                       </div>
                       <div className="fl-ta">
-                        {s.onFlowId !== null ? <KLinkButton sm href={`/flows/${s.onFlowId}`} label="Open flow" />
+                        {s.onFlowId !== null ? <KLinkButton sm href={`/flows/${s.onFlowId}`} label="Open workflow" />
                           : s.blocked === null && view.starters!.canSwitch && (
                             <PostForm action="/settings/flows/on">
                               <input type="hidden" name="repo" value={view.starters!.repo} />
@@ -513,11 +364,11 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                 {!view.starters.canSwitch && view.starters.rows.some(s => s.onFlowId === null) && <KNote>An approver switches these on.</KNote>}
               </div>
             )}
-            {view.blankHref !== null && <p className="k-note fl-blank"><a href={view.blankHref}>Start from a blank flow</a></p>}
+            {view.blankHref !== null && <p className="k-note fl-blank"><a href={view.blankHref}>Start from a blank workflow</a></p>}
           </div>
         </section>
       </KDoc>
-      {view.canUse && <KDock><KButton variant="primary" type="submit" form="fl-ask-form" label="Draft the flow" /></KDock>}
+      {view.canUse && <KDock><KButton variant="primary" type="submit" form="fl-ask-form" label="Draft the workflow" /></KDock>}
     </div>
   );
 }
@@ -536,7 +387,7 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
     <div className="fl-use" data-kit-page="" data-gallery-template={view.template.id}>
       <KPhoneHeader title={view.template.name} back="/flows/new" />
       <KDoc>
-        <KDocHeader title={view.template.name} back={["/flows/new", "New flow"]} meta={view.template.promise} same />
+        <KDocHeader title={view.template.name} back={["/flows/new", "New workflow"]} meta={view.template.promise} same />
         {view.problem !== null && <KNotice>{view.problem}</KNotice>}
         {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
         {(view.steps.length > 0 || view.needsWords !== "") && (
@@ -633,13 +484,13 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
             </ReauthProof>
           )}
           <KActs>
-            {creates && <KButton variant={missing.length > 0 ? "tinted" : "primary"} type="submit" docked name="intent" value="create" label="Create flow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
+            {creates && <KButton variant={missing.length > 0 ? "tinted" : "primary"} type="submit" docked name="intent" value="create" label="Create workflow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
             <KButton variant={creates ? "tinted" : "primary"} type="submit" docked={!creates} name="intent" value="preview" label={creates ? "Update preview" : "Preview"} />
           </KActs>
           {creates && <KNote>{view.preview!.anyone ? "Creating it asks for your password: it brings in items from anyone." : "Creating it needs no password."}</KNote>}
         </PostForm>
       </KDoc>
-      <KDock><KButton variant="primary" type="submit" form="fl-use-form" name="intent" value={creates ? "create" : "preview"} label={creates ? "Create flow" : "Preview"} /></KDock>
+      <KDock><KButton variant="primary" type="submit" form="fl-use-form" name="intent" value={creates ? "create" : "preview"} label={creates ? "Create workflow" : "Preview"} /></KDock>
     </div>
   );
 }
@@ -649,14 +500,14 @@ export function KitView({ view }: { view: BrowserKitView }) {
     <div className="fl-kit" data-kit-page="" data-kit={view.kit.id}>
       <KPhoneHeader title={view.kit.name} back={view.backHref} />
       <KDoc>
-        <KDocHeader title={view.kit.name} back={[view.backHref, "New flow"]} meta={view.kit.promise} same />
+        <KDocHeader title={view.kit.name} back={[view.backHref, "New workflow"]} meta={view.kit.promise} same />
         {view.problem !== null && <KNotice>{view.problem}</KNotice>}
         {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
         <KFacts
           rows={[
             ["Project", view.projectName],
             ["Agent", view.kit.agentDesc],
-            ["Flow", view.kit.flowName],
+            ["Workflow", view.kit.flowName],
             ...(view.kit.toolsWords === null ? [] : [["Works with", view.kit.toolsWords] as const]),
           ]}
         />
@@ -706,7 +557,7 @@ export function SubagentsListView({ view }: { view: BrowserSubagentsListView }) 
       <KPageHeader title="Subagents" back="/settings/lead" right={<KLinkButton sm variant="ghost" href="/settings/lead" label="Lead" />} />
       {view.problem !== null && <KNotice>{view.problem}</KNotice>}
       {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
-      <KNote>Your lead's helpers. Each works within rules you write and asks you when they say to. The quickest start is a <a className="k-link" href="/flows/new?group=kits">starter kit</a>.</KNote>
+      <KNote>Your lead's helpers. Each works within rules you write and asks you when they say to. The quickest start is a <a className="k-link" href="/flows/new?group=kits">template</a>.</KNote>
       {view.mates.length === 0 ? <KNote>No subagents yet.</KNote> : view.mates.map(m => (
         <article key={m.id} className="card" data-subagent={m.handle}>
           <div className="flow-row">
@@ -859,7 +710,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
       <section className="card">
         <h2>Works on</h2>
         {view.zones.length === 0 ? (
-          <p className="meta">Not on any zone yet. In a flow, choose {mate.name} under “Who decides” on a “Person decides” zone, or add a “Subagent handles it” zone.</p>
+          <p className="meta">Not on any zone yet. In a workflow, choose {mate.name} under “Who decides” on a “Person decides” zone, or add a “Subagent handles it” zone.</p>
         ) : (
           <ul>{view.zones.map((z, i) => <li key={i}><a href={`/flows/${z.flowId}`}>{z.flowName}</a> · {z.kind === "decides" ? "decides" : "handles"} {z.title}</li>)}</ul>
         )}
@@ -1114,12 +965,8 @@ export function RecipeRunView({ view }: { view: BrowserRecipeRunView }) {
   const { recipe } = view;
   return (
     <div data-kit-page="">
-      <a className="meta" href="/recipes">← Your recipes</a>
-      <div className="recipe-heading">
-        <p className="recipe-kicker">{view.saved ? "Recipe saved · ready when you are" : "Use a recipe"}</p>
-        <h1>{recipe.name}</h1>
-        <p className="hint">{recipe.description || "Your saved instructions, ready to use again."}</p>
-      </div>
+      <a className="meta" href="/flows">← Workflows</a>
+      <h1>{recipe.name}</h1>
       {view.problem !== null && <p role="alert" className="card recipe-error">{view.problem}</p>}
       <PostForm action="/recipes/prepare" className="recipe-run card">
         <input type="hidden" name="projectRevision" value={String(view.projectRevision)} />
@@ -1130,10 +977,8 @@ export function RecipeRunView({ view }: { view: BrowserRecipeRunView }) {
         {view.inputs.map(inp => (
           <label key={inp.key}>{inp.label}<textarea name={`answer-${inp.key}`} rows={2} maxLength={500} required defaultValue={inp.value} /></label>
         ))}
-        {view.inputs.length === 0 && <p>No setup to repeat. Preview the saved scope and create the work.</p>}
-        <p className="meta">{recipe.schedule === null ? "Creates one task each time you use this recipe." : "Creates a new schedule with these answers fixed for every firing. Manage an existing schedule from Routines."}</p>
+        <p className="meta">{recipe.schedule === null ? "Runs once with these answers." : "Creates a paused schedule with these answers."}</p>
         <KButton type="submit" variant="primary" label="Preview this run →" />
-        <p className="meta">Previewing starts no agents. Existing project approvals apply when you create work.</p>
       </PostForm>
       <details className="card">
         <summary>Saved instructions and boundaries</summary>
@@ -1141,7 +986,7 @@ export function RecipeRunView({ view }: { view: BrowserRecipeRunView }) {
         <p className="recap">Leave alone: {recipe.outOfScope ?? "No additional exclusions."}</p>
         <p>Allowed paths: {recipe.touches.length > 0 ? recipe.touches.join(", ") : "This project"}</p>
         <ul>{recipe.acceptanceStatements.map((s, i) => <li key={i}>{s}</li>)}</ul>
-        <a href={`/recipes/start?recipe=${recipe.id}&revision=${recipe.revision}`}>Edit a copy of this recipe →</a>
+        <a href={`/recipes/start?recipe=${recipe.id}&revision=${recipe.revision}`}>Edit a copy of this workflow →</a>
       </details>
     </div>
   );
@@ -1167,10 +1012,10 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
 
   return (
     <div data-kit-page="">
-      <a href="/recipes" className="meta">← All recipes</a>
+      <a href="/flows" className="meta">← All workflows</a>
       <div className="recipe-heading">
         <p className="recipe-kicker">{view.creator ? "1 · Describe → 2 · Preview → 3 · Save" : "1 · Choose → 2 · Customize → 3 · Preview"}</p>
-        <h1>{view.creator ? "Create a reusable recipe" : "Make this workflow yours"}</h1>
+        <h1>{view.creator ? "New workflow" : "Make this workflow yours"}</h1>
         <p className="hint">{view.projectName} · Choose the outcome, boundaries, and proof you want back.</p>
       </div>
       {view.problem !== null && <p role="alert" className="card recipe-error">{view.problem}</p>}
@@ -1182,7 +1027,7 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
         <input type="hidden" name="sourceFormat" value={view.sourceFormat} />
         <section className="card">
           <h2>The outcome</h2>
-          <label>{view.creator ? "Recipe name" : "Workflow name"}<input type="text" name="name" defaultValue={initial.name} maxLength={200} required /></label>
+          <label>Workflow name<input type="text" name="name" defaultValue={initial.name} maxLength={200} required /></label>
           <label>Short description<input type="text" name="description" defaultValue={initial.description} maxLength={400} /></label>
           <label>What should the agent do?<textarea ref={goalRef} name="goal" rows={5} maxLength={view.maxTextChars} required value={goal} onChange={e => setGoal(e.target.value)} /></label>
           <label>What should it leave alone?<textarea name="not" rows={3} maxLength={view.maxTextChars} defaultValue={initial.not} /></label>
@@ -1192,7 +1037,7 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
 
         <details className="card" open={questions.some(q => q.key !== "" || q.label !== "") || undefined}>
           <summary>Ask something each time <span className="meta">optional</span></summary>
-          <p className="hint">For example: “Test {"{{module}}"} and cover {"{{scenario}}"}.” Add a question for each placeholder. People answer these when they use the recipe; the saved instructions stay the same.</p>
+          <p className="hint">For example: “Test {"{{module}}"} and cover {"{{scenario}}"}.” Add a question for each placeholder. People answer these when they use the workflow; the saved instructions stay the same.</p>
           <p className="meta">Use answers in the name, instructions, exclusions, or success checks. Keep allowed paths and check commands fixed. Don’t ask for passwords or keys.</p>
           <div data-recipe-questions="">
             {questions.map((q, i) => (
@@ -1304,9 +1149,9 @@ export function RecipeEditorView({ view }: { view: BrowserRecipeEditorView }) {
         </section>
 
         <div className="sticky-actions">
-          <KButton variant="primary" type="submit" name="purpose" value={view.creator ? "recipe" : "workflow"} label={view.creator ? "Preview recipe →" : "Preview workflow →"} />
-          {!view.creator && <KButton type="submit" name="purpose" value="recipe" label="Preview recipe to save" />}
-          <p className="meta">{view.creator ? "Save the instructions once. You can use the recipe whenever this work comes up." : "Previewing runs no agents. You’ll see the approval and scheduling steps next."}</p>
+          <KButton variant="primary" type="submit" name="purpose" value={view.creator ? "recipe" : "workflow"} label="Preview workflow →" />
+          {!view.creator && <KButton type="submit" name="purpose" value="recipe" label="Preview and save" />}
+          <p className="meta">{view.creator ? "Save the instructions once. You can use the workflow whenever this work comes up." : "Previewing runs no agents. You’ll see the approval and scheduling steps next."}</p>
         </div>
       </PostForm>
     </div>
@@ -1320,14 +1165,14 @@ export function RecipePreviewView({ view }: { view: BrowserRecipePreviewView }) 
   if (view.mode === "recipe") {
     return (
       <div data-kit-page="">
-        <a className="meta" href={`/recipes/edit?preview=${view.token}&purpose=recipe`}>← Edit recipe</a>
+        <a className="meta" href={`/recipes/edit?preview=${view.token}&purpose=recipe`}>← Edit workflow</a>
         <div className="recipe-heading">
-          <p className="recipe-kicker">2 · Preview your recipe</p>
+          <p className="recipe-kicker">2 · Preview your workflow</p>
           <h1>{d.name}</h1>
           <p className="hint">{d.description || "A reusable starting point for work you do often."}</p>
         </div>
         <section className="card">
-          <h2>When someone uses this recipe</h2>
+          <h2>When someone uses this workflow</h2>
           {view.inputs.length > 0 ? (
             <ol>{view.inputs.map(inp => <li key={inp.key}><strong>{inp.label}</strong><p className="meta">{`{{${inp.key}}}`}{inp.defaultValue ? ` · Default: ${inp.defaultValue}` : " · Answer required each time"}</p></li>)}</ol>
           ) : <p>No questions to answer. The saved scope is ready to preview and use.</p>}
@@ -1349,18 +1194,18 @@ export function RecipePreviewView({ view }: { view: BrowserRecipePreviewView }) 
         </section>
         <section className="card recipe-launch">
           <div>
-            {view.saved !== null ? <a className="new-task" href={`/recipes/run?recipe=${view.saved.id}&revision=${view.saved.revision}`}>Use recipe →</a> : (
+            {view.saved !== null ? <a className="new-task" href={`/recipes/run?recipe=${view.saved.id}&revision=${view.saved.revision}`}>Use workflow →</a> : (
               <PostForm action="/recipes/save">
                 <input type="hidden" name="projectRevision" value={String(view.projectRevision)} />
                 <input type="hidden" name="repo" value={view.repo} />
                 <input type="hidden" name="preview" value={view.token} />
                 <input type="hidden" name="next" value="use" />
-                <KButton variant="primary" type="submit" label="Save recipe" />
+                <KButton variant="primary" type="submit" label="Save workflow" />
               </PostForm>
             )}
             <p className="meta">Saving creates no work. Everyone with project access can reuse this copy.</p>
           </div>
-          <a href={`/recipes/export?preview=${view.token}`}>Export recipe JSON</a>
+          <a href={`/recipes/export?preview=${view.token}`}>Export workflow JSON</a>
         </section>
       </div>
     );
@@ -1403,7 +1248,7 @@ export function RecipePreviewView({ view }: { view: BrowserRecipePreviewView }) 
             <h2>Schedule &amp; control</h2>
             <p>{view.scheduleWords}</p>
             <p>{d.costCeilingUsd === null ? "Uses existing project and agent budget controls." : `Up to $${d.costCeilingUsd.toFixed(2)} per rolling seven days.`}</p>
-            <p>{d.schedule !== null ? "Approve the routine once on the next screen. Pause it any time from scheduled work." : view.auto ? "Your signed project policy will be evaluated when you create this workflow." : "Review and approve on the task page. You can stop or resume there."}</p>
+            <p>{d.schedule !== null ? "Turn on the schedule when you’re ready." : view.auto ? "Your signed project policy will be evaluated when you create this workflow." : "You’ll review the work before it starts."}</p>
           </section>
         </aside>
       </div>
@@ -1414,21 +1259,21 @@ export function RecipePreviewView({ view }: { view: BrowserRecipePreviewView }) 
               <input type="hidden" name="projectRevision" value={String(view.projectRevision)} />
               <input type="hidden" name="repo" value={view.repo} />
               <input type="hidden" name="preview" value={view.token} />
-              <KButton variant="primary" type="submit" label={d.schedule !== null ? "Create scheduled workflow" : view.auto ? "Create workflow" : "Create task for approval"} />
+              <KButton variant="primary" type="submit" label={d.schedule !== null ? "Create scheduled workflow" : view.auto ? "Create workflow" : "Send for approval"} />
             </PostForm>
           )}
           <p className="meta">{d.schedule !== null ? "Nothing repeats until you turn the schedule on." : "A matching signed policy may start work automatically."} Creating this workflow twice returns the same work.</p>
         </div>
         <div>
-          {view.saved !== null ? <a href={`/recipes/start?recipe=${view.saved.id}&revision=${view.saved.revision}`}>Recipe saved · reuse it →</a> : (
+          {view.saved !== null ? <a href={`/recipes/start?recipe=${view.saved.id}&revision=${view.saved.revision}`}>Workflow saved · reuse it →</a> : (
             <PostForm action="/recipes/save">
               <input type="hidden" name="projectRevision" value={String(view.projectRevision)} />
               <input type="hidden" name="repo" value={view.repo} />
               <input type="hidden" name="preview" value={view.token} />
-              <KButton type="submit" label="Save as a project recipe" />
+              <KButton type="submit" label="Save as a project workflow" />
             </PostForm>
           )}
-          <a href={`/recipes/export?preview=${view.token}`}>Export recipe JSON</a>
+          <a href={`/recipes/export?preview=${view.token}`}>Export workflow JSON</a>
           <p className="meta">Save or export without running anything. Sharing includes the work definition, never project access or approvals.</p>
         </div>
       </div>

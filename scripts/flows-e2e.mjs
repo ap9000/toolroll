@@ -38,7 +38,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
  * those are real-model, and how many scripted ones every group shares (checked at the end of every run). */
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
-  lead: { journeys: 3, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
+  lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
   steps: { journeys: 4, real: 1, shared: 1, about: "Jev sorts through OpenRouter, a Draft step writes with the lead's agent, and web request, email and tool steps reach outside" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
@@ -72,6 +72,19 @@ function journey(name, mode, title, needs, body) {
 /** Send the lead a message and wait for its reply; returns the reply's text and cards. */
 const askLead = message => w.askLead(message, page);
 async function confirmCard(reply, label) {
+  const draft = reply.locator("[data-workflow]");
+  if (await draft.count()) {
+    await draft.click();
+    const review = page.locator("[data-workflow-picker]");
+    await review.getByRole("heading").filter({ hasText: label }).waitFor();
+    await review.getByRole("button", { name: "Create workflow", exact: true }).click();
+    const card = reply.locator('[data-card-state="confirmed"]');
+    await card.waitFor();
+    await review.getByText("Workflow created.", { exact: true }).waitFor();
+    await review.getByRole("button", { name: "Done", exact: true }).click();
+    const link = card.locator('a[href^="/flows/"]').first();
+    return { card, href: await link.getAttribute("href") };
+  }
   const card = await w.confirmCard(reply, label);
   const href = await card.locator('a:has-text("Open the flow")').first().getAttribute("href").catch(() => null);
   return { card, href };
@@ -89,6 +102,156 @@ await journey(EVERY, SCRIPTED, "Sign in and turn the lead chat on (first-run set
   await kitSave(page, page.locator("#lead-config-form"), { password: alexPassword });
   await page.goto(`${base}/chat`);
   await page.waitForSelector("[data-workspace-composer] textarea", { timeout: 15_000 });
+});
+
+const draftJourney = "Review the Lead’s workflow draft and a run from the same conversation";
+const pickerJourney = "Start a workflow from Home without losing an unsent draft";
+const sizes = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
+async function workflowShots(name, size) {
+  const panel = page.locator("#workflow-review");
+  try {
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.waitForFunction(scheme => getComputedStyle(document.documentElement).colorScheme === scheme, colorScheme);
+      await shot("workflow-" + name + "-" + size.width + "-" + colorScheme);
+    }
+    const problem = await panel.evaluate(el => {
+      const box = el.getBoundingClientRect(), footer = el.querySelector("footer");
+      if (innerWidth > 760 && (box.width < 420 || box.width > 480)) return "Wrong desktop width";
+      if ([el, ...el.querySelectorAll("[data-workflow-picker], .wf-content")].some(n => n.scrollWidth > n.clientWidth + 1)) return "Sheet overflows";
+      if (footer) {
+        const action = footer.querySelector(".k-btn-primary")?.getBoundingClientRect();
+        if (!action || Math.abs(box.bottom - action.bottom - 16) > 2 || Math.abs(box.right - action.right - 16) > 2
+          || innerWidth <= 760 && action.height < 44) return "Action outside the footer";
+      }
+    });
+    if (problem) throw Error(problem);
+  } finally { await page.emulateMedia({ colorScheme: null, reducedMotion: null }); }
+}
+await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat on (first-run setup)"], async () => {
+  const original = page.viewportSize();
+  try {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      const name = "Review returns " + size.width;
+      const propose = async (prompt, args, button, terms) => {
+        script({ role: "lead", when: [new RegExp("^" + prompt)], answer: { steps: [
+          { text: "", calls: [{ name: "find_tools", arguments: { query: "propose_flow" } }] },
+          { text: "", calls: [{ name: "propose_flow", arguments: args }] },
+          { text: "Review the steps before continuing.", calls: [] },
+        ] } });
+        const { reply } = await askLead(prompt);
+        await reply.locator("[data-workflow]").click();
+        const review = page.locator("[data-workflow-picker]");
+        await review.getByText(terms, { exact: false }).first().waitFor();
+        if (await review.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw Error("The review overflows");
+        await review.getByText("When you start it", { exact: true }).waitFor();
+        if (await review.getByText("First step", { exact: true }).count()) throw Error("Repeated the only step");
+        await review.getByText("Waits until someone moves it on", { exact: false }).waitFor();
+        await workflowShots(args.operation, size);
+        await review.getByText("Then done", { exact: false }).waitFor();
+        if (await review.getByRole("listitem").count() !== 1) throw Error("Expected one step");
+        const confirm = review.getByRole("button", { name: button, exact: true });
+        // Send a stale confirmation through the real server. A fresh review must precede the next attempt.
+        await page.route("**/engine/workflows", route => {
+          const body = new URLSearchParams(route.request().postData());
+          body.set("digest", "stale");
+          return route.continue({ postData: body.toString() });
+        }, { times: 1 });
+        await confirm.click();
+        await review.getByRole("button", { name: "Review again" }).click();
+        await review.getByText(terms, { exact: false }).first().waitFor();
+        await confirm.click();
+        await reply.locator('[data-card-state="confirmed"]').waitFor();
+        await review.getByText(args.operation === "create" ? "Workflow created." : "Workflow started.", { exact: true }).waitFor();
+        await review.getByRole("button", { name: "Done", exact: true }).click();
+        await review.waitFor({ state: "hidden" });
+      };
+      await propose("Draft " + name, { operation: "create", repo: "r1", name, steps: [
+        { title: "Check the receipt", kind: "inbox" },
+      ] }, "Create workflow", "Check the receipt");
+      const saved = rows("SELECT id FROM flow WHERE name = '" + name + "'");
+      if (saved.length !== 1) throw Error("Expected one workflow");
+      await propose("Start " + name, { operation: "add_card", flow: saved[0].id, title: "Order 52" }, "Start", "Order 52");
+      if (rows("SELECT id FROM flow_card WHERE flow = " + saved[0].id + " AND title='Order 52'").length !== 1) throw Error("Expected one run");
+    }
+  } finally { await page.setViewportSize(original); }
+});
+
+await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
+  // An empty workspace opens Chat instead of Home.
+  const { openStore } = await import("../dist/store.js");
+  const fixture = openStore(w.db);
+  try {
+    const now = new Date(), task = "return-window";
+    fixture.createTask({ id: task, title: "Check the return window" }, now);
+    fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+  } finally { fixture.close(); }
+  const original = page.viewportSize();
+  try {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      await page.goto(base + "/");
+      const composer = page.locator(".so-home-ask");
+      const draft = "Check the return address before replying.";
+      await composer.locator("textarea").fill(draft);
+      await composer.getByRole("button", { name: "Workflow", exact: true }).click();
+      const sheet = page.locator("[data-workflow-picker]");
+      const search = sheet.getByRole("searchbox");
+      await search.fill("No matching example");
+      await sheet.getByText("No matching workflows.").waitFor();
+      await workflowShots("empty", size);
+      await sheet.getByRole("button", { name: "Clear search" }).click();
+      await sheet.getByText("Templates", { exact: true }).waitFor();
+      await workflowShots("catalog", size);
+      await search.fill("Review returns " + size.width);
+      await workflowShots("list", size);
+      const item = sheet.getByRole("button", { name: /Review returns/ });
+      if ((await item.boundingBox()).height < 52 || await sheet.getByText("Details", { exact: true }).count()) throw Error("Expected one full row");
+      await item.click();
+      const long = "Please review order 52 and confirm the delivery date. ".repeat(5);
+      await sheet.locator("textarea").first().fill(long);
+      const button = sheet.getByRole("button", { name: "Review", exact: true });
+      const width = (await button.boundingBox()).width;
+      const pending = Promise.withResolvers();
+      await page.route("**/engine/workflows", async route => {
+        await pending.promise;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await button.click();
+        await sheet.locator('button[aria-busy="true"]').waitFor();
+        if ((await button.boundingBox()).width !== width || await sheet.getByText("Loading…").count()) throw Error("Review moved while waiting");
+        await workflowShots("busy", size);
+      } finally { pending.resolve(); }
+      await sheet.getByText("Keep the title under 200 characters. Put the rest in Details.").waitFor();
+      await sheet.locator('textarea[aria-invalid="true"]:focus').waitFor();
+      if (await sheet.locator("textarea").first().inputValue() !== long) throw Error("The answer was lost");
+      await workflowShots("error", size);
+      await sheet.locator("textarea").first().fill("Order " + size.width);
+      await sheet.locator("textarea").last().fill("Check the original delivery date and the return window. ".repeat(10) + "\nKeep the receipt.");
+      await sheet.getByRole("button", { name: "Review" }).click();
+      await sheet.getByText(/Keep the receipt/).waitFor();
+      await sheet.getByText("Your request", { exact: true }).waitFor();
+      await sheet.getByText("Details", { exact: true }).waitFor();
+      await workflowShots("review", size);
+      await sheet.getByRole("button", { name: "Start", exact: true }).waitFor();
+      const fontSize = await page.evaluate(() => {
+        const style = document.documentElement.style, previous = style.fontSize;
+        style.fontSize = "150%";
+        return previous;
+      });
+      try {
+        await sheet.getByRole("listitem").last().scrollIntoViewIfNeeded();
+        await workflowShots("large", size);
+      } finally { await page.evaluate(previous => { document.documentElement.style.fontSize = previous; }, fontSize); }
+      await sheet.getByRole("button", { name: "Start", exact: true }).click();
+      await sheet.getByText("Workflow started.").waitFor();
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "hidden" });
+      if (await composer.locator("textarea").inputValue() !== draft) throw Error("The composer changed");
+    }
+  } finally { await page.setViewportSize(original); }
 });
 
 let flowId = null;
@@ -161,10 +324,10 @@ await journey("steps", REAL_MODEL, "Jev sorts real cards through OpenRouter (Exc
     { title: "Do you have a dark mode?", details: "Just wondering whether the app has a dark mode.", expect: ["by-hand"] },
   ];
   for (const ticket of tickets) {
-    await page.click('button:has-text("New card")');
+    await page.click('button:has-text("New run")');
     await page.fill('input[aria-label="Title"]', ticket.title);
     await page.fill('textarea[aria-label="Details"]', ticket.details);
-    await page.click('button:has-text("Add card")');
+    await page.click('button:has-text("Start run")');
     await until(`“${ticket.title}” on the canvas`, async () => (await flowView(id)).cards.some(one => one.title === ticket.title), { timeoutMs: 15_000, everyMs: 500 });
   }
   const sorted = await until("every card to be sorted", async () => { const cards = (await flowView(id)).cards; return cards.length === tickets.length && cards.every(one => one.stage !== "sort") ? cards : null; }, { timeoutMs: 90_000, everyMs: 2000 });
@@ -209,10 +372,10 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
   const saved = await page.request.post(`${base}/flows/${id}/save`, { form: { csrf, name: "Replies", owner: "alex", revision: String(view.flow.revision), definition: JSON.stringify(drawing) }, headers: await keyedHeaders(page, { accept: "application/json", origin: base }) });
   if (!saved.ok()) throw new Error(`the drawing wasn't saved: ${await saved.text()}`);
   await page.reload(); await page.waitForSelector("[data-zone]");
-  await page.click('button:has-text("New card")');
+  await page.click('button:has-text("New run")');
   await page.fill('input[aria-label="Title"]', "Refund for order 42?");
   await page.fill('textarea[aria-label="Details"]', "Hi, I was charged twice for order 42 yesterday. Can I get one of the charges refunded? Thanks, Priya");
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   const card = await until("the card", async () => (await flowView(id)).cards.find(one => one.title === "Refund for order 42?"));
   await page.locator(`[data-card="${card.id}"]`).click();
   await page.selectOption("#flow-move", "reply");
@@ -318,10 +481,10 @@ createInterface({ input: process.stdin }).on("line", line => {
     const kept = await page.request.post(`${base}/flows/${id}/secrets`, { form: { csrf, name: "DESK_TOKEN", value: secret }, headers: await keyedHeaders(page, { accept: "application/json", origin: base }) });
     if (!kept.ok()) throw new Error(`the secret wasn't saved: ${await kept.text()}`);
     await page.reload(); await page.waitForSelector("[data-zone]");
-    await page.click('button:has-text("New card")');
+    await page.click('button:has-text("New run")');
     await page.fill('input[aria-label="Title"]', "Printer on fire");
     await page.fill('textarea[aria-label="Details"]', "It's smoking. Reach me at priya@example.com");
-    await page.click('button:has-text("Add card")');
+    await page.click('button:has-text("Start run")');
     const card = await until("the card to be done", async () => (await flowView(id)).cards.find(one => one.title === "Printer on fire" && one.state === "done"), { timeoutMs: 90_000, everyMs: 2000 });
     const problems = [];
     if (calls[0]?.auth !== `Bearer ${secret}` || !calls[0]?.body.includes('"from":"priya@example.com"')) problems.push(`the web server got ${JSON.stringify(calls[0])}`);
@@ -345,10 +508,10 @@ await journey("build", REAL_MODEL, "A card goes all the way through with a real 
   if (skipBuild) throw new Skip("--skip-build");
   await page.goto(`${base}/flows/${flowId}`);
   await page.waitForSelector("[data-zone]");
-  await page.click('button:has-text("New card")');
+  await page.click('button:has-text("New run")');
   await page.fill('input[aria-label="Title"]', "Add a greet function");
   await page.fill('textarea[aria-label="Details"]', "Add src/greet.js exporting greet(name) that returns `Hello, ${name}!`, with a node:test test in test/greet.test.js. Keep the existing tests passing.");
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   const view = await until("the card on the canvas", async () => (await flowView(flowId)).cards.find(one => one.title === "Add a greet function"));
   buildCard = view.id;
   const zones = (await flowView(flowId)).stages;
@@ -419,9 +582,9 @@ await journey("triggers", SCRIPTED, "A failing script sends the card back, and I
   if (!saved.ok()) throw new Error(`saving the drawing answered ${saved.status()}: ${await saved.text()}`);
   await page.reload(); await page.waitForSelector('[data-zone="lint"]');
   // A card moved into Lint by hand.
-  await page.click('button:has-text("New card")');
+  await page.click('button:has-text("New run")');
   await page.fill('input[aria-label="Title"]', "Check the math module");
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   const card = await until("the card", async () => (await flowView(checksFlow)).cards.find(one => one.title === "Check the math module"));
   await page.locator(`[data-card="${card.id}"]`).click();
   await page.selectOption("#flow-move", "lint");
@@ -458,11 +621,11 @@ await journey("triggers", SCRIPTED, "A script that starts a browser waits until 
   if (!/Starts a browser · not allowed/.test(await page.locator('[data-zone="smoke"] [data-zone-browser]').innerText())) throw new Error("the browser zone doesn't say it isn't allowed");
   if (!/Allow browser for Smoke test\?/.test(await page.locator("[data-flow-browser-panel]").innerText())) throw new Error("the flow page doesn't ask to allow browser use");
   // A card moved into it waits, saying why, and offers Allow browser. Allow browser is the page's one primary now, so
-  // New card is in More.
+  // New run is in More.
   await page.locator("[data-flow-menu]:visible").first().click();
-  await page.locator(".k-pop-menu").getByText("New card", { exact: true }).click();
+  await page.locator(".k-pop-menu").getByText("New run", { exact: true }).click();
   await page.fill('input[aria-label="Title"]', "Smoke test tonight's build");
-  await page.click('button:has-text("Add card")');
+  await page.click('button:has-text("Start run")');
   const card = await until("the card", async () => (await flowView(checksFlow)).cards.find(one => one.title === "Smoke test tonight's build"));
   await page.locator(`[data-card="${card.id}"]`).click();
   await page.selectOption("#flow-move", "smoke");

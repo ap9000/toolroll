@@ -189,7 +189,7 @@ export function buildTasksView(
   const putAwayLink = data.canPutAway === true && data.view !== "archived" ? { label: "Archive old tasks", href: "/tasks/archive" } : null;
   const toolLinks = [
     ["/?view=order", "Order the queue"],
-    ["/recipes", "Recipes"],
+    ["/flows", "Workflows"],
     ...(chrome.projectScoped ? [] : [["/", "Every project"]]),
     ["/ledger", "Audit log"],
   ];

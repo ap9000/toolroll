@@ -1,3 +1,4 @@
+import { workflowOperation } from "./chat-actions.js";
 /**
  * The engine API's Lead chat read (`GET /engine/chat`, contracts/engine-api.ts): the same central Lead conversation
  * `/chat` renders, projected as structured plain text, validated `ChatCard` blocks, and confirmable proposals — never
@@ -413,6 +414,16 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   const flowHref = proposal.state === "confirmed" && outcome !== null && typeof outcome.href === "string" && FLOW_HREF.test(outcome.href) ? outcome.href : null;
   const reviewAction = proposal.kind === "action" ? sharedActionPayload(payload) : null;
   const pending = proposal.state === "pending" && !inert;
+  if (flowHref && workflowOperation(reviewAction?.operation)) return {
+    id: proposal.id, kind: "action", label: reviewAction.operation === "flow_create" ? "Workflow created" : "Workflow started",
+    state: "confirmed", data: false, lines: [], card: null, said: null, note: null, primary: null, dismissable: false,
+    links: [parseLeadLink("Open workflow", flowHref)],
+  };
+  if (pending && workflowOperation(reviewAction?.operation)) return {
+    id: proposal.id, kind: "action", workflow: true, label: reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
+    state: "pending", data: false, lines: [], card: null, said: null, note: null, links: [], dismissable: true,
+    primary: { kind: "link", label: "Review workflow", href: sharedActionReviewPath(proposal.id), task: null, tab: null },
+  };
 
   let primary: LeadChatCard["primary"] = null;
   if (pending) {
@@ -446,7 +457,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
       links.push(parseLeadLink(proposal.kind === "task" ? "Open the new task" : "Open the task", taskHref(filedTask)));
     }
     if (flowHref !== null) {
-      links.push(parseLeadLink("Open the flow", flowHref));
+      links.push(parseLeadLink("Open workflow", flowHref));
     }
   } else if (task !== "" && TASK_ID_RE.test(task)) {
     links.push(parseLeadLink(`Peek ${task}`, taskHref(task)));

@@ -1,3 +1,4 @@
+import { matchesWorkflowTap, type WorkflowTap } from "./workflow-tap.js";
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { isCheckLevel } from "./check-levels.js";
 import { moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
@@ -19,7 +20,7 @@ import { cancelSweepRest, sweepOpen, sweepTable, VERDICT_RULE, type SweepOpenIte
 import { fullAccessProfile, isAcpProfile } from "./acp-agents.js";
 import { withActor } from "./actor.js";
 import { TEXT_LIMITS } from "./text-limits.js";
-import { publicChatText } from "./chat-display.js";
+import { publicChatBody, publicChatText } from "./chat-display.js";
 import { gateWords } from "./approval-policy.js";
 import { checkLeadIdentity } from "./lead-identity.js";
 import { hasForbiddenControls } from "./decision.js";
@@ -91,14 +92,15 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { getDecision, recordDecision, retireDecision } from "./project-memory.js";
 import { resumeTaskStop, taskControlOf } from "./task-control.js";
 import { addToolTo, catalogTool, projectToolsOf, removeToolFrom, toolCommandLine, validateToolSpec, type ToolSpec } from "./project-tools.js";
-import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { saveScript, scriptDigest, validateScript } from "./flow-scripts.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
 import type { FlowCardRow, FlowRow, FlowTriggerRow } from "./store.js";
 import { assignFlowCard, commentOnFlowCard, flowPeople, mentionsIn, watchFlowCard } from "./flow-people.js";
 import { browserViewOf, liveBrowserGrant, revokeFlowBrowser, signFlowBrowser } from "./flow-browser.js";
-import { addFlowTriggerTo, describeTrigger, readLinearKey, removeFlowTrigger, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
+import { workflowDraftTerms } from "./workflow-terms.js";
+import { addFlowTriggerTo, describeTrigger, githubRepoOf, readLinearKey, removeFlowTrigger, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { basename, dirname } from "node:path";
 import { handleOf, parseSoul, SOUL_CHARS, SUBAGENT_TEMPLATES, subagentLabel } from "./subagents.js";
@@ -369,7 +371,7 @@ function configDirOf(store: Store): string | null {
 /** A zone named by id or by its title. */
 function flowZoneOf(definition: FlowDefinition, input: Record<string, unknown>, fallback: string | null): FlowStage {
   const named = input["zone"] === undefined ? fallback : text(input, "zone", 60).trim();
-  const stage = named === null ? undefined : definition.stages.find(one => one.id === named || one.title.toLowerCase() === named.toLowerCase());
+  const stage = named === null ? undefined : definition.stages.find(one => one.id === named) ?? definition.stages.find(one => one.title.toLowerCase() === named.toLowerCase());
   if (stage === undefined) throw Error(`This flow has no zone called ${named}.`);
   return stage;
 }
@@ -563,26 +565,40 @@ const knowledgeSpec = (
   },
 });
 
+function triggerSnapshot(store: Store, flow: FlowRow, trigger: FlowTriggerRow, now: Date) {
+  const grant = activeUnattendedGrant(store, flow.id, now);
+  const covered = grant?.terms.triggers.some(one => one.id === trigger.id) === true;
+  return { flow: flow.id, revision: flow.revision, trigger: trigger.id, state: trigger.state, updatedAt: trigger.updatedAt,
+    config: hash(trigger.configJson), nextAt: trigger.nextAt, grant: grant?.digest ?? null,
+    resumeRunsNow: covered && trigger.state === "paused" && trigger.nextAt !== null && Date.parse(trigger.nextAt) <= now.getTime() };
+}
+
 const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_resume" | "flow_trigger_remove"): ActionSpec => ({
-  prepare: ({ store, flowTarget }) => {
+  prepare: ({ store, flowTarget, now }) => {
     const { flow, trigger } = flowTarget!;
     const config = trigger === null ? null : triggerConfigOf(trigger);
     if (trigger === null || config === null) throw Error("Choose a trigger from get_flows.");
     if (operation === "flow_trigger_pause" && trigger.state === "paused") throw Error("That trigger is already paused.");
     if (operation === "flow_trigger_resume" && trigger.state === "active") throw Error("That trigger is already on.");
+    const state = triggerSnapshot(store, flow, trigger, now);
     return {
-      state: { trigger: trigger.id, state: trigger.state, updatedAt: trigger.updatedAt },
+      state,
       title: `${operation === "flow_trigger_pause" ? "Pause" : operation === "flow_trigger_resume" ? "Turn on" : "Remove"} a trigger on ${flow.name}`,
       terms: [
         describeTrigger(config, store),
         operation === "flow_trigger_pause" ? "It stops adding cards until it's turned on again. Cards it already added stay."
-          : operation === "flow_trigger_resume" ? "It adds cards again, starting from now."
+          : operation === "flow_trigger_resume" ? state.resumeRunsNow ? "This may run immediately under the approved limits." : "It starts new runs again."
           : `It stops adding cards for good${takesDeliveries(config) ? ", and its webhook address stops working" : ""}. Cards it already added stay.`,
       ],
     };
   },
-  run: ({ store, req, actor, now }) => {
-    const trigger = store.getFlowTrigger(Number(req["trigger"]))!;
+  run: ({ store, req, actor, now, payload }) => {
+    const trigger = store.getFlowTrigger(Number(req["trigger"]));
+    const flow = trigger && store.getFlow(trigger.flow);
+    const { shown: _shown, ...reviewed } = payload.state;
+    if (!trigger || !flow || flow.repo !== payload.repo || flow.state !== "active" ||
+        hash(triggerSnapshot(store, flow, trigger, now)) !== hash(reviewed))
+      throw Error("This workflow changed. Review it again.");
     if (operation === "flow_trigger_remove") removeFlowTrigger(store, trigger, now, configDirOf(store), actor);
     else store.updateFlowTrigger(trigger.id, { state: operation === "flow_trigger_pause" ? "paused" : "active" }, now, actor);
     return actionDone(operation === "flow_trigger_remove" ? "Trigger removed." : operation === "flow_trigger_pause" ? "Trigger paused." : "Trigger on again.", `/flows/${trigger.flow}`);
@@ -865,20 +881,22 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
 
   // ---- Flows ----
   flow_create: {
-    prepare: ({ store, who, repo, project, input, request, now }) => {
+    prepare: ({ store, who, repo, project, input, request }) => {
       const name = text(input, "name", 80).trim(), definition = flowDrawingOf(store, input, repo);
       const elsewhere = crossProjectProblem(store, definition, { repo, owner: who.name });
       if (elsewhere !== null) throw Error(elsewhere);
       request["name"] = name; request["definition"] = definition;
       const terms = [...flowTerms(definition, null)];
+      const state: Record<string, unknown> = { revision: 1, scripts: scriptVersions(store, repo, definition) };
       if (input["trigger"] !== undefined) {
-        const draft: FlowRow = { id: 0, repo, name, definitionJson: JSON.stringify(definition), revision: 1, state: "active", createdBy: who.name, createdAt: now.toISOString(), updatedBy: who.name, updatedAt: now.toISOString(), owner: who.name };
+        const draft = { id: 0, repo };
         const config = validateTriggerConfig(input["trigger"], { store, flow: draft, definition, actor: who.name });
         if (takesDeliveries(config)) throw Error("Webhook addresses are secrets, so they are set up on the flow's Triggers panel.");
+        if (config.kind === "github") state["projectRemote"] = githubRepoOf(store, repo);
         request["trigger"] = config;
-        terms.push(`Starts cards from: ${describeTrigger(config, store)}. Only what happens from now on counts.`);
+        terms.push(`Starts cards from: ${flowReviewLabel(describeTrigger(config, store))}. Only what happens from now on counts.`);
       }
-      return { state: {}, title: `Create the ${name} flow in ${project}`, terms };
+      return { state, title: `Create the ${flowReviewLabel(name)} workflow in ${flowReviewLabel(project)}`, terms };
     },
     run: ({ store, payload, req, actor, now }) => {
       const id = store.transact(() => {
@@ -919,8 +937,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       Object.assign(request, { name, definition });
       return {
         state: { flow: flow.id, revision: flow.revision },
-        title: `Change the ${flow.name} flow`,
-        terms: [...(name !== flow.name ? [`Renames it to ${name}.`] : []), ...(redrawn ? flowTerms(definition, before) : [])],
+        title: `Change the ${flowReviewLabel(flow.name)} flow`,
+        terms: [...(name !== flow.name ? [`Renames it to ${flowReviewLabel(name)}.`] : []), ...(redrawn ? flowTerms(definition, before) : [])],
       };
     },
     run: ({ store, payload, req, actor, options, now }) => {
@@ -932,21 +950,27 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
     },
   },
   flow_card_add: {
-    prepare: ({ input, request, flowTarget }) => {
+    prepare: ({ store, input, request, flowTarget }) => {
       const { flow, definition } = flowTarget!;
       const words = flowCardText(input["title"], input["description"]);
       if ("problem" in words) throw Error(words.problem);
+      if (words.title !== String(input["title"]).trim() || (words.description ?? "") !== String(input["description"] ?? "").trim())
+        throw Error("Shorten the title or details so the whole run can be shown.");
       const stage = flowZoneOf(definition, input, definition.start);
       Object.assign(request, { title: words.title, zone: stage.id });
       if (words.description === null) delete request["description"]; else request["description"] = words.description;
       return {
-        state: { flow: flow.id, revision: flow.revision },
-        title: `Add ${quoted(words.title)} to ${flow.name}`,
-        terms: [words.description === null ? words.title : `${words.title}\n${words.description}`, `Starts in ${stage.title}: ${FLOW_KIND_WORDS[stage.kind].about}`],
+        state: { flow: flow.id, revision: flow.revision, drawing: flowDigest(definition), scripts: scriptVersions(store, flow.repo, definition),
+          starts: hash(store.flowTriggers(flow.id).map(row => [row.id, row.state, row.configJson])) },
+        title: `Add ${flowReviewLabel(words.title)} to ${flowReviewLabel(flow.name)}`,
+        terms: [[flowReviewLabel(words.title), ...(words.description ? [flowReviewDetails(words.description)] : [])].join("\n"),
+          `Starts in ${flowReviewLabel(stage.title)}: ${FLOW_KIND_WORDS[stage.kind].about}`],
       };
     },
-    run: ({ store, req, actor, options, now }) => {
-      const flow = store.getFlow(Number(req["flow"]))!;
+    run: ({ store, req, actor, options, now, payload }) => {
+      const flow = store.getFlow(Number(req["flow"]));
+      if (!flow || flow.repo !== payload.repo || flow.state !== "active" || flow.revision !== payload.state["revision"])
+        throw Error("This workflow changed. Review it again.");
       const added = addCardToFlow(store, flow, { title: req["title"], description: req["description"] ?? null, stage: String(req["zone"]) }, actor, now);
       if (!added.ok) throw Error(added.message);
       return flowSettle(store, flow.id, added.said, added.card, options.root, now);
@@ -1971,7 +1995,7 @@ export function prepareSharedAction(
   const finalize = (repo: string, request: Record<string, unknown>, prepared: PreparedActionData): SharedAction => {
     const finalRequest = prepared.request ?? request;
     const title = prepared.title ?? (CHAT_ACTIONS[operation].label as string);
-    if (APPROVAL_ACTIONS.has(operation)) prepared.state["shown"] = cardTermsDigest(prepared.terms.join("\n"));
+    if (APPROVAL_ACTIONS.has(operation) || workflowCard(operation) || operation === "flow_trigger_resume") prepared.state["shown"] = cardTermsDigest(prepared.terms.join("\n"));
     const stamp = actionStamp({ operation, request: finalRequest, repo, state: prepared.state, terms: prepared.terms }, who, who.ceilingDigest);
     return { version: SHARED_ACTION_VERSION, operation, request: finalRequest, repo, title, terms: prepared.terms, stamp, state: prepared.state };
   };
@@ -2020,10 +2044,19 @@ function sharedActionContentNeedsReview(action: SharedAction): boolean {
   const content = [action.title, ...action.terms];
   return (
     action.terms.join("\n").length > cap ||
+    (workflowCard(action.operation) && (action.title.length > 200 || content.some(value => publicChatBody(value) !== value || /[^\S \n]/u.test(value)))) ||
     content.some((value, index) => publicChatText(value, index === 0 ? 200 : cap) !== value.replace(/\s+/g, " ").trim())
   );
 }
-export function sharedActionNeedsReview(action: SharedAction): boolean {
+/** Workflow proposals use ordinary confirmation. Preserve spacing and check the channel even without a challenge. */
+export function workflowCard(operation: ChatAction): boolean {
+  return workflowOperation(operation) || operation === "flow_edit";
+}
+
+export function sharedActionNeedsReview(action: SharedAction, via: SharedActionOptions["via"] | null = null): boolean {
+  if (workflowCard(action.operation) && via !== null && via !== "web" && via !== "cli" && via !== "phone") {
+    if (!shownAsWritten([action.title, ...action.terms].join("\n"), via)) return true;
+  }
   return (
     CHAT_ACTIONS[action.operation].protected ||
     sharedActionContentNeedsReview(action)
@@ -2089,6 +2122,20 @@ function savedActionContext(
   requireActor(store, who, payload.repo, payload.operation);
   return payload;
 }
+export const workflowOperation = (op: unknown): op is "flow_create" | "flow_card_add" => op === "flow_create" || op === "flow_card_add";
+
+function scriptVersions(store: Store, repo: string, definition: FlowDefinition) {
+  return definition.stages.flatMap(stage => stage.script ? [store.flowScript(repo, stage.script)?.digest ?? null] : []);
+}
+
+/** Rebuild even when displaying a draft. A chat id, Page title or stored display is never authority. */
+export function currentWorkflowDraft(store: Store, who: VerifiedApprover, id: number, now: Date) {
+  const saved = savedActionContext(store, who, id, "pending");
+  if (!workflowOperation(saved.operation)) throw Error("Choose a workflow draft.");
+  const live = prepareSharedAction(store, who, saved.operation, saved.request, undefined, now);
+  if (!sameSharedAction(store, who, id, live, saved)) throw Error("This workflow changed. Ask for a fresh draft.");
+  return saved;
+}
 export function currentDirectCard(store: Store, who: VerifiedApprover, id: number, state: "pending" | "confirming", now: Date) {
   try {
     const saved = savedActionContext(store, who, id, state);
@@ -2106,6 +2153,7 @@ const termsStampOf = (action: Pick<SharedAction, "operation" | "request" | "repo
  * are still bound to them individually.
  */
 function sameSharedAction(store: Store, who: VerifiedApprover, id: number, live: SharedAction, saved: SharedAction): boolean {
+  if (saved.operation.startsWith("flow_") && (termsStampOf(live) !== termsStampOf(saved) || live.title !== saved.title)) return false;
   if (live.stamp === saved.stamp) return true;
   // savedActionContext re-proved current access. Rebuild the original stamp with today's exact
   // target, request, state and terms. Never substitute the new stamp for a signed review nonce.
@@ -2137,6 +2185,7 @@ export function mintSharedActionReview(
   );
   if (!sameSharedAction(store, who, id, live, payload))
     throw Error("This action changed. Ask for a fresh proposal.");
+  const workflow = workflowOperation(live.operation) ? workflowDraftTerms(store, who, live, false) : null;
   const nonce = randomBytes(24).toString("hex");
   if (
     !store.mintCeremonyNonce(
@@ -2145,7 +2194,7 @@ export function mintSharedActionReview(
         approver: who.name,
         subject: "chat-action",
         subjectId: id,
-        digest: payload.stamp,
+        digest: workflow ? hash([payload.stamp, workflow]) : payload.stamp,
         ttlMs: 10 * 60_000,
       },
       now,
@@ -2154,7 +2203,7 @@ export function mintSharedActionReview(
     throw Error(
       "Too many reviews are open. Close older reviews and try again.",
     );
-  return { payload: live, nonce };
+  return { payload: live, nonce, workflow };
 }
 export type SharedActionOptions = {
   deferSignal?: (signal: () => void) => void;
@@ -2164,6 +2213,7 @@ export type SharedActionOptions = {
   /** Easy-start C5: a laptop's local owner confirms (the door decided the operation is one of its acts). */
   authority?: Authority;
   root?: string;
+  workflowTap?: WorkflowTap;
   review?: { nonce: string; password: string };
   confirm?: boolean;
   /** The web door only: a person's signed-in browser session, never a token. */
@@ -2206,7 +2256,7 @@ export function executeSharedAction(
   // The iPhone app (ADR 0006): approvals, acceptance, credential acts and anything that needs the review screen never
   // run from a paired device, whatever the card says; nor with a person's flags. Re-checked on the live action below.
   if (options.via === "phone") {
-    if (options.person !== undefined || options.typedStart !== undefined || options.confirm !== undefined || options.review !== undefined || !phoneSharedActionAllowed(payload))
+    if (options.person !== undefined || options.typedStart !== undefined || options.confirm !== undefined || options.review !== undefined || (!phoneSharedActionAllowed(payload) && !matchesWorkflowTap(options.workflowTap, who, id, payload, options.deviceId)))
       return refuse("refused", PHONE_NOT_CONFIRMABLE);
     if (!PHONE_CARDS_LIVE) return refuse("refused", PHONE_CARDS_LATER);
     const solo = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
@@ -2248,7 +2298,8 @@ export function executeSharedAction(
   // The review nonce was minted against the saved proposal's stamp: it is checked against that, whoever reviews.
   const savedStamp = payload.stamp;
   payload = live;
-  if (options.via === "phone" && !phoneSharedActionAllowed(live)) return refuse("refused", PHONE_NOT_CONFIRMABLE);
+  const workflowTap = options.via === "phone" && matchesWorkflowTap(options.workflowTap, who, id, drafted, options.deviceId);
+  if (options.via === "phone" && !workflowTap && !phoneSharedActionAllowed(live)) return refuse("refused", PHONE_NOT_CONFIRMABLE);
   const config = CHAT_ACTIONS[live.operation],
     req = live.request;
   // A typed yes (C5) is checked on the live action and the live record; any use it doesn't open refuses.
@@ -2259,6 +2310,8 @@ export function executeSharedAction(
     options.via !== "cli" &&
     options.via !== "phone" &&
     ((options.confirm === true && sharedActionAllowsChallenge(payload, options.via)) || typed);
+  if (workflowOperation(live.operation) && (machineActing() || (options.via === "web" && !options.person)))
+    return refuse("needs-confirm", "Sign in to confirm this workflow.");
   if (APPROVAL_ACTIONS.has(live.operation) && machineActing()) return refuse("needs-confirm", "Only a person approves this.");
   // A lead's or remote token reaches the same web door: an approval needs a person's own session (or tap, above).
   if (APPROVAL_ACTIONS.has(live.operation) && options.via === "web" && options.authority !== "local-owner" && options.person !== true)
@@ -2268,7 +2321,7 @@ export function executeSharedAction(
   // A credential act is never confirmed without the secure screen's credential proof, whatever road it came by.
   if (CREDENTIAL_ACTIONS.has(live.operation) && (challenged || options.via !== "web" || !options.review || options.confirm !== true))
     return refuse("needs-confirm", "Confirm with your password in the secure screen.");
-  if (sharedActionNeedsReview(payload) && !challenged) {
+  if ((sharedActionNeedsReview(payload, options.via) || (workflowOperation(live.operation) && options.via === "web")) && !challenged && !workflowTap) {
     if (options.via !== "web" || !options.review || options.confirm !== true)
       return refuse(
         "needs-confirm",
@@ -2280,7 +2333,7 @@ export function executeSharedAction(
         who.name,
         "chat-action",
         id,
-        savedStamp,
+        workflowOperation(live.operation) ? hash([savedStamp, workflowDraftTerms(store, who, live, false)]) : savedStamp,
         now,
       )
     )

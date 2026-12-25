@@ -18,7 +18,6 @@
 import { viewerZone } from "./when.js";
 import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
-import { flowDefinitionOf } from "./flow-engine.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
 import { isToolrollRepo, planeReviewSteps } from "./flow-starters.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, rawAdmitsAnyone, scheduleFromWords, validateTriggerConfig } from "./flow-triggers.js";
@@ -26,7 +25,7 @@ import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMP
 import { connectionsOf, localConnectOf, oneClickOf } from "./mcp-connect.js";
 import type { TriggerInput } from "./contracts/flow.js";
 import { publishingOf } from "./pull-request-flow.js";
-import type { FlowRow, Store } from "./store.js";
+import type { Store } from "./store.js";
 
 export const GALLERY_GROUPS = [
   { id: "ship", label: "Ship code" },
@@ -609,32 +608,35 @@ function fill<T>(value: T, answers: GalleryAnswers, scripts: Record<string, stri
 export type GalleryBuilt = {
   template: GalleryTemplate; repo: string; answers: GalleryAnswers;
   definition: FlowDefinition; triggers: TriggerInput[];
-  scripts: { name: string; about: string; body: string; timeoutMinutes: number; existing: boolean }[];
+  scripts: { name: string; about: string; body: string; timeoutMinutes: number; existing: boolean; version?: number; held?: boolean }[];
   does: string[]; never: string;
 };
 
 /** A template made concrete for a project and its answers: its zones, triggers and scripts, checked. Throws in plain words. */
 export function buildFromGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers): GalleryBuilt {
-  if (template.github === true && githubRepoOf(repo) === null) throw new Error("This project isn't on GitHub, so this can't watch it.");
+  const github = githubRepoOf(store, repo);
+  if (template.github === true && github === null) throw new Error("This project isn't on GitHub, so this can't watch it.");
   const answers = checkAnswers(template, given);
   // A script keeps its name unless the project already has a different one by that name; then it gets a free one.
   const names: Record<string, string> = {};
   const scripts = (template.scripts ?? []).map(script => {
     const body = fill(script.body, answers, {}, null);
     const draft = validateScript({ name: script.name, about: script.about, body, timeoutMinutes: script.timeoutMinutes ?? 15 });
-    let name = draft.name, existing = false;
+    let name = draft.name;
     for (let n = 2; ; n++) {
       const there = store.flowScript(repo, name);
       if (there === null) break;
-      if (there.body === draft.body && there.language === "shell" && there.file === null) { existing = true; break; }
+      if (there.body === draft.body && there.language === "shell" && there.file === null) {
+        names[script.name] = name;
+        return { name, about: there.about, body: there.body, timeoutMinutes: there.timeoutMinutes, existing: true, version: there.version, held: there.held !== null };
+      }
       name = `${draft.name}-${n}`;
     }
     names[script.name] = name;
-    return { name, about: draft.about, body: draft.body, timeoutMinutes: draft.timeoutMinutes, existing };
+    return { name, about: draft.about, body: draft.body, timeoutMinutes: draft.timeoutMinutes, existing: false };
   });
-  const github = githubRepoOf(repo);
   const drawn = template.definition !== undefined ? structuredClone(template.definition)
-    : flowFromSteps(fill(template.ownSteps !== undefined && isToolrollRepo(repo) ? template.ownSteps : template.steps!, answers, names, github), null);
+    : flowFromSteps(fill(template.ownSteps !== undefined && isToolrollRepo(github) ? template.ownSteps : template.steps!, answers, names, github), null);
   // One that already sends doesn't take the answer, so it reads as it was asked.
   if (drawn.stages.some(one => one.kind === "send")) delete answers[SEND_RESULT.key];
   const sends = answers[SEND_RESULT.key] === "yes";
@@ -653,18 +655,23 @@ export function galleryDiagram(template: GalleryTemplate): FlowDefinition {
 export type GalleryPreview = { built: GalleryBuilt; startsFrom: string[]; steps: string[]; tools: GalleryTool[]; digest: string };
 
 /** What using a template will do, in words, before anything is made: its triggers checked as the flow will have them. Throws. */
-export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, now: Date): GalleryPreview {
-  const built = buildFromGallery(store, template, repo, given);
-  const draft: FlowRow = { id: 0, repo, name: template.name, definitionJson: JSON.stringify(built.definition), revision: 1, state: "active", createdBy: actor, createdAt: now.toISOString(), updatedBy: actor, updatedAt: now.toISOString(), owner: actor };
-  const startsFrom = built.triggers.map(trigger => describeTrigger(validateTriggerConfig({ ...trigger, zone: trigger["zone"] ?? built.definition.start }, { store, flow: draft, definition: built.definition, actor }), store));
-  const steps = flowTerms(built.definition, null);
-  if (built.scripts.some(one => !one.existing)) steps.push(...built.scripts.filter(one => !one.existing).map(one => `Adds the ${one.name} script to this project: ${one.body.split("\n")[0]}${one.body.includes("\n") ? " …" : ""}`));
-  return { built, startsFrom, steps, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo)), digest: galleryDigest(template.id, repo, built.answers) };
+export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, _now: Date, name = template.name): GalleryPreview {
+  const { built, startsFrom, steps, digest } = resolveGallery(store, template, repo, given, actor, name);
+  return { built, startsFrom, steps, digest, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo)) };
 }
 
-/** What a preview showed: the template, the project and the answers. Creating checks the person saw these. */
-function galleryDigest(id: string, repo: string, answers: GalleryAnswers): string {
-  return createHash("sha256").update(JSON.stringify([id, repo, Object.entries(answers).sort(([a], [b]) => a.localeCompare(b))])).digest("hex").slice(0, 24);
+function resolveGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, name: string) {
+  const built = buildFromGallery(store, template, repo, given);
+  const starts = built.triggers.map(trigger => validateTriggerConfig({ ...trigger, zone: trigger.zone ?? built.definition.start },
+    { store, flow: { id: 0, repo }, definition: built.definition, actor }));
+  const startsFrom = starts.map(config => describeTrigger(config, store));
+  const steps = flowTerms(built.definition, null, true);
+  for (const script of built.scripts) {
+    const what = script.existing ? `Uses the ${script.name} script · version ${script.version}` : `Adds the ${script.name} script`;
+    steps.push(`${what} · up to ${script.timeoutMinutes} minutes${script.held ? " · Awaiting approval" : ""}\n${script.body}`);
+  }
+  const digest = createHash("sha256").update(JSON.stringify([template.id, repo, actor, name, built.answers, built.definition, starts, built.scripts, startsFrom, steps])).digest("hex").slice(0, 24);
+  return { built, starts, startsFrom, steps, digest };
 }
 
 export type GalleryUsed = { ok: true; flow: number; said: string } | { ok: false; said: string };
@@ -675,21 +682,22 @@ export function galleryAdmitsAnyone(template: GalleryTemplate): boolean {
   return template.triggers.some(one => rawAdmitsAnyone(one));
 }
 
-export function useGalleryTemplate(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, input: { name?: string | null; by: string; now: Date; dir: string | null; widening?: "proved" }): GalleryUsed {
+export function useGalleryTemplate(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, input: { previewed: string; name?: string | null; by: string; now: Date; dir: string | null; widening?: "proved" }): GalleryUsed {
   try {
-    const built = buildFromGallery(store, template, repo, given);
     const name = (input.name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || template.name;
     let hook = false;
     const flow = store.transact(() => {
+      const { built, starts, digest } = resolveGallery(store, template, repo, given, input.by, name);
+      if (input.previewed !== digest) throw Error("This workflow changed. Check the preview before creating it.");
       for (const script of built.scripts) if (!script.existing) {
         const saved = saveScript(store, repo, { name: script.name, about: script.about, body: script.body, timeoutMinutes: script.timeoutMinutes }, input.by, input.now);
         if (!saved.ok) throw new Error(saved.message);
       }
       const id = store.createFlow({ repo, name, definitionJson: JSON.stringify(built.definition), by: input.by }, input.now);
       const made = store.getFlow(id)!;
-      for (const trigger of built.triggers) {
+      for (const trigger of starts) {
         // No one is shown the gallery's addresses: a webhook is made with none until its panel makes one (v126).
-        const added = addFlowTriggerTo(store, made, { ...trigger, zone: trigger["zone"] ?? flowDefinitionOf(made)!.start }, input.by, input.now, input.dir, { shown: false, ...(input.widening === undefined ? {} : { widening: input.widening }) });
+        const added = addFlowTriggerTo(store, made, trigger, input.by, input.now, input.dir, { shown: false, ...(input.widening === undefined ? {} : { widening: input.widening }) });
         if (!added.ok) throw new Error(added.message);
         if (added.reveal !== null) hook = true;
       }

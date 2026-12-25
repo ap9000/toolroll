@@ -15,6 +15,7 @@ import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { flowFromSteps, validateFlowDefinition, withinHours } from "./flows.js";
 import { addFlowTriggerTo, runFlowTriggers, type TriggerIo } from "./flow-triggers.js";
 import { starterForWork, starterOf, startersFor, switchOnStarter, STARTER_FLOWS } from "./flow-starters.js";
+import { PROVENANCE_REPOSITORY } from "./toolroll-update.js";
 import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-09-30T09:00:00.000Z");
@@ -30,6 +31,7 @@ beforeEach(() => {
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/alex/shop.git"]);
   execFileSync("git", ["init", "-q", plain]);
   store = openStore(join(dir, "orders.db"));
+  store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -83,6 +85,8 @@ describe("starter flows", () => {
     const own = join(dir, "own");
     mkdirSync(own);
     writeFileSync(join(own, "package.json"), JSON.stringify({ name: "toolroll" }));
+    expect(startersFor(store, own).find(row => row.id === "plane-review")!.does.join(" ")).toContain("Toolroll's settings");
+    store.upsertProject(own, "own", T0, { remoteUrl: PROVENANCE_REPOSITORY });
     const ours = switchOnStarter(store, starterOf("plane-review")!, own, "alex", T0, dir) as { flow: number };
     const ourStages = flowDefinitionOf(store.getFlow(ours.flow)!)!.stages;
     expect(ourStages[0]!.instructions).toContain("This project is Toolroll itself, so the fix belongs here.");

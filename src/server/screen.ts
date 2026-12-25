@@ -84,7 +84,7 @@ export function workToolRows(scoped = false, _offersChat = false, offersCode = f
     { key: "inbox", href: "/", label: "Home", hint: "what needs you, what runs, and what waits" },
     { key: "board", href: "/?view=board", label: "Board", hint: "lanes by state, with the order view" },
     { key: "tasks", href: "/", label: "Task list", hint: "everything, filterable by state" },
-    { key: "recipes", href: "/recipes", label: "Recipes", hint: "choose, customize, and reuse a workflow" },
+    { key: "flows", href: "/flows", label: "Workflows", hint: "choose, customize, and reuse a workflow" },
     { key: "workbench", href: "/", label: "Every project", hint: "every project's tasks in one list" },
     { key: "ledger", href: "/ledger", label: "Audit log", hint: "who acted, what happened, and the result" },
     { key: "spend", href: "/spend", label: "Spend", hint: "what agent work cost, and monthly budgets" },

@@ -13,11 +13,13 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { describeTrigger, triggerConfigOf } from "./flow-triggers.js";
+import { saveScript } from "./flow-scripts.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { reachableWithout, validateFlowDefinition } from "./flows.js";
 import { NewFlowView, GalleryUseView } from "./browser/views/flows-extra-view.js";
 import { newFlowViewData, galleryUseViewData } from "./server/flows.js";
-import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
+import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, useGalleryTemplate, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
 import { codeOutput } from "./flow-code.js";
 import { addToolTo } from "./project-tools.js";
 import { connectedSpec, connectionsOf, ONE_CLICK } from "./mcp-connect.js";
@@ -36,6 +38,7 @@ beforeEach(() => {
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/alex/shop.git"]);
   execFileSync("git", ["init", "-q", plain]);
   store = openStore(join(dir, "orders.db"));
+  store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -66,8 +69,29 @@ describe("flow gallery", () => {
     expect(bash.definition.stages[0]).toMatchObject({ kind: "wait", wait: { for: "hours", from: "23:00", to: "06:00" } });
     expect(bash.triggers).toEqual([{ kind: "github", watch: "issues", label: "bug-report" }]);
     expect(bash.does[0]).toBe("Watches issues labelled “bug-report” in alex/shop, from people with write access.");
+    const issues = GALLERY.find(one => one.id === "issues-to-prs")!;
+    const original = previewGallery(store, issues, repo, SAMPLE, "alex", T0);
+    store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/shop/other.git" });
+    expect(previewGallery(store, issues, repo, SAMPLE, "alex", T0).digest).not.toBe(original.digest);
+    const input = { by: "alex", now: T0, dir, previewed: original.digest };
+    expect(useGalleryTemplate(store, issues, repo, SAMPLE, input).ok).toBe(false);
+    expect(store.listFlows([repo])).toHaveLength(0);
+    store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
+    for (const template of [...GALLERY, BLANK]) {
+      const preview = previewGallery(store, template, repo, SAMPLE, "alex", T0);
+      const installed = useGalleryTemplate(store, template, repo, SAMPLE, { ...input, previewed: preview.digest,
+        ...(galleryAdmitsAnyone(template) ? { widening: "proved" as const } : {}) });
+      if (!installed.ok) throw Error(installed.said);
+      const starts = store.flowTriggers(installed.flow).map(row => describeTrigger(triggerConfigOf(row)!, store));
+      expect(starts, template.id).toEqual(preview.startsFrom);
+      expect(flowDefinitionOf(store.getFlow(installed.flow)!), template.id).toEqual(preview.built.definition);
+    }
     const upkeep = buildFromGallery(store, GALLERY.find(one => one.id === "weekly-upkeep")!, repo, SAMPLE);
     expect(upkeep.scripts[0]!.body).toContain("pip list --outdated");
+    const reviewed = previewGallery(store, upkeep.template, repo, SAMPLE, "alex", T0);
+    const script = upkeep.scripts[0]!;
+    expect(saveScript(store, repo, { ...script, timeoutMinutes: 5 }, "alex", T0).ok).toBe(true);
+    expect(useGalleryTemplate(store, upkeep.template, repo, SAMPLE, { ...input, previewed: reviewed.digest }).ok).toBe(false);
     expect(upkeep.does[0]).toBe("Checks for outdated pip packages every weekday at 03:00, with no AI.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, repo, { branch: "no spaces please" })).toThrow("That branch name isn't valid.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "nightly-journeys")!, repo, { schedule: "whenever" })).toThrow("Say when like");
@@ -220,7 +244,7 @@ describe("flow gallery", () => {
       const count = store.listFlows([repo]).length;
       const changed = await post("/flows/new/fix-ci", { csrf, repo, name: "", intent: "create", previewed: stale, branch: "develop" });
       expect(changed.status).toBe(200);
-      expect(await changed.text()).toContain("Your answers changed. Check the preview, then create the flow.");
+      expect(await changed.text()).toContain("This workflow changed. Check the preview before creating it.");
       expect(store.listFlows([repo])).toHaveLength(count);
       // "Send me the result": off by default on every template's page; ticked, the flow ends with it.
       const research = await get(`/flows/new/research?repo=${encodeURIComponent(repo)}`);

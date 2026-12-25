@@ -45,6 +45,10 @@ func renderWindowsForReview() async throws {
         }, { $0.selectChatThread(demoChat.id) }),
         ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
+        ("workflows", CGSize(width: 460, height: 560), { AnyView(MacWorkflowSheet(store: $0)) }, { _ in }),
+        ("workflow-review", CGSize(width: 460, height: 560), { store in
+            AnyView(MacWorkflowSheet(store: store, card: LeadChatCard(id: 154, kind: "action", label: "Create workflow", workflow: true)))
+        }, { _ in }),
         ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("canvas-evidence", CGSize(width: 620, height: 580), { _ in

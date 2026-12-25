@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "b07d71b1d0f3bc1f46727143f5d2abc9699633b5b916150d6e1c43625e035744"
+    public static let engineContractDigest = "15f8577a7b219881f1a6cf9e254617683bb9a00ca86cc5bca2fb661129568adf"
     public static let engineAPIVersion = 1
 }
 
@@ -2546,6 +2546,7 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
+    public let workflow: Bool?
     public let taskHeadline: String?
     public let id: Int
     public let kind: String
@@ -2560,7 +2561,8 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+    public init(workflow: Bool? = nil, taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+        self.workflow = workflow
         self.taskHeadline = taskHeadline
         self.id = id
         self.kind = kind

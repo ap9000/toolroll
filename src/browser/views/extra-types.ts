@@ -71,14 +71,7 @@ export type BrowserNewFlowView = {
     }[];
   }[];
   kits: { id: string; name: string; promise: string; line: string; href: string | null; actionLabel: string }[];
-  recipes: {
-    error: string | null;
-    rows: { id: string; revision: number; name: string; description: string; line: string; href: string | null }[];
-    project: string | null;
-    projectName: string | null;
-    revision: number;
-    recent: { name: string; href: string; state: string }[];
-  };
+  recipes: { project: string | null; revision: number };
   starters: {
     repo: string;
     projectName: string;

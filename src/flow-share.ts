@@ -313,12 +313,12 @@ const plainText = (value: unknown, cap: number, what: string, required: boolean)
  * {{param.x}} declared, every script valid and the zones a flow. Throws FlowFileError in plain words.
  */
 export function parseFlowFile(text: string): FlowFile {
-  if (Buffer.byteLength(text, "utf8") > FLOW_FILE_MAX_BYTES) refuse(`That file is too big: a flow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
+  if (Buffer.byteLength(text, "utf8") > FLOW_FILE_MAX_BYTES) refuse(`That file is too big: a workflow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
   let raw: unknown;
-  try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return refuse("That isn't a flow file: it isn't valid JSON."); }
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) refuse("That isn't a flow file: it should be one JSON object.");
+  try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return refuse("That isn't a workflow file: it isn't valid JSON."); }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) refuse("That isn't a workflow file: it should be one JSON object.");
   const input = raw as Record<string, unknown>;
-  if (input["format"] !== FLOW_FILE_FORMAT) refuse("That isn't a Toolroll flow file: its format isn't \"toolroll-flow\".");
+  if (input["format"] !== FLOW_FILE_FORMAT) refuse("That isn't a Toolroll workflow file: its format isn't \"toolroll-flow\".");
   // Triggers that name something on the installation they were made on stay there; say so, not that the kind is unknown.
   (Array.isArray(input["triggers"]) ? input["triggers"] as unknown[] : []).forEach((one, index) => {
     const kind = one !== null && typeof one === "object" ? (one as Record<string, unknown>)["kind"] : undefined;
@@ -337,7 +337,7 @@ export function parseFlowFile(text: string): FlowFile {
   if (new Set(parameters.map(one => one.id)).size !== parameters.length) refuse("parameters: two have the same id");
   const triggers = file.triggers ?? [];
   triggers.forEach((one, index) => {
-    for (const [key, value] of Object.entries(one)) if (typeof value === "string" && scanForSecrets(value).length > 0) refuse(`triggers[${index}].${key}: looks like a key or password; keys never go in a flow file`);
+    for (const [key, value] of Object.entries(one)) if (typeof value === "string" && scanForSecrets(value).length > 0) refuse(`triggers[${index}].${key}: looks like a key or password; keys never go in a workflow file`);
   });
   const scripts = (file.scripts ?? []).map((row, index): FlowFileScript => {
     let draft: ScriptDraft;
@@ -490,9 +490,9 @@ export type FetchLike = (url: string, init: { redirect: "follow"; signal: AbortS
 
 /** A flow file from a gist or GitHub, over HTTPS only, refused past the size cap. Throws FlowFileError in plain words. */
 export async function fetchFlowFile(address: string, fetcher: FetchLike = fetch as unknown as FetchLike): Promise<string> {
-  if (!/^https:\/\//i.test(address.trim())) refuse("Flow files are fetched over HTTPS only. Use an https:// address, or download the file and import it.");
+  if (!/^https:\/\//i.test(address.trim())) refuse("Workflow files are fetched over HTTPS only. Use an https:// address, or download the file and import it.");
   const raw = rawFlowUrl(address);
-  if (raw === null) refuse("Toolroll fetches flow files from a gist or a file on GitHub. Download it and import the file instead.");
+  if (raw === null) refuse("Toolroll fetches workflow files from a gist or a file on GitHub. Download it and import the file instead.");
   let response: Awaited<ReturnType<FetchLike>>;
   try { response = await fetcher(raw!, { redirect: "follow", signal: AbortSignal.timeout(15_000), headers: { accept: "application/json, text/plain" } }); }
   catch { return refuse("That address didn't answer. Check it, or download the file and import it."); }
@@ -500,7 +500,7 @@ export async function fetchFlowFile(address: string, fetcher: FetchLike = fetch 
   if (landed !== null && (landed.protocol !== "https:" || !FETCH_HOSTS.has(landed.hostname))) refuse("That address sent Toolroll somewhere other than GitHub. Download the file and import it instead.");
   if (!response.ok) refuse(`That address answered ${response.status}. Check it's public, or download the file and import it.`);
   const length = Number(response.headers.get("content-length") ?? "0");
-  if (length > FLOW_FILE_MAX_BYTES) refuse(`That file is too big: a flow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
+  if (length > FLOW_FILE_MAX_BYTES) refuse(`That file is too big: a workflow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`);
   if (response.body === null) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -509,7 +509,7 @@ export async function fetchFlowFile(address: string, fetcher: FetchLike = fetch 
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > FLOW_FILE_MAX_BYTES) { await reader.cancel().catch(() => undefined); refuse(`That file is too big: a flow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`); }
+    if (size > FLOW_FILE_MAX_BYTES) { await reader.cancel().catch(() => undefined); refuse(`That file is too big: a workflow file is at most ${FLOW_FILE_MAX_BYTES / 1024} KB.`); }
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");

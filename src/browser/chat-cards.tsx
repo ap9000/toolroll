@@ -2,6 +2,7 @@
  * server's own body), one act, and the result — without leaving the
  * conversation. Every act posts to the card's own door with this session's
  * token; the refreshed conversation carries the card's new state. */
+import { WorkflowButton } from "./workflow-button.js";
 import { PostForm } from "./ui/index.js";
 import { useId, useState } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
@@ -180,8 +181,10 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
 
 export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
   const shown = (card: BrowserActionCard) => readOnly ? { ...card, primary: null, dismissable: false } : card;
-  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
-  return <div className="so-action-cards">{cards.map(card => <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
+  const workflow = (card: BrowserActionCard) => card.workflow && card.primary && !readOnly
+    ? <WorkflowButton key={card.id} proposal={card.id} label={card.label} changed={onChanged} /> : null;
+  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => card.workflow && !readOnly ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
+  return <div className="so-action-cards">{cards.map(card => workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
 }
 
 /** Quick starts for the composer: type "/" to pick one. A trailing space

@@ -147,6 +147,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     }
     public let display: Display?
     public let direct: DirectCard?
+    public let workflow: Bool
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
     public let taskHeadline: String?
@@ -172,7 +173,8 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
-                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil) {
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil, workflow: Bool = false) {
+        self.workflow = workflow && !truncated && state == "pending" && kind == "action"
         self.display = nil
         self.direct = nil
         self.approval = truncated ? nil : approval
@@ -191,7 +193,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
+    private enum CodingKeys: String, CodingKey { case workflow, taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -205,6 +207,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         task = try? c.decodeIfPresent(String.self, forKey: .task)
         let isTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        workflow = !isTruncated && state == "pending" && kind == "action" && (try? c.decode(Bool.self, forKey: .workflow)) == true
         truncated = isTruncated
         display = isTruncated ? nil : try? c.decodeIfPresent(Display.self, forKey: .display)
         direct = isTruncated ? nil : try c.decodeIfPresent(DirectCard.self, forKey: .direct)
@@ -217,6 +220,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        if workflow { try c.encode(true, forKey: .workflow) }
         try c.encodeIfPresent(taskHeadline, forKey: .taskHeadline)
         try c.encode(id, forKey: .id); try c.encode(kind, forKey: .kind); try c.encode(label, forKey: .label); try c.encode(state, forKey: .state)
         try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)

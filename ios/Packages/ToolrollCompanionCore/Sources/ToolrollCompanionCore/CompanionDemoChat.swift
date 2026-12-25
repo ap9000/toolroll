@@ -409,6 +409,8 @@ actor DemoChatBook {
                     PhoneChatCard(id: 100 + index, kind: "control", label: example.0, state: "pending",
                                   task: "checkout-\(index)", taskHeadline: example.1)
                 }),
+            PhoneChatMessage(id: 54, role: .assistant, text: "Here’s how I’d review returns.", createdAt: later,
+                cards: [PhoneChatCard(id: 154, kind: "action", label: "Create workflow", state: "pending", workflow: true)]),
             PhoneChatMessage(id: 53, role: .assistant, text: "I added the refund calculation to both options.", createdAt: later,
                 pageRefs: [.init(id: 3, latest: true, options: true)]),
         ]
