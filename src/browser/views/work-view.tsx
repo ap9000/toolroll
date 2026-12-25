@@ -587,7 +587,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     ) : <>
     {presence !== null && presence.accounts.length > 1 && !board && (
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
-        style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
+        style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
           <KButton key={key} sm variant={teamFilter === key ? "tinted" : "ghost"} label={label}
             aria-pressed={teamFilter === key} onClick={() => { setTeamFilter(key); changeFilter(); }} />
@@ -605,7 +605,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           {/* The sidebar and the Needs you filter already name the page and its count, as on Mac and iPhone. */}
           {home && <h1 className="so-sr-only">Work</h1>}
           {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
-          {triage && (view.needsCount > 1 || query || ask || snoozed.size > 0) && <div className="so-work-filters">
+          {triage && (view.needsCount > 5 || query || ask || snoozed.size > 0) && <div className="so-work-filters">
             <KFilter label="Search this page" value={query} onChange={value => { search(value); changeFilter(); }} />
             {(asks.size > 1 || ask) && [null, ...new Set([...asks, ...(ask ? [ask] : [])])].map(key =>
               <KButton sm key={key ?? "all"} variant={ask === key ? "tinted" : "ghost"} aria-pressed={ask === key}

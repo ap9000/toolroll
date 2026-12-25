@@ -8,6 +8,7 @@
 .so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; border-color: transparent; background-color: transparent; color: var(--tr-text-secondary); }
 @media (hover: hover) and (pointer: fine) { .so-work-tools .so-needs-order .k-sel:hover { background-color: var(--tr-surface-raised); color: var(--tr-text-primary); } }
 [data-view] .so-work .so-work-setup { margin: 0; padding: 0 var(--tr-space-2xl) var(--tr-space-sm); font-size: 13px; }
+[data-view] .so-work .so-work-team-filter { padding: 0 var(--tr-space-2xl) var(--tr-space-sm); }
 
 /* The list, wide; the panel beside it. */
 [data-view] .so-work .so-work-split { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); border-top: 0; }
@@ -58,7 +59,7 @@
   .so-work-tools .k-seg { margin-right: auto; background: color-mix(in srgb, var(--tr-text-primary) 7%, var(--tr-surface-raised)); }
   .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--tr-space-xs); }
   .so-work-tools .k-seg > a { padding-inline: var(--tr-space-sm); gap: var(--tr-space-xs); }
-  [data-view] .so-work .so-work-setup { padding: 0 var(--tr-phone-gutter) var(--tr-space-sm); }
+  [data-view] .so-work :is(.so-work-setup, .so-work-team-filter) { padding: 0 var(--tr-phone-gutter) var(--tr-space-sm); }
 
 }
 @media (max-width: 760px) {

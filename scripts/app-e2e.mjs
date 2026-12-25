@@ -956,8 +956,14 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
   await phone.locator("form#put-away").waitFor({ timeout: 15_000 });
   await settle(phone);
   await phone.screenshot({ path: join(w.out, "put-away-preview-phone.png") });
-  // The same tasks can be selected and archived by hand on both screens.
+  // The same tasks can be selected and archived by hand on both screens. Search appears once the list is long.
+  const others = ["one", "two", "three", "four"].map(name => `tidy-other-${name}`);
+  for (const id of others) {
+    cli(["task", "add", `Spare note ${id.slice(11)}`, "--id", id, "--repo", repo]);
+    sql(`UPDATE task SET state = 'done', updated_at = '2026-01-05T10:00:00.000Z' WHERE id = '${id}'`);
+  }
   for (const screen of [page, phone]) {
+    await watchHydration(screen);
     for (const stale of [true, false]) {
       await gotoSettled(screen, `${base}/?view=needs-you`);
       await untilHydrated(screen);
@@ -988,6 +994,7 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
       await Promise.all([screen.waitForNavigation(), screen.locator(`[data-row="${id}"] [data-tidy-act="restore"] button`).click()]);
     }
   }
+  sql("UPDATE task SET state = 'cancelled' WHERE id LIKE 'tidy-other-%'");
   await putPhoneDown();
 });
 
