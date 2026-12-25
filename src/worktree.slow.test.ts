@@ -919,11 +919,15 @@ describe("the pool, against real git", () => {
     expect(await pool.lease({ repo, branch, reuseBranch: true, runner: "builder-1", now: later(1_000) })).toMatchObject({ ok: true });
   });
 
-  test.each(["discard", "discardChanges", "prune"])("%s uses only hardened Git and never runs planted hooks", async method => {
+  test.each(["discard", "discardChanges", "prune", "discardChanges with a marked file"])("%s uses only hardened Git and never runs planted hooks", async method => {
     const ordinary = new WorktreePool(store, { root: join(base, "pool") });
     const made = await ordinary.lease({ repo, branch: "toolroll/disposable", base: "main", runner: "builder-1", now: T0 });
     if (!made.ok) throw new Error(made.message);
     await ordinary.release(made.worktree.path, T0);
+    if (method === "discardChanges with a marked file") {
+      execFileSync("git", ["update-index", "--assume-unchanged", "README.md"], { cwd: made.worktree.path });
+      await writeFile(join(made.worktree.path, "README.md"), "discard this draft\n");
+    }
     const marker = join(base, "hook-ran");
     for (const hook of ["post-checkout", "reference-transaction"]) writeFileSync(join(repo, ".git", "hooks", hook), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
     let calls = 0;

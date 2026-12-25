@@ -11,6 +11,8 @@ the older format.
 A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 - **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes to tracked files.
 - **Faster task controls.** Pausing a task and claiming work stay responsive while Toolroll updates large queues.
+- **Large sparse projects.** Build checks now work when Git leaves out thousands of files.
+- A build's check now stops and names the file if Git was told to ignore changes to it.
 
 ## 0.9.220 — 2026-12-24
 

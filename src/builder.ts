@@ -11,6 +11,8 @@ import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
+import { checkBuildIndex, CheckoutRefused, IndexTimeout } from "./build-index.js";
+export { checkBuildIndex } from "./build-index.js";
 import { checkoutGit, refusal as gitRefusal } from "./teardown-git.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { buildCatchUpOf, catchUpRevision, onlyBringsUpToDate, recordBuildCatchUp } from "./revision-catch-up.js";
@@ -623,6 +625,23 @@ function buildCheckoutGit(given: Runner, worktree: string, mainCheckout: string 
     const query = BRANCH_QUERIES.some(one => one.length === args.length && one.every((word, index) => args[index] === word));
     return trusted !== null && at === trusted && at !== own && query ? given(file, args, options) : hardened(file, args, options);
   };
+}
+
+/** Both the quick self-check and the final project check must start and finish on a visible index. */
+async function runBuildCheck({ git, worktree, store, clock }: CapturedBuild, launch: InlineCheckLaunch): Promise<ExecResult> {
+  const repo = store.getWorktree(worktree)?.repo ?? null;
+  await checkBuildIndex(git, worktree, repo);
+  const result = await launchInlineCheck(launch);
+  try { await checkBuildIndex(git, worktree, repo); }
+  catch (error) {
+    if (error instanceof IndexTimeout) {
+      error.message = "The check finished, but Toolroll discarded its result because the second look for hidden files ran out of time.";
+      store.addRunNote(launch.runId, "Toolroll", error.message, clock());
+    }
+    if (error instanceof CheckoutRefused) error.finished = true;
+    throw error;
+  }
+  return result;
 }
 
 /** A run's setup and check commands, in its build's fence, writing where the approval this build runs under sealed
@@ -2197,6 +2216,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     liveLog?.close();
   }
   } catch (error) {
+    if (error instanceof CheckoutRefused) return { ok: false, reason: "git", message: error.message };
     if (error instanceof RunHostHandedOff) handedOff = true;
     throw error;
   } finally {
@@ -3565,7 +3585,7 @@ async function settleProof(
       // The check runs under the stop watch (v52), owned by this run.
       const ended: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
-        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return launchInlineCheck({
+        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return runBuildCheck(captured, {
           store,
           runId,
           profile: captured.effective.profile,
@@ -3796,6 +3816,12 @@ async function settleProof(
       verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "no-result" };
       recordCheckNote("The release check ran without a sealed attempt (its commit couldn't be read before it ran), so it has no result that can count.");
     }
+    } catch (error) {
+      if (!(error instanceof CheckoutRefused)) throw error;
+      loadWatch?.finish();
+      if (error.finished) checkOutcomes.push("The command finished, but its result cannot count.");
+      recordCheckNote(error.message);
+      verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "cleanliness-unavailable" };
     } finally { removeDeployCopy(); }
   }
   if (configured !== null && checkLog.length > 0) {
@@ -4278,7 +4304,7 @@ async function selfCheckBuild(
       return { passed: false, exitCode: null, output: "", stopped: true, failLabel: "stopped" };
     }
     const shell = approvedCommandShell(quickCommand.command);
-    const ran = await underStopWatch(store, request.runId, () => launchInlineCheck({
+    const ran = await underStopWatch(store, request.runId, () => runBuildCheck(captured, {
       store,
       runId: request.runId,
       profile: effective.profile,

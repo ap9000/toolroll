@@ -9,6 +9,7 @@ import { readVerifiedArtifact } from "../src/evidence.js";
 import { register } from "../src/runner.js";
 import { addApprover, approve, propose } from "../src/scope.js";
 import { openStore } from "../src/store.js";
+import { worktreePath } from "../src/worktree.js";
 import { allowWhereUnfenced } from "./unfenced-test-support.js";
 
 export const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
@@ -33,11 +34,12 @@ export function gitIn(dir: string) {
     }).trim();
 }
 
-export function makeFixture(taskId: string, opts: { planner?: boolean; quickCommand?: string; checkLevel?: "quick" | "full" | "off" } = {}) {
+export function makeFixture(taskId: string, opts: { leaseLater?: boolean; planner?: boolean; quickCommand?: string; checkLevel?: "quick" | "full" | "off" } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-self-check-")));
   dirs.push(dir);
   const repo = join(dir, "repo");
-  const wt = join(dir, "wt");
+  const poolRoot = join(dir, "pool");
+  const wt = opts.leaseLater ? worktreePath(poolRoot, repo, "feat/a") : join(dir, "wt");
   const evidence = join(dir, "evidence");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   const repoSh = gitIn(repo);
@@ -47,7 +49,7 @@ export function makeFixture(taskId: string, opts: { planner?: boolean; quickComm
   writeFileSync(join(repo, "names.test.ts"), "// names test\n");
   repoSh("add", "-A");
   repoSh("commit", "-q", "-m", "init");
-  repoSh("worktree", "add", "-q", "-b", "feat/a", wt, "main");
+  if (!opts.leaseLater) repoSh("worktree", "add", "-q", "-b", "feat/a", wt, "main");
   const sh = gitIn(wt);
 
   const store = allowWhereUnfenced(openStore(":memory:"));
@@ -60,7 +62,7 @@ export function makeFixture(taskId: string, opts: { planner?: boolean; quickComm
   const taskRef = store.refFor("built-in", taskId).id;
   register(store, { name: "builder-1", host: "h", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-b1" });
   store.placeTask(taskRef, repo);
-  store.saveWorktree({
+  if (!opts.leaseLater) store.saveWorktree({
     path: wt,
     repo,
     branch: "feat/a",
@@ -118,7 +120,7 @@ export function makeFixture(taskId: string, opts: { planner?: boolean; quickComm
     return JSON.parse(read.content.toString("utf8")) as Record<string, unknown> & { selfCheck?: Record<string, unknown> };
   };
 
-  return { store, taskRef, runId, wt, evidence, sh, moveMain, handoffOf };
+  return { store, taskRef, runId, repo, repoSh, poolRoot, wt, evidence, sh, moveMain, handoffOf };
 }
 
 export const promptOf = (args: readonly string[]): string => args[args.indexOf("-p") + 1] ?? "";
