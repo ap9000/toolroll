@@ -2,7 +2,11 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+<<<<<<< HEAD
 import { DIFF_CUT } from "../agent-thread/turn-patch.js";
+=======
+import { CLAUDE_INTERRUPTED, INTERRUPTED_QUEUE } from "../agent-thread/claude-recovery.js";
+>>>>>>> 5f8b1dd5d (A Claude turn cut short continues in the same session)
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
@@ -78,6 +82,7 @@ function phonePatch(patch: string): string {
 }
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
+  if (held === INTERRUPTED_QUEUE) return INTERRUPTED_QUEUE;
   if (held.startsWith("You stopped")) return "You stopped the agent before this message went out.";
   if (held.startsWith("Toolroll restarted")) return "Toolroll restarted before this message went out.";
   if (held.startsWith("Your queued agent switch")) return "The agent couldn't switch models.";
@@ -177,7 +182,8 @@ export function directThreadRoom(runtime: Runtime, p: Phone, sessionViewOf?: (ow
   }) };
 }
 
-function failure(status: unknown, error: string) {
+function failure(status: unknown, error: string, agent: string) {
+  if (status === "interrupted" && agent === "Claude") return CLAUDE_INTERRUPTED;
   if (status === "interrupted") return "The connection to the agent was interrupted.";
   if (status === "stopped") return /spending allowance/i.test(error) ? "The agent reached its spending limit." : null;
   if (status !== "failed") return null;
@@ -310,7 +316,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
       activity: progress?.activity, steps: running ? progress?.plan.map(step => ({ state: step.state })) : undefined,
-      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? "")),
+      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), agentLabel),
     };
   }
 
@@ -445,8 +451,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     for (const r of rows) {
       const prompt = String(r["prompt"]), reply = String(r["reply"]);
       const error = String(r["error"] ?? "");
-      const problem = failure(r["status"], error);
       const agent = directChatProviderLabel(provider);
+      const problem = failure(r["status"], error, agent);
+      const interruptedClaude = provider === "claude" && r["status"] === "interrupted";
       if (isDirectChatProvider(r["switched_from_provider"])) provider = r["switched_from_provider"];
       // Automatic dispatch gives the batch its own synthetic request id. A held batch can also
       // be sent with a new message, so only omit that id when the recorded parts explain the text.
@@ -457,8 +464,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const shownPrompt = phoneChatText(prompt, 16000);
       const patch = patches.get(String(r["id"]));
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
+<<<<<<< HEAD
         ...(patch ? { failedPatch: phonePatch(patch) } : {}),
         retryable: !!problem && r["status"] !== "stopped" && shownPrompt === prompt,
+=======
+        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
+>>>>>>> 5f8b1dd5d (A Claude turn cut short continues in the same session)
         status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }

@@ -212,6 +212,9 @@ test("ordinary session and pid instructions start and retry without revealing id
   const read = await call("read", { threadId });
   expect(read).toMatchObject({ turns: [{ prompt, retryable: true, reply: expect.stringContaining(prompt) }] });
   for (const id of ids) expect(JSON.stringify(read)).not.toContain(id.split(/[ =]/).at(-1));
+  store.handle.prepare("UPDATE direct_chat_thread SET provider='claude' WHERE id=?").run(String(threadId));
+  store.handle.prepare("UPDATE direct_chat_turn SET status='interrupted' WHERE thread_id=?").run(String(threadId));
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
 });
 
 test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {

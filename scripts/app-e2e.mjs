@@ -6396,6 +6396,16 @@ if (prompt.includes("Draft the rounding note") || prompt.includes("Check the not
     fs.writeFileSync("rounding.md", "Round the final price once.\\nKeep the original precision while applying each discount. Round to the nearest cent only after applying the last discount so the receipt matches the checkout total.\\n");
   }
   say({ type: "result", subtype: "error_during_execution", is_error: true, result: "The model connection closed.", session_id: session, usage });
+} else if (prompt.includes("Save the rounding note")) {
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: "save", name: "Edit", input: { file_path: "README.md" } }] } });
+  fs.appendFileSync("README.md", "Round totals once.\\n");
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "save" }] } });
+  say({ type: "assistant", message: { content: [{ type: "text", text: "I saved the note." }] } });
+  process.exitCode = 1;
+} else if (prompt.includes("Check the saved note")) {
+  const once = fs.readFileSync("README.md", "utf8").split("Round totals once.").length === 2;
+  const resumed = args.includes("--resume") && args[args.indexOf("--resume") + 1] === session;
+  say({ type: "result", session_id: session, is_error: !once || !resumed, result: once && resumed ? "The note appears once." : "Could not verify the original session and edit.", usage });
 } else if (prompt.includes("Run the long audit")) {
   const readId = "toolu_long_read";
   const bashId = "toolu_long_bash";
@@ -6841,7 +6851,26 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
     await (await import("./direct-chat-comments.mjs")).reviewThreadDiff(on, w.out, settle);
-    return { stopped: true, continued: true, commentBatches: 2, failedPatch: true };
+    // A lost result must survive a refresh as an interruption. Only a new message resumes the session.
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the review's reply to finish");
+    const earlier = await on.locator("[data-turn]").count();
+    await on.fill("#direct-chat-reply", "Save the rounding note");
+    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    const partial = on.locator("[data-turn]").nth(earlier);
+    await waitFor(partial.getByText(/resume safely/), "the interruption after an edit");
+    await on.reload();
+    await waitFor(partial.getByText("I saved the note."), "the saved partial reply");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      await waitFor(partial.getByText(/resume safely/), "how to continue after an interruption");
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
+    }
+    await on.fill("#direct-chat-reply", "Check the saved note");
+    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    await waitFor(on.locator("[data-turn]").nth(earlier + 1).getByText("The note appears once."), "a continuation without a second edit");
+    return { stopped: true, continued: true, commentBatches: 2, failedPatch: true, interrupted: true };
   } finally {
     await install.stop();
   }

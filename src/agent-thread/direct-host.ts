@@ -1,6 +1,7 @@
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 import { chatPatch, failedTurnPatches } from "./turn-patch.js";
+import { carriedByThread, carriedRequest, CLAUDE_INTERRUPTED, forgetCarriedSince, INTERRUPTED_QUEUE, recordCarriedRequest } from "./claude-recovery.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
 import { copyMarksArgs, copyMayHideWork } from "../copy-deletion.js";
@@ -1241,7 +1242,9 @@ export class DirectChatHost {
     const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
     const endedBackgroundTasks = this.pendingEndedBackground.get(thread.id);
     // A replay agent starts a fresh session every turn, so every turn is its first: the earlier ones ride in the prompt.
-    const replay = directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => !workflowPrompt(t.userPrompt) && (t.assistantText !== "" || t.userPrompt !== ""));
+    const replay = directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => !workflowPrompt(t.userPrompt) && (t.assistantText !== "" || t.userPrompt !== ""))
+      // Without a session, never put an interrupted Claude request back in the fresh prompt.
+      .filter(t => thread.provider !== "claude" || t.status !== "interrupted");
     const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: replay || !thread.providerSessionId, priorTurns: spoken, cutShort: cutShortBy(priorTurns.at(-1)), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}), ...(endedBackgroundTasks && endedBackgroundTasks.length > 0 ? { endedBackgroundTasks } : {}) });
     const left = replay && handoffPrompt === undefined ? replayWindow(spoken).left : 0;
     const notice = owned !== null ? owned.notice : left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
@@ -1288,6 +1291,9 @@ export class DirectChatHost {
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
+      if (thread.provider === "claude" && input.carry) {
+        for (const part of queuedParts(input.carry)) recordCarriedRequest(this.store, thread.id, part.requestId, nextSeq, now);
+      }
     });
     const admitMs = Math.round(performance.now() - tAdmit);
     const emitHostTiming = (outcome: "ok" | "refused" | "error", spawnMs: number) => {
@@ -1357,6 +1363,7 @@ export class DirectChatHost {
       this.store.transact(() => {
         this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
         this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ?", this.now().toISOString(), turnId);
+        if (thread.provider === "claude" && input.carry) forgetCarriedSince(this.store, thread.id, nextSeq);
         endDirectChatCharge(this.store, turnId, "released", "The agent didn't start.", this.now());
       });
       // The agent never started: a failure like any other, told to the owner's phone the same way.
@@ -1669,6 +1676,7 @@ export class DirectChatHost {
       this.store.handle.exec("BEGIN IMMEDIATE");
       try {
         for (const t of later) this.qRun("DELETE FROM direct_chat_turn WHERE id = ? AND thread_id = ?", t.id, thread.id);
+        forgetCarriedSince(this.store, thread.id, target.seq + 1);
         // No provider session: the next reply starts fresh and replays the turns that remain (buildTurnPrompt).
         this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
         this.store.handle.exec("COMMIT");
@@ -1868,7 +1876,9 @@ export class DirectChatHost {
         this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.stopRequestedAt !== null ? STOPPED_QUEUE : "Toolroll restarted before your queued message went out. It goes out with your next message." });
       } else {
         // Stopped or failed first: never dropped, and never sent on its own after a stop.
-        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : STOPPED_QUEUE });
+        const held = settled.status === "interrupted" ? INTERRUPTED_QUEUE
+          : settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : STOPPED_QUEUE;
+        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held });
       }
     }
     this.sessionViewHook?.onTurnSettled?.(thread.id, turn.id);
@@ -1890,7 +1900,16 @@ export class DirectChatHost {
         for (const [id, one] of Object.entries(saved)) if (HEX32.test(id) && typeof one?.prompt === "string" && typeof one.requestId === "string") this.queuedFollowUpByThread.set(id, one);
       } catch { /* none saved yet */ }
     }
-    return this.queuedFollowUpByThread.get(threadId) ?? null;
+    const queued = this.queuedFollowUpByThread.get(threadId);
+    if (!queued) return null;
+    // A restart can leave a sent batch in the queue file. Never attach it to a new message.
+    const parts = queuedParts(queued);
+    const left = parts.filter(part => this.liveQueuedParts.has(part) || !carriedRequest(this.store, threadId, part.requestId));
+    if (left.length === parts.length) return queued;
+    if (!left.length) { this.queuedFollowUpByThread.delete(threadId); return null; }
+    const remaining = queueOf(queued.owner, queued.queuedAt, left, queued.held ?? null);
+    this.queuedFollowUpByThread.set(threadId, remaining);
+    return remaining;
   }
   private setQueuedFollowUp(threadId: string, value: DirectChatQueuedFollowUp | null): void {
     this.queuedFollowUp(threadId);
@@ -1953,7 +1972,9 @@ export class DirectChatHost {
   }
   private settleTurnRows(threadId: string, turnId: string, status: DirectChatTurnStatus, errorText: string | null, stamp: string, extraWhere: string) {
     const settled = this.qRun(`UPDATE direct_chat_turn SET status = ?, error_text = ${extraWhere}, finished_at = ? WHERE id = ? AND status = 'running'`, status, errorText, stamp, turnId);
-    this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turnId);
+    if (status === "interrupted") {
+      this.qRun("UPDATE direct_chat_tool SET status = 'error', detail = trim(detail || ' (outcome unknown)'), updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turnId);
+    } else this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turnId);
     this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
     return settled;
   }
@@ -1990,22 +2011,36 @@ export class DirectChatHost {
       if (advanced) this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" });
       return;
     }
-    this.drainTurnLog(thread, this.reloadTurn(turn.id) ?? turn, true);
+    const flushed = this.drainTurnLog(thread, this.reloadTurn(turn.id) ?? turn, true);
+    const latest = this.reloadTurn(turn.id) ?? turn;
+    // A detached Claude can finish while the console is down. Keep draining bounded chunks
+    // on subsequent polls, including a last result without a newline, before settling.
+    if (thread.provider === "claude" && flushed === "more" && latest.status === "running") {
+      this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" });
+      return;
+    }
     // What a turn run as its own process (ACP, or chat-turn.ts) left once it is gone: nothing when it ended cleanly.
     this.sweepAcpTurn(thread.id, turn.id);
-    const latest = this.reloadTurn(turn.id) ?? turn;
     if (latest.status !== "running") { this.finalizeSettledTurn(thread, turn, latest, true, true); return; }
     const bg = this.backgroundByTurn.get(turn.id);
     const stamp = this.now().toISOString(), wasStop = latest.stopRequestedAt !== null, endingBg = bg?.endingForNewMessage === true;
     let finalStatus: DirectChatTurnStatus = endingBg ? "completed" : wasStop ? "stopped" : "completed";
     let errorText: string | null = endingBg || wasStop ? null : latest.errorText;
-    if (!wasStop && !endingBg && !bg?.sawSubResult && !this.sawTerminalByTurn.has(turn.id)) {
-      const tail = existsSync(latest.stderrPath) ? (() => { try { return readFileSync(latest.stderrPath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-3).join("\n"); } catch { return ""; } })() : "";
-      if (latest.assistantText.trim() === "" && tail !== "") { finalStatus = "failed"; errorText = sanitizeDisplay(tail); }
-      else if (latest.assistantText.trim() === "" && latest.tools.length === 0) { finalStatus = "interrupted"; errorText = "Turn ended before a response was recorded."; }
+    // A background answer is final only if the tasks emptied without another reply starting.
+    // A session id supports the person's next message, never a retry of this one.
+    const quietEnd = bg?.sawSubResult && bg.waitingOnly && bg.tasks.length === 0;
+    if (!wasStop && !endingBg && !quietEnd && !this.sawTerminalByTurn.has(turn.id)) {
+      const empty = latest.assistantText.trim() === "" && latest.tools.length === 0;
+      const showStderr = thread.provider === "claude" ? empty : latest.assistantText.trim() === "";
+      const tail = showStderr && existsSync(latest.stderrPath) ? (() => { try { return readFileSync(latest.stderrPath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-3).join("\n"); } catch { return ""; } })() : "";
+      if (tail !== "") { finalStatus = "failed"; errorText = sanitizeDisplay(tail); }
+      else if (thread.provider === "claude" || empty) {
+        finalStatus = "interrupted";
+        errorText = thread.provider === "claude" ? CLAUDE_INTERRUPTED : "Turn ended before a response was recorded.";
+      }
     }
     let settledChanges = 0;
-    const settleSubResultUsage = thread.provider === "claude" && bg?.sawSubResult === true && latest.usage !== null && hasOpenDirectChatCharge(this.store, turn.id);
+    const settleSubResultUsage = (quietEnd || endingBg || wasStop) && bg?.sawSubResult === true && latest.usage !== null && hasOpenDirectChatCharge(this.store, turn.id);
     if (settleSubResultUsage) {
       this.store.transact(() => {
         settledChanges = Number(this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?").changes);
@@ -2023,8 +2058,12 @@ export class DirectChatHost {
   progressOf(turn: string) { return this.progress.get(turn); }
   /** The agent that answered so far, when a switch waits for its first message. */
   switchedFrom(thread: string) { return this.pendingSwitchFrom.get(thread); }
-  carriedRequests(thread: string) { return Object.entries(this.absorbedRequests()[thread] ?? {}); }
-  carriedTurn(thread: string, request: string) { return this.absorbedRequests()[thread]?.[request]; }
+  carriedRequests(thread: string) {
+    const saved = new Map(Object.entries(this.absorbedRequests()[thread] ?? {}));
+    for (const [request, turn] of carriedByThread(this.store, thread)) saved.set(request, turn);
+    return [...saved];
+  }
+  carriedTurn(thread: string, request: string) { return carriedRequest(this.store, thread, request) ?? this.absorbedRequests()[thread]?.[request]; }
 
   /** Rebuilds in-memory timeline and Claude background-work state from `[0, turn.byteOffset)` after a host restart. */
   private seedRunningTurnState(turn: DirectChatTurnRow, thread: DirectChatThreadRow): void {
@@ -2085,10 +2124,13 @@ export class DirectChatHost {
       }
     });
     if (!this.runningTimelines.has(turn.id)) this.runningTimelines.set(turn.id, timeline);
-    if (bg !== null && !this.backgroundByTurn.has(turn.id)) this.backgroundByTurn.set(turn.id, bg);
+    if (bg !== null && !this.backgroundByTurn.has(turn.id)) {
+      this.backgroundByTurn.set(turn.id, bg);
+      if (resetNext) this.resetOnNextTextDelta.add(turn.id);
+    }
   }
 
-  private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean {
+  private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean | "more" {
     if (!existsSync(turn.logPath)) return false;
     let fileSize: number; try { fileSize = statSync(turn.logPath).size; } catch { return false; }
     if (fileSize <= turn.byteOffset) return false;
@@ -2294,7 +2336,9 @@ export class DirectChatHost {
         if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
       };
-      if ((terminalNow || usageUpdated) && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
+      // The cursor must never advance past the only copy of Claude's session id.
+      if ((thread.provider === "claude" && nextSessionId !== null && nextSessionId !== thread.providerSessionId)
+        || ((terminalNow || usageUpdated) && hasOpenDirectChatCharge(this.store, turn.id))) this.store.transact(write); else write();
       if (progress) {
         this.progress.set(turn.id, progress);
         if (this.progress.size > 512) this.progress.delete(this.progress.keys().next().value!);
@@ -2305,7 +2349,7 @@ export class DirectChatHost {
         if (Number(stopped.changes)) this.signalStop(thread, turn);
       }
     }
-    return changed;
+    return nextOffset < fileSize ? "more" : changed;
   }
   private recomputeThreadUsageJson(thread: DirectChatThreadRow): string | null {
     const rows = this.qAll(`SELECT t.usage_json, s.agent, s.tokens_in, s.tokens_out, s.session_id, s.resumed_session,
@@ -2370,7 +2414,7 @@ export class DirectChatHost {
   private turnForRequest(threadId: string, requestId: string): DirectChatTurnRow | null {
     const own = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND request_id = ?", threadId, requestId);
     if (own) return this.mapTurn(own);
-    const carried = this.absorbedRequests()[threadId]?.[requestId];
+    const carried = this.carriedTurn(threadId, requestId);
     return carried === undefined ? null : this.reloadTurn(carried);
   }
   /** Take the messages `carried` held off the queue (newer ones stay), and remember which turn each request id went out in. */
