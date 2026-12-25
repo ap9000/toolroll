@@ -122,8 +122,9 @@ admits **every** local service. Linux isolates loopback and blocks host
 D-Bus, container and display sockets. Linux Codex commands cannot use the
 proxy and stay offline unless both Full access and open networking apply.
 
-**Checks and reviews.** Setup and checks normally run fenced. Fast builds
-and checks can use the owner’s GitHub credentials, including push access.
+**Checks and reviews.** Setup and checks normally run fenced. In Fast mode
+planning, scouting, builds and checks can use the owner’s GitHub credentials,
+including push access. Reviews never get them.
 [Sign-ins](../src/check-access.ts) gives checks specific Claude, Codex and
 GitHub credentials within the allowed network. Grant files by exact name,
 never a parent folder or symlink. Unsandboxed checks have the operator’s

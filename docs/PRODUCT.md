@@ -38,7 +38,7 @@ and no need to watch a transcript.
 ## Operating Context
 
 - Start in Home or Chat. Use project knowledge to plan. Track tasks in
-  Work and manage models, permissions, channels and people in Settings.
+  Home and manage models, permissions, channels and people in Settings.
   Approval covers the exact scope, model, permissions, checks and evidence.
   For eligible work, **Build** accepts the terms shown with the request.
   See [who can approve](SECURITY.md#who-can-approve).
