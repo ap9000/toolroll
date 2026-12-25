@@ -20,7 +20,7 @@ const source = z.enum(CARD_SOURCES);
 const repo = z.string().regex(/^r[0-9]{1,3}$/);
 const pick = z.array(z.string().max(40)).min(1).max(CARD_LIMITS.columns);
 /** What narrows a source: read by the sources, which check each against who is asking. */
-const narrowing = { repo: repo.optional(), task: z.string().max(200).optional(), state: z.enum(CARD_TASK_STATES).optional(), limit: z.int().min(1).max(CARD_LIMITS.rows).optional(), flow: z.int().min(1).optional(), days: z.int().min(1).max(90).optional() };
+const narrowing = { repo: repo.optional(), task: z.string().max(200).optional(), state: z.enum(CARD_TASK_STATES).optional(), includeOffline: z.boolean().optional(), limit: z.int().min(1).max(CARD_LIMITS.rows).optional(), flow: z.int().min(1).optional(), days: z.int().min(1).max(90).optional() };
 
 const schema = defineSchema(s => ({
   spec: s.object({
@@ -35,7 +35,7 @@ export const CARD_CATALOG = defineCatalog(schema, {
     Card: { props: z.strictObject({}), description: "The root. Its children are the card's parts in order. Its title comes from its first source." },
     Text: { props: z.strictObject({ text: z.string().min(1).max(CARD_LIMITS.text) }), description: "Your own words, shown as a plain paragraph. Never a place for figures you want read as records." },
     Fields: { props: z.strictObject({ source, facts: z.array(z.string().max(40)).min(1).max(CARD_LIMITS.facts).optional(), ...narrowing }), description: "Key facts from a source, filled by Toolroll. facts picks which." },
-    Table: { props: z.strictObject({ source, columns: pick.optional(), ...narrowing }), description: "Rows from a source, filled by Toolroll. columns picks which." },
+    Table: { props: z.strictObject({ source, columns: pick.optional(), ...narrowing }), description: "Rows from a source, filled by Toolroll. columns picks which. For builders, set includeOffline to true when asked for those offline over 30 days." },
     Notes: { props: z.strictObject({ source, ...narrowing }), description: "Saved words from a source, whole, one to a line: findings or handover (with task)." },
     Chart: { props: z.strictObject({ source, chart: z.enum(CARD_CHART_TYPES), ...narrowing }), description: "A chart of a source's numbers, filled by Toolroll: bar, pie, line or area." },
     Divider: { props: z.strictObject({}), description: "A line between parts." },

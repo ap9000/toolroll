@@ -7177,6 +7177,22 @@ export class Store {
                          run.role = 'reviewer'))`, row => ({ ...readTask(row), repo: optStr(row["repo"]), refId: Number(row["ref_id"]) }), BUILT_IN, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []), ...(taskIds === undefined ? [] : [JSON.stringify(taskIds)]), now.toISOString());
   }
 
+  /** One snapshot for the Lead's project totals and computer loads, before pagination.
+   * Only a current, live claim can attribute a running task to a computer. */
+  projectActivity(repos: readonly string[], now: Date) {
+    const projection = this.taskFamilyProjection(repos, false);
+    return this.mapAll(`${projection.sql}
+      SELECT o.repo, o.state, c.runner, COUNT(*) AS n FROM ordered o
+      LEFT JOIN claim c ON o.state = 'running' AND c.task_ref = o.ref_id AND c.released_at IS NULL AND c.expires_at > ?
+        AND c.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref = o.ref_id)
+      WHERE o.version_rank = 1 AND o.state IN ('running','queued','failed')
+        AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_ref = o.ref_id)
+      GROUP BY o.repo, o.state, c.runner`, row => ({
+        repo: String(row["repo"]), state: row["state"] as "running" | "queued" | "failed",
+        runner: optStr(row["runner"]), count: Number(row["n"]),
+      }), ...projection.params, now.toISOString());
+  }
+
   /** Aggregate families in SQL. A live older sibling counts the family once
    * as live, even if its newest execution is queued or already finished. */
   taskFamilyCounts(admitted: readonly string[] | null, includeUnplaced: boolean, now: Date, liveTasks: readonly string[]) {

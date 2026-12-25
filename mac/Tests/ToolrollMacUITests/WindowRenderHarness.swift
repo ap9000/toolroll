@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import ToolrollCore
 import ToolrollSharedUI
+import enum ToolrollShared.SharedDemoFixtures
 import struct ToolrollShared.CanvasPageDetail
 import struct ToolrollShared.CanvasPageHistory
 import struct ToolrollShared.PageEvidence
@@ -38,6 +39,12 @@ func renderWindowsForReview() async throws {
     let only = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_ONLY"]
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let demoChat = try #require(DemoFixtures.directChatThreads.first)
+    let builders = try SharedDemoFixtures.decode("lead-builders", as: LeadChatCard.self)
+    #expect(builders.card?.blocks.count == 3)
+    let builderMessages = [
+        LeadMessage(id: 55, role: "operator", text: "What are you working on?"),
+        LeadMessage(id: 56, role: "assistant", text: "", cards: [builders]),
+    ]
     var shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
         ("activity", CGSize(width: 340, height: 400), { AnyView(ActivityPopover(store: $0)) }, { _ in }),
         ("chat", CGSize(width: 1000, height: 820), { store in
@@ -101,6 +108,13 @@ func renderWindowsForReview() async throws {
         }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
+        ("lead-builders", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            LeadWorkFixtures.open($0, builderMessages)
+        }),
+        ("lead-builders-narrow", CGSize(width: 340, height: 720), { AnyView(InspectorView(store: $0)) }, {
+            LeadWorkFixtures.open($0, builderMessages)
+            $0.toggleInspector(tab: .lead)
+        }),
         ("lead-past", CGSize(width: 1000, height: 640), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { s in s.openLeadCanvas(); s.pastLeadChat = DemoFixtures.pastLeadChat }),
         ("lead-working", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
             LeadWorkFixtures.open($0, [LeadWorkFixtures.question], live: LeadWorkFixtures.turn(now: "Reading “Fix checkout totals”"),

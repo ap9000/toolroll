@@ -318,6 +318,15 @@ actor DemoChatBook {
     }
 
     private static func leadSeed() -> [PhoneChatMessage] {
+        #if DEBUG
+        let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
+        if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),
+           let card = try? SharedDemoFixtures.decode(quiet ? "lead-quiet" : "lead-builders", as: PhoneChatCard.self) {
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "What are you working on?", createdAt: now(),
+                                     delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: "", createdAt: now(), cards: [card])]
+        }
+        #endif
         let earlier = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_600))
         let mid = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_570))
         let later = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_540))

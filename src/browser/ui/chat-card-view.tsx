@@ -1,7 +1,10 @@
 /** Native React renderers for structured `ChatCard` and `BrowserCardBlock[]` card bodies. */
 import { Fragment } from "react";
 import type { BrowserCardBlock, BrowserCardSpan } from "../../browser-workspace.js";
-import type { ChatCard, ChatCardBlock } from "../../contracts/chat-card.js";
+import { activityAge, activitySummary, computerLoad } from "../../card-activity.js";
+import { useNow } from "../live-task.js";
+import { KDisclose } from "./kit/k-disclose.js";
+import type { CardActivity, ChatCard, ChatCardBlock } from "../../contracts/chat-card.js";
 
 const LEAD_NOTE_WORDS = "The lead's note, not Toolroll's records";
 const REPORT_WORDS = "Reported by the agent, not Toolroll's records";
@@ -49,8 +52,41 @@ function CardChart({ block }: { block: Extract<ChatCardBlock, { kind: "chart" }>
   </figure>;
 }
 
+function Activity({ activity, asOf }: { activity: CardActivity; asOf: string }) {
+  const updated = activityAge(asOf, new Date(useNow(60_000)));
+  const counts = (one: CardActivity | CardActivity["projects"][number]) => {
+    const { failure, detail } = activitySummary(one, one === activity);
+    return <>{failure && <span className="tc-failed">{failure}</span>}{detail}</>;
+  };
+  return <div className="tc-activity so-native-region">
+    <div><h3>{activity.running} running</h3>{counts(activity)}</div>
+    {activity.computers.length > 0 && <div className="tc-group">
+      {activity.computers.map((one, index) => {
+        const { name, online, running, capacity } = one, load = computerLoad(one);
+        return <div key={index} role="group" aria-label={`${name}, ${load}${online && capacity ? " running" : ""}`}>
+          <div className="tc-load" aria-hidden="true"><strong>{name}</strong><span>{load}</span></div>
+          {online && capacity > 0 && <div className="tc-meter" aria-hidden="true">
+            {capacity > 16 ? <span><i style={{ width: `${Math.min(100, running / capacity * 100)}%` }} /></span>
+              : Array.from({ length: capacity }, (_, i) => <span key={i}>{i < running && <i />}</span>)}
+          </div>}
+        </div>;
+      })}
+    </div>}
+    {(activity.projects.length > 0 || activity.idle.length > 0) && <div className="tc-group">
+      {activity.projects.map((one, index) => <div key={index} className="tc-load">
+        <span>{one.name}</span><span>{counts(one)}</span>
+      </div>)}
+      {activity.idle.length > 0 && <KDisclose summary={`${activity.idle.length} more`}>
+        <div className="tc-group">{activity.idle.map((name, index) => <span key={index}>{name}</span>)}</div>
+      </KDisclose>}
+    </div>}
+    {updated && <time dateTime={asOf}>{updated}</time>}
+  </div>;
+}
+
 /** Renders a Toolroll `ChatCard` identically to `webCardHtml` (`src/card-render.ts`). */
 export function ChatCardView({ card }: { card: ChatCard }) {
+  if (card.activity) return <Activity activity={card.activity} asOf={card.asOf} />;
   const sourced = card.blocks.some(one => one.kind !== "text" && one.kind !== "divider");
   const marked = card.blocks.some(one => one.kind === "text" || ((one.kind === "table" || one.kind === "notes") && one.origin === "report"));
   const asOfWords = `${marked ? "Parts not marked otherwise are from Toolroll's records" : "From Toolroll's records"} · ${card.asOf.slice(0, 16).replace("T", " ")} UTC`;

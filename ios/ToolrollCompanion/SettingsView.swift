@@ -4,7 +4,7 @@ import UserNotifications
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
 
-private enum SettingsPage: String {
+enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
     case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
     case whatsNew = "What's new"
@@ -52,6 +52,7 @@ struct SettingsView: View {
     @AppStorage("toolroll.fullResolution") private var fullResolution = false
     @Bindable var appState: CompanionAppState
     var terminalSetup = false
+    var initialPage: SettingsPage?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.scenePhase) private var phase
@@ -154,6 +155,10 @@ struct SettingsView: View {
             if terminalSetup {
                 destination(SettingsLink(.approvals, "Set up passkey", "enroll"))
                     .toolbar { Button("Done") { dismiss() } }
+            } else if let initialPage {
+                destination(SettingsLink(initialPage))
+                    .toolbar { closeButton }
+                    .onChange(of: appState.chatScope) { _, _ in dismiss() }
             } else { settingsHome }
         }
         .themedSheetBackground()

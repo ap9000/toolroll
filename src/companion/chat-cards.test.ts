@@ -153,6 +153,32 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(saveTrayDraft(store, limited, "alex", `ask:${turn}`, { option: 0 }, T0)).toMatchObject({ ok: false, status: 404 });
   });
 
+  test("a phone gets only reachable information cards, with complete rows inside its byte budget", () => {
+    const chat = harness(), phone = pairPhone("dev-view");
+    const row = Array(6).fill("界".repeat(80)) as string[];
+    const table = { kind: "table", heading: "Builders", origin: "records", columns: row.map(() => ({ label: "Builder", numeric: false })), rows: [row], more: 3 };
+    const view = { version: 1, title: "Builders", asOf: T0.toISOString(), repos: [REPO], blocks: [table],
+      buttons: [{ label: "Open task", path: "/t/t-1" }], actions: [{ proposal: 1, label: "Start" }] };
+    const post = (changes: Record<string, unknown>) => card("control", { control: "card", card: { ...view, ...changes }, plain: "Saved words" });
+    const fits = post({}), large = post({ blocks: [{ ...table, rows: Array(20).fill(row) }] });
+    const hidden = post({ repos: [REPO, "/private"], title: "Private" });
+    const legacy = post({ version: 2 });
+    const cards = cardsOf(chat, phone) as (Shown & { card?: typeof view })[];
+    expect(cards.some(one => one.id === hidden)).toBe(false);
+    expect(JSON.stringify(cards)).not.toContain(REPO);
+    const small = cards.find(one => one.id === fits)!;
+    expect(small).toMatchObject({ task: null, card: { blocks: [table], buttons: view.buttons } });
+    expect(small.canConfirm).toBeUndefined();
+    expect(cards.find(one => one.id === legacy)?.lines).toEqual(["Saved words"]);
+    const big = cards.find(one => one.id === large)!;
+    expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThanOrEqual(24 * 1024);
+    const kept = big.card!.blocks[0]!;
+    expect(kept.rows.length).toBeGreaterThan(0);
+    expect(kept.rows.length).toBeLessThan(20);
+    expect(kept.rows).toEqual(Array(kept.rows.length).fill(row));
+    expect(kept.more).toBe(23 - kept.rows.length);
+  });
+
   test("the Lead's question reaches the phone with its choices, and closes once its owner answers", () => {
     const chat = harness(), phone = pairPhone("dev-ask");
     const turn = store.getLeadProposal(card("control", { control: "task", task: "t-1", taskTitle: "Old title" }))!.turn;

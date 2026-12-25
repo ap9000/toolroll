@@ -1451,6 +1451,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public let label: String
     public let state: String
     public let data: Bool
+    public let card: ChatCard?
     public let lines: [String]
     public let said: String?
     public let note: String?
@@ -1478,6 +1479,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         self.label = label
         self.state = state
         self.data = data
+        self.card = nil
         self.lines = lines
         self.said = said
         self.note = note
@@ -1495,6 +1497,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
         data = try c.decodeIfPresent(Bool.self, forKey: .data) ?? false
+        card = data ? try? c.decodeIfPresent(ChatCard.self, forKey: .card) : nil
         lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
         said = try? c.decodeIfPresent(String.self, forKey: .said)
         note = try? c.decodeIfPresent(String.self, forKey: .note)

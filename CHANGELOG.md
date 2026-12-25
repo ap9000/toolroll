@@ -16,6 +16,8 @@ A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 - **Calmer Needs you.** Shared blockers appear once, reviews file fewer follow-ups, and you can select similar tasks to accept, retry or archive together.
 - **Live build updates.** iPhone Live Activities follow builds in the background. Mac and terminal views catch up after a disconnect.
 ### New
+- **Work in progress.** Ask the Lead what’s running to see busy computers, failed tasks and queued work by project.
+- **Lead chat views.** Read tables, charts, facts and notes right in chat on iPhone and Mac.
 - **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
   The review shows what starts it and every step before you say yes.
 - **Quick under load.** Toolroll keeps answering while its background upkeep waits for the database.

@@ -28,6 +28,29 @@ func helloWithoutFeatures() throws {
 
 // MARK: - Models
 
+@Test func informationCardRoundTrip() throws {
+    let view = try SharedDemoFixtures.decode("lead-builders", as: PhoneChatCard.self)
+    let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(view))
+    let card = try #require(saved.card)
+    #expect(card.blocks.count == 3)
+    let counts = card.blocks.compactMap { block -> Int? in
+        if case let .table(_, _, _, rows, _) = block { return rows.count }
+        return nil
+    }
+    #expect(counts == [2, 10])
+    let activity = try #require(card.activity)
+    #expect(activity.running == 3 && activity.failed == 1 && activity.queued == 4)
+    #expect(activity.computers.first?.capacity == 8)
+    #expect(activity.projects.first?.failed == 1)
+    #expect(activity.idle.count == 5)
+    let quiet = try SharedDemoFixtures.decode("lead-quiet", as: PhoneChatCard.self)
+    #expect(quiet.card?.activity?.running == 0)
+    #expect(quiet.card?.activity?.idle.count == 8)
+    let legacy = try JSONDecoder().decode(PhoneChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
+    #expect(legacy.label == "Builders")
+    #expect(legacy.card == nil)
+}
+
 @Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
     let legacy = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1"}"#
     let card = try JSONDecoder().decode(PhoneChatCard.self, from: Data(legacy.utf8))

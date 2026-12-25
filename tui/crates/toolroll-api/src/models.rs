@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "15f8577a7b219881f1a6cf9e254617683bb9a00ca86cc5bca2fb661129568adf";
+    "25bae6a82d56245571d77e51af32c649137723485bc0c0016bf6aa899e1d5892";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1331,6 +1331,35 @@ pub struct LeadWork {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CardComputer {
+    pub name: String,
+    pub online: bool,
+    pub running: i64,
+    pub capacity: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardProject {
+    pub name: String,
+    pub running: i64,
+    pub failed: i64,
+    pub queued: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardActivity {
+    pub running: i64,
+    pub failed: i64,
+    pub queued: i64,
+    pub computers: Vec<CardComputer>,
+    pub projects: Vec<CardProject>,
+    pub idle: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatCardFact {
     pub label: String,
     pub value: String,
@@ -1403,6 +1432,8 @@ pub struct ChatCard {
     pub title: String,
     pub as_of: String,
     pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<CardActivity>,
     pub blocks: Vec<ChatCardBlock>,
     pub buttons: Vec<ChatCardButton>,
     pub actions: Vec<ChatCardAction>,

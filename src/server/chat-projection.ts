@@ -22,7 +22,7 @@ import type {
   BrowserReplyInline,
   BrowserThreadExtra,
 } from "../browser-workspace.js";
-import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "../chat-card.js";
+import { publicCard, cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "../chat-card.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "../chat-actions.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "../chat-controls.js";
 import { CHAT_TASK_ACTIONS, isChatTaskAction } from "../chat-task-actions.js";
@@ -425,7 +425,8 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     return { id: view.id, kind: view.kind, label: "Question closed", state: view.state as BrowserActionCard["state"], body: closedBody, said: null, links: [], primary: null, dismissable: false, note: null };
   }
   if (isCardProposal(view)) {
-    const shown = cardOfProposal(view);
+    const saved = cardOfProposal(view);
+    const shown = saved && publicCard(saved, view.id);
     const links = shown?.buttons.map(one => ({ label: one.label, href: one.path })) ?? [];
     const label = shown?.title ?? "Card";
     const cardBody: BrowserCardBlock[] = shown === null ? [{ kind: "p", parts: [cardPlainOf(view)] }] : [{ kind: "chat-card", card: shown }];

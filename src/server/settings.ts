@@ -1,5 +1,6 @@
 import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
+import { cardButtonProject } from "../chat-card.js";
 import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
@@ -471,14 +472,18 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   async function skillsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
-    const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
+    const chosen = url.searchParams.has("cardButton") ? cardButtonProject(store, who.name, projects, url)
+      : url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
+    if (chosen === null) return refuse(response, who, 404, "That project link is no longer available.", "/projects");
     if (chosen && !projects.includes(chosen)) return refuse(response,who,403,"That project is outside your access.","/projects");
     return skillsScreen(ctx, chosen, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }, 200);
   }
   async function toolsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
-    const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
+    const chosen = url.searchParams.has("cardButton") ? cardButtonProject(store, who.name, projects, url)
+      : url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
+    if (chosen === null) return refuse(response, who, 404, "That project link is no longer available.", "/projects");
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     const kit = kitOf(url.searchParams.get("kit") ?? "")?.id ?? null, wanted = (oneClickOf(url.searchParams.get("connect") ?? "") ?? localConnectOf(url.searchParams.get("connect") ?? ""))?.id ?? null;
     const approver = who.role === "approver" && who.via === "cookie";
