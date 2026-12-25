@@ -51,7 +51,8 @@ process.once("disconnect", () => {
 });
 
 const start = new Promise<unknown>(resolve => {
-  const timer = setTimeout(() => resolve(null), 60_000);
+  // A worker may wait for a slow console: `up` sends its start or stops it, and losing `up` ends it (above).
+  const timer = process.argv[2] === "worker" ? undefined : setTimeout(() => resolve(null), 60_000);
   process.once("message", value => { clearTimeout(timer); resolve(value); });
 });
 // Load the worker's command and long-running services while the console binds. Pin the module before loading

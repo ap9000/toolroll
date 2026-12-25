@@ -9913,6 +9913,8 @@ async function upCommand(
     prewarm = split && !updateAdmissionPaused(store.raw()) && !updateActivationGated(stateDir) && readActiveUpdateJournal(stateDir) === null;
   } catch { /* If update state can't be read, start in order. */ }
   const waitingWorker = prewarm ? launchWorker(new Promise<boolean>(resolve => { allowWorkerStart = resolve; })) : null;
+  let waitingEnded = false;
+  void waitingWorker?.done.then(() => { waitingEnded = true; });
   const consoleReady = await Promise.race([
     consoleRole.ready,
     forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
@@ -10042,7 +10044,8 @@ async function upCommand(
 
   try {
     if (!stopping) {
-      workerRole = waitingWorker ?? launchWorker();
+      // One that ended while it waited had no start and owned nothing: start another, in order.
+      workerRole = waitingWorker !== null && !waitingEnded ? waitingWorker : launchWorker();
       if (waitingWorker) allowWorkerStart(true);
       const workerReady = await Promise.race([
         workerRole.ready,

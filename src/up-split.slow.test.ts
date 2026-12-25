@@ -152,6 +152,25 @@ describe("toolroll up as two processes", () => {
     } finally { launches.unsubscribe(observe); }
   });
 
+  test("a worker that dies while it waits for the console is replaced once the console is ready", async () => {
+    const launches = channel("child_process");
+    const workers: number[] = [];
+    const observe = (event: unknown) => {
+      const child = (event as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (!child.spawnargs.at(-2)?.endsWith("up-role-child.js") || child.spawnargs.at(-1) !== "worker") return;
+        if (workers.push(child.pid!) === 1) child.kill("SIGKILL");
+      });
+    };
+    launches.subscribe(observe);
+    try {
+      expect(await startUp(PORT, ["--for", "500"]).running, lines.join("\n")).toBe(0);
+      expect(workers).toHaveLength(2);
+      expect(workers.some(alive)).toBe(false);
+      expect(liveLease()).toBeUndefined();
+    } finally { launches.unsubscribe(observe); }
+  });
+
   test("console and worker are each their own ready process; a frozen worker never holds a console response; a stop drains both", async () => {
     const up = startUp(PORT, ["--project-root", base]);
     try {

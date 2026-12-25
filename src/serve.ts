@@ -1698,8 +1698,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const claude = answers[0]?.state ?? "unverified", codex = answers[1]?.state ?? "unverified";
         // Claude Code's and Codex's own answers are published as soon as they are read, as before: the detection of every
         // other agent can take longer than a person's Check again waits (8 s), and the rows must not keep the last answer.
-        localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
-        filingRetry = !filing && !localSignIn.signedIn && options.leadByDefault === true && !store.isDemo()
+        // A sign-in still held is shown as one everywhere, and is asked again at the regular time, not on every pass.
+        const shown = { claude: claudeSeen?.state ?? claude, codex: codexSeen?.state ?? codex };
+        localSignIn = { at: Date.now(), signedIn: Object.values(shown).some(state => SIGNED_IN_STATES.has(state)), states: shown };
+        filingRetry = !filing && ![claude, codex].some(state => SIGNED_IN_STATES.has(state)) && options.leadByDefault === true && !store.isDemo()
           && answers.some(value => value?.timedOut && (observed.get(value) ?? 0) > before);
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
@@ -2817,10 +2819,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
         // it is asked again on every pass, not two minutes later: the welcome would say "couldn't check" all that time.
         const regular = options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS;
-        // Not while a sign-in seen minutes ago is still shown (heldSignIn): the regular check is soon enough for that.
-        const at = clock().getTime();
-        const held = [...signedInSeen.values()].some(seen => at - seen.at < SIGNED_IN_HOLD_MS);
-        const unread = localSignIn !== null && !localSignIn.signedIn && !held && Object.values(localSignIn.states).includes("unverified");
+        const unread = localSignIn !== null && !localSignIn.signedIn && Object.values(localSignIn.states).includes("unverified");
         if (unread || now - agentsCheckedAt >= regular) {
           agentsCheckedAt = now;
           // Asked again past the checks' short cache, which would only repeat the answer that couldn't be read.
@@ -2834,7 +2833,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     void signInChecks.runNow();
     backgroundChecks = startMaintenance({ ...schedule,
       run: () => consoleFolders(options, identities, async () => {
-        const waits: Promise<unknown>[] = [signInPass];
+        const signInsAsked = signInPass.catch(() => {}); // Its failure never cuts this pass short.
+        const waits: Promise<unknown>[] = [signInsAsked];
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
         waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(() => Date.now() >= libraryFirstAt ? syncLibrary() : undefined));
         integrations.refreshIfDue();
@@ -2905,7 +2905,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
           // Wait for this pass's answer, then verify again just before starting Codex. The shared connection checker
           // joins any in-flight probe for the same credentials, including one from the next sign-in pass.
-          if (lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) waits.push(signInPass.then(() => {
+          if (lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) waits.push(signInsAsked.then(() => {
             if (leadClosing || !SIGNED_IN_STATES.has(knownConnections.get("codex")?.state ?? "")) return;
             return lastChecks.run(`codex-tools:${repo}`, async () => SIGNED_IN_STATES.has((await connectionCheck("codex", true)).state) ? codexServers(repo) : null);
           }));
