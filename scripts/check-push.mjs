@@ -81,7 +81,7 @@ export function pushPlan(root, ref = "") {
   const scans = files.filter(({ text }) => scansRepo(text)).map(({ file }) => file);
   const tests = files.filter(({ file, found }) => scans.includes(file) || named.has(file) || changed.includes(file)
     || [...found].some(word => uses.get(word) <= COMMON_WORD_TESTS)).map(({ file }) => file);
-  return { base, scans, tests, ios: changed.some(file => /^(ios|swift)\//.test(file)) };
+  return { base, scans, tests, ios: changed.some(file => /^(?:(?:ios|swift)\/|\.github\/workflows\/ios|THIRD_PARTY_NOTICES\.md$)/.test(file)) };
 }
 
 // Stream command output to separate logs. Wait for every exit, including launch failures.

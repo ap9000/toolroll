@@ -2386,9 +2386,11 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     if (latest.conclusion === "skipped") {
       const optional = !required.includes(name) && latest.app === "github-actions";
       const skipped = `${name} (skipped: a release needs it run on this exact commit)`;
-      // Our release branches build the app on this Mac before push. Only the standing skip is excused, so earlier failures stay in history.
+      // Our release branches build the app on this Mac before push. A skip proves nothing, so it never hides an attempt on this commit that failed or didn't finish.
       if (name === IOS_APP_BUILD) {
-        if (optional && workflowIs(latest.workflowPath, ".github/workflows/ios.yml")) iosBuildSkipped = true;
+        const unproven = valid.some(run => run.name === IOS_APP_BUILD && !standing.has(run) && run.conclusion !== "skipped"
+          && (run.status !== "completed" || run.conclusion !== "success"));
+        if (optional && !unproven && workflowIs(latest.workflowPath, ".github/workflows/ios.yml")) iosBuildSkipped = true;
         else failed.push(skipped);
         continue;
       }
