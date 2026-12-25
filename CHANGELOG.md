@@ -5,7 +5,7 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## 0.9.220 — 2026-12-24
+## 0.9.221 — 2026-12-24
 
 Calmer reviews, clearer task status and a steadier chat.
 
@@ -22,6 +22,7 @@ Calmer reviews, clearer task status and a steadier chat.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - **Task and project chats** show pins and earlier messages again.
 - **Stopping a worker** frees its project within seconds, even when the database is busy.
+- **Stopping an agent on Linux** no longer says it is still running because another program was just starting.
 
 ## 0.9.219 — 2026-12-24
 
