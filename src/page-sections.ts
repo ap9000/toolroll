@@ -4,15 +4,17 @@ import { pageFence, type PageSectionRef, type SectionChange } from "./contracts/
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 type Span = PageSectionRef & { start: number; content: number; end: number; checks: { offset: number; label: string }[] };
 
+// The breaks pageParts sees with /^.*$/gm: an option it shows is always a section here too.
+const BREAK = /\r\n|[\n\r\u2028\u2029]/g, LINES = /(.*)(?:\r\n|[\n\r\u2028\u2029]|$)/g;
+
 /** Each ATX heading owns the text up to the next heading, including blank lines.
  * Keep original string offsets so slicing never normalizes CRLF or Unicode. */
 export function pageSections(body: string) {
   const spans: Span[] = [];
   const parents: { level: number; title: string; id: string }[] = [];
-  let fence = "", offset = 0, current: Span | undefined;
-  for (const line of body.split("\n")) {
-    const start = offset, text = line.replace(/\r$/, "");
-    offset = Math.min(body.length, start + line.length + 1);
+  let fence = "", current: Span | undefined;
+  for (const line of body.matchAll(LINES)) {
+    const start = line.index, text = line[1]!;
     const marker = pageFence(text, fence);
     if (marker) { fence = fence ? "" : marker; continue; }
     if (fence) continue;
@@ -27,7 +29,7 @@ export function pageSections(body: string) {
       parents.push({ level, title: name, id: sectionId });
       const path = parents.map(h => h.title);
       if (current) current.end = start;
-      current = { sectionId, path, sectionDigest: "", start, content: offset, end: body.length, checks: [] };
+      current = { sectionId, path, sectionDigest: "", start, content: start + line[0].length, end: body.length, checks: [] };
       spans.push(current);
     } else if (current) {
       const check = /^(\s*(?:[-+*]|\d+[.)])[ \t]+\[)[ xX]\][ \t]+(.+)$/.exec(text);
@@ -49,7 +51,7 @@ export function changeSection(body: string, edit: SectionChange) {
   const { start, content, end } = span;
   const old = body.slice(content, end);
   const newline = body.slice(start, end).includes("\r\n") ? "\r\n" : "\n";
-  let value = edit.value.replace(/\r?\n/g, newline);
+  let value = edit.value.replace(BREAK, newline);
   if (edit.operation === "toggle") {
     const matches = span.checks.filter(c => c.label === value);
     if (matches.length !== 1) return null;

@@ -1,3 +1,4 @@
+import { changeSection, pageSections } from "./page-sections.js";
 import fs, { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -536,4 +537,14 @@ test("two processes saving the same digest cannot both pass the final comparison
     expect((await other.exit)[0]).toBe(2);
     expect(readPage(repo, "race")).toMatchObject({ page: { body: "one" } });
   } finally { first.child.stdin!.destroy(); }
+});
+
+test.each(["\r", "\u2028", "\u2029"])("a line break of any kind can't slip an option past a section edit (%j)", mark => {
+  const body = "## Plan\nShip it.\n\n## Option A: Now\nFast.\n";
+  const [plan] = pageSections(body);
+  const edit = { sectionId: plan!.sectionId, sectionDigest: plan!.sectionDigest, operation: "append" as const };
+  expect(changeSection(body, { ...edit, value: `Done.${mark}## Option B: Later\nSlow.` })).toBeNull();
+  expect(changeSection(body, { ...edit, value: `One.${mark}Two.` })).toBe("## Plan\nShip it.\n\nOne.\nTwo.\n## Option A: Now\nFast.\n");
+  // One already in the file is a section of its own, as the Page shows it.
+  expect(pageSections(`Intro${mark}## Option B: Later${mark}Slow.`).map(s => s.path)).toEqual([["Option B: Later"]]);
 });
