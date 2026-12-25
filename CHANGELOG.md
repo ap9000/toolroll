@@ -22,6 +22,7 @@ Calmer reviews, clearer task status and a steadier chat.
 - **Chat history** stays in order after reconnecting, and Show earlier works after switching conversations.
 - **Task and project chats** show pins and earlier messages again.
 - **Stopping a worker** frees its project within seconds, even when the database is busy.
+- **Stopping an agent on Linux** no longer says it is still running because another program was just starting.
 
 ## 0.9.219 — 2026-12-24
 

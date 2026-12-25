@@ -142,6 +142,29 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
     expect(other.log).toEqual([]);
   });
 
+  test("another program that can't be read for a moment doesn't fail a stop; one that stays unreadable still does", async () => {
+    const launch = custody({ namespaces: ["pid:[4026532042]@s1001"] }), uid = process.getuid!();
+    // `reads` looks at the neighbour fail, then it shows a sandbox of its own, or the agent's.
+    const neighbour = (reads: number, shows: string) => {
+      const os = fakeOS([row(P(900), { uid, start: "s3000" })], { platform: "linux" }), read = os.io.namespaceOf;
+      let looks = 0;
+      os.io.namespaceOf = pid => pid !== P(900) ? read(pid) : ++looks <= reads ? "unreadable" : os.table.has(pid) ? shows : null;
+      return os;
+    };
+    const brief = neighbour(2, "pid:[4026532099]");
+    expect(await stopCustody(launch, brief.io)).toMatchObject({ verified: true, how: "none-left" });
+    expect(brief.log).toEqual([]);
+    expect(brief.table.has(P(900))).toBe(true);
+    const stuck = neighbour(Infinity, "");
+    expect(await stopCustody(launch, stuck.io)).toMatchObject({ verified: false, why: `process ${P(900)}'s namespace couldn't be read` });
+    expect(stuck.log).toEqual([]);
+    // Unreadable at first, then seen in the agent's own sandbox: it is stopped, never passed over.
+    const hidden = neighbour(2, "pid:[4026532042]");
+    hidden.table.set(P(900), row(P(900), { uid, start: "s1001" }));
+    expect(await stopCustody(launch, hidden.io)).toMatchObject({ verified: true });
+    expect(hidden.log).toEqual([`SIGSTOP ${P(900)}`, `SIGKILL ${P(900)}`]);
+  });
+
   describe.runIf(process.platform === "darwin" || process.platform === "linux")("real OS processes", () => {
     let dir: string, folder: string; const children: ChildProcess[] = [], io = realCustodyIO(() => null);
     beforeEach(() => { dir = mkTempDir(tempDirs, "so-custody-"); folder = join(dir, "threads", "t"); mkdirSync(join(folder, "repo"), { recursive: true }); });
