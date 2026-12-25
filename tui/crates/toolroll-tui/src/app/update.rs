@@ -1571,7 +1571,15 @@ impl App {
         // Worktree edits need not grow the log. Keep a timed diff read even while connected.
         if self.ticks.is_multiple_of(16) {
             fx.extend(self.live_diff());
-            if !self.live_up {
+            // CPU and memory can change without a log or state event.
+            if !self.live_up
+                || (self.mode == Mode::LiveFleet
+                    && self
+                        .fleet
+                        .tiles
+                        .iter()
+                        .any(|t| t.local == Some(true) && t.ended_at.is_none()))
+            {
                 fx.extend(self.refresh_fleet());
             }
         }

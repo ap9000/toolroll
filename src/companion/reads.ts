@@ -20,6 +20,7 @@ import { directChatProviderLabel, isDirectChatProvider } from "../agent-thread/d
 import type { SessionViewState } from "../contracts/session-view.js";
 import { directThreadRoom, phoneChatText } from "./direct-chat.js";
 import { ACTIVITY_WORDS } from "../activity-line.js";
+import { withSessionUsage } from "../session-usage.js";
 import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
@@ -626,8 +627,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { version: ENGINE_API_VERSION, card: releaseCardView(built.card) };
     }),
 
-    agentsLive: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, []);
+    agentsLive: (principal, params) => asDevice(principal, async () => {
+      onlyKeys(params, ["usage"]);
+      if (params["usage"] !== undefined && typeof params["usage"] !== "boolean") refuse("invalid_params", "usage must be a boolean");
       const canSee = (run: { taskRef: number; repo: string | null }) =>
         run.repo !== null && runtime.visible(run.repo) && store.accountCanAccess(principal.accountName, run.repo);
       const tiles = agentsLiveOf(store, runtime.clock(), {
@@ -635,7 +637,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         localRunner: runtime.options.localRunner,
         evidenceRoot: runtime.evidenceRoot,
       });
-      const shown = tiles.filter(tile => {
+      const sampled = params["usage"] === true ? await withSessionUsage(store, tiles) : tiles;
+      const shown = sampled.filter(tile => {
         const run = store.getRun(tile.runId);
         const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
         return run !== null && repo !== null && runtime.runVisible(run) && runtime.visible(repo) && store.accountCanAccess(principal.accountName, repo);
@@ -654,6 +657,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         version: ENGINE_API_VERSION,
         tiles: shown.map(tile => ({
           ...activity.get(tile.runId),
+          ...(tile.cpuPercent !== undefined ? { cpuPercent: tile.cpuPercent, rssBytes: tile.rssBytes } : {}),
           runId: tile.runId,
           taskId: tile.taskId,
           role: tile.role,

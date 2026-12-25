@@ -1807,7 +1807,7 @@ impl Client {
     /// Live Fleet overview of currently running and recently ended agents (`GET /agents/live`).
     pub async fn agents_live(&self) -> Result<crate::LiveFleetResponse, ApiError> {
         versioned(
-            self.get::<crate::LiveFleetResponse>("/agents/live", "the live fleet")
+            self.get::<crate::LiveFleetResponse>("/agents/live?usage=1", "the live fleet")
                 .await?,
             |r| r.version,
         )

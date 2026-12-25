@@ -79,6 +79,7 @@ public struct ThreadLive: Decodable, Sendable {
 
 public struct ThreadCard: Identifiable, Equatable, Sendable {
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
+    public private(set) var runId: Int?
     public let id: Destination
     public let title: String
     public let agent: String
@@ -151,6 +152,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
 
     public init(_ row: WorkRow, tile: LiveFleetTile?) {
         id = .task(row.id)
+        if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title
         let kind = row.kind
         let afterBuild = ["Checking", "Reviewing"].contains(kind.word(for: row))

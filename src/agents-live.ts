@@ -42,6 +42,9 @@ export type AgentLiveTile = {
   /** Latest concise activity / status / open tool 1-liner for Quick Peek. */
   now?: string | null;
   current?: NowCard;
+  /** Only on an explicit foreground read, for a running local group. */
+  cpuPercent?: number;
+  rssBytes?: number;
   /** Distinct subagent helper streams seen in this run's `.sub.jsonl` (when local). */
   subagentCount?: number;
   /** Changed file count observed in the worktree (`agent_now.diff_files`). */

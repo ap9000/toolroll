@@ -188,6 +188,9 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
       model: "sonnet",
     });
     expect(res.tiles.some(t => t.runId === hiddenRun)).toBe(false);
+    // No saved process for these runs. The phone can ask for usage without
+    // gaining another project or getting invented zeros.
+    expect(await reads.agentsLive!(beaPrincipal, { usage: true })).toEqual(res);
   });
 
   test("run.diff returns live worktree diff, file hunks, sealed fallback, and denies hidden runs", async () => {

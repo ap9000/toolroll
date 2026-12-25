@@ -146,6 +146,7 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
+            .runningUsage(appState, visible: appState.leadChat.tab == .work && path.isEmpty && !showActivity && (filter == .running || filter == .all))
             .softTopScrollEdge()
             .composerBar {
                 if !appState.isTerminal {
@@ -405,6 +406,7 @@ struct WorkInboxView: View {
                     ProgressView()
                 }
             }
+            .runningUsage(appState, visible: showActivity)
             .navigationTitle("Activity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -468,6 +470,9 @@ struct WorkInboxView: View {
                 VStack(alignment: .leading) {
                     Text(item.title).font(.body.weight(.medium))
                     if let project = item.project { Text(project).font(.footnote).foregroundStyle(.secondary) }
+                    if row.kind == .running, let tile = appState.liveTile(for: row.id), tile.isActive {
+                        SessionUsageLabel(run: tile.runId)
+                    }
                 }
                 Spacer(minLength: 0)
                 RowPin(appState.lists["task:" + row.id] == .pinned)

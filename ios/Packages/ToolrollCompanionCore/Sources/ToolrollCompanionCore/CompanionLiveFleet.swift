@@ -80,6 +80,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let now: String?
     public let plan: LivePlan?
     public let subagentCount: Int
+    public private(set) var usage: SessionUsage?
     public let changedFiles: Int
     public let insertions: Int?
     public let deletions: Int?
@@ -182,6 +183,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         struct Current: Decodable { let text: String }
         now = try (try? c.decode(Current.self, forKey: .current))?.text ?? c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = max(0, try c.decodeIfPresent(Int.self, forKey: .subagentCount) ?? 0)
+        usage = try? SessionUsage(from: decoder)
         changedFiles = max(0, try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0)
         insertions = try c.decodeIfPresent(Int.self, forKey: .insertions)
         deletions = try c.decodeIfPresent(Int.self, forKey: .deletions)
@@ -200,6 +202,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try usage?.encode(to: encoder)
         try c.encode(runId, forKey: .runId)
         try c.encode(taskId, forKey: .taskId)
         try c.encode(title, forKey: .title)

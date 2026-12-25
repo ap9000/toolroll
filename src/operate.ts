@@ -419,7 +419,8 @@ import {
   type Runner as CommandRunner,
 } from "./builder.js";
 import { plan as planTask } from "./planner.js";
-import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
+import { withSessionUsage } from "./session-usage.js";
+import { attachTmux, elapsedWords, peekUsage, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
 import { checksOnlyRelease, profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
@@ -1018,11 +1019,10 @@ Agents — which provider and model each phase runs on
   Pass flags still win for one pass: --provider/--model,
   --plan-provider/--plan-model, --repair-model. A task a schedule files
   under an approval moved from a routine is pinned and ignores all of them.
-  toolroll peek [<run-id>] [--tmux]  watch live agents: one pane per
-                                        open run — stage, clock, and what
-                                        the agent is saying; digits focus,
-                                        q leaves; --tmux opens a window per
-                                        run in a real tmux session
+  toolroll peek [<run-id>] [--tmux]  watch live agents, elapsed time,
+                                        local CPU and memory. Digits focus,
+                                        q leaves. --tmux opens one window
+                                        per run. --json takes one snapshot.
   toolroll brief [--repo <path>] [--local] [--since <iso>]
                                         the report: recent runs, gaps,
                                         PRs (--local skips the network and
@@ -10803,12 +10803,12 @@ async function peekCommand(
 
   if (!interactive) {
     const panes = snapshotLiveRuns(store, context.evidenceRoot, clock()).filter(one => runId === undefined || one.runId === runId);
-    const body = panes.map(one => ({ ...one, lines: one.lines.slice(-lines) }));
+    const body = (await withSessionUsage(store, panes)).map(one => ({ ...one, lines: one.lines.slice(-lines) }));
     return succeed(write, json, "peek", { runs: body }, () =>
       body.length === 0
         ? ["No agent is working right now."]
         : body.flatMap(one => [
-            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}`,
+            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}${peekUsage(one)}`,
             ...(one.lines.length === 0 ? ["    (no transcript yet)"] : one.lines.map(line => `    ${line}`)),
             "",
           ]),

@@ -121,6 +121,10 @@ pub struct LiveFleetTile {
     pub subagent_count: usize,
     #[serde(default)]
     pub changed_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
     #[serde(default)]
     pub insertions: Option<i64>,
     #[serde(default)]

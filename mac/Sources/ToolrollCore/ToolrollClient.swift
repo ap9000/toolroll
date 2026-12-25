@@ -1216,8 +1216,8 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
     }
 
-    public func fetchAgentsLive() async throws -> LiveFleetResponse {
-        return try await send(try makeRequest(path: "/agents/live"), as: LiveFleetResponse.self)
+    public func fetchAgentsLive(usage: Bool = false) async throws -> LiveFleetResponse {
+        return try await send(try makeRequest(path: usage ? "/agents/live?usage=1" : "/agents/live"), as: LiveFleetResponse.self)
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {

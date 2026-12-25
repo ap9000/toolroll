@@ -20,12 +20,13 @@ import { liveWindowLines, readLiveWindow } from "./live.js";
 import { validKeyTail } from "./live-records.js";
 import { runLiveCommands, type Store } from "./store.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import { withSessionUsage, type SessionUsage } from "./session-usage.js";
 import { sleep } from "./sleep.js";
 
 export const PEEK_TAIL_LINES = 400;
 const ESC = "\u001b";
 
-export type PeekPane = {
+export type PeekPane = Partial<SessionUsage> & {
   runId: number;
   taskId: string;
   title: string;
@@ -124,9 +125,16 @@ function fit(text: string, width: number): string {
   return chars.slice(0, Math.max(0, width - 1)).join("") + "…";
 }
 
+export function peekUsage(pane: PeekPane): string {
+  return pane.cpuPercent === undefined || pane.rssBytes === undefined ? "" : `  ${pane.cpuPercent.toFixed(1)}% CPU  ${Math.round(pane.rssBytes / 1_000_000)} MB`;
+}
+
 function header(pane: PeekPane, index: number, now: Date, width: number, focused: boolean): string {
   const left = `${index + 1} · #${pane.runId} ${pane.title}`;
-  const right = `${pane.runner} · ${pane.role} · ${pane.phase} · ${elapsedWords(pane.startedAt, now)}`;
+  const details = `${pane.runner} · ${pane.role} · ${pane.phase} · ${elapsedWords(pane.startedAt, now)}`;
+  const usage = peekUsage(pane);
+  const right = usage && details.length + usage.length + 16 > width
+    ? `${elapsedWords(pane.startedAt, now)}${usage}` : details + usage;
   const room = Math.max(0, width - [...right].length - 1);
   const line = `${fit(left, room)} ${right}`;
   return `${ESC}[7m${focused ? `${ESC}[1m` : ""}${fit(line, width)}${ESC}[0m`;
@@ -189,7 +197,12 @@ export async function runPeek(
   let stop = false;
   let finishedWord: string | null = null;
 
-  const paint = (): void => {
+  let frame: PeekPane[] = [];
+  const redraw = (): void => {
+    const size = { columns: io.stdout.columns ?? 100, rows: io.stdout.rows ?? 30 };
+    io.stdout.write(`${ESC}[H${composeFrame(frame, size, options.runId !== undefined ? null : focus, clock())}`);
+  };
+  const paint = async (): Promise<void> => {
     const now = clock();
     let panes = snapshotLiveRuns(store, root, now, tails);
     if (options.runId !== undefined) {
@@ -200,8 +213,8 @@ export async function runPeek(
         stop = true;
       }
     }
-    const size = { columns: io.stdout.columns ?? 100, rows: io.stdout.rows ?? 30 };
-    io.stdout.write(`${ESC}[H${composeFrame(panes, size, options.runId !== undefined ? null : focus, now)}`);
+    frame = await withSessionUsage(store, panes);
+    redraw();
   };
 
   const wasRaw = io.stdin.isRaw === true;
@@ -216,18 +229,17 @@ export async function runPeek(
     }
   };
   io.stdin.on("data", onKey);
-  const onResize = (): void => paint();
-  io.stdout.on("resize", onResize);
+  io.stdout.on("resize", redraw);
 
   try {
-    paint();
+    await paint();
     while (!stop) {
       await sleep(options.intervalMs ?? 500);
-      paint();
+      await paint();
     }
   } finally {
     io.stdin.removeListener("data", onKey);
-    io.stdout.removeListener("resize", onResize);
+    io.stdout.removeListener("resize", redraw);
     io.stdin.setRawMode?.(wasRaw);
     io.stdin.pause();
     io.stdout.write(`${ESC}[?25h${ESC}[?1049l`);

@@ -26,12 +26,18 @@ type Tile = { runId: number; role: string; taskId: string; title: string; projec
   current?: NowCard;
   paused?: boolean;
   pauseState?: "paused" | "pausing" | null;
+  cpuPercent?: number;
+  rssBytes?: number;
   subagentCount?: number;
   changedFiles?: number;
   insertions?: number;
   deletions?: number;
   /** The viewer's own lead chat that filed this task (docs/plans/lead-dispatched-tiles.md): it nests under that lead. */
   filedBy?: { thread: number; chat: "lead" | "project" | "task" } | null };
+function withoutUsage({ cpuPercent: _cpu, rssBytes: _rss, ...tile }: Tile): Tile {
+  return tile;
+}
+
 type Wire = { k: string; at?: string; s?: number; t?: string[]; id?: string; kind?: string; target?: string; once?: boolean; ok?: boolean | null; out?: string[]; parent?: string | null; via?: number; desc?: string };
 type FileState = "loading" | "ready" | "off" | "unavailable" | "error";
 /** One stream's lines, open steps (by id, in order), and edited file paths observed in-flight. */
@@ -289,8 +295,11 @@ const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md 
 function RunCounts({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
   const touched = tile.changedFiles ?? stream.main.editedFiles.length;
-  if (helpers <= 0 && touched <= 0) return null;
+  const usage = tile.endedAt === null && tile.cpuPercent !== undefined && tile.rssBytes !== undefined
+    ? `${tile.cpuPercent.toFixed(1)}% CPU  ${Math.round(tile.rssBytes / 1_000_000)} MB` : null;
+  if (helpers <= 0 && touched <= 0 && !usage) return null;
   return <div className="flex flex-wrap gap-3 text-body tabular-nums text-muted-foreground">
+    {usage && <span data-live-usage className="whitespace-pre-wrap">{usage}</span>}
     {helpers > 0 && <span data-live-helpers={helpers}>
       {helpers} {helpers === 1 ? "helper" : "helpers"}
     </span>}
@@ -993,19 +1002,39 @@ export function LiveGrid() {
     setOpenLeadId(null);
   };
   const showLive = (run: number) => setPinned(previous => [run, ...previous.filter(one => one !== run)].slice(0, STREAMED));
-  const refresh = useCallback(() => {
+  const reading = useRef(false);
+  const refresh = useCallback((usageOnly = false) => {
+    if (document.hidden || (usageOnly && reading.current)) return;
+    reading.current = true;
     const mine = ++generation.current;
-    fetch("/agents/live", { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).then((answer: { tiles: Tile[]; leads?: Lead[] } | null) => {
+    const unavailable = () => {
+      if (mine !== generation.current) return;
+      setTiles(previous => previous.map(withoutUsage));
+      setLoaded(previous => previous === "ready" ? "ready" : "error");
+    };
+    fetch("/agents/live?usage=1", { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).then((answer: { tiles: Tile[]; leads?: Lead[] } | null) => {
       if (mine !== generation.current) return; // a newer read already answered
-      if (answer === null) { setLoaded(previous => previous === "ready" ? "ready" : "error"); return; }
+      if (answer === null) return unavailable();
       setTiles(answer.tiles.map(tile => tile.state === "needs-you" && tile.why === "quiet" ? { ...tile, state: "working" } : tile));
       setLeads(answer.leads ?? []);
       setLoaded("ready");
+      if (usageOnly) return;
       // A nudge: every file being shown is read again from its cursor (the selection itself is kept by the effect).
       scheduler.current?.want([...streamedIdsRef.current].flatMap(run => [`${run}:main`, `${run}:sub`]));
-    }).catch(() => { if (mine === generation.current) setLoaded(previous => previous === "ready" ? "ready" : "error"); });
+    }).catch(unavailable).finally(() => { if (mine === generation.current) reading.current = false; });
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    const resume = () => refresh();
+    resume();
+    document.addEventListener("visibilitychange", resume);
+    return () => document.removeEventListener("visibilitychange", resume);
+  }, [refresh]);
+  const watching = tiles.some(tile => tile.local && tile.endedAt === null);
+  useEffect(() => {
+    if (!watching) return;
+    const timer = setInterval(() => refresh(true), 5_000);
+    return () => clearInterval(timer);
+  }, [watching, refresh]);
   useLiveRoom("agents-live", event => {
     if (event === "lost" || event === "retrying") { setLost(true); return; }
     if (event === "change" || event === "reload") { setLost(false); refresh(); }
@@ -1016,7 +1045,7 @@ export function LiveGrid() {
   }, []);
   // Stable order: a tile keeps its place; a new one joins at the end; one that left goes only while nobody is looking.
   const settle = useCallback((hold: boolean) => setShown(previous => {
-    const kept = previous.flatMap(old => { const now = tiles.find(tile => tile.runId === old.runId); return now !== undefined ? [now] : hold ? [old] : []; });
+    const kept = previous.flatMap(old => { const now = tiles.find(tile => tile.runId === old.runId); return now !== undefined ? [now] : hold ? [withoutUsage(old)] : []; });
     return [...kept, ...tiles.filter(tile => !previous.some(old => old.runId === tile.runId)).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))];
   }), [tiles]);
   useEffect(() => { settle(pointerIn.current || focusIn.current); }, [settle]);

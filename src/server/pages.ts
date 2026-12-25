@@ -48,6 +48,7 @@ import { computeGaps } from "../gaps.js";
 import { LEDGER_CSV_HEADER, ledgerCsvRows } from "../ledger-csv.js";
 import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents-board.js";
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
+import { withSessionUsage } from "../session-usage.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
 import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserCheckingProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../browser-workspace.js";
@@ -1325,6 +1326,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   async function agentsLive(ctx: HandlerContext): Promise<void> {
     const { who, request, response } = ctx;
     response.setHeader("cache-control", "no-store");
+    const readTiles = async (canSee: (run: { taskRef: number }) => boolean) => {
+      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      return ctx.url.searchParams.get("usage") === "1" ? withSessionUsage(store, tiles) : tiles;
+    };
     const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
     if (who.via !== "cookie" && !remote) return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     if (remote && who.via === "bearer" && who.principal !== undefined) {
@@ -1332,7 +1337,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       if (!before.ok) return sendTerminalConnectionRefusal(request, response, before.status, before.error);
       const principal = who.principal;
       const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && remoteAllows(store, principal, repo); };
-      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      const tiles = await readTiles(canSee);
       const after = admitRemoteTerminalRequest(request, store, principal, clock);
       if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
       const shown = tiles.filter(tile => { const run = store.getRun(tile.runId); return run !== null && canSee(run); });
@@ -1342,7 +1347,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     }
     const browser = who as typeof who & { via: "cookie" };
     const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && store.accountCanAccess(who.name, repo); };
-    const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+    const tiles = await readTiles(canSee);
     // The viewer's own lead turns, admitted as their chat is, from the session as it is saved now.
     const current = rereadBrowser(runtime, request, browser);
     const leads = current === null ? [] : leadTilesFor(runtime, current);

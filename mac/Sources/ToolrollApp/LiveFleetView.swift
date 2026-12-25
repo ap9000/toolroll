@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.SessionUsage
 import ToolrollSharedUI
 
 public struct FleetPeekCard: View {
@@ -149,6 +150,11 @@ public struct LiveFleetView: View {
         displayedTiles.filter(\.isActive).count
     }
 
+    private var usageScope: String? {
+        guard !store.activeProfile.isDemo, displayedTiles.contains(where: { $0.isActive && $0.local == true && $0.runId != nil }) else { return nil }
+        return "\(store.activeProfile.origin)\u{0}\(store.activeProfile.account)"
+    }
+
     private let gridColumns = [
         GridItem(.adaptive(minimum: 320, maximum: 500), spacing: 14, alignment: .top)
     ]
@@ -185,6 +191,16 @@ public struct LiveFleetView: View {
             }
         }
         .background(ToolrollPalette.ground)
+        .watchSessionUsage(scope: usageScope) {
+            guard let client = store.client else { return [:] }
+            let fleet = try await client.fetchAgentsLive(usage: true)
+            guard store.client === client else { return [:] }
+            var readings: [Int: SessionUsage] = [:]
+            for tile in fleet.tiles where tile.isActive {
+                if let run = tile.runId { readings[run] = tile.usage }
+            }
+            return readings
+        }
         .task {
             await store.refreshLiveFleet()
         }
@@ -307,6 +323,7 @@ private struct LiveFleetCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if tile.isActive { SessionUsageLabel(run: tile.runId) }
             if let plan = tile.current?.plan, !plan.items.isEmpty {
                 LivePlanDisclosure(checklist: plan, provider: tile.provider, paused: isPaused, asking: tile.isNeedsYou)
             }
