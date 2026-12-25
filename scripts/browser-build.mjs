@@ -19,8 +19,9 @@ const mode = { minify: !development, define: { "process.env.NODE_ENV": developme
 
 // Styles rendered inside one component, including on the server. Keep the picker CSS in its
 // on-demand module and the saved rows in Settings without adding a request to first paint.
-for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_PICKER__", "model-effort-picker"]]) {
-  const source = await readFile(join(root, "src/browser/models", file + ".css"), "utf8");
+for (const [name, file] of [["__SO_MODEL_STEPS__", "models/model-steps"], ["__SO_MODEL_PICKER__", "models/model-effort-picker"],
+  ["__SO_WORKFLOW_PICKER_CSS__", "workflow-picker"]]) {
+  const source = await readFile(join(root, "src/browser", file + ".css"), "utf8");
   mode.define[name] = JSON.stringify((await transform(source, { loader: "css", minify: mode.minify })).code);
 }
 
@@ -29,7 +30,6 @@ for (const [name, file] of [["__SO_MODEL_STEPS__", "model-steps"], ["__SO_MODEL_
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
   canvas: { source: "src/browser/canvas/canvas.css", parts: [], define: "__SO_CANVAS_CSS__" },
-  "workflow-picker": { source: "src/browser/workflow-picker.css", parts: [], define: "__SO_WORKFLOW_PICKER_CSS__" },
   "kit-gallery": { source: "src/browser/views/kit-gallery.css", parts: ["kit-gallery"], define: "__SO_KIT_GALLERY_CSS__" },
   library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },

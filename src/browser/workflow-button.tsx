@@ -17,8 +17,7 @@ export function WorkflowButton({ project, proposal, changed, present, trigger }:
   async function show(from: HTMLElement) {
     fail(false);
     try {
-      const { default: Picker, move, ensureStyles } = await import("./workflow-picker.js");
-      await ensureStyles();
+      const { default: Picker, move } = await import("./workflow-picker.js");
       if (from.isConnected) move(from, true, () => set(
         <Picker trigger={from} {...(proposal ? { proposal } : {})} project={project ?? null}
           {...(changed ? { changed } : {})} close={() => set(null)} />
