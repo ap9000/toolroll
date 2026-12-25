@@ -973,7 +973,12 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
       await search.fill("Old");
       if (!(await screen.locator("[data-work-select-toggle]").count())) await screen.getByLabel("More task tools").click();
       await screen.getByRole("button", { name: "Select", exact: true }).first().click();
-      for (const id of ["tidy-old-copy", "tidy-old-banner"]) await screen.locator(`[data-work-pick="${id}"]`).check();
+      await screen.locator('[data-work-pick="tidy-old-copy"]').check();
+      // The page takes in a change between the two ticks: the first tick stays.
+      sql(`UPDATE task SET title = 'Old launch banner, renamed' WHERE id = 'tidy-old-banner'`);
+      await screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge")));
+      await screen.locator('[data-row="tidy-old-banner"]').getByText("Old launch banner, renamed").waitFor();
+      await screen.locator('[data-work-pick="tidy-old-banner"]').check();
       await screen.locator("[data-work-select-bar]").getByRole("button", { name: "Archive", exact: true }).click();
       const confirm = screen.getByRole("button", { name: "Archive 2 tasks" });
       await confirm.waitFor();

@@ -28,6 +28,7 @@ Workflows from every screen, a Lead that shows its answers, and a console that d
 ### Fixed
 
 - **No freeze while checking integrations.** Pages stay responsive when a check is saved while the database is busy.
+- **Selected tasks stay selected** on Home when the page updates while you're choosing.
 - **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes, or Toolroll can't tell.
 - **Hidden changes in builds.** A build's check stops and names the file if Git was told to ignore changes to it.
 - **Large sparse projects.** Build checks now work when Git leaves out thousands of files.

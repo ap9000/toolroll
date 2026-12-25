@@ -327,7 +327,12 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   }> | null>(null);
   const presence = useWorkspacePresence();
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
-  useEffect(() => { setGone(new Set()); setPicked(new Set()); }, [view]);
+  // Live updates arrive while someone is ticking: the ticks stay, less any task that left the list.
+  useEffect(() => {
+    const here = new Set(view.list.rows.filter(row => row.movable === true && !row.need?.blocker).map(row => row.id));
+    setGone(new Set());
+    setPicked(prev => [...prev].every(id => here.has(id)) ? prev : new Set([...prev].filter(id => here.has(id))));
+  }, [view]);
   const movableById = new Map(view.list.rows.filter(r => r.movable === true && !r.need?.blocker && !gone.has(r.id)).map(r => [r.id, r.title]));
   const togglePick = (id: string) => {
     setPicked(prev => {
@@ -501,6 +506,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const batchButton = (act: BatchItem["kind"], label: string, key: string) =>
     <KButton sm label={label} aria-keyshortcuts={key} onClick={event => setBatch({ kind: act, items: chosen, trigger: event.currentTarget })} />;
   const changeFilter = () => setPicked(new Set());
+  useEffect(changeFilter, [view.project, current]);
   useEffect(() => {
     if (!triage && !selecting) return;
     const keyDown = (event: KeyboardEvent) => {
