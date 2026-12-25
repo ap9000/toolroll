@@ -236,10 +236,13 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await s.call("canvas.pages.list", { task })).toMatchObject({ ok: true, result: { project: { id: project }, pages: [{ slug }] } });
     expect(await s.call("canvas.page.read", target)).toMatchObject({ ok: true, result: { page: { digest: result.page.digest } } });
     expect(await call("canvas.page.read", target)).toMatchObject({ page: { digest: result.page.digest }, returns: [{ visible: false }, { visible: true }] });
-    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]\n" + "[[roadmap:view=list]]\n".repeat(7) });
+    const work = createPage(mine.repo, "work", { actor: "bea", rationale: "Review", now: T0, body: "[[live:tasks limit=1]]\n[[live:spend period=month limit=1]]\n" + "[[roadmap:view=list]]\n".repeat(7) });
     if (!work.ok) throw Error(work.message);
     expect(await s.call("canvas.page.read", { project, slug: "work" })).toMatchObject({ ok: true, result: { truncated: true } });
     const live = { project, slug: "work", blocks: "0", digest: work.page.digest };
+    expect(await s.call("canvas.page.read", { ...live, blocks: "dashboard:1" })).toMatchObject({
+      ok: true, result: { blocks: [{ source: "spend", restricted: true, rows: [], truncated: false }] },
+    });
     const rows = await s.call("canvas.page.read", live);
     expect(rows).toMatchObject({ ok: true, result: { blocks: [{ rows: [{ id: task, title: "Layout", status: "Needs you" }] }] } });
     expect(JSON.stringify(rows)).not.toContain(mine.repo);

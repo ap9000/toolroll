@@ -50,21 +50,26 @@ export function roadmapEmbed(target: string) {
   return { kind: "roadmap-embed" as const, board: board ?? "global", view: view ?? "board" };
 }
 
-export type Block = { line: number; limit: number } & ({ source: "tasks" } | { source: "roadmap"; board: string });
+export type Block = { line: number; limit: number } & ({ source: "tasks" | "pr-ci" | "memory" } | { source: "spend"; period: "month" } | { source: "roadmap"; board: string });
 
 /** One complete reference per line. Indexes count only recognized blocks.
  * Shared examples for native parsers live in test/fixtures/page-blocks.json. */
-export function parsePageBlocks(body: string) {
+export function parsePageBlocks(body: string, dashboard = true) {
   const blocks: Block[] = [];
   if (body.length > MAX_PAGE_BYTES || new TextEncoder().encode(body).length > MAX_PAGE_BYTES) return { blocks, truncated: true };
   for (const { line, content, standalone } of pageReferences(body)) {
     if (!standalone) continue;
-    const tasks = /^live:tasks limit=([1-9]|1[0-9]|20)$/.exec(content);
+    const live = /^live:(tasks|pr-ci|memory|spend period=month) limit=([1-9]|1[0-9]|20)$/.exec(content);
     const roadmap = roadmapEmbed(content);
-    if (!tasks && roadmap?.view !== "list") continue;
+    if (live ? !dashboard && live[1] !== "tasks" : roadmap?.view !== "list") continue;
     if (blocks.length === 6) return { blocks, truncated: true };
-    blocks.push(tasks ? { line, source: "tasks", limit: Number(tasks[1]) }
-      : { line, source: "roadmap", board: roadmap!.board, limit: 20 });
+    if (!live) blocks.push({ line, source: "roadmap", board: roadmap!.board, limit: 20 });
+    else {
+      const limit = Number(live[2]);
+      const source = live[1];
+      if (source === "tasks" || source === "pr-ci" || source === "memory") blocks.push({ line, source, limit });
+      else blocks.push({ line, source: "spend", period: "month", limit });
+    }
   }
   return { blocks, truncated: false };
 }
@@ -72,7 +77,7 @@ export function parsePageBlocks(body: string) {
 /** Row links are only meaningful for this exact saved document and ordered selection. */
 export function checkedBlocks(reply: unknown, request: PageBlocksRequest, parsed: Block[]) {
   const value = reply as PageBlocks;
-  const indexes = request.blocks.split(",").map(Number);
+  const indexes = request.blocks.replace(/^dashboard:/, "").split(",").map(Number);
   if (!value || typeof value.truncated !== "boolean" || value.project !== request.project || value.slug !== request.slug || value.digest !== request.digest ||
       value.requested !== request.blocks || typeof value.readAt !== "string" || new Date(value.readAt).toISOString() !== value.readAt ||
       !Array.isArray(value.blocks) || value.blocks.length !== indexes.length) throw Error();
@@ -81,6 +86,7 @@ export function checkedBlocks(reply: unknown, request: PageBlocksRequest, parsed
     if (block.index !== indexes[i] || block.source !== expected.source || block.line !== expected.line ||
         !["ok", "unavailable"].includes(block.state) || typeof block.truncated !== "boolean" ||
         !Array.isArray(block.rows) || block.rows.length > expected.limit ||
+        (block.restricted !== undefined && (block.restricted !== true || block.source !== "spend" || block.rows.length || block.truncated)) ||
         block.rows.some(row => typeof row.title !== "string" || typeof row.status !== "string" ||
           typeof row.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(row.id))) throw Error();
   }

@@ -109,6 +109,18 @@ test("Page selectors follow current thread ownership, project membership and wri
         expect(JSON.parse(read.body)).toMatchObject({ ...context, page: { digest: made.page.digest } });
       }
     }
+    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
+      body: "[[live:spend period=month limit=5]]\n[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
+    if (!dashboard.ok) throw Error(dashboard.message);
+    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
+    for (const prefix of ["/api/pages", "/api/canvas/pages", root]) {
+      const data = prefix + "/data?project=" + project + "&source=spend_tokens";
+      expect.soft((await serverRequest(server, data, viewer)).status).toBe(403);
+      expect((await serverRequest(server, data, alex)).status).toBe(200);
+    }
+    const spending = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "dashboard:0", headers)).body);
+    expect(await spending()).toMatchObject({ blocks: [{ source: "spend", restricted: true, rows: [], truncated: false }] });
+    expect(await spending(alex)).toMatchObject({ blocks: [{ source: "spend", state: "ok", rows: [] }] });
     const address = root + "/layout?project=" + project + "&digest=" + made.page.digest + "&history=";
     const token = mintApiToken();
     store.createApiToken({ id: token.id, account: "guest", name: "history", secretHash: token.hash, access: "read",
@@ -128,10 +140,6 @@ test("Page selectors follow current thread ownership, project membership and wri
       const data = await serverRequest(server, prefix + "/data?project=" + project + "&source=tasks_runs", alex);
       expect(JSON.parse(data.body).rows).toMatchObject([{ task: "plan" }]);
     }
-    const dashboard = createPage(w.repo, "work", { actor: "alex", rationale: "Recent work", now,
-      body: "[[live:tasks limit=8]]\n[[roadmap:board=global view=list]]" });
-    if (!dashboard.ok) throw Error(dashboard.message);
-    const live = root + "/work?project=" + project + "&digest=" + dashboard.page.digest + "&blocks=";
     for (const secret of [token.token, store.mintLeadCredential("alex", "alex", now).token]) {
       const denied = await serverRequest(server, live + "0", { authorization: "Bearer " + secret });
       expect(secret === token.token ? [404] : [303, 401, 403]).toContain(denied.status);
@@ -140,6 +148,7 @@ test("Page selectors follow current thread ownership, project membership and wri
     for (const bad of ["", "-1", "0.1", "0,0", "1,0", "6", "0,1,2,3,4,5,6", "0&blocks=0", "0&base=head", "0&history=list", "0&repo=x"]) {
       expect((await serverRequest(server, live + bad, viewer)).status, bad).toBe(400);
     }
+    // An older app still numbers Tasks and Roadmap from zero.
     const refresh = async (headers = viewer) => JSON.parse((await serverRequest(server, live + "0,1", headers)).body);
     const scans = vi.spyOn(store, "listProjects");
     const probe = await serverRequest(server, live + "capabilities", viewer);

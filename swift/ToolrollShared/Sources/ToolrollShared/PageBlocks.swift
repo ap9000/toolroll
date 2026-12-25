@@ -4,11 +4,26 @@ import Observation
 /// The line and index are those of the saved Page, before option selection.
 /// See contracts/page-blocks.ts and the common examples in test/fixtures/page-blocks.json.
 public struct PageBlock: Decodable, Equatable, Sendable {
-    public enum Source: String, Decodable, Sendable { case tasks, roadmap }
+    public enum Source: String, Decodable, Sendable { case tasks, roadmap, prCI = "pr-ci", spend, memory }
     public let line: Int
     public let source: Source
     public let limit: Int
     public let board: String?
+
+    public var emptyMessage: String {
+        switch source {
+        case .tasks: "No recent tasks in this project."
+        case .roadmap: "Nothing on the Roadmap yet."
+        case .prCI: "No pull request checks yet."
+        case .memory: "No active decisions yet."
+        case .spend: "No spending recorded this month."
+        }
+    }
+
+    fileprivate static func selection(_ parsed: [Self], _ indexes: [Int]) -> String {
+        let dashboard = parsed.contains { $0.source != .tasks && $0.source != .roadmap }
+        return (dashboard ? "dashboard:" : "") + indexes.map(String.init).joined(separator: ",")
+    }
 
     private static let indent = try! NSRegularExpression(pattern: #"^(?: {4}| {0,3}\t)"#)
     private static let tokens = try! NSRegularExpression(pattern:
@@ -60,8 +75,9 @@ public struct PageBlock: Decodable, Equatable, Sendable {
     }
 
     private static func reference(_ content: String, line: Int) -> Self? {
-        if let match = content.wholeMatch(of: /live:tasks limit=([1-9]|1[0-9]|20)/), let limit = Int(match.1) {
-            return Self(line: line, source: .tasks, limit: limit, board: nil)
+        if let match = content.wholeMatch(of: /live:(tasks|pr-ci|memory|spend period=month) limit=([1-9]|1[0-9]|20)/),
+           let limit = Int(match.2), let source = Source(rawValue: match.1 == "spend period=month" ? "spend" : String(match.1)) {
+            return Self(line: line, source: source, limit: limit, board: nil)
         }
         let text = content.trimmingCharacters(in: PageCitations.spaces)
         guard text.hasPrefix("roadmap:") else { return nil }
@@ -92,6 +108,7 @@ public struct PageBlocksReply: Decodable, Sendable {
         public let state: String
         public let rows: [Row]
         public let truncated: Bool
+        public let restricted: Bool?
 
         public init(index: Int, block: PageBlock, rows: [Row]) {
             self.index = index
@@ -100,15 +117,17 @@ public struct PageBlocksReply: Decodable, Sendable {
             state = "ok"
             self.rows = rows
             truncated = false
+            restricted = nil
         }
     }
 
     // Older engines may ignore the query and return the original Page, whose project is an object.
-    private enum CodingKeys: String, CodingKey { case state, sources, project, slug, digest, requested, readAt, blocks }
+    private enum CodingKeys: String, CodingKey { case state, sources, dashboard, project, slug, digest, requested, readAt, blocks }
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         if !fields.contains(.requested) {
             state = try fields.decodeIfPresent(String.self, forKey: .state)
+            dashboard = try fields.decodeIfPresent(Bool.self, forKey: .dashboard)
             sources = try fields.decodeIfPresent([String].self, forKey: .sources)
             return
         }
@@ -122,6 +141,7 @@ public struct PageBlocksReply: Decodable, Sendable {
 
     private var state, project, slug, digest, requested, readAt: String?
     fileprivate var unsupported: Bool { state == "unsupported" }
+    fileprivate var dashboard: Bool?
     private var sources: [String]?
     private var blocks: [Block]?
     public var supported: Bool { state == "supported" && sources == ["tasks", "roadmap"] }
@@ -142,12 +162,13 @@ public struct PageBlocksReply: Decodable, Sendable {
 
     public func checked(_ detail: CanvasPageDetail, indexes: [Int], parsed: [PageBlock]) throws -> (Date, [Block]) {
         guard project == detail.project.id, slug == detail.page.slug, digest == detail.page.digest,
-              requested == indexes.map(String.init).joined(separator: ","),
+              requested == PageBlock.selection(parsed, indexes),
               let readAt, let date = try? Date(readAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)),
               let blocks, blocks.count == indexes.count else { throw Failure.invalid }
         for (i, block) in zip(indexes, blocks) {
             guard parsed.indices.contains(i), block.index == i, block.line == parsed[i].line,
                   block.source == parsed[i].source, ["ok", "unavailable"].contains(block.state),
+                  block.restricted == nil || (block.restricted == true && block.source == .spend && block.rows.isEmpty && !block.truncated),
                   block.rows.count <= parsed[i].limit,
                   block.rows.allSatisfy({ $0.id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:-]{0,199}/) != nil })
             else { throw Failure.invalid }
@@ -200,12 +221,12 @@ public final class PageBlockReader {
                 if supported == nil {
                     let probe = try await read("capabilities")
                     try Task.checkCancellation()
-                    supported = probe.supported
-                    guard probe.supported else { return }
+                    supported = probe.supported && (probe.dashboard == true || parsed.allSatisfy { $0.source == .tasks || $0.source == .roadmap })
+                    guard supported == true else { return }
                 }
                 let indexes = indexes.filter { visible.contains($0) }
                 guard !indexes.isEmpty else { return }
-                let reply = try await read(indexes.map(String.init).joined(separator: ","))
+                let reply = try await read(PageBlock.selection(parsed, indexes))
                 try Task.checkCancellation()
                 if reply.unsupported {
                     supported = false
@@ -217,10 +238,16 @@ public final class PageBlockReader {
                     if block.state == "ok" && (!block.rows.isEmpty || !block.truncated) {
                         saved[block.index] = (date, block)
                         failed.remove(block.index)
-                    } else { failed.insert(block.index) }
+                    } else {
+                        if block.source == .spend { saved[block.index] = nil }
+                        failed.insert(block.index)
+                    }
                 }
             } catch {
-                if !Task.isCancelled { failed.formUnion(indexes) }
+                if !Task.isCancelled {
+                    for i in indexes where parsed.indices.contains(i) && parsed[i].source == .spend { saved[i] = nil }
+                    failed.formUnion(indexes)
+                }
             }
         }
         return pending

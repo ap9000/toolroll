@@ -697,8 +697,9 @@ export function pageBlocksRequest(fields: Record<string, unknown>, slug: unknown
   if (typeof slug !== "string" || pageSlugProblem(slug) || typeof project !== "string" || !/^[a-f0-9]{64}$/.test(project)
       || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) || typeof blocks !== "string") return null;
   if (blocks !== "capabilities") {
-    if (!/^[0-5](?:,[0-5]){0,5}$/.test(blocks)) return null;
-    if (blocks.split(",").some((value, i, all) => i > 0 && value <= all[i - 1]!)) return null;
+    const selection = blocks.replace(/^dashboard:/, "");
+    if (!/^[0-5](?:,[0-5]){0,5}$/.test(selection)) return null;
+    if (selection.split(",").some((value, i, all) => i > 0 && value <= all[i - 1]!)) return null;
   }
   return { project, slug, digest, blocks };
 }
@@ -780,9 +781,12 @@ export function resolvePageDataBinding(store: Store, binding: PageDataBinding, s
       break;
     }
     case "spend_tokens": {
+      if (!store.isInstanceOperator(scope.person)) return fail(403, "restricted", "Only operators can see spending.");
+      const month = binding.filter?.period === "month" ? scope.now.toISOString().slice(0, 7) : null;
       const f = inRepos("tr.repo", includeUnscoped);
-      out = rows("SELECT s.run, tr.repo, s.microusd, s.source, s.billing, s.priced_at AS pricedAt FROM run_spend s"
-        + " JOIN run ON run.id = s.run JOIN task_ref tr ON tr.id = run.task_ref WHERE " + f.sql + " ORDER BY s.priced_at DESC, s.run DESC LIMIT ?", [...f.params, limit]);
+      out = rows("SELECT s.run, tr.repo, s.microusd, s.source, s.billing, run.cost_unknown AS costUnknown, s.priced_at AS pricedAt FROM run_spend s"
+        + " JOIN run ON run.id = s.run JOIN task_ref tr ON tr.id = run.task_ref WHERE " + f.sql
+        + " AND (? IS NULL OR substr(s.priced_at,1,7)=?) ORDER BY s.priced_at DESC, s.run DESC LIMIT ?", [...f.params, month, month, limit]);
       break;
     }
     case "agent_sessions": {

@@ -81,7 +81,7 @@ extension ToolrollClient {
 
     public func canvasPageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
-              reference.wholeMatch(of: /capabilities|[0-5](?:,[0-5]){0,5}/) != nil
+              reference.wholeMatch(of: /capabilities|(?:dashboard:)?[0-5](?:,[0-5]){0,5}/) != nil
         else { throw PageBlocksReply.Failure.invalid }
         guard transport.isLocalSession else { return PageBlocksReply(supported: false) }
         do { return try await pageRead(detail, field: "blocks", reference: reference) }

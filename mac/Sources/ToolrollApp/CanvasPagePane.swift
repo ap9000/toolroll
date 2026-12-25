@@ -249,6 +249,8 @@ struct CanvasPagePane: View {
                         Text("Only people who can sign in")
                     }
                     .help("Only people who can sign in")
+                    Button("Save HTML") { saveCopy(detail.page, type: .html) }
+                    Button("Save PDF") { saveCopy(detail.page, type: .pdf) }
                     Button("Save image") { image(detail, attach: false) }
                     if hasComposer {
                         Button("Send image to chat") { image(detail, attach: true) }
@@ -374,6 +376,23 @@ struct CanvasPagePane: View {
             let copied = NSPasteboard.general.setString(url.absoluteString, forType: .string)
             pages.note(copied ? "Link copied." : "Couldn’t copy this link.")
         } catch { pages.note("Couldn’t copy this link.") }
+    }
+
+    private func saveCopy(_ page: CanvasPageDetail.Page, type: UTType) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = page.slug + (type == .pdf ? ".pdf" : ".html")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let copy = CanvasPageExport(page)
+        Task {
+            do {
+                try await Task.detached {
+                    let data = type == .pdf ? try copy.pdf() : copy.html()
+                    try data.write(to: url, options: .atomic)
+                }.value
+                pages.note("Page saved.")
+            } catch { pages.note("Couldn’t save the file. Try another location.") }
+        }
     }
 
     private func image(_ detail: CanvasPageDetail, attach: Bool) {

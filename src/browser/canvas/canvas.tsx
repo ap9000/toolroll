@@ -457,6 +457,22 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
     try { await navigator.clipboard.writeText(href); say("Link copied."); }
     catch { say("Copy this link " + href); }
   }
+  const [copyView, mountCopy] = useState<React.ReactPortal | null>(null);
+  async function saveCopy(pdf: boolean) {
+    setMenu(null);
+    if (!detail || painting) return;
+    const tab = pdf ? window.open("", "_blank") : null;
+    if (pdf && !tab) { say("Allow pop-ups to print this page or save a PDF."); return; }
+    if (tab) tab.opener = null;
+    paint(true);
+    try {
+      const { exportPage } = await import("./export.js");
+      if (!panel.current) { tab?.close(); return; }
+      exportPage(detail.page, tab, mountCopy);
+      say("");
+    } catch { tab?.close(); say("Couldn’t export this page. Try again."); }
+    finally { paint(false); }
+  }
   async function image(send:boolean) {
     setMenu(null);
     if (!preview.current || painting) return;
@@ -534,11 +550,14 @@ function Reader({unavailable,onSave,open,detail,card,text,option,unlock,controls
           unavailable={() => { unavailable(); leave(); }} />}
       </Suspense>
     </div>}
+    {copyView}
     {menu && <KOverlay kind="menu" title={menu.more ? "More" : "Apply to"} trigger={menu.trigger} onClose={() => setMenu(null)}>
       {menu.more ? <>
         <button type="button" disabled={busy} onClick={() => { setMenu(null); showHistory(true); }}>History</button>
         {owner && <button type="button" disabled={busy} onClick={() => { setMenu(null); write("new"); }}>New page</button>}
         <button type="button" className="cv-copy" onClick={() => void copy()}>Copy link<small>Only people who can sign in</small></button>
+        <button type="button" onClick={() => void saveCopy(false)}>Save HTML</button>
+        <button type="button" onClick={() => void saveCopy(true)}>Print or save PDF</button>
         <button type="button" onClick={() => void image(false)}>Save image</button>
         {attach && <button type="button" onClick={() => void image(true)}>Send image to chat</button>}
       </> : returns.map(r => <button type="button" key={r.kind+r.id} onClick={() => { setMenu(null); void apply(r); }}>

@@ -16,6 +16,13 @@ export function livePage(world, project) {
   const made = createPage(repo, slug, { actor: "reader", rationale: "Follow delivery", now, taskIds: [taskId(1)],
     title: "Receipt delivery", body: "## Roadmap\n" + roadmap + "\n\n## Recent tasks\n" + tasks });
   if (!made.ok) throw Error(made.message);
+  const dashboard = createPage(repo, "receipt-overview", { actor: "reader", rationale: "Review delivery", now,
+    title: "Receipt overview", body: ["## Spending this month", "[[live:spend period=month limit=5]]",
+      "## Pull request checks", "[[live:pr-ci limit=5]]", "## Memory", "[[live:memory limit=5]]",
+      "## Roadmap", roadmap, "## Tasks", tasks, "## Delivery", "Email or print a receipt."].join("\n\n") });
+  if (!dashboard.ok) throw Error(dashboard.message);
+  const dashboardUrl = world.base + "/canvas/receipt-overview?project=" + project.id;
+  const overview = tab => tab.locator('[data-canvas-pane="receipt-overview"]');
   const file = join(repo, "docs/pages", slug + ".md");
   const original = readFileSync(file, "utf8");
   const fixture = openStore(world.db);
@@ -53,6 +60,39 @@ export function livePage(world, project) {
   return {
     async read(tab, capture) {
       change(false);
+      await tab.goto(dashboardUrl);
+      const list = overview(tab);
+      for (const i of [0, 1, 2, 3, 4]) {
+        const block = list.locator('[data-block="' + i + '"]');
+        await block.scrollIntoViewIfNeeded();
+        await block.getByRole("button", { name: "Refresh" }).waitFor();
+        if (i === 0 || i === 4) await capture("dashboard-" + i);
+      }
+      await list.getByText("Email receipts", { exact: true }).waitFor();
+      await list.getByText(titles.at(-1), { exact: true }).waitFor();
+      const more = list.getByRole("button", { name: "More", exact: true });
+      await more.click();
+      await capture("export");
+      const download = tab.waitForEvent("download");
+      await tab.getByText("Save HTML", { exact: true }).click();
+      const html = readFileSync(await (await download).path(), "utf8");
+      const checkCopy = text => {
+        if (!text.includes("Live data is not included.") || !text.includes("Email or print a receipt.") ||
+            text.includes("Email receipts") || text.includes(titles.at(-1)) || /\[\[(?:live|roadmap):/.test(text)) {
+          throw Error("Export included live data or lost saved text");
+        }
+      };
+      checkCopy(html);
+      await more.click();
+      const popup = tab.waitForEvent("popup");
+      await tab.getByText("Print or save PDF", { exact: true }).click();
+      const print = await popup;
+      try {
+        await print.locator("article").waitFor();
+        checkCopy(await print.locator("body").innerText());
+        await print.emulateMedia({ media: "print" });
+        if (await print.locator("body").evaluate(node => node.scrollWidth > node.clientWidth + 1)) throw Error("Print overflow");
+      } finally { await print.close(); }
       let release;
       const ready = new Promise(resolve => { release = resolve; });
       await tab.route(probe, async route => { await ready; await route.continue(); }, { times: 1 });
@@ -136,6 +176,10 @@ export function livePage(world, project) {
       if (readFileSync(file, "utf8") !== original) throw Error("Refresh changed the saved Page");
     },
     async viewer(tab) {
+      await tab.goto(dashboardUrl);
+      const spending = overview(tab).locator('[data-block="0"]');
+      await spending.getByText("Only operators can see spending.", { exact: true }).waitFor();
+      if (await spending.locator(".cv-row, button").count()) throw Error("Spending visible to a viewer");
       await tab.goto(url);
       await checkRows(tab, true);
       if (await panel(tab).getByRole("button", { name: "Edit", exact: true }).count()) throw Error("Reader offered Edit");
@@ -154,7 +198,7 @@ export function livePage(world, project) {
           db.prepare("DELETE FROM task_ref WHERE backend='built-in' AND external_id=?").run(id);
           db.prepare("DELETE FROM task WHERE id=?").run(id);
         }
-      } finally { fixture.close(); rmSync(file, { force: true }); }
+      } finally { fixture.close(); rmSync(file, { force: true }); rmSync(join(repo, dashboard.page.path), { force: true }); }
     },
   };
 }

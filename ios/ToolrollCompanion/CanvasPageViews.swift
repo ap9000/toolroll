@@ -493,6 +493,13 @@ private struct PageDocument<Footer: View>: View {
                                 Text("Only people who can sign in")
                             }
                         }
+                        let copy = CanvasPageExport(detail.page)
+                        ShareLink(item: PageHTML(copy: copy), preview: SharePreview(pageTitle)) {
+                            Label("Save HTML", systemImage: "doc")
+                        }
+                        ShareLink(item: PagePDF(copy: copy), preview: SharePreview(pageTitle)) {
+                            Label("Save PDF", systemImage: "doc.richtext")
+                        }
                         let export = PageImage(title: pageTitle, markdown: shown(detail.page.body))
                         ShareLink(item: export, preview: SharePreview(pageTitle, image: Image(systemName: "doc"))) {
                             Label("Save image", systemImage: "square.and.arrow.up")
@@ -1253,6 +1260,22 @@ private final class CitedTextView: UITextView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         super.point(inside: point, with: event) ||
             (bounds.insetBy(dx: 0, dy: -Self.outside).contains(point) && link(near: point) != nil)
+    }
+}
+
+private struct PageHTML: Transferable {
+    let copy: CanvasPageExport
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .html) { item in item.copy.html() }
+            .suggestedFileName("Canvas.html")
+    }
+}
+
+private struct PagePDF: Transferable {
+    let copy: CanvasPageExport
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { item in try item.copy.pdf() }
+            .suggestedFileName("Canvas.pdf")
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Testing
 import SwiftUI
 import ToolrollSharedUI
@@ -207,6 +208,23 @@ private final class DraftTextView: UITextView {
     }
     #expect(PageCitations(String(repeating: "[[run:1|Build]] ", count: 500)).labels.count == 40)
     #expect(PageCitations("[[run:1|" + String(repeating: "a", count: 161) + "]]").labels.isEmpty)
+}
+
+@Test func pageExportKeepsExamplesAndPaginatesWithoutResolvingLiveRows() throws {
+    let page = CanvasPageDetail.Page(slug: "receipt", path: "receipt.md",
+        frontmatter: .init(title: "</title><script>", genre: "note", status: "draft"), digest: "saved",
+        body: "[[live:spend period=month limit=2]]\n~~~\n[[live:tasks limit=1]]\n~~~\n" +
+            String(repeating: "Receipt line\n", count: 160))
+    let copy = CanvasPageExport(page)
+    let html = String(decoding: copy.html(), as: UTF8.self)
+    #expect(!html.contains("<script>"))
+    #expect(!html.contains("live:spend"))
+    #expect(html.contains("[[live:tasks limit=1]]"))
+    #expect(html.contains("Live data is not included."))
+    let data = try copy.pdf()
+    let provider = try #require(CGDataProvider(data: data as CFData))
+    let pdf = try #require(CGPDFDocument(provider))
+    #expect(pdf.numberOfPages > 1)
 }
 
 @Test func pageBlockGrammar() throws {

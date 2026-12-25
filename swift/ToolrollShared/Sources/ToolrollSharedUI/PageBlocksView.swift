@@ -99,10 +99,12 @@ public struct PageBlocksView<Markdown: View>: View {
     @ViewBuilder private func block(_ i: Int) -> some View {
         let tasks = parsed[i].source == .tasks
         VStack(alignment: .leading, spacing: 0) {
-            if let saved = reader.saved[i] {
+            if reader.saved[i]?.block.restricted == true {
+                Text("Only operators can see spending.").foregroundStyle(.secondary)
+            } else if let saved = reader.saved[i] {
                 let rows = saved.block.rows
                 if rows.isEmpty {
-                    Text(tasks ? "No recent tasks in this project." : "Nothing on the Roadmap yet.")
+                    Text(verbatim: parsed[i].emptyMessage)
                         .foregroundStyle(.secondary)
                 }
                 ForEach(rows.indices, id: \.self) { n in
@@ -134,7 +136,7 @@ public struct PageBlocksView<Markdown: View>: View {
                 }
             } else if reader.failed.contains(i) {
                 HStack {
-                    Text(verbatim: tasks ? "These tasks can't be shown right now." : "The Roadmap can't be shown right now.")
+                    Text(verbatim: tasks ? "These tasks can't be shown right now." : parsed[i].source == .roadmap ? "The Roadmap can't be shown right now." : "Couldn’t load this list.")
                         .foregroundStyle(.secondary)
                     Button { load(.refresh) } label: {
                         Text("Try again").fixedSize().frame(minHeight: 44).contentShape(Rectangle())
