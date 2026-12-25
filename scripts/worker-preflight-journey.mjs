@@ -1,7 +1,7 @@
 // A synthetic lane, a linked worktree and two stand-ins. No browser or live account.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkedEnv, here, ownRoot } from "./e2e-kit.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
@@ -40,6 +40,7 @@ try {
     assert.equal(ok, failures.length === 0);
     assert.deepEqual(checks.filter(row => !row.ok).map(row => row.id), failures, output);
     if (ok) assert.ok(checks.some(row => row.id === "sign-in" && row.ok));
+    return checks.find(row => row.id === "sign-in")?.message;
   };
   assert.equal(JSON.parse(run(2, ["--json", "--bad", sentinel], root)).ok, false);
   run(2, ["--branch", "lane/work", "--branch", sentinel], root);
@@ -78,20 +79,26 @@ ${reply}
   stub("claude", "auth status --json", `echo '{"loggedIn":true,"authMethod":"claude.ai","token":"${sentinel}"}'`);
   check([], "--agent", "claude");
   stub("codex", "login status", "echo 'Not logged in' >&2; exit 1");
-  check(["sign-in"]);
+  assert.match(check(["sign-in"]), /Sign in with codex login/);
   stub("codex", "login status", "echo 'unknown'");
-  run(1, ["--root", lane, "--branch", "lane/work"]);
+  assert.match(run(1, ["--root", lane, "--branch", "lane/work"]), /Could not confirm the codex account/);
   stub("codex", "login status", "trap '' TERM; while :; do :; done");
-  check(["sign-in"]);
+  assert.match(check(["sign-in"]), /timed out/);
   rmSync(join(bin, "codex"));
-  check(["sign-in"]);
+  assert.match(check(["sign-in"]), /Install codex/);
   stub("codex", "login status", "echo 'Logged in using ChatGPT'");
+  const alias = join(root, "modules");
+  symlinkSync(modules, alias);
+  run(0, ["--root", `${alias}/..`, "--branch", "lane/work", "--base", base]);
   git(repo, "config", "--unset", "core.fsmonitor");
   git(lane, "switch", "--detach", "-q");
   check(["branch"]);
   git(lane, "switch", "-q", "lane/work");
+  git(repo, "config", "filter.fixture.clean", `touch "${trap}"; cat`);
+  file(join(repo, ".git/info/attributes"), "tsconfig.json filter=fixture\n");
   file(join(lane, "tsconfig.json"), "{ }");
   check(["tree"]);
+  rmSync(join(repo, ".git/info/attributes"));
   file(join(lane, "tsconfig.json"), "{}");
   file(join(lane, sentinel), "untracked");
   check(["tree"]);
