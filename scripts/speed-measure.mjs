@@ -188,7 +188,7 @@ export async function openPhone(browser, { base, facts, front }, protocol, shape
     await cdp.send("Network.emulateNetworkConditions", shape.network);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: shape.rate });
     const fetched = [];
-    page.on("requestfinished", one => { if (CRITICAL.has(one.resourceType())) fetched.push({ one }); });
+    page.on("request", one => { if (CRITICAL.has(one.resourceType())) fetched.push(one); });
     const answer = await page.goto(at + path, { waitUntil: "load" });
     if (answer === null || answer.status() !== 200) throw new Error(`${label} (${path}, ${protocol}) answered ${answer?.status()}`);
     // The fact waited on: the app has taken the page over (a page the server drew: hydrated in full).
@@ -198,7 +198,12 @@ export async function openPhone(browser, { base, facts, front }, protocol, shape
     await page.waitForFunction(() => window.__interactive > 0 && window.__paint > 0, null, { timeout: 30_000 });
     // What was on the way before the page was taken over; a chunk the app asks for afterwards (the toasts' host) isn't.
     const origin = await page.evaluate(() => performance.timeOrigin + window.__rendered);
-    const critical = fetched.filter(({ one }) => one.timing().startTime < origin);
+    // Counted by when it started: one still arriving now counts too, however fast this computer is.
+    const critical = [];
+    for (const one of fetched) {
+      await one.response();
+      if (one.timing().startTime < origin) critical.push(one);
+    }
     await page.waitForFunction(() => document.fonts.status === "loaded", null, { timeout: 30_000 });
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     // A page on a group's sheet adds today's two in idle time once interactive (src/browser/styles.ts upgradeWhenIdle):
@@ -237,7 +242,7 @@ export async function openPhone(browser, { base, facts, front }, protocol, shape
     // What was on the way before the page was taken over: the document, its stylesheets and scripts, as sent; and of
     // those, what its first paint waited on (the document and its stylesheets).
     let bytes = 0, paintBytes = 0;
-    for (const { one } of critical) {
+    for (const one of critical) {
       const size = (await one.sizes()).responseBodySize;
       bytes += size;
       if (one.resourceType() !== "script") paintBytes += size;

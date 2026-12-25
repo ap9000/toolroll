@@ -7,9 +7,12 @@ import { KButton, KDisclose, KField, KFilter, KIcon, KLinkButton, KNote, KNotice
 import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import { move } from "./canvas/pane.js";
 import { createLazyStyleLoader } from "./lazy-style.js";
+import { whenHydrated } from "./render-env.js";
 
 declare const __SO_WORKFLOW_PICKER_CSS__: string | undefined;
 export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_PICKER_CSS__ === "string" ? __SO_WORKFLOW_PICKER_CSS__ : "", 3000);
+/** For a read: in a task of its own once the page has hydrated in full, so the Workflows page never waits on it. */
+const styled = () => new Promise<void>(resolve => whenHydrated(() => setTimeout(resolve, 0))).then(ensureStyles);
 export { move };
 type Props = { trigger?: HTMLElement; project?: string | null; proposal?: number; close?: () => void; changed?: () => void };
 function Review({ review }: { review: WorkflowReview }) {
@@ -60,7 +63,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
     wait(true); fail(""); highlight(undefined);
     try {
       const [response] = await Promise.all([pageRequest("/engine/workflows" + path, { cache: "no-store", headers: keyed({ accept: "application/json" }),
-        ...(fields ? { method: "POST", body: new URLSearchParams({ csrf, ...fields }) } : {}) }), ensureStyles()]);
+        ...(fields ? { method: "POST", body: new URLSearchParams({ csrf, ...fields }) } : {}) }), styled()]);
       if (response.status === 403 && !response.headers.get("content-type")?.includes("application/json")) {
         if (id === request.current) fail("Sign in fully to use workflows.");
         return;
@@ -73,7 +76,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
         fail(data.said || "Sign in fully to use workflows.");
       }
     } catch {
-      await ensureStyles();
+      await styled();
       if (id === request.current) fail(fields?.step === "confirm" ? "The reply was lost. Check Workflows before trying again." : "Couldn’t reach Toolroll. Check your connection and try again.");
     }
     finally {
