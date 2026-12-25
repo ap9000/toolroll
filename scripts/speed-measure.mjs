@@ -200,9 +200,9 @@ export async function openPhone(browser, { base, facts, front }, protocol, shape
     const origin = await page.evaluate(() => performance.timeOrigin + window.__rendered);
     // Counted by when it started: one still arriving now counts too, however fast this computer is.
     const critical = [];
-    for (const one of fetched) {
-      await one.response();
-      if (one.timing().startTime < origin) critical.push(one);
+    for (const one of [...fetched]) {
+      // A request that failed has no response, start time or size.
+      if (await one.response() !== null && one.timing().startTime < origin) critical.push(one);
     }
     await page.waitForFunction(() => document.fonts.status === "loaded", null, { timeout: 30_000 });
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
