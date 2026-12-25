@@ -1627,6 +1627,7 @@ struct TaskDetailView: View {
     private func stepFacts(_ card: StepCard) -> String {
         var parts: [String] = []
         if let name = ThreadCard.agentName(card.agent?.provider) { parts.append(name) }
+        if let change = card.agent?.modelChange { parts.append(change) }
         if let cost = card.costUsd { parts.append(String(format: "$%.2f", cost)) }
         if !card.runs.isEmpty { parts.append("run " + card.runs.map { "#\($0)" }.joined(separator: ", ")) }
         return parts.joined(separator: " · ")

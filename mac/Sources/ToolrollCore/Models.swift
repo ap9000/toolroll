@@ -509,7 +509,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
 
 public extension StepAgent {
     var displayLabel: String {
-        if let model, !model.isEmpty {
+        if let model = modelChange ?? model, !model.isEmpty {
             return "\(provider) · \(model)"
         }
         return provider
@@ -2291,6 +2291,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let role: String
     public let provider: String
     public let model: String?
+    public let modelChange: String?
     public let state: String
     public let now: String?
     public let current: TaskNow?
@@ -2348,7 +2349,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var displayAgentLabel: String {
-        if let model, !model.isEmpty {
+        if let model = modelChange ?? model, !model.isEmpty {
             if !provider.isEmpty, !model.lowercased().contains(provider.lowercased()) {
                 return "\(provider) · \(model)"
             }
@@ -2358,7 +2359,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case runId, id, taskId, title, project, role, provider, agent, model, state
+        case runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
         case now, current, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -2395,6 +2396,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         self.role = role
         self.provider = provider
         self.model = model
+        self.modelChange = nil
         self.state = state
         self.now = now
         self.current = current
@@ -2426,6 +2428,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         let ag = try c.decodeIfPresent(String.self, forKey: .agent)
         provider = prov ?? ag ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         current = try? c.decode(TaskNow.self, forKey: .current)
         now = try c.decodeIfPresent(String.self, forKey: .now)
@@ -2456,6 +2459,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encode(role, forKey: .role)
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(current, forKey: .current)
         try c.encodeIfPresent(now, forKey: .now)

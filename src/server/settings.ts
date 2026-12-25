@@ -208,6 +208,7 @@ import { removeRepos,updateRepos } from "../repos.js";
 import { repositoryContext,repositoryContextRead } from '../repository-context.js';
 import { parseLimit,PER_DAY_MAX as REQUEST_BUDGET_PER_DAY_MAX,PER_MINUTE_MAX as REQUEST_BUDGET_PER_MINUTE_MAX,setLimitOverride,type LimitOverride } from "../request-budget.js";
 import { countWords as retentionCountWords, lastSweepAt,parsePeriod,periodChoices,periodLabel,RETENTION_KINDS,retentionPlan,type RetentionCount, type RetentionKind, type RetentionPeriods } from "../retention.js";
+import { modelChanges } from "../run-model.js";
 import { addProjectInstructions,ASSISTANTS,detectPreparation,modelChoices,previewProjectInstructions } from "../setup-guide.js";
 import { checkSlackCredentials,clearSlackCredentials,loadSlackCredentials,saveSlackCredentials,SLACK_MANIFEST,SlackError } from "../slack-api.js";
 import { ACK_REFUSED_META } from "../chat-live.js";
@@ -312,6 +313,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const limitRows = [...savedRows.filter(one => limitNeedsYou(one.budget!)), ...savedRows.filter(one => !limitNeedsYou(one.budget!)), ...unlimited];
     const view = { month: month.name, previous: shift(-1), next: month.name === current.name ? null : shift(1), current: current.name, report: spendReport(rows),
       budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(), savings, limitRows };
+    const changes = modelChanges(store, view.report.topRuns.map(run => run.runId));
+    for (const run of view.report.topRuns) run.model = changes.get(run.runId)?.line ?? run.model;
     // A refusal for the open form shows in the form; anything else under the limits' heading.
     const said = { said: url.searchParams.get("said"), problem: edit === null ? url.searchParams.get("problem") : null };
     const spendData: SpendViewData = {
@@ -2992,6 +2995,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
    * or one project and what it inherits). */
   function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
     const { scope, repo, projects } = modelScope(query);
+    const recent = recentRuns(store);
+    const changes = modelChanges(store, recent.map(run => run.runId));
     const { steps, marks, savedEfforts } = stepRows(store, scope);
     const checked = checkScope(store, repo);
     // A switch, previewed: the exact rows it moves, with what a change of provider brings along.
@@ -3042,7 +3047,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       sizing: { small: capital(SIZE_MEANS.small), routine: capital(SIZE_MEANS.medium), large: SIZE_MEANS.large, risky: RISKY_MEANS,
         classifier: readProviderKey("openrouter", providerHome) !== null ? "A quick AI check (Jev, through your OpenRouter key) reads its title and description." : `A quick AI check (${SIZING_CLAUDE_MODEL}, on this computer's Claude sign-in) reads its title and description.` },
       routing: `When a task is filed and Claude has used over ${HEADROOM_FIVE_HOUR_LIMIT}% of its 5-hour window or ${HEADROOM_WEEKLY_LIMIT}% of its week, ${alsoSet ? "the other provider you set for that size is preferred if it has more room" : "an alternate provider with more room would be preferred, but none is set"}; with no room anywhere, the first choice is kept. This is a preference at filing time, not a limit.`,
-      recent: recentRuns(store).map(one => ({ taskId: one.taskId, runId: one.runId, role: one.role,
+      recent: recent.map(one => ({ change: changes.get(one.runId)?.line, taskId: one.taskId, runId: one.runId, role: one.role,
         chosen: one.chosen === null ? "its default" : /^(opus|sonnet|haiku|fable)$/.test(one.chosen) ? `${one.chosen} (CLI default)` : one.chosen,
         ranOn: one.ranOn ?? "not reported" })),
       waiting: canManage ? store.scopesAwaitingApproval(null, 10, admissionList()).map(one => ({ taskId: one.taskId, title: one.title })) : [],

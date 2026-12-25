@@ -4,6 +4,7 @@
  * nothing, and reads no live file; visibility is proved by the caller's `canSee` for each run.
  */
 import { closeSync, readSync } from "node:fs";
+import { modelChanges } from "./run-model.js";
 import { runActivityOf } from "./task-activity.js";
 import type { NowCard } from "./activity-line.js";
 import { relayChainForTask, taskCoordinatorOf } from "./agent-handoff.js";
@@ -26,6 +27,7 @@ export type AgentLiveTile = {
   project: string | null;
   agent: string;
   model: string | null;
+  modelChange?: string;
   startedAt: string;
   endedAt: string | null;
   state: AgentLiveState;
@@ -107,8 +109,10 @@ export function agentsLiveOf(
   viewer: { canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
 ): AgentLiveTile[] {
   const tiles: AgentLiveTile[] = [];
-  for (const run of agentsLiveRuns(store, new Date(now.getTime() - LIVE_ENDED_KEEP_MS))) {
-    if (!viewer.canSee(run)) continue;
+  const runs = agentsLiveRuns(store, new Date(now.getTime() - LIVE_ENDED_KEEP_MS)).filter(run => viewer.canSee(run));
+  const changes = modelChanges(store, runs.map(run => run.id));
+  for (const run of runs) {
+    const modelChange = changes.get(run.id)?.line;
     let state = stateOf(run);
     let why: AgentLiveTile["why"] = null, quietSince: string | null = null;
     let current: NowCard | undefined, legacyNote: string | undefined;
@@ -125,7 +129,7 @@ export function agentsLiveOf(
     const coordinator = taskCoordinatorOf(store, run.taskId);
     const relayChain = relayChainForTask(store, run.taskId);
     tiles.push({
-      runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model,
+      runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model, ...(modelChange && { modelChange }),
       startedAt: run.startedAt, endedAt: run.finishedAt, state, why, quietSince,
       local,
       parentRun: run.role === "repair" ? run.parentRun : null,

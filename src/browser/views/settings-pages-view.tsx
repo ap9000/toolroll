@@ -673,7 +673,7 @@ export function ModelsPageView({
               <KFormRow
                 key={`${one.taskId}-${idx}`}
                 label={one.role}
-                hint={one.ranOn === "not reported" ? `Set to ${one.chosen} · actual model not reported` : `Set to ${one.chosen} → ran on ${one.ranOn}`}
+                hint={one.change ?? (one.ranOn === "not reported" ? `Set to ${one.chosen}` : one.ranOn)}
                 variant="inline"
               >
                 <a className="k-link k-mono" href={`/t/${encodeURIComponent(one.taskId)}`}>

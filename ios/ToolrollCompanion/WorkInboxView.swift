@@ -1861,7 +1861,7 @@ struct PeekSummaryPreviewCard: View {
     private var summary: PeekSummary {
         if let tile = liveTile { return tile.peekSummary }
         let buildCard = steps?.cards?.first(where: { $0.key == .build })
-        let agentParts: [String] = [buildCard?.agent?.provider, buildCard?.agent?.model]
+        let agentParts: [String] = [buildCard?.agent?.provider, buildCard?.agent?.modelChange ?? buildCard?.agent?.model]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
         let agent = agentParts.joined(separator: " / ")

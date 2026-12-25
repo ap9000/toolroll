@@ -319,7 +319,7 @@ export const stepCardSchema = z.object({
    * Approval step, and a client leaves those cards out. */
   inChain: z.boolean(),
   /** The agent behind the step's latest run, when one ran. */
-  agent: z.object({ provider: z.string(), model: z.string().nullable() }).nullable(),
+  agent: z.object({ provider: z.string(), model: z.string().nullable(), modelChange: z.string().optional() }).nullable(),
   startedAt: iso.nullable(),
   /** When the step's newest run started (startedAt is its first run's): what "this build has run for" counts from. */
   latestStartedAt: iso.nullable(),

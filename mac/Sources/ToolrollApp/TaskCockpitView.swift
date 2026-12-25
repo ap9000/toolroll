@@ -2478,7 +2478,7 @@ public struct TaskCockpitView: View {
                             Text("· \(step.label)\(step.agent.map { " · \($0.displayLabel)" } ?? "")")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
+                                .lineLimit(step.agent?.modelChange == nil ? 1 : nil)
                         }
                         if let runId = selectedRunId {
                             Text("Run #\(runId)")
@@ -2677,6 +2677,7 @@ public struct TaskCockpitView: View {
     }
 
     private func stepAgentName(_ agent: StepAgent) -> String {
+        if let change = agent.modelChange { return change }
         let provider = AgentChatProvider(rawValue: agent.provider)
         guard let model = agent.model, !model.isEmpty else { return store.agentName(for: provider) }
         return store.directChatModelLabel(provider: provider, modelId: model)

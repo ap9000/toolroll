@@ -138,6 +138,7 @@ import { taskLinkOf } from "../task-link.js";
 import { QUEUE_FRONT,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
+import { displayRuns, type DisplayRun } from "../run-model.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
 import { wasInterrupted } from "../run-ending.js";
 import { approvalSummaryFor } from "../approval-summary.js";
@@ -566,7 +567,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return html`${one.oldPath !== null && one.oldPath !== "/dev/null" && one.oldPath !== one.path ? html`<p class="diff-rename meta">from ${one.oldPath}</p>` : ""}${hunks}`;
   }
 
-  function runFactsFragment(run: Run, live: boolean, route: RouteStamp | null = null): Html {
+  function runFactsFragment(run: DisplayRun, live: boolean, route: RouteStamp | null = null): Html {
     if (run.outcome !== null) {
       return html`<p class="k-note" data-region-stop>It finished. <a class="k-link" href="/r/${run.id}">Reload for the final record</a></p>`;
     }
@@ -578,7 +579,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       ["Outcome", html`<span class="k-chip k-chip-info">running</span>`],
       ["Step", run.phase !== null ? phaseWords(run.phase) : null],
       ["Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason)],
-      ["Agent", runAgentWords(route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`],
+      ["Agent", runAgentWords(route, run) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`],
       ["Quality", qualityModeTitle(run.qualityMode ?? "default")],
       ["Computer", run.runner === null ? null : mono(run.runner)],
       ["Branch", run.branch === null ? null : mono(run.branch)],
@@ -635,7 +636,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The facts region alone — same auth and ceiling as the page; a
       // finished or no-longer-live run says so rather than growing forms
       // (finding 5; round-4 finding 15).
-      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(found, running, store.runRoute(found.id)));
+      return respond(response, 200, "text/html; charset=utf-8", runFactsFragment(displayRuns(store, [found])[0]!, running, store.runRoute(found.id)));
     }
     if (url.searchParams.get("fragment") === "peek") {
       // The live peek: cookie sessions only (v2 §3), never stored, never
@@ -762,7 +763,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", parseResultTab(url.searchParams.get("tab")), who.name, { kind: "run" });
     })();
     const view = runViewData({
-      run: found,
+      run: displayRuns(store, [found])[0]!,
       taskId,
       artifacts,
       // The selected result owns Changes. The plain record's fallback would duplicate the entire patch.
@@ -4412,7 +4413,7 @@ function codeThreadViewData(input: {
 }
 
 function runViewData(input: {
-  run: Run;
+  run: DisplayRun;
   taskId: string;
   artifacts: Artifact[];
   terminal: TerminalDiffView | null;
@@ -4450,7 +4451,7 @@ function runViewData(input: {
   pushFact("Outcome", outcomeWord);
   pushFact("Step", running && run.phase !== null ? phaseWords(run.phase) : null);
   pushFact("Reason", run.reason === null ? null : isInternalErrorReason(run.reason) ? "stopped with an internal error (below)" : reasonWords(run.reason));
-  pushFact("Agent", runAgentWords(input.route) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`);
+  pushFact("Agent", runAgentWords(input.route, run) ?? `${run.provider}${run.model === null ? "" : ` · ${run.model}`}`);
   pushFact("Quality", qualityModeTitle(run.qualityMode ?? "default"));
   pushFact("Computer", run.runner, true);
   pushFact("Branch", run.branch, true);

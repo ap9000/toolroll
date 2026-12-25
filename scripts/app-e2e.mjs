@@ -1186,6 +1186,37 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   return { task: firstTask, plan: planned.plan, goal: scope.goal.slice(0, 160) };
 });
 
+// Scripted journey: Requested and reported model in the run record. The builder receives an
+// effort flag, but its init reports only a model. The CLI, native step and web must agree.
+async function checkRunModel(id, runId) {
+  const run = cli(["task", "show", id]).runs.find(one => one.id === runId);
+  const change = run?.modelChange;
+  if (!change?.reason || change.requestedModel !== run.model || change.requestedEffort !== buildEffort ||
+      change.reportedModel !== "claude-scripted" || "reportedEffort" in change) throw Error("Incorrect request or provider report");
+  const steps = await json(`/t/${encodeURIComponent(id)}/steps`);
+  const build = steps.cards.find(card => card.key === "build");
+  if (build.runs[0] !== runId || build.agent.modelChange !== change.line) throw Error("Build step shows a different run or model");
+  const record = page.locator("[data-task-outcome] #run-record").first();
+  const summary = record.locator("summary");
+  const original = page.viewportSize();
+  await summary.click();
+  try {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const agent = record.locator("dd").filter({ hasText: change.line });
+      await agent.waitFor();
+      const text = await agent.innerText();
+      if (![run.model, change.reportedModel, buildEffort, change.reason].every(part => text.includes(part))) throw Error("Incomplete model comparison");
+      if (await agent.evaluate(el => el.scrollWidth > el.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw Error("Run record overflows");
+      await agent.scrollIntoViewIfNeeded();
+      await shot(`scripted-run-model-${width}`);
+    }
+  } finally {
+    if (original) await page.setViewportSize(original);
+    await summary.click();
+  }
+}
+
 await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, and the result shows what changed on the task's own page; mark it complete", ["File a task in the console; the planner (Claude) drafts its scope; approve it with your password"], async () => {
   const run = await builtAndChecked(firstTask);
   if (w.scripted) {
@@ -1224,6 +1255,7 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   });
   if (!layout.titleClear || (!layout.tabsVisible && !layout.warnings)) throw new Error(`Result header: ${JSON.stringify(layout)}`);
   if (layout.phone && (!layout.sideBySide || layout.tap < 44)) throw new Error(`Phone check fact: ${JSON.stringify(layout)}`);
+  if (w.scripted) await checkRunModel(firstTask, run.id);
   const status = (await page.locator('[data-task-outcome] [data-task-status] [data-status-detail="checks"]').first().textContent()) ?? "";
   if (!/Passed/.test(status)) throw new Error(`the task's checks say: ${status.slice(0, 200)}`);
   const checks = "passed";

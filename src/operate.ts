@@ -388,6 +388,7 @@ import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODEL
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, holdForQuota, outOfQuotaWords, quotaStallWords, reconcileWalks, sealedBaseAuthModeOf, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
+import { displayRuns, modelChanges } from "./run-model.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
@@ -10818,7 +10819,8 @@ async function peekCommand(
 
   if (!interactive) {
     const panes = snapshotLiveRuns(store, context.evidenceRoot, clock()).filter(one => runId === undefined || one.runId === runId);
-    const body = (await withSessionUsage(store, panes)).map(one => ({ ...one, lines: one.lines.slice(-lines) }));
+    const changes = modelChanges(store, (await withSessionUsage(store, panes)).map(one => one.runId));
+    const body = (await withSessionUsage(store, panes)).map(one => ({ ...one, modelChange: changes.get(one.runId), lines: one.lines.slice(-lines) }));
     return succeed(write, json, "peek", { runs: body }, () =>
       body.length === 0
         ? ["No agent is working right now."]
@@ -12082,7 +12084,7 @@ function showTask(positional: readonly string[], context: Context): number {
     base,
     // Its landing history when its work is on the branch ("Landed on main (abc1234)"); null otherwise.
     landing: landedNow,
-    runs: runs.map(one => ({ ...one, route: store.runRoute(one.id) })),
+    runs: displayRuns(store, runs).map(one => ({ ...one, route: store.runRoute(one.id) })),
     deliverable: ref.deliverable,
     report: readVerifiedReport(store, context.evidenceRoot, ref.id),
     proofVerdict: proofVerdict?.verdict ?? null,
@@ -12216,9 +12218,13 @@ function showTask(positional: readonly string[], context: Context): number {
     // Each build said as the task's attempt, with the console's id beside it ("attempt 3 (build #4)"), as the workbench,
     // the task page and the lead say it; a run that isn't a build (a plan, a review) keeps its id alone.
     ...detail.runs
-      .filter(one => one.route !== null)
+      .filter(one => one.route !== null || one.modelChange)
       .slice(0, 8)
-      .map(one => `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.route!.provider}${one.route!.model === null ? "" : ` · ${one.route!.model}`}  [${one.route!.chosen}]`),
+      .map(one => {
+        const model = one.modelChange?.line ?? one.model;
+        const source = one.modelChange ? "" : `  [${one.route!.chosen}]`;
+        return `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.provider}${model === null ? "" : ` · ${model}`}${source}`;
+      }),
   ]);
 }
 
@@ -19522,6 +19528,7 @@ async function logTaskCommand(
       runId: run.id,
       agent: run.provider,
       model: run.model,
+      modelChange: modelChanges(store, [run.id]).get(run.id),
       sub,
       live: run.outcome === null,
       lines: snap.lines,
@@ -19681,6 +19688,8 @@ async function attachTaskCommand(
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
   const live = run !== null && run.outcome === null;
+  const modelChange = run && modelChanges(store, [run.id]).get(run.id);
+  const model = modelChange ? ` · ${modelChange.line}` : run?.model ? ` (${run.model})` : "";
 
   // A remote caller gets the snapshot: following would hold its request open until the run ends.
   if (json || !live || activeRemote() !== null) {
@@ -19691,20 +19700,21 @@ async function attachTaskCommand(
       runId: run?.id ?? null,
       agent: run?.provider ?? ref.agentProvider ?? null,
       model: run?.model ?? ref.agentModel ?? null,
+      ...(modelChange && { modelChange }),
       live,
       branch: run?.branch ?? null,
       worktree,
       lines: snap.lines,
     }, () => [
       `${id} (${task.state}) · ${task.title}`,
-      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${model} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
       ...(run?.branch ? [`  branch   ${run.branch}`] : []),
       ...(worktree ? [`  worktree ${worktree}`] : []),
       ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
     ]);
   }
 
-  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${model}${run.branch ? ` · ${run.branch}` : ""}`);
   if (worktree) write(`worktree: ${worktree}`);
   const followFlags = new Map(flags);
   followFlags.set("follow", true);

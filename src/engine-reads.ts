@@ -9,6 +9,7 @@
  * file asked for, so the 2 MB result document is never built for a terminal.
  */
 import { fileOverlapOf } from "./file-overlap.js";
+import { displayRuns, type DisplayRun } from "./run-model.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { agentSaidOf, movedToRoadmapOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
@@ -85,7 +86,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   const reads = workReadsOf(store), reader = reads?.store ?? store;
   const ref = reader.lookupRef(current.id);
   const scope = reader.getScope(current.id);
-  const runs = ref === null ? [] : reader.runsFor(ref.id);
+  const runs = ref === null ? [] : displayRuns(store, reader.runsFor(ref.id));
   // Each version contributes one result to the assignment. Read their ledger entries in one
   // pass, as on Work, instead of scanning the ledger separately for every check and follow-up.
   if (reads) prefetchResultRuns(store, family.versions.flatMap(version => {
@@ -384,11 +385,12 @@ export function waitingForTasks(store: Store, taskIds: readonly string[], now: D
 }
 
 /** Who ran a step's latest run, when its runs started and ended, and their cost together (an API-key run's priced spend, reported-usage.ts shownRunCostUsd). Runs are newest first. */
-export function runFacts(runs: readonly Run[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
+export function runFacts(runs: readonly DisplayRun[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
   const latest = runs[0] ?? null;
   const costs = runs.map(shownRunCostUsd).filter((one): one is number => typeof one === "number" && Number.isFinite(one));
   return {
-    agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null },
+    agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null,
+      ...(latest.modelChange && { modelChange: latest.modelChange.line }) },
     startedAt: runs.at(-1)?.startedAt ?? null,
     latestStartedAt: latest?.startedAt ?? null,
     finishedAt: latest?.finishedAt ?? null,

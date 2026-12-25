@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "87e39331c388ff7aa083c7711b5562b099d5a119b286e55a854e3c97c8c3dc3d"
+    public static let engineContractDigest = "fc70210c5811883915a90a7101069e838eeb4b530b693113cd10db5436a72c69"
     public static let engineAPIVersion = 1
 }
 
@@ -1111,10 +1111,12 @@ public struct StepModel: Codable, Equatable, Sendable {
 public struct StepAgent: Codable, Equatable, Sendable {
     public let provider: String
     public let model: String?
+    public let modelChange: String?
 
-    public init(provider: String, model: String? = nil) {
+    public init(provider: String, model: String? = nil, modelChange: String? = nil) {
         self.provider = provider
         self.model = model
+        self.modelChange = modelChange
     }
 }
 

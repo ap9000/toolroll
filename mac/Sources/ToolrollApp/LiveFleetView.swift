@@ -30,7 +30,7 @@ public struct FleetPeekCard: View {
                 Text(modelLabel)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
+                    .lineLimit(tile?.modelChange == nil ? 1 : nil)
                     .truncationMode(.middle)
 
                 Spacer(minLength: 4)
@@ -267,7 +267,7 @@ private struct LiveFleetCard: View {
                 Text(tile.displayAgentLabel)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
+                    .lineLimit(tile.modelChange == nil ? 1 : nil)
                     .truncationMode(.middle)
 
                 Text(tile.role.capitalized)

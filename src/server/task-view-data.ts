@@ -71,6 +71,7 @@ import { evidenceShortenedWords } from "../result-review.js";
 import { wasInterrupted } from "../run-ending.js";
 import { acceptanceToLines, approvalOf, freshUntil, type Scope, type UnattendedPermissionMode } from "../scope.js";
 import { steerDestinationWords, steerStandingParts } from "../steer-status.js";
+import type { DisplayRun } from "../run-model.js";
 import type { CheckProgress, CoordinatorProposal, Decision, ExternalMirror, Hold, Incident, Publication, PublicationGrant, RepairChainRow, ReviewRetryState, Run, SteerNote, Store, Task } from "../store.js";
 import { shownRunCostUsd } from "../reported-usage.js";
 import { NO_USAGE_WORDS, noUsageCountWords, reportedNoUsage, runCostWords } from "../summary.js";
@@ -741,7 +742,7 @@ export type TaskViewInput = {
   chosenAgents?: { builder: { provider: string; model: string } | null; reviewer: { provider: string; model: string } | null } | null;
   resultRecord?: string | null;
   canEditRoute?: boolean;
-  runs: Run[];
+  runs: DisplayRun[];
   completion?: {
     runId: number;
     outcome: string | null;
@@ -770,7 +771,7 @@ export type TaskViewInput = {
   pullRequest?: TaskPullRequest | null;
   landing?: TaskLanding | null;
   base?: TaskBaseView | null;
-  family?: { root: { id: string; title: string; createdAt: string; goal?: string | null }; versions: { id: string; title: string; state: string }[]; runs: (Run & { taskId: string })[] } | null;
+  family?: { root: { id: string; title: string; createdAt: string; goal?: string | null }; versions: { id: string; title: string; state: string }[]; runs: (DisplayRun & { taskId: string })[] } | null;
   degraded?: "sensitive" | "pane";
   csrf: string;
   nonce: string;
@@ -1143,7 +1144,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           : !live && wasInterrupted(run) ? "Interrupted"
           : live ? "Running" : sentenceCase(run.outcome ?? "never finished");
         const badgeClass = live ? "badge badge-running" : !live && (wasInterrupted(run) || (run.role === "planner" && run.reason === "plan-drafted")) ? "badge" : `badge badge-${run.outcome ?? "cut"}`;
-        const bits = [run.provider, run.model, minutesOf(run), tokensOf(run), runCostWords({ ...run, costUsd: shownRunCostUsd(run) }, run.id === liveRunId), run.parentRun !== null ? `↳ of #${run.parentRun}` : null].filter((b): b is string => b !== null);
+        const bits = [run.provider, run.modelChange?.line ?? run.model, minutesOf(run), tokensOf(run), runCostWords({ ...run, costUsd: shownRunCostUsd(run) }, run.id === liveRunId), run.parentRun !== null ? `↳ of #${run.parentRun}` : null].filter((b): b is string => b !== null);
         return { id: run.id, noun: `${runNoun(run)[0]!.toUpperCase()}${runNoun(run).slice(1)}`, badgeWord, badgeClass, reason: run.reason === null ? null : reasonWords(run.reason), bits, startedAt: run.startedAt };
       }),
     }, data.assignment == null, data.runs.length, "attempts");
@@ -1340,7 +1341,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     parts: [baseStandingWords(data.base, reviewable || data.landing?.onBranch === true)] });
   const buildLeg = data.route?.projection?.legs.find(one => one.phase === "build");
   const customAgent = data.chosenAgents?.builder != null || data.route?.legacy != null || (buildLeg != null && buildLeg.chosen !== "recommended");
-  work.push({ label: "Agent", ...(customAgent ? { vital: "Agent" } : {}), parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
+  work.push({ label: "Agent", ...(customAgent ? { vital: "Agent" } : {}), parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.modelChange?.line ?? lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
     : data.chosenAgents?.builder != null ? `${data.chosenAgents.builder.provider} · ${data.chosenAgents.builder.model}`
     : data.route?.legacy != null ? `${data.route.legacy.provider} · ${data.route.legacy.model}` : "The project's default"] });
   if (data.chosenAgents?.reviewer != null) {
@@ -1503,7 +1504,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     ? (!hasPlanCard ? null : { lead: null, by: null, at: null, card: planCardData, sheet: null, docEditor: null, planning: data.plan === "requested", updating: planUpdating, key: "card" })
     : {
         lead: oneLineOf(sheetParts!.sheetLead, 160),
-        by: plannerRun === undefined ? null : agentNameWords(plannerRun.provider, plannerRun.model),
+        by: plannerRun === undefined ? null : plannerRun.modelChange?.line ?? agentNameWords(plannerRun.provider, plannerRun.model),
         at: plannerRun?.finishedAt ?? scope.proposedAt ?? null,
         planning: planUpdating,
         updating: planUpdating,
@@ -1850,7 +1851,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       const run = builds.find(running) ?? builds[0];
       if (run === undefined) return null;
       const live = running(run);
-      return { run: run.id, live, agent: agentNameWords(run.provider, run.model), transcript: degraded ? null : `/r/${run.id}?fragment=transcript&shape=records` };
+      return { run: run.id, live, agent: run.modelChange?.line ?? agentNameWords(run.provider, run.model), transcript: degraded ? null : `/r/${run.id}?fragment=transcript&shape=records` };
     })(),
     stop: stopOnBuilding ? stop : null,
     pause: stopOnBuilding ? pause : null,

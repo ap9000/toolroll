@@ -225,7 +225,11 @@ pub(crate) fn facts_line(app: &App, steps: &StepCards, w: usize) -> Option<Line<
         clean(&format!(
             "{} {}",
             toolroll_api::agent_display_name(&agent.provider),
-            agent.model.as_deref().unwrap_or("")
+            agent
+                .model_change
+                .as_deref()
+                .or(agent.model.as_deref())
+                .unwrap_or("")
         ))
         .trim()
         .to_string()
@@ -669,7 +673,11 @@ pub(super) fn layout_steps(
                 clean(&format!(
                     "{} {}",
                     toolroll_api::agent_display_name(&agent.provider),
-                    agent.model.as_deref().unwrap_or("")
+                    agent
+                        .model_change
+                        .as_deref()
+                        .or(agent.model.as_deref())
+                        .unwrap_or("")
                 ))
                 .trim()
                 .to_string(),
@@ -693,10 +701,21 @@ pub(super) fn layout_steps(
             });
         }
         if !facts.is_empty() && !compact_done {
-            c.push(fit_line(
-                Line::from(Span::styled(format!("  {}", facts.join(" · ")), dim())),
-                w,
-            ));
+            let text = facts.join(" · ");
+            if card
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.model_change.is_some())
+            {
+                for line in wrap(&text, w.saturating_sub(2)) {
+                    c.push(Line::from(Span::styled(format!("  {line}"), dim())));
+                }
+            } else {
+                c.push(fit_line(
+                    Line::from(Span::styled(format!("  {text}"), dim())),
+                    w,
+                ));
+            }
         }
         // The result waiting for you: what Accept and Send back act on, said on the Ready card.
         let mut ready_actions: Option<ReadyActions> = None;

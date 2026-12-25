@@ -19,7 +19,7 @@ import { keyed } from "../mutation-key.js";
 import { useBrowserState } from "../render-env.js";
 import { SharedBrowserDrawer } from "./shared-browser-panel.js";
 
-type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; startedAt: string; endedAt: string | null;
+type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; modelChange?: string; startedAt: string; endedAt: string | null;
   state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
   taskHref: string | null;
   /** Optional peek summary metadata emitted by the live fleet endpoint (graceful fallback when omitted). */
@@ -358,7 +358,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
   const line = fleetLine(tile, now);
   const children = [...stream.children.values()].filter(child => !child.expired).sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
-  const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ");
+  const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ");
   const key = needsYou ? "needs" : tile.state;
   return <li className={cn("flex min-w-0 flex-col gap-2", nested !== undefined && elbow(nested.last))} data-live-tile={tile.runId} data-live-state={tile.state}>
     <article className={cn("flex min-w-0 flex-col gap-2.5 rounded-card border bg-card p-3.5", needsYou ? NEEDS_TILE : "border-border")}>
@@ -369,7 +369,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
           </h2>
           {tile.state !== "working" && <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
         </div>
-        <p className="truncate font-mono text-[11px] text-muted-foreground" title={meta}>{meta}</p>
+        <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{meta}</p>
       </header>
       <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 select-text break-words" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
@@ -596,7 +596,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
         <header className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{tile?.title ?? "This agent isn't on the grid anymore"}</DialogPrimitive.Title>
-            {tile !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ")}</p>}
+            {tile !== null && <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
           {tile !== null && tile.state !== "working" && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
           <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>

@@ -452,7 +452,7 @@ export type ModelsView = {
   unresolved: string | null;
   sizing: { small: string; routine: string; large: string; risky: string; classifier: string };
   routing: string;
-  recent: { taskId: string; runId: number; role: string; chosen: string; ranOn: string }[];
+  recent: { change?: string | undefined; taskId: string; runId: number; role: string; chosen: string; ranOn: string }[];
   waiting: { taskId: string; title: string }[];
   reroutable?: { count: number; replanCount: number; tasks: { taskId: string; title: string; replan: boolean }[]; agentLabel: string; fast: boolean };
   facts?: ApprovalFacts;
