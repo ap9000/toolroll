@@ -751,23 +751,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const publication = store.publicationForRun(found.id);
     const ciRepair = publication !== null && publication.prNumber !== null && store.hasOpenCiEpisode(publication.githubRepo, publication.prNumber)
       ? { pr: publication.prNumber } : null;
-    const result = !running && (found.outcome === "built" || found.outcome === "no-change")
-      ? { detail: resultDetailOf(found, who, now), tab: parseResultTab(url.searchParams.get("tab")), user: who.name, requestToken: randomBytes(16).toString("hex") }
-      : null;
+    const hasResult = !running && (found.outcome === "built" || found.outcome === "no-change");
     const csrf = who.via === "cookie" ? who.session.csrf : "";
     const noted = url.searchParams.get("noted") !== null;
     const taskRow = store.getTask(taskId);
     const refRow = store.lookupRef(taskId);
-    const selectedResult = result === null || taskRow === null || refRow === null ? null : (() => {
+    const selectedResult = !hasResult || taskRow === null || refRow === null ? null : (() => {
       const cRow = resultRowOf(taskRow, refRow.repo, familyOf(taskId)?.problem ?? null, found);
       const rView = reviewCockpitViewOf({ ...cRow, ciFailing: ciRepair !== null, priority: reviewPriorityOf({ ...cRow, ciFailing: ciRepair !== null }) }, who, now);
-      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", result.tab, result.user, { kind: "run" });
+      return reviewCockpitDetailData(rView, csrf, noted, who.via === "cookie" && who.role === "approver", parseResultTab(url.searchParams.get("tab")), who.name, { kind: "run" });
     })();
     const view = runViewData({
       run: found,
       taskId,
       artifacts,
-      terminal: terminalDiffView(artifacts, evidenceRoot),
+      // The selected result owns Changes. The plain record's fallback would duplicate the entire patch.
+      terminal: selectedResult === null ? terminalDiffView(artifacts, evidenceRoot) : null,
+      showPatch: url.searchParams.get("tab") === "changes",
       notes: store.notesForRun(found.id),
       csrf,
       comments: store.liveDiffComments(found.id).filter(isRevisionFeedback),
@@ -4416,6 +4416,7 @@ function runViewData(input: {
   taskId: string;
   artifacts: Artifact[];
   terminal: TerminalDiffView | null;
+  showPatch: boolean;
   notes: { id: number; author: string; note: string; createdAt: string }[];
   csrf: string;
   comments: { id: number; createdAt: string; author: string; path: string | null; line: number | null; note: string }[];
@@ -4481,7 +4482,7 @@ function runViewData(input: {
           editorHref: input.editor === null ? null : editorFileHref(input.editor.worktree, f.path),
         }))
       : [],
-    patchText: td.patch !== null && "text" in td.patch ? td.patch.text : null,
+    ...(td.patch !== null && "text" in td.patch ? input.showPatch ? { patchText: td.patch.text } : {} : { patchText: null }),
     truncated: td.patch !== null && "truncated" in td.patch ? td.patch.truncated : false,
     problem: td.patch !== null && "problem" in td.patch ? td.patch.problem
       : td.stat !== null && "problem" in td.stat ? td.stat.problem : null,

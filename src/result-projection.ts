@@ -681,7 +681,7 @@ export type ReviewDiff = { files: ReviewDiffFile[]; linesTruncated: boolean };
 
 const REVIEW_DIFF_LINE_CAP = 4_000;
 
-export function parseReviewDiff(text: string): ReviewDiff {
+export function parseReviewDiff(text: string, mode: "lines" | "index" = "lines"): ReviewDiff {
   const files: ReviewDiffFile[] = [];
   let file: ReviewDiffFile | null = null;
   let hunk: ReviewDiffHunk | null = null;
@@ -728,7 +728,7 @@ export function parseReviewDiff(text: string): ReviewDiff {
       continue;
     }
     if (hunk === null) {
-      if (raw !== "") file.meta.push(raw);
+      if (mode === "lines" && raw !== "") file.meta.push(raw);
       continue;
     }
     if (rendered >= REVIEW_DIFF_LINE_CAP) {
@@ -736,6 +736,7 @@ export function parseReviewDiff(text: string): ReviewDiff {
       continue;
     }
     rendered += 1;
+    if (mode === "index") continue;
     if (raw.startsWith("+")) {
       hunk.lines.push({ kind: "addition", text: raw.slice(1), oldLine: null, newLine });
       newLine += 1;
@@ -959,6 +960,7 @@ export type ResultDetail = {
   files: (ReviewFileRow & { priority: ReviewPriority })[];
   outsideTouches: string[];
   fileAnchors: ReadonlyMap<string, string>;
+  diffIndex: ReviewDiff | null;
   comments: DiffComment[];
   pastComments?: DiffComment[];
   unusableImageNotes?: readonly number[];
@@ -1168,7 +1170,9 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
       links: detailLinks,
     },
   };
-  const parsedDiff = patchOk && patch.text.trim() !== "" ? parseReviewDiff(patch.text) : null;
+  // The sealed file index already supplies the anchors, counts and truncation
+  // warning. Only a direct Changes link needs lines in the document.
+  const parsedDiff = o.tab === "changes" && patchOk ? parseReviewDiff(patch.text) : detail.diffIndex;
   const parsedStructuredDiff = parsedDiff !== null && parsedDiff.files.some(file => file.hunks.length > 0);
   const diffStats = statOk ? new Map(stat.files.map(one => [one.path, one] as const)) : new Map();
   const changesData: BrowserResultChangesView = {
@@ -1203,7 +1207,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
       : patch.text.trim() === "" ? { kind: "empty" }
       : !parsedStructuredDiff || parsedDiff === null ? {
           kind: "raw",
-          text: patch.text,
+          text: o.tab === "changes" ? patch.text : null,
           truncated: patch.truncated,
           downloadHref: `/r/${runId}/evidence/${patch.artifactId}`,
           downloadLabel: storedLinkText("diff", patch.truncated),
@@ -1212,7 +1216,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
           kind: "files",
           files: parsedDiff.files.map((one, fileIndex) => {
             const counts = diffStats.get(one.path);
-            const isLazy = fileIndex > 0 && one.hunks.length > 0;
+            const isLazy = (o.tab !== "changes" || fileIndex > 0) && one.hunks.length > 0;
             return {
               path: one.path,
               oldPath: one.oldPath,

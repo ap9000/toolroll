@@ -7,11 +7,12 @@
  * answers 204 for anything it does not read ahead, which is simply no page here.
  *
  * What is read is data only, kept in memory: at most two reads at once, at most 20 pages, each good for 10 seconds,
- * and all of them dropped when the workspace's room says something changed or the page is nudged (an act in place).
+ * and dropped on a change or nudge unless the workspace identifies only other task families.
  * Nothing here mounts a page: a page read ahead is shown only when the person follows its link, and then only `inert`
  * until the ordinary read confirms it (navigate.ts).
  */
 import type { BrowserWorkspace } from "../browser-workspace.js";
+import { isLiveDelta } from "../live-delta.js";
 import { LIVE_EVENT } from "./live.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
 import { readPage } from "./workspace-client.js";
@@ -27,6 +28,8 @@ let warm: ((page: BrowserWorkspace) => void) | null = null;
  * opened agent (`/agents?run=`): opening one is an act (it is seen, or watched), so its page is never shown ahead. */
 const READ_AHEAD = [/^\/$/, /^\/t\/[^/]+$/, /^\/projects$/, /^\/agents$/, /^\/search$/];
 export function mayPrefetch(url: URL): boolean {
+  // A direct Changes link includes lines for readers without JavaScript.
+  if (url.pathname.startsWith("/t/") && url.searchParams.get("section") === "changes") return false;
   if (url.pathname === "/agents" && (url.searchParams.get("view") === "live" || url.searchParams.has("run"))) return false;
   return READ_AHEAD.some(pattern => pattern.test(url.pathname));
 }
@@ -41,8 +44,6 @@ function prefetchKey(url: URL): string {
 
 const pages = new Map<string, { page: BrowserWorkspace; at: number }>();
 const reads = new Map<string, { stop: AbortController; done: Promise<BrowserWorkspace | null> }>();
-/** Moves whenever everything is dropped: a read begun before lands on nothing. */
-let generation = 0;
 let now: () => number = () => Date.now();
 
 /** TESTS ONLY: a clock of the test's own. */
@@ -55,12 +56,24 @@ function prefetchAllowed(): boolean {
   return connection?.saveData !== true;
 }
 
-/** Drop every page read ahead and every read under way. */
-function dropPrefetched(): void {
-  generation += 1;
-  pages.clear();
-  for (const read of reads.values()) read.stop.abort();
-  reads.clear();
+/** Only /t/<root> is scoped to one family. The server redirects a version's own path
+ * to that root, and readPage never follows redirects. Lists always expire. */
+function dropPrefetched(delta?: unknown): void {
+  if (pages.size === 0 && reads.size === 0) return;
+  const tasks = !isLiveDelta(delta) ? [] : delta.kind === "task-state" ? delta.tasks : delta.kind === "task-now" ? [delta] : [];
+  const affected = (key: string) => {
+    if (!tasks.length || !key.startsWith("/t/")) return true;
+    const url = new URL(key, window.location.origin);
+    let root: string;
+    try { root = decodeURIComponent(url.pathname.slice(3)); } catch { return true; }
+    const version = url.searchParams.get("version");
+    return tasks.some(({ rootId, taskId }) => rootId === root || taskId === root || taskId === version || rootId === version);
+  };
+  for (const key of pages.keys()) if (affected(key)) pages.delete(key);
+  for (const [key, read] of reads) if (affected(key)) {
+    reads.delete(key);
+    read.stop.abort();
+  }
 }
 
 /** Read `url` ahead, unless it is kept already, being read, not read ahead at all, or two reads are under way. */
@@ -69,11 +82,11 @@ export function prefetch(url: URL): void {
   const key = prefetchKey(url);
   const kept = pages.get(key);
   if ((kept !== undefined && now() - kept.at < PREFETCH_TTL_MS) || reads.has(key) || reads.size >= PREFETCH_MAX_READS) return;
-  const mine = generation;
   const stop = new AbortController();
   const done = readPage(key, "prefetch", fetch, stop.signal).then(page => {
-    if (reads.get(key)?.stop === stop) reads.delete(key);
-    if (page === null || mine !== generation) return null;
+    if (reads.get(key)?.stop !== stop) return null;
+    reads.delete(key);
+    if (page === null) return null;
     // Its view's chunks too (the navigator's `warm`, lazy-views.tsx), so following the link waits on no fetch a Work
     // page left out.
     warm?.(page);
@@ -94,8 +107,11 @@ export function takePrefetched(url: URL): { page: BrowserWorkspace } | { pending
   if (kept !== undefined && now() - kept.at < PREFETCH_TTL_MS) return { page: kept.page };
   const read = reads.get(key);
   if (read === undefined) return null;
-  const mine = generation;
-  return { pending: read.done.then(page => { if (mine !== generation) return null; pages.delete(key); return page; }) };
+  return { pending: read.done.then(page => {
+    if (pages.get(key)?.page !== page) return null;
+    pages.delete(key);
+    return page;
+  }) };
 }
 
 /** TESTS ONLY: what is kept. */
@@ -136,15 +152,19 @@ export function installPrefetch(linkOf: (anchor: Element) => URL | null, warmPar
     if (keyboard) ahead(anchor);
   };
   const changed = (event: Event) => {
-    const detail = (event as CustomEvent<{ room?: unknown; event?: unknown }>).detail;
-    if (detail?.room === "workspace" && detail.event === "change") dropPrefetched();
+    const detail = (event as CustomEvent<{ room?: unknown; event?: unknown; data?: { delta?: unknown } }>).detail;
+    if (detail?.room !== "workspace") return;
+    if (detail.event === "change") dropPrefetched(detail.data?.delta);
+    // Signed out, access taken away, or a gap in what was heard: nothing read before it is shown.
+    else if (detail.event === "gone" || detail.event === "lost" || detail.event === "reload") dropPrefetched();
   };
   document.addEventListener("pointerover", over, { passive: true });
   document.addEventListener("pointerout", out, { passive: true });
   document.addEventListener("touchstart", touch, { passive: true });
   document.addEventListener("focusin", focus);
   window.addEventListener(LIVE_EVENT, changed);
-  window.addEventListener(WORKSPACE_NUDGE, dropPrefetched);
+  const nudge = () => dropPrefetched();
+  window.addEventListener(WORKSPACE_NUDGE, nudge);
   return () => {
     rest();
     dropPrefetched();
@@ -154,6 +174,6 @@ export function installPrefetch(linkOf: (anchor: Element) => URL | null, warmPar
     document.removeEventListener("touchstart", touch);
     document.removeEventListener("focusin", focus);
     window.removeEventListener(LIVE_EVENT, changed);
-    window.removeEventListener(WORKSPACE_NUDGE, dropPrefetched);
+    window.removeEventListener(WORKSPACE_NUDGE, nudge);
   };
 }

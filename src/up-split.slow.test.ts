@@ -7,11 +7,13 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync, fork, type Serializable } from "node:child_process";
+import { execFileSync, fork, type ChildProcess, type Serializable } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
 import { runUpRole } from "./operate.js";
 import { buildIdentity, memoryChannel, type RoleToParent } from "./up-processes.js";
 import { register } from "./runner.js";
+import { readRunnerProcessRecord, runnerProcessFile } from "./runner-process.js";
 import { PACKAGE_VERSION } from "./version.js";
 import { isDatabaseBusy, openStore } from "./store.js";
 import { DatabaseSync } from "node:sqlite";
@@ -128,6 +130,47 @@ async function started(up: { finished: () => boolean }, port: number): Promise<{
 }
 
 describe("toolroll up as two processes", () => {
+  test("a console that exits before readiness leaves no waiting worker or lease", async () => {
+    const launches = channel("child_process");
+    let waiting: number | undefined;
+    const observe = (event: unknown) => {
+      const child = (event as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (!child.spawnargs.at(-2)?.endsWith("up-role-child.js") || child.spawnargs.at(-1) !== "console") return;
+        // The parent hasn't handled any ready message yet. Both children must already be in its custody.
+        waiting = readRunnerProcessRecord(runnerProcessFile(db, "fixture"))?.processes.find(one => one.role === "worker")?.pid;
+        child.kill("SIGKILL");
+      });
+    };
+    launches.subscribe(observe);
+    try {
+      expect(await startUp(PORT, ["--runner", "fixture"]).running).not.toBe(0);
+      expect(lines.join("\n")).toContain("the console could not start");
+      expect(waiting).toBeGreaterThan(0);
+      expect(alive(waiting!)).toBe(false);
+      expect(liveLease()).toBeUndefined();
+    } finally { launches.unsubscribe(observe); }
+  });
+
+  test("a worker that dies while it waits for the console is replaced once the console is ready", async () => {
+    const launches = channel("child_process");
+    const workers: number[] = [];
+    const observe = (event: unknown) => {
+      const child = (event as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (!child.spawnargs.at(-2)?.endsWith("up-role-child.js") || child.spawnargs.at(-1) !== "worker") return;
+        if (workers.push(child.pid!) === 1) child.kill("SIGKILL");
+      });
+    };
+    launches.subscribe(observe);
+    try {
+      expect(await startUp(PORT, ["--for", "500"]).running, lines.join("\n")).toBe(0);
+      expect(workers).toHaveLength(2);
+      expect(workers.some(alive)).toBe(false);
+      expect(liveLease()).toBeUndefined();
+    } finally { launches.unsubscribe(observe); }
+  });
+
   test("console and worker are each their own ready process; a frozen worker never holds a console response; a stop drains both", async () => {
     const up = startUp(PORT, ["--project-root", base]);
     try {

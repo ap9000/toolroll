@@ -95,17 +95,19 @@ describe("Pages HTTP API", () => {
     expect((await w.send(address + "list&base=head", { cookie: w.cookie })).status).toBe(400);
   });
 
-  test("only Pages read past their limit; sign-in cuts an oversized request off at 64 KB", async () => {
+  test.each(["/login", `/join/${"a".repeat(32)}`])("only Pages read past their limit; %s cuts an oversized request off at 64 KB", async path => {
     const w = await openWorld(); worlds.push(w);
     // Promises 2 MB, sends a little over the limit, then waits. Nothing but the server can end this request.
+    let answered: unknown;
     const ended = await new Promise<string>(resolve => {
-      const req = httpRequest({ host: "127.0.0.1", port: w.port, path: "/login", method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(2 * 1024 * 1024) } }, res => { res.resume(); });
+      const req = httpRequest({ host: "127.0.0.1", port: w.port, path, method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(2 * 1024 * 1024) } }, res => { answered = [res.statusCode, res.headers.connection]; res.resume(); });
       req.on("error", () => { /* A cut connection is the expected end. */ });
       req.on("close", () => resolve("closed"));
       req.write("x".repeat(96 * 1024));
     });
     expect(ended).toBe("closed");
+    expect(answered).toEqual([413, "close"]);
   });
 
   test("anonymous callers are refused; a signed-in approver creates, reads, links, resolves embeds and backlinks", async () => {

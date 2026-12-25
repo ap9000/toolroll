@@ -5,6 +5,21 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.224 — 2026-12-25
+
+Quicker to start, and quicker to move between tasks while builds run.
+
+### Changed
+
+- **Faster task switching.** Pages read ahead of your click survive other tasks' updates, and a diff loads when you
+  open Changes.
+- **Faster startup.** `toolroll up` is ready about a quarter sooner.
+
+### Fixed
+
+- **Sign-in checks on time.** Slow background jobs no longer hold them up.
+- **Too much text at once.** Sending more than fits is refused right away with a clear message, not left hanging.
+
 ## 0.9.223 — 2026-12-25
 
 ### Changed

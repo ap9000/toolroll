@@ -9784,6 +9784,8 @@ async function upCommand(
   const unavailableDeferred = new Set<string>();
   let consoleRole: UpRoleHandle | null = null;
   let workerRole: UpRoleHandle | null = null;
+  let allowWorkerStart: (allowed: boolean) => void = () => {};
+  let workerStartSent = false;
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
   // drain bound and a margin, both roles' process trees are stopped outright, the runner is retired, and `up` ends. A
   // service's launchd window (ExitTimeOut 60 s, controller-service's 55 s) is longer than this at the default grace.
@@ -9853,7 +9855,7 @@ async function upCommand(
     // finishes draining — except when a stop arrives before the worker has even started (while awaiting consoleReady),
     // where stopping the console immediately avoids waiting out the 50 s forced-stop timer.
     consoleRole?.send({ type: "stopping" });
-    if (workerRole === null) consoleRole?.stop();
+    if (workerRole === null) { allowWorkerStart(false); consoleRole?.stop(); }
     else workerRole.stop();
   };
   const dropStopSignals = onStopSignals(stop);
@@ -9904,10 +9906,23 @@ async function upCommand(
       else if (!stopping) { fatal = detail; stop(); }
     },
   });
+  // Only overlap module loading on an ordinary first start. An update (including handoff or rollback)
+  // and a single-process host keep their console-first launch order.
+  let prewarm = false;
+  try {
+    const stateDir = dirname(context.databaseFile);
+    prewarm = split && !updateAdmissionPaused(store.raw()) && !updateActivationGated(stateDir) && readActiveUpdateJournal(stateDir) === null;
+  } catch { /* If update state can't be read, start in order. */ }
+  const waitingWorker = prewarm ? launchWorker(new Promise<boolean>(resolve => { allowWorkerStart = resolve; })) : null;
   const consoleReady = await Promise.race([
     consoleRole.ready,
     forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
   ]);
+  if (waitingWorker && (!consoleReady.ok || stopping)) {
+    // No start was sent. Keep custody through the supervisor's child close, even on a forced stop.
+    allowWorkerStart(false);
+    await waitingWorker.done;
+  }
   if (!consoleReady.ok) {
     if (forceTimer !== undefined) clearTimeout(forceTimer);
     dropSignals();
@@ -9943,10 +9958,9 @@ async function upCommand(
   let removeSignInPageNow = (): void => {};
   let closed: { problem: string | null } = { problem: null };
 
-  try {
-    if (!stopping) {
-      workerRole = startUpRole({
-        role: "worker", split, context, build, onSpawned: pid => roleSpawned("worker", pid),
+  function launchWorker(waitForConsole?: Promise<boolean>): UpRoleHandle {
+    return startUpRole({
+        role: "worker", split, context, build, ...(waitForConsole && { waitForConsole }), onSpawned: pid => roleSpawned("worker", pid),
         // The worker drains its builds for the stop grace, then stops them; past that it is stopped outright.
         shutdownMs: Math.max(1, stopGraceMs) + 15_000,
         // Self-healing, item 6: a worker that stops answering is stopped and started again, unless an update or this
@@ -9960,7 +9974,7 @@ async function upCommand(
             return own !== undefined && drainOf(store, own, clock()) !== null;
           }),
         },
-        start: generation => ({
+        start: generation => (workerStartSent = true, {
           type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
           config: {
             runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
@@ -10025,10 +10039,22 @@ async function upCommand(
           }
         },
       });
-      const workerReady = await Promise.race([
-        workerRole.ready,
+  }
+
+  try {
+    if (!stopping) {
+      const readyOrForced = (role: UpRoleHandle) => Promise.race([
+        role.ready,
         forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
       ]);
+      workerRole = waitingWorker ?? launchWorker();
+      if (waitingWorker) allowWorkerStart(true);
+      let workerReady = await readyOrForced(workerRole);
+      // One that ended while it waited was sent no start and owned nothing: start another, in order.
+      if (!workerReady.ok && waitingWorker && !workerStartSent && fatal === null && !stopping) {
+        await waitingWorker.done;
+        if (!stopping) workerReady = await readyOrForced(workerRole = launchWorker());
+      }
       if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();
@@ -15138,7 +15164,7 @@ type UpRoleHandle = {
  * - onReady fires on every readiness; `again` after a restart.
  * - onEnded: the role ended while not stopping. `restarting` (split only) when the supervisor will start it again.
  */
-function startUpRole(args: {
+export function startUpRole(args: {
   role: UpRoleName;
   split: boolean;
   context: Context;
@@ -15148,8 +15174,10 @@ function startUpRole(args: {
   onMessage: (message: RoleToParent) => void;
   onReady: (message: Extract<RoleToParent, { type: "ready" }>, again: boolean) => void;
   onEnded: (detail: string, restarting: boolean) => void;
-  /** A role child was spawned with this pid, before its start (and any credential) is sent to it. */
-  onSpawned?: (pid: number) => boolean;
+  /** Record custody on spawn and recheck it immediately before a deferred start. */
+  onSpawned: (pid: number) => boolean;
+  /** Only the first split worker may load while the console starts. False cancels it without a credential. */
+  waitForConsole?: Promise<boolean>;
   /**
    * Self-healing, item 6 (split only): restart a ready child that stopped answering for WORKER_SILENCE_MS (a blocked
    * event loop can't run its own deadline), or whose own stop overran `graceMs` + its deadline. The child's whole
@@ -15288,19 +15316,33 @@ function startUpRole(args: {
         receive(raw, () => controller.abort());
       });
       owned.on("error", () => {});
-      let recorded = false;
-      try { recorded = owned.pid !== undefined && (args.onSpawned?.(owned.pid) ?? true); } catch { /* refuse credential delivery */ }
-      if (!recorded) {
+      const record = (): boolean => {
+        try { if (owned.pid !== undefined && args.onSpawned(owned.pid)) return true; } catch { /* refuse credential delivery */ }
         fatal = "The worker process record could not be saved";
         failed = { reason: "start", detail: fatal };
         generations.refused(fatal);
         owned.kill("SIGKILL");
         controller.abort();
         resolveReady({ ok: false, ...failed });
-        return;
-      }
-      // The start, including the runner token for the worker, goes over the private channel only.
-      owned.send(args.start(generation), error => { if (error !== null && error !== undefined) owned.kill("SIGTERM"); });
+        return false;
+      };
+      if (!record()) return;
+      // Construct the message (including the runner token) only when this generation may actually start.
+      const sendStart = (): void => {
+        try { owned.send(args.start(generation), error => { if (error) owned.kill("SIGTERM"); }); }
+        catch { owned.kill("SIGTERM"); }
+      };
+      if (generation !== 1 || !args.waitForConsole) return sendStart();
+      void args.waitForConsole.then(allowed => {
+        if (controller.signal.aborted || child !== owned) return;
+        if (!allowed || !owned.connected) {
+          // This child has never received a start and owns no work to drain.
+          owned.kill("SIGKILL");
+          controller.abort();
+          return;
+        }
+        if (record()) sendStart();
+      }, () => controller.abort());
     },
     onState: state => {
       if (state.phase !== "backoff") return;
