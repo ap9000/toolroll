@@ -14,11 +14,10 @@
  * - the installation's models change through Settings → Models' own write: a solo local owner may; a team install's
  *   local sign-in and a valid token may not.
  */
-import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 import { MAX_LIVE_TERMINALS, TerminalHost, type Pty, type TerminalViewer } from "../live-terminal.js";
@@ -27,6 +26,8 @@ import { mintApiToken } from "../api-tokens.js";
 import { hashPassword } from "../scope.js";
 import { setOwnerMode } from "../owner-mode.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
+
+vi.mock("node:child_process", async original => (await import("../../test/built-status-worker.js")).builtStatusWorker(await original()));
 
 type Spawned = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; exit: (code: number) => void; emit: (text: string) => void };
 const spawned: Spawned[] = [];
@@ -53,9 +54,6 @@ function interpreter(dir: string, name: string): string {
 }
 
 beforeAll(async () => {
-  // Compile the worker's TypeScript once, outside the sign-in's 3 s deadline: an installed Toolroll runs it compiled.
-  const modules = ["../status-worker-child.ts", "../agent-pty.ts"].map(one => `import ${JSON.stringify(new URL(one, import.meta.url).href)};`).join("");
-  execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", modules], { stdio: "pipe", timeout: 30_000 });
   bins = realpathSync(mkdtempSync(join(tmpdir(), "so-agent-bins-")));
   trusted = join(bins, "trusted"); writable = join(bins, "shared"); launcher = join(bins, "launcher"); hijacked = join(bins, "hijacked");
   for (const dir of [trusted, launcher, hijacked]) mkdirSync(dir, { mode: 0o755 });
@@ -248,11 +246,13 @@ test("repeated sign-ins never use up a person's terminals; a second one while on
 test("the agent socket closes once the session is no longer this console start's workbench (its terminal epoch changed)", async () => {
   path = trusted;
   const who = await workbench();
-  const { id } = (await start("sign-in", { agent: "codex" }, who)).body as { id: string };
+  const answer = await start("sign-in", { agent: "codex" }, who);
+  expect(answer).toMatchObject({ status: 200 });
+  const { id } = answer.body as { id: string };
   const ws = new WebSocket(`ws://127.0.0.1:${world.port}/term/${id}/socket`, ["toolroll", `toolroll.key.${who.key}`],
     { headers: { cookie: who.cookie, origin: world.origin, host: `127.0.0.1:${world.port}` } });
   const closed = new Promise<number>(resolve => ws.on("close", code => resolve(code)));
-  const hello = new Promise<void>((resolve, reject) => { ws.on("message", (data, binary) => { if (!binary && String(data).includes("hello")) resolve(); }); ws.on("unexpected-response", (_, response) => reject(Error(`refused ${response.statusCode}`))); });
+  const hello = new Promise<void>((resolve, reject) => { ws.on("message", (data, binary) => { if (!binary && String(data).includes("hello")) resolve(); }); ws.on("unexpected-response", (_, response) => reject(Error(`refused ${response.statusCode}`))); ws.on("error", reject); });
   await hello;
   // Another console start re-keys the saved session (its epoch is no longer this start's): the next proof closes it.
   const db = new DatabaseSync(join(world.configDir, "state.db"));
