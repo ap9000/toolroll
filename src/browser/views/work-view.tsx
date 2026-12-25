@@ -35,7 +35,9 @@ import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
-const snoozeKey = (item: Item) => cardIdentity(item) + (item.task?.tidy?.version ?? "");
+const snoozeKey = (item: Item) => JSON.stringify([cardIdentity(item), item.title, item.chip, item.detail, item.home?.line, item.home?.plan, item.task?.status]);
+const batchEligible = (row: BrowserTaskRow | null | undefined) =>
+  row?.tidy?.label === "Archive" && row.need?.ask && !row.need.blocker && !row.problem && row.movable;
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
@@ -374,7 +376,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const blockers: Item[] = [];
   const sections = byTeam.flatMap(section => {
     const visible = section.items.filter(item => {
-      if (triage && (snoozed.has(snoozeKey(item)) || (ask && item.home?.ask !== ask))) return false;
+      if (triage && ((snoozed.size > 0 && snoozed.has(snoozeKey(item))) || (ask && item.home?.ask !== ask))) return false;
       if (needle && ![item.id, item.title, item.detail, item.meta, item.home?.line].join(" ").toLowerCase().includes(needle)) return false;
       if (item.home?.blocker) { blockers.push(item); return false; }
       return true;
@@ -495,7 +497,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const chosen = items.filter(item => picked.has(item.id));
   const kind = chosen[0]?.home?.ask;
   const together = home && chosen.length > 0 && chosen.length === picked.size && kind && chosen.every(item =>
-    item.home?.ask === kind && item.task?.chip === chosen[0]?.task?.chip && item.task?.tidy?.label === "Archive" && item.task.tidy.version);
+    item.home?.ask === kind && item.task?.chip === chosen[0]?.task?.chip && batchEligible(item.task));
   const batchButton = (act: BatchItem["kind"], label: string, key: string) =>
     <KButton sm label={label} aria-keyshortcuts={key} onClick={event => setBatch({ kind: act, items: chosen, trigger: event.currentTarget })} />;
   const changeFilter = () => setPicked(new Set());
@@ -1034,21 +1036,24 @@ async function postAct(action: string, body: URLSearchParams): Promise<ActAnswer
 const batchLabel = { accept: "Accept", retry: "Retry", archive: "Archive" };
 
 async function batchItem(item: Item, kind: BatchItem["kind"]): Promise<BatchItem | null> {
-  const { id, title } = item, tidy = item.task?.tidy;
-  if (!tidy?.version || pendingAct(id) || tidy.action !== `/t/${encodeURIComponent(id)}/archive`) return null;
-  const base = { id, title, kind, revision: tidy.version };
-  if (kind === "archive") return { ...base, task: id, action: tidy.action, fields: { version: tidy.version }, summary: item.chip.word };
-  const workspace = await selectionRead(item.href);
+  const { id, task: row } = item, tidy = row?.tidy;
+  if (!row || !tidy || pendingAct(id) || tidy.action !== `/t/${encodeURIComponent(id)}/archive`) return null;
+  const workspace = await selectionRead(row.href);
   const view = taskViewOf(workspace);
-  if (!view || workspace?.sensitive || view.historical || view.archived || view.movedToRoadmap) return null;
+  if (!view?.archiveVersion || view.historical || view.version || view.archived || view.movedToRoadmap ||
+      (view.moveToRoadmap?.taskId ?? view.id) !== id) return null;
   const task = view.id;
+  const base = { id, title: view.title, kind, revision: view.archiveVersion };
+  const headline = view.status?.status.headline ?? view.statusCard?.statusCard?.label;
+  if (kind === "archive") return { ...base, task, action: tidy.action, fields: { version: view.archiveVersion }, summary: headline ?? "" };
+  if (workspace?.sensitive) return null;
   if (kind === "retry") {
     const retry = view.retry, pins = retry?.pins;
     if (!pins || !retry || view.recheckStopped || view.rebuild || view.status?.status.headline !== "Failed" ||
         !/^[a-f0-9]{32}$/.test(pins.digest) || !/^[1-9][0-9]{0,14}$/.test(String(pins.run)) || retry.action !== `/t/${encodeURIComponent(task)}/requeue`) return null;
     const context = (retry.note ?? view.failure?.suggestion ?? "").trim();
     return { ...base, task, action: retry.action, fields: { run: String(pins.run), digest: pins.digest, context },
-      summary: view.failure?.line ?? item.detail ?? "Build failed." };
+      summary: view.failure?.line ?? view.status?.status.sentence ?? "Build failed." };
   }
   const result = resultSnapshotOf(workspace);
   if (!result?.accept || result.notesWaiting || caveatsOf(view).length || view.result?.selected.checks?.problem ||
@@ -1056,8 +1061,8 @@ async function batchItem(item: Item, kind: BatchItem["kind"]): Promise<BatchItem
   const fields: Record<string, string> = { run: String(result.run), receipt: result.accept.receipt };
   if (result.accept.withAcceptance) fields.accept = "1";
   const panel = view.result?.selected.panel;
-  const summary = [panel?.outcome || panel?.summary?.agentAccount?.conclusion || item.detail, view.result?.selected.checks?.detail || item.chip.word].filter(Boolean).join(" ");
-  return { ...base, task, action: result.accept.action, fields, summary, revision: JSON.stringify([tidy.version, result.revision, result.accept.label, result.sendBack && { ...result.sendBack, request: null }]) };
+  const summary = [panel?.outcome || panel?.summary?.agentAccount?.conclusion || view.status?.status.sentence, view.result?.selected.checks?.detail || headline].filter(Boolean).join(" ");
+  return { ...base, task, action: result.accept.action, fields, summary, revision: JSON.stringify([view.archiveVersion, result.revision, result.accept.label, result.sendBack && { ...result.sendBack, request: null }]) };
 }
 
 function BatchReview({ items, kind, trigger, onClose, onFinish }: {
@@ -1097,7 +1102,7 @@ function BatchReview({ items, kind, trigger, onClose, onFinish }: {
     const result = await applyBatch(allowed, async one => {
       const item = items.find(row => row.id === one.id)!;
       const row = latest?.kind === "work" ? latest.list.rows.find(row => row.id === one.id) : null;
-      if (!active.current || !row || row.tidy?.version !== item.task?.tidy?.version ||
+      if (!active.current || !row || !batchEligible(row) || row.tidy?.action !== item.task?.tidy?.action ||
           row.need?.ask !== item.home?.ask || row.chip !== item.task?.chip || row.need?.action?.href !== item.home?.action?.href) return null;
       return batchItem(item, kind);
     }, async one => {
@@ -1118,7 +1123,7 @@ function BatchReview({ items, kind, trigger, onClose, onFinish }: {
       {preview === null ? <p role="status">Checking tasks…</p> : <>
         <ul>{items.map((item, index) => {
           const one = preview[index];
-          return <li key={item.id}><a className="k-link" href={kind === "accept" ? item.home?.action?.href ?? item.href : item.href}>{item.title}</a>
+          return <li key={item.id}><a className="k-link" href={kind === "accept" ? item.home?.action?.href ?? item.href : item.href}>{one?.title ?? item.title}</a>
             {one && <><div>{one.task}{one.fields["run"] && ` · Build #${one.fields["run"]}`}</div>{one.summary}
               {one.fields["context"] && <p>Sent with retry · {one.fields["context"]}</p>}</>}
             {!one && <KNotice>Open this task to review it separately.</KNotice>}

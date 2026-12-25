@@ -49,6 +49,7 @@ const setState = (id: string, state: TaskState) => store.raw().prepare("UPDATE t
 function rowOf(id: string): WorkIndexItem {
   const listed = workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id);
   if (listed === undefined) throw new Error(`${id} is not listed`);
+  expect(listed).not.toHaveProperty("archiveVersion");
   expect(workIndexTask(store, id, T0, operator)).toEqual(listed);
   expect(withWorkReads(() => workIndexPage(store, T0, operator, { limit: 100 }).items.find(one => one.activeTaskId === id))).toEqual(listed);
   return listed;
@@ -103,6 +104,19 @@ test("ten tasks waiting for one offline builder raise one ask before paging", ()
   };
   check();
   withWorkReads(check);
+
+  // A one-row page still previews the first 40 held families, newest reference first.
+  const extra = Array.from({ length: 40 }, (_, i) => `later-${i}`);
+  for (const id of extra) {
+    store.createTask({ id, title: id }, T0);
+    const ref = store.refFor("built-in", id).id;
+    store.placeTask(ref, REPO);
+    expect(store.requestPlan(ref, T0).ok).toBe(true);
+  }
+  const preview = () => workIndexPage(store, T0, operator, { view: "needs-you", limit: 1 }).items[0]?.blocker;
+  const expected = { count: 50, tasks: extra.reverse(), reason: "Builder offline" };
+  expect(preview()).toEqual(expected);
+  expect(withWorkReads(preview)).toEqual(expected);
 });
 
 test("the terminal lists one sign-in with both tasks and keeps unrelated provider alerts", () => {

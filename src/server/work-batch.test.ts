@@ -31,16 +31,31 @@ test("archiving a selection uses each task's own permission and unchanged plan",
     const { csrf, view } = JSON.parse(list.body) as { csrf: string; view: BrowserWorkView };
     expect(view.list.rows.map(row => row.id)).toEqual(expect.arrayContaining(["first", "second"]));
     expect(view.list.rows.find(row => row.id === "second")?.need?.ask).toBe("approve");
+    const versions = new Map<string, string>();
+    for (const row of view.list.rows) {
+      expect(row.tidy).not.toHaveProperty("version");
+      const preview = await serverRequest(server, row.href + "?format=workspace", { host, cookie, "x-toolroll-read": "prefetch" });
+      const task = JSON.parse(preview.body).view;
+      expect(task).toMatchObject({ kind: "task", title: row.title, archiveVersion: expect.stringMatching(/^[a-f0-9]{16}$/) });
+      versions.set(row.id, task.archiveVersion);
+    }
+    const refused = (reply: Awaited<ReturnType<typeof post>>, words: string) => {
+      expect(reply.status).toBe(409);
+      expect(reply.headers.get("content-type")).toContain("application/json");
+      expect(JSON.parse(reply.body)).toMatchObject({ outcome: "refused", words });
+    };
     const archive = (id: string, token = csrf) => post(`/t/${id}/archive`, {
-      csrf: token, version: view.list.rows.find(row => row.id === id)!.tidy!.version!,
+      csrf: token, version: versions.get(id)!,
     }, cookie);
     expect((await archive("first", "bad")).status).toBe(403);
     propose(store, { taskId: "second", goal: "A different report", now });
-    expect((await archive("second")).status).toBe(409);
+    refused(await archive("second"), "This task changed. Review it again.");
     expect(store.handle.prepare("SELECT * FROM task_archive").all()).toHaveLength(0);
     const accepted = await archive("first");
     expect(JSON.parse(accepted.body), accepted.body).toMatchObject({ outcome: "done" });
     expect(store.handle.prepare("SELECT * FROM task_archive").all()).toHaveLength(1);
+
+    refused(await archive("first"), "first is already put away.");
 
     const taskRef = store.lookupRef("second")!.id, digest = store.getScope("second")!.digest;
     expect(approve(store, "second", "operator", now, digest, login.token).ok).toBe(true);
@@ -52,7 +67,7 @@ test("archiving a selection uses each task's own permission and unchanged plan",
     const task = await serverRequest(server, "/t/second?format=workspace", { host, cookie, "x-toolroll-read": "prefetch" });
     expect(JSON.parse(task.body).view).toMatchObject({ status: { status: { headline: "Failed" } }, retry: { pins: { run, digest } } });
     const retry = (digest: string) => post("/t/second/requeue", { csrf, run: String(run), digest }, cookie);
-    expect((await retry("0".repeat(32))).status).toBe(409);
+    refused(await retry("0".repeat(32)), "This task changed since you looked. Review it again.");
     expect(store.getTask("second")?.state).toBe("failed");
     expect(JSON.parse((await retry(digest)).body)).toMatchObject({ outcome: "done" });
   } finally {

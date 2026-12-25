@@ -612,10 +612,13 @@ export function answersInPlace(request: IncomingMessage | null | undefined): boo
  * `x-toolroll-act: in-place` and `x-toolroll-client: terminal`; serve.ts notes it in the request's facts. Its refusals
  * then answer `{ outcome: "refused", words }` with their status instead of a page: the same words the page would show,
  * so the terminal says them in one line. It shapes only the answer, read where a refusal is already decided (refuse,
- * a task page's or the new-task page's refusal); no decision reads it. True when it answered.
+ * a task page's or the new-task page's refusal). Work's in-place Retry and Archive use the same answer.
+ * No decision reads it. True when it answered.
  */
 export function refusedInPlace(response: ServerResponse, status: number, words: string): boolean {
-  if (requestContext.getStore()?.terminalAct !== true || status < 400 || response.headersSent) return false;
+  const facts = requestContext.getStore();
+  const batch = (facts?.routeId === "task.act.requeue" || facts?.routeId === "task.act.archive") && answersInPlace(response.req);
+  if ((!batch && !facts?.terminalAct) || status < 400 || response.headersSent) return false;
   respond(response, status, "application/json; charset=utf-8", JSON.stringify({ outcome: "refused", words }));
   return true;
 }

@@ -7,6 +7,7 @@ the older format.
 
 ## Unreleased
 
+- Work loads faster and explains why a selected task couldn’t be retried or archived.
 - Lead’s cache report now counts the last reply even when you close Toolroll right away.
 A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 - **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes to tracked files.
