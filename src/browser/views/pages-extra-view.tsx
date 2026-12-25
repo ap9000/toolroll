@@ -1142,7 +1142,7 @@ export function ImportTaskView({ view, filingKey }: { view: BrowserImportTaskVie
 
 function RunPatch({ diff, run }: { diff: NonNullable<BrowserRunView["terminalDiff"]>; run: number }) {
   const patch = useLazyPatch(diff.downloadHref, diff.patchText ?? null);
-  return <KDisclose summary="Diff" open={diff.patchText != null} onToggle={patch.toggle}>
+  return <KDisclose summary="Diff" open={diff.patchText != null} onToggle={open => void patch.toggle(open)}>
     {patch.text !== null ? <pre className="k-mono">{patch.text}</pre>
       : patch.message !== null ? <KNote>{patch.message}</KNote> : <a href={`/r/${run}?record=1&tab=changes`}>Show diff</a>}
     {diff.truncated && <KNote>Diff truncated.</KNote>}
