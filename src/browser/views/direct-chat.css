@@ -700,11 +700,6 @@
   font: 600 14px/1.3 var(--so-font-sans);
   color: var(--so-ink);
 }
-.dc-panel-count {
-  font: 500 12px/1 var(--so-font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--so-muted);
-}
 .dc-panel-head .k-btn {
   margin-left: auto;
   min-height: 30px;
@@ -1290,4 +1285,26 @@
   .dc .dc-ask { padding: 12px; }
   .dc .dc-ask pre { font: var(--tr-type-body); font-family: var(--tr-font-mono); line-height: 1.5; }
   .dc .dc-ask pre[data-expanded=true] { max-height: 20dvh; }
+}
+
+.dc-comments, .dc-patch { position: relative; min-width: 0; }
+.dc-comments .dc-diff-pre { margin: 0; padding: 0 8px 0 64px; border: 0; line-height: 28px; }
+.dc-pins { position: absolute; inset: 0 auto auto 0; overflow: hidden; width: 60px; background: var(--so-raised); }
+.dc .dc-pins button {
+  position: absolute; width: 100%; padding: 0 4px; text-align: right; color: var(--so-live);
+  background: transparent; border: 0; font: 12px var(--so-font-mono); cursor: pointer;
+}
+.dc .dc-pins button:is(:hover,:focus-visible) { background: var(--so-signal-soft); outline-offset: -2px; }
+.dc .dc-pins button::before { content: "+"; float: left; }
+.dc-comments .diff-steer-slot { position: static; padding: 8px 0; }
+.dc-comments .diff-steer-row button { flex: none; min-height: 30px; }
+.dc-comment-line { display: block; overflow-wrap: anywhere; font: 12px/1.5 var(--so-font-mono); margin-bottom: 6px; }
+.dc-pending { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; margin-top: 8px; }
+.dc-pending > div { display: flex; align-items: start; width: 100%; gap: 8px; }
+.dc-pending > div > span { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--so-font-sans); }
+@media (max-width: 760px), (pointer: coarse) {
+  .dc-comments .dc-diff-pre { line-height: 44px; }
+  .dc .dc-diff-fold > summary, .dc-panel-head .k-btn, .dc .dc-changed-file-btn,
+  .dc-comments .diff-steer-row button, .dc-pending .k-btn { min-height: 44px; min-width: 44px; }
+  .dc-comments .diff-steer textarea { font-size: 16px; }
 }

@@ -7,6 +7,7 @@
 import type { RefObject } from "react";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
 import { KButton, KNote } from "../ui/kit/index.js";
+import { DiffComments, type CommentSender } from "./diff-comments.js";
 import { PostForm } from "../ui/index.js";
 
 export function ChangesPanel({
@@ -18,6 +19,8 @@ export function ChangesPanel({
   reviewAgain,
   paths,
   diffRef,
+  sendComments,
+  blocked,
   onClose,
   onJumpToFile,
 }: {
@@ -28,6 +31,8 @@ export function ChangesPanel({
   ships: BrowserDirectChatDetailView["ships"];
   reviewAgain: boolean;
   paths: Map<string, number>;
+  sendComments: CommentSender | null;
+  blocked: boolean;
   diffRef: RefObject<HTMLPreElement | null>;
   onClose: () => void;
   onJumpToFile: (path: string, offset: number) => void;
@@ -42,7 +47,6 @@ export function ChangesPanel({
     >
       <header className="dc-panel-head">
         <h2>Changes</h2>
-        {diff.changedFiles.length > 0 && <span className="dc-panel-count">{diff.changedFiles.length}</span>}
         <KButton variant="ghost" sm iconOnly="x" label="Close changes" onClick={onClose} />
       </header>
       <div className="dc-panel-body">
@@ -56,9 +60,7 @@ export function ChangesPanel({
             !diff.unread && <KNote>No changes in its copy of the project.</KNote>
           ) : (
             <>
-              <KNote>
-                {diff.changedFiles.length} {diff.changedFiles.length === 1 ? "file" : "files"} changed in its own copy of the project, as of its last turn{running ? " (it's still working)" : ""}.
-              </KNote>
+              {running && <KNote>The agent is still working. These changes may be out of date.</KNote>}
               <ul className="dc-changed-files">
                 {diff.changedFiles.map(file => {
                   const offset = paths.get(file);
@@ -75,16 +77,9 @@ export function ChangesPanel({
                   );
                 })}
               </ul>
-              {diff.diffText !== "" && (
-                <details className="dc-diff-fold" open>
-                  <summary>The changes</summary>
-                  <pre ref={diffRef} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
-                    {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
-                  </pre>
-                </details>
-              )}
             </>
           )}
+          <DiffComments key={threadId} thread={threadId} diff={diff} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
         </section>
 
         <section className="dc-panel-section dc-panel-ship">

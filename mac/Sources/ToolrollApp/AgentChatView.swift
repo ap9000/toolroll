@@ -69,6 +69,7 @@ public struct AgentChatView: View {
     @State private var diffSelectionFile: String? = nil
     @State private var diffSelectionStart: Int? = nil
     @State private var diffSelectionEnd: Int? = nil
+    @State private var selectionPatch: String?
     @State private var diffCommentDraft: String = ""
     @State private var isDiffBatchExpanded: Bool = false
     @State private var chatSize: CGSize = .zero
@@ -129,7 +130,7 @@ public struct AgentChatView: View {
     }
 
     private var parsedDiffFiles: [ParsedUnifiedDiffFile] {
-        let all = DiffReviewEngine.parseUnifiedDiff(activeScopedDiff.diffText)
+        let all = DiffReviewEngine.parseUnifiedDiff(selectionPatch ?? activeScopedDiff.diffText)
         guard let targetFile = selectedDiffFileFilter else { return all }
         let matched = all.filter { $0.path == targetFile }
         return matched.isEmpty ? all : matched
@@ -155,6 +156,7 @@ public struct AgentChatView: View {
         if diffSelectionFile == filePath && diffSelectionStart == line && diffSelectionEnd == nil {
             clearChatDiffSelection()
         } else {
+            selectionPatch = selectionPatch ?? activeScopedDiff.diffText
             diffSelectionFile = filePath
             diffSelectionStart = line
             diffSelectionEnd = nil
@@ -163,6 +165,7 @@ public struct AgentChatView: View {
     }
 
     private func clearChatDiffSelection() {
+        selectionPatch = nil
         diffSelectionFile = nil
         diffSelectionStart = nil
         diffSelectionEnd = nil
@@ -218,7 +221,7 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
-            if store.isChatDiffDrawerOpen && (!gitDiff.isEmpty || !activeScopedDiff.isEmpty || !queuedReviewComments.isEmpty) {
+            if store.isChatDiffDrawerOpen && (!gitDiff.isEmpty || !activeScopedDiff.isEmpty || !queuedReviewComments.isEmpty || selectionPatch != nil) {
                 diffPreviewDrawer
                 HairlineDivider()
             }
@@ -798,10 +801,6 @@ public struct AgentChatView: View {
 
                 Spacer()
 
-                Text("Shift-click lines to comment range")
-                    .font(.system(size: 10))
-                    .foregroundStyle(ToolrollPalette.secondary(0.85))
-
                 Button("Ship (⌘⏎)") {
                     Task { await store.openChatShipSheet(threadId: thread.id) }
                 }
@@ -929,11 +928,14 @@ public struct AgentChatView: View {
 
     private func chatDiffLineRow(line: DiffLine, filePath: String, hunkLines: [DiffLine]) -> some View {
         let targetLine = line.newLine ?? line.oldLine
-        let activeRange = (line.isDeletion == quoteOld || (!line.isDeletion && !line.isAddition)) ? chatSelectionRange(for: filePath) : nil
+        let activeRange = (line.isDeletion == quoteOld) ? chatSelectionRange(for: filePath) : nil
         let isSelected = targetLine.map { activeRange?.contains($0) ?? false } ?? false
         let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
         let queuedAtLine = targetLine.map { ln in
-            queuedReviewComments.filter { $0.path == filePath && ($0.endLine ?? $0.line) == ln }
+            queuedReviewComments.filter {
+                $0.path == filePath && $0.old == line.isDeletion && ($0.endLine ?? $0.line) == ln
+                    && $0.scope == store.chatDiffScope && $0.patch == (selectionPatch ?? activeScopedDiff.diffText)
+            }
         } ?? []
         let prefix = line.isAddition ? "+" : (line.isDeletion ? "-" : " ")
         let rowBg: Color = isSelected
@@ -988,7 +990,8 @@ public struct AgentChatView: View {
             .background(rowBg)
 
             if isComposerAnchor, let range = activeRange {
-                if let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines) {
+                let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines)
+                if let quote {
                     Button("Quote in message") {
                         let draft = store.chatReplyDrafts[thread.id]?.text ?? ""
                         replyTextBinding.wrappedValue = draft.isEmpty ? quote : draft + "\n\n" + quote
@@ -997,45 +1000,32 @@ public struct AgentChatView: View {
                     }
                     .keyboardShortcut("'", modifiers: [.command])
                 }
+                if selectionPatch != activeScopedDiff.diffText {
+                    Text("The diff changed. This comment will quote the earlier line.").font(.caption)
+                } else if quote == nil {
+                    Text("Choose lines in one section of the diff.").font(.caption)
+                }
+                let add = {
+                    let note = diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let quote, !note.isEmpty else { return }
+                    store.queueChatReviewComment(threadId: thread.id, comment: InlineDiffComment(
+                        path: filePath, line: range.lowerBound, endLine: range.upperBound, snippet: quote,
+                        text: note, old: quoteOld, scope: store.chatDiffScope, patch: selectionPatch))
+                    clearChatDiffSelection()
+                }
                 let rangeLabel = range.lowerBound == range.upperBound ? "L\(range.lowerBound)" : "L\(range.lowerBound)-\(range.upperBound)"
                 HStack(spacing: 6) {
                     Text(rangeLabel)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.live)
-                    TextField("Comment for follow-up batch…", text: $diffCommentDraft)
+                    TextField("Comment…", text: $diffCommentDraft)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .onSubmit {
-                            let trimmed = diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty else { return }
-                            let snippet = DiffReviewEngine.extractSnippet(from: hunkLines, startLine: range.lowerBound, endLine: range.upperBound)
-                            store.queueChatReviewComment(
-                                threadId: thread.id,
-                                path: filePath,
-                                startLine: range.lowerBound,
-                                endLine: range.lowerBound == range.upperBound ? nil : range.upperBound,
-                                snippet: snippet,
-                                text: trimmed
-                            )
-                            clearChatDiffSelection()
-                        }
-                    Button("Queue") {
-                        let trimmed = diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        let snippet = DiffReviewEngine.extractSnippet(from: hunkLines, startLine: range.lowerBound, endLine: range.upperBound)
-                        store.queueChatReviewComment(
-                            threadId: thread.id,
-                            path: filePath,
-                            startLine: range.lowerBound,
-                            endLine: range.lowerBound == range.upperBound ? nil : range.upperBound,
-                            snippet: snippet,
-                            text: trimmed
-                        )
-                        clearChatDiffSelection()
-                    }
+                        .onSubmit(perform: add)
+                    Button("Add", action: add)
                     .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
-                    .disabled(diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(quote == nil || diffCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") {
                         clearChatDiffSelection()
                     }
@@ -1050,10 +1040,7 @@ public struct AgentChatView: View {
 
             ForEach(queuedAtLine) { item in
                 HStack(spacing: 6) {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.system(size: 9))
-                        .foregroundStyle(ToolrollPalette.live)
-                    Text("L\(item.lineRangeLabel): \(item.text)")
+                    Text(item.text)
                         .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.ink)
                     Spacer()
@@ -1075,19 +1062,23 @@ public struct AgentChatView: View {
 
     private var chatReviewBatchBar: some View {
         let queued = queuedReviewComments
-        let fileCount = Set(queued.map(\.path)).count
         return VStack(alignment: .leading, spacing: 6) {
+            let changed = queued.contains { store.chatCommentChanged($0, threadId: thread.id) }
+            if changed && !isDiffBatchExpanded {
+                Text("The diff changed. Review the earlier lines before sending.").font(.caption)
+            }
             if isDiffBatchExpanded {
-                VStack(alignment: .leading, spacing: 4) {
+                ScrollView {
                     ForEach(queued) { item in
-                        HStack(spacing: 6) {
-                            Text("\((item.path as NSString).lastPathComponent):\(item.lineRangeLabel)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(ToolrollPalette.live)
-                            Text(item.text)
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.ink)
-                                .lineLimit(1)
+                        HStack(alignment: .top, spacing: 6) {
+                            VStack(alignment: .leading) {
+                                if store.chatCommentChanged(item, threadId: thread.id) {
+                                    Text("The diff changed since this comment.").font(.caption)
+                                }
+                                Text(verbatim: item.snippet ?? item.locationLabel).font(.caption.monospaced())
+                                Text(verbatim: item.text).font(.body)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Button {
                                 store.removeChatReviewComment(threadId: thread.id, id: item.id)
@@ -1097,23 +1088,23 @@ public struct AgentChatView: View {
                                     .foregroundStyle(ToolrollPalette.muted)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Remove comment")
                         }
                     }
                 }
-                .padding(8)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
+                .frame(maxHeight: 150)
             }
 
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) {
                         isDiffBatchExpanded.toggle()
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: isDiffBatchExpanded ? "chevron.down" : "chevron.up")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("\(queued.count) review \(queued.count == 1 ? "comment" : "comments") across \(fileCount) \(fileCount == 1 ? "file" : "files")")
+                        Text(queued.count == 1 ? "1 comment" : "\(queued.count) comments")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1130,18 +1121,15 @@ public struct AgentChatView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
 
-                Button("Send batch (⌘⏎)") {
-                    isDiffBatchExpanded = false
+                Button(queued.count == 1 ? "Send comment" : "Send comments") {
                     Task { await store.sendQueuedChatReviewBatch(threadId: thread.id) }
                 }
                 .buttonStyle(KitButtonStyle(thread.pendingStep == nil ? .primary : .ghost, compact: true))
-                .disabled(isRunning)
+                .disabled(isRunning || !diffCommentDraft.isEmpty)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.live.opacity(0.35), lineWidth: 1))
     }
 
     private func diffFilterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

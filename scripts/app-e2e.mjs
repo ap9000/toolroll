@@ -6799,7 +6799,8 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
-    return { turns: 3, stopped: true, continued: true };
+    await (await import("./direct-chat-comments.mjs")).reviewThreadDiff(on, w.out, settle);
+    return { turns: 7, stopped: true, continued: true, commentBatches: 2 };
   } finally {
     await install.stop();
   }

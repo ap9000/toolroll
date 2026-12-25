@@ -699,9 +699,10 @@ final class LeadChatModel {
     /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
     var canRetry: Bool { actionAvailability.canRetry }
 
-    func setDirectDraft(_ text: String, thread: String) {
+    func setDirectDraft(_ text: String, thread: String, quote: String? = nil, diff: DirectDiff? = nil) {
         ensureBook()
         book.setDraft(text, for: "direct:" + thread)
+        if let quote, let diff { book.rememberQuote(quote, diff: diff, thread: thread) }
         scheduleSave()
     }
 

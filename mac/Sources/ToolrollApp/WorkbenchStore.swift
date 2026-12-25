@@ -5171,19 +5171,13 @@ public final class WorkbenchStore {
         }
     }
 
-    public func queueChatReviewComment(
-        threadId: String,
-        path: String,
-        startLine: Int,
-        endLine: Int? = nil,
-        snippet: String? = nil,
-        text: String
-    ) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var list = pendingChatReviewComments[threadId] ?? []
-        list.append(InlineDiffComment(path: path, line: startLine, endLine: endLine, snippet: snippet, text: trimmed))
-        pendingChatReviewComments[threadId] = list
+    func queueChatReviewComment(threadId: String, comment: InlineDiffComment) {
+        pendingChatReviewComments[threadId, default: []].append(comment)
+    }
+
+    func chatCommentChanged(_ comment: InlineDiffComment, threadId: String) -> Bool {
+        let diff = comment.scope == .turn ? chatTurnDiffs[threadId] : chatThreadDiffs[threadId]
+        return comment.patch != diff?.diffText
     }
 
     public func removeChatReviewComment(threadId: String, id: UUID) {
@@ -5203,12 +5197,35 @@ public final class WorkbenchStore {
     public func sendQueuedChatReviewBatch(threadId: String) async {
         let queued = pendingChatReviewComments[threadId] ?? []
         guard !queued.isEmpty else { return }
-        let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
-        guard chatReplyDrafts[threadId]?.isEmpty != false else {
+        let preview = DiffReviewEngine.formatBatchPrompt(comments: queued) { chatCommentChanged($0, threadId: threadId) }
+        if !activeProfile.isDemo {
+            guard let client, isLocalSession else {
+                notice = WorkbenchNotice(kind: .info, message: "Reconnect to send your comments.")
+                return
+            }
+            for scope in DiffScopeMode.allCases where queued.contains(where: { $0.scope == scope }) {
+                let latest = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: scope)
+                guard self.client === client, pendingChatReviewComments[threadId] == queued else { return }
+                guard let latest, latest.thread.id == threadId, latest.diff.unread != true else {
+                    notice = WorkbenchNotice(kind: .info, message: "Couldn’t check the latest changes. Try again.")
+                    return
+                }
+                if scope == .turn { chatTurnDiffs[threadId] = AgentChatGitDiff(dto: latest.diff) }
+                else { chatThreadDiffs[threadId] = AgentChatGitDiff(dto: latest.diff) }
+            }
+        }
+        let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued) { chatCommentChanged($0, threadId: threadId) }
+        guard preview == prompt else {
+            notice = WorkbenchNotice(kind: .info, message: "The diff changed. Review your comments before sending.")
+            return
+        }
+        guard let thread = chatThreads.first(where: { $0.id == threadId }), !thread.running,
+              !runningChatThreadIds.contains(threadId) else { return }
+        if let draft = chatReplyDrafts[threadId], !draft.isEmpty || draft.isSending || draft.isQueued {
             notice = WorkbenchNotice(kind: .info, message: "Send or clear your draft before sending comments.")
             return
         }
-        chatReplyDrafts[threadId] = ComposerDraft(text: prompt)
+        chatReplyDrafts[threadId, default: ComposerDraft()].text = prompt
         pendingChatReviewComments.removeValue(forKey: threadId)
         sendChatMessage(threadId: threadId)
     }
