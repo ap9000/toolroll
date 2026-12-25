@@ -124,7 +124,8 @@ type WriteTask = Box<dyn FnOnce(rusqlite::Result<Transaction<'_>>) + Send + 'sta
 
 struct QueuedWrite {
     enqueued: Instant,
-    busy_since: Option<Instant>,
+    /// Time spent on a busy database so far, not time spent behind more urgent writes.
+    busy_for: Option<Duration>,
     priority: WritePriority,
     task: WriteTask,
 }
@@ -160,7 +161,7 @@ impl WriterQueueState {
             return self.p2.pop_front();
         }
         if let Some(item) = self.p1.pop_front() {
-            if item.busy_since.is_none() {
+            if item.busy_for.is_none() {
                 self.p1_streak += 1;
             }
             return Some(item);
@@ -571,7 +572,7 @@ impl EngineDb {
                     };
                     let Some(mut item) = next else { break };
                     let priority = item.priority;
-                    if item.busy_since.is_none() {
+                    if item.busy_for.is_none() {
                         let age_ms = item.enqueued.elapsed().as_millis() as u64;
                         w_metrics.record_writer_queue_age_ms(priority as u8, age_ms);
                     }
@@ -579,13 +580,14 @@ impl EngineDb {
                     let txn = conn.transaction_with_behavior(TransactionBehavior::Immediate);
                     if txn.as_ref().is_err_and(is_sqlite_busy) {
                         w_metrics.inc_busy_retry();
-                        let elapsed = item.busy_since.get_or_insert(start).elapsed();
+                        let elapsed = item.busy_for.unwrap_or_default() + start.elapsed();
                         if elapsed < BUSY_BUDGET {
                             // Only retry BEGIN. Keep the accepted job first in its lane,
                             // even if the caller disconnects or the queue is now full.
                             let delay = (elapsed + Duration::from_millis(1))
                                 .min(Duration::from_millis(15))
                                 .min(BUSY_BUDGET - elapsed);
+                            item.busy_for = Some(elapsed + delay);
                             let (lock, cv) = &*wq;
                             let Ok(mut g) = lock.lock() else { break };
                             g.lane(priority).push_front(item);
@@ -800,7 +802,7 @@ impl EngineDb {
             }
             let queued = QueuedWrite {
                 enqueued: Instant::now(),
-                busy_since: None,
+                busy_for: None,
                 priority,
                 task,
             };
@@ -1158,6 +1160,7 @@ mod tests {
             }
             assert!(metrics.snapshot().sqlite_busy_retries >= 1);
             let start = Instant::now();
+            let seen = metrics.snapshot().sqlite_busy_retries;
             let (claim, second, ()) = tokio::join!(
                 biased;
                 db.write_immediate(WritePriority::P0, move |tx| {
@@ -1166,7 +1169,13 @@ mod tests {
                     Ok(start.elapsed())
                 }),
                 insert("second"),
-                async { release.send(()).unwrap() }
+                async {
+                    // One retry may already hold the first write. After a second, the claim is next.
+                    while metrics.snapshot().sqlite_busy_retries < seen + 2 && Instant::now() < deadline {
+                        tokio::task::yield_now().await;
+                    }
+                    release.send(()).unwrap()
+                }
             );
             (claim, second)
         });
