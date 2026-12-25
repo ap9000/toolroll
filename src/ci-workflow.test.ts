@@ -88,6 +88,7 @@ const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && ne
 /** verify-install.yml: runs on manual dispatch or automatically after Publish succeeds on a v* tag push. */
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
+const SCHEDULED_MAIN = "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}";
 const IOS_BUILD = "${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
   "${{ always() }}": () => true,
@@ -107,6 +108,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [UNPROVEN]: () => true,
   [IOS_BUILD]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-") && !event.fork),
   [MAIN_ONLY]: event => event.kind === "schedule" || event.kind === "workflow_dispatch",
+  [SCHEDULED_MAIN]: event => event.kind === "schedule",
   // GitHub's startsWith ignores case.
   [NOT_RELEASE_PR]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-")),
   // tui-bundle.yml: binaries run unless a release-* PR has zero KIND_SPECS binary input changes.
@@ -546,6 +548,7 @@ describe("the CI workflows", () => {
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
       `nightly.yml: release-rehearsal ${MAIN_ONLY}`,
+      `nightly.yml: shard-timings ${SCHEDULED_MAIN}`,
       `upgrade-path.yml: upgrade ${UPGRADE}`,
       `tui-bundle.yml: binaries ${TUI_BINARIES_IF}`,
       `verify-install.yml: verify ${VERIFY_INSTALL_IF}`,
@@ -922,6 +925,17 @@ describe("the CI workflows", () => {
     const nightly = workflow("nightly.yml");
     expect(nightly.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     const ran = executed({ kind: "schedule" });
+    const timings = nightly.jobs["shard-timings"]!;
+    expect(timings).toMatchObject({ if: SCHEDULED_MAIN, needs: "release-candidate" });
+    expect(timings.permissions ?? nightly.permissions).toEqual({ contents: "read" });
+    expect(timings.steps?.find(step => step.uses?.startsWith("actions/download-artifact@"))?.with?.["pattern"]).toBe("*shard-22-*");
+    const caches = workflows.flatMap(one => Object.entries(one.jobs).flatMap(([id, job]) =>
+      (job.steps ?? []).filter(step => String(step.with?.["key"]).startsWith("shard-timings-")).map(step => {
+        expect(step.with?.["path"]).toBe("${{ runner.temp }}/dist-out/test/timings.json");
+        if (step.uses?.startsWith("actions/cache/restore@")) expect(step.if).toBe("${{ github.run_attempt == '1' }}");
+        return `${one.file} ${id} ${step.uses?.split("@")[0]}`;
+      })));
+    expect(caches.sort()).toEqual(["ci.yml build-dist actions/cache/restore", "nightly.yml shard-timings actions/cache/save", "release-candidate.yml build-dist actions/cache/restore"]);
     const rehearsal = nightly.jobs["release-rehearsal"]!;
     expect(rehearsal).toMatchObject({ name: "nightly · release rehearsal", "runs-on": "macos-latest", "timeout-minutes": 15,
       permissions: { contents: "read" }, if: MAIN_ONLY });
