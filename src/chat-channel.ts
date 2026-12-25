@@ -232,12 +232,7 @@ const HANDOFF = "This step finishes in Toolroll.";
 const TELEGRAM_TEXT_MAX = 4_096;
 const PHONE_TOO_LONG = "This is too long to show in full here. It is waiting in your Toolroll chat to review and confirm.";
 const LEAD_CHAT_LINK: PhoneLink = { label: "Open chat", path: "/chat" };
-/** No trusted https origin is configured: one honest line, no localhost, no promise. */
-export const NO_PHONE_LINK =
-  "Phone access isn't configured. Open Toolroll on your computer.";
-/** An origin exists but the card's task is not one this phone may reach now: said as that, never as missing setup. */
-export const NO_TASK_LINK =
-  "No phone link: this task is outside your connected projects now, so open Toolroll on the computer.";
+export { NO_PHONE_LINK, NO_TASK_LINK } from "./telegram-api.js";
 
 /** A fixed console destination beside its button label. The path is one of chat-controls' own; the origin joins it only at send time. */
 export type PhoneLink = { label: string; path: string };

@@ -13,13 +13,24 @@ const DIST = `${pathToFileURL(resolve("dist")).href}/`;
 const VERSION = (JSON.parse(readFileSync(resolve("package.json"), "utf8")) as { version: string }).version;
 const CONNECTOR_SDKS = /\/node_modules\/(discord\.js|@slack\/socket-mode|imapflow|mailparser|nodemailer)\//;
 
+const services = [
+  "serve.js", "server/route-table.js", "workspace-ssr.js", "server/engine-api.js", "engine-service.js",
+  "backup.js", "live-backup.js", "companion/service.js", "lead-cli.js", "contracts/lead-tools.js",
+  "telegram.js", "slack.js", "teams.js", "discord.js", "mcp.js", "mcp-oauth.js",
+];
 let scratch: string;
 beforeAll(() => {
   scratch = mkdtempSync(join(tmpdir(), "toolroll-cli-fast-"));
   // Records every module Node loads, so a test can say what a fast answer never opened.
   writeFileSync(join(scratch, "trace.mjs"), [
-    'import { registerHooks } from "node:module";',
+    'import { registerHooks, syncBuiltinESMExports } from "node:module";',
     'import { appendFileSync } from "node:fs";',
+    'import child from "node:child_process";',
+    'for (const key of ["spawnSync", "execFileSync"]) {',
+    '  const original = child[key];',
+    '  child[key] = (file, ...rest) => { appendFileSync(process.env.TRACE_FILE, "spawn:" + file + "\\n"); return original(file, ...rest); };',
+    '}',
+    'syncBuiltinESMExports();',
     'registerHooks({ load(url, context, next) { appendFileSync(process.env.TRACE_FILE, url + "\\n"); return next(url, context); } });',
   ].join("\n"));
   // Stands in for an older Node or for Bun, before the bin's own checks read process.versions.
@@ -52,11 +63,11 @@ const INSTALL_NODE = (process.platform === "linux"
   : "Install it from https://nodejs.org/en/download" + (process.platform === "darwin" ? ", or with `brew install node`." : ".")) + "\n";
 
 /** `noFts5`: node:sqlite stands in for a SQLite built without FTS5 (its CREATE VIRTUAL TABLE … USING fts5 fails). */
-function runBin(args: readonly string[], versions?: Record<string, string>, noFts5 = false): Run {
+function runBin(args: readonly string[], versions?: Record<string, string>, noFts5 = false, entry = BIN): Run {
   const trace = join(scratch, `trace-${Math.random().toString(36).slice(2)}.txt`);
   writeFileSync(trace, "");
   const preloads = ["--import", join(scratch, "trace.mjs"), ...(versions ? ["--import", join(scratch, "runtime.mjs")] : []), ...(noFts5 ? ["--import", join(scratch, "no-fts5.mjs")] : [])];
-  const result = spawnSync(process.execPath, [...preloads, BIN, ...args], {
+  const result = spawnSync(process.execPath, [...preloads, entry, ...args], {
     encoding: "utf8",
     env: { ...process.env, TRACE_FILE: trace, FAKE_VERSIONS: JSON.stringify(versions ?? {}) },
   });
@@ -125,6 +136,34 @@ describe("the bin's fast path", () => {
     const ok = runBin(["--nope"]);
     expect(ok.ours).toContain("cli.js");
     expect(ok.stderr).not.toContain("ExperimentalWarning");
+  });
+
+  test.each(["task list", "status"])("%s on an empty queue needs neither background services nor terminal and host probes", command => {
+    const run = runBin([...command.split(" "), "--db", join(scratch, "empty.db"), "--json"]);
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ ok: true, command, ...(command === "task list" ? { tasks: [] } : {}) });
+    expect.soft(run.ours.filter(file => services.includes(file))).toEqual([]);
+    expect(run.all.filter(line => /^spawn:\/(bin\/ps|usr\/sbin\/ioreg|usr\/bin\/plutil)$/.test(line))).toEqual([]);
+  });
+
+  // Help returns before the database opens. Even then the runtime must already be in memory:
+  // an update may replace dist before a loop's first pass or a worker's first message.
+  // `spend` stands for every command that isn't known to be quick.
+  test.each(["watch", "up", "serve", "mcp", "chat", "bridge", "task wait", "spend"])("%s loads its services before dispatch", command => {
+    const run = runBin([...command.split(" "), "--help"]);
+    expect(services.filter(file => !run.ours.includes(file))).toEqual([]);
+  });
+
+  test.each(["dispatch-worker-thread", "housekeeper-thread"])("%s loads its services before accepting work", entry => {
+    const run = runBin([], undefined, false, resolve("dist", entry + ".js"));
+    expect(run.stderr).toContain("never on its own");
+    expect(services.filter(file => !run.ours.includes(file))).toEqual([]);
+  });
+
+  test("the status worker loads its probe and store before accepting work", () => {
+    const run = runBin([], undefined, false, resolve("dist/status-worker-child.js"));
+    expect(run.status).toBe(0);
+    expect(run.ours).toEqual(expect.arrayContaining(["status-probe.js", "store.js", "provider-connection.js"]));
   });
 
   test("anything else still runs the CLI: usage errors exit 2, envelopes are unchanged", () => {

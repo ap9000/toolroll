@@ -11,6 +11,7 @@
 
 import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
+import { int, list, LISTED_TASK_STATES, nullable, rows, str, taskRef, text } from "./task-fields.js";
 import { CHAT_ACTIONS } from "../chat-actions.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "../chat-evidence.js";
 import { CARD_CATALOG, CARD_SOURCES, CARD_TASK_STATES } from "../card-catalog.js";
@@ -23,15 +24,16 @@ import { PERSON_ID } from "../lead-people.js";
 import { TASK_SIZES } from "../phase-routing.js";
 import { ACCEPTANCE_LIMITS } from "../scope.js";
 import { SUBAGENT_TEMPLATES } from "../subagents.js";
-import { TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
+import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, type ContractOptions } from "./contract.js";
 import { FLOW_ALIASES } from "./flow.js";
 import { proposeFlowInputSchema } from "./flow-propose.js";
 import { HARNESS_PROBLEM_KINDS } from "./harness-problem.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
+export { int, list, LISTED_TASK_STATES, nullable, rows, str, taskNowSchema, taskRef, text } from "./task-fields.js";
+
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
-export const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
 const id = z.int().min(1);
 const offset = z.int().min(0);
 const planning = z.enum(["auto", "required", "skip"]);
@@ -64,8 +66,6 @@ function overBy(limit: number, input: unknown): string {
   return `over ${count(limit)} characters (it is ${typeof input === "string" ? count(input.length) : "longer"}): shorten it and call again`;
 }
 
-/** A task as a tool names it: its id. */
-export const taskRef = z.string().min(1).max(TEXT_LIMITS.taskRef);
 /** A project as list_repos names it (r1, r2). */
 export const repoId = z.string().regex(/^r[0-9]{1,3}$/);
 /** A task's goal or what it leaves out: the length a model is told before it writes, and refused (not cut) beyond. */
@@ -90,8 +90,6 @@ const viewColors = z.strictObject({
   "selection-ink": viewHex.optional(), ground: viewHex.optional(), raised: viewHex.optional(), fill: viewHex.optional(),
   "chat-bubble": viewHex.optional(), "chat-bubble-ink": viewHex.optional(),
 } satisfies Record<(typeof VIEW_ROLES)[number], z.ZodType>);
-/** Task states a list filters by. */
-export const LISTED_TASK_STATES = ["queued", "running", "done", "failed", "cancelled"] as const;
 
 /** The shared actions the lead proposes with propose_action; flows, subagents, handoff, roadmap and workflow orchestration have their own tools. */
 const ACTION_OPERATIONS = Object.keys(CHAT_ACTIONS).filter(one => !one.startsWith("flow_") && !one.startsWith("subagent_") && !one.startsWith("direct_chat_") && !one.startsWith("roadmap_") && one !== "task_start" && one !== "task_handoff" && one !== "workflow_orchestrate");
@@ -449,22 +447,6 @@ export type LeadToolInput<N extends LeadToolName> = z.infer<(typeof LEAD_TOOL_RE
 export const LEAD_TOOL_OPTIONS: Partial<Record<LeadToolName, ContractOptions>> = { propose_flow: FLOW_ALIASES };
 
 // ------------------------------------------------------------- outputs
-
-// Output building blocks, shared with the CLI and gateway contracts.
-export const str = z.string();
-export const int = z.number().int();
-
-export const taskNowSchema = z.object({
-  text: str.max(140), tone: z.enum(["needs", "failed", "done", "working", "neutral"]),
-  state: z.enum(["queued", "starting", "running", "blocked", "waiting-you", "paused", "stopping", "done", "failed", "stopped"]),
-  reason: z.object({ code: str, text: str.max(120), since: str, on: str.optional() }),
-  plan: z.object({ done: int, total: int, summary: str.optional(), active: str.optional(), index: int.optional(),
-    items: z.array(z.object({ text: str.max(120), status: z.enum(["todo", "active", "done"]) })).max(12) }).nullable(),
-  helpers: z.object({ active: int.nullable() }), lastSignalAt: str, step: str.optional(), changedFiles: int.optional(),
-});
-export const list = z.array(z.unknown());
-export const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
-export const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
 
 /** A proposal drafted as a card the operator confirms (propose_action, propose_flow, propose_subagent). */
 const cardDrafted = z.looseObject({ proposal: int, label: str, awaiting: str, executed: z.literal(false) });

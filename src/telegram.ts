@@ -17,7 +17,7 @@ import {
 } from "./telegram-chat.js";
 
 export {
-  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS,
+  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS, UNSENT_REPLY_MS,
   telegramHookSecret, telegramPushUrl, pushedByTelegram,
   type TokenSource, loadBotToken, saveBotToken, clearBotToken, redactToken, scrub,
   type TelegramTransport, type TelegramUpload, createTransport,
@@ -37,8 +37,6 @@ export {
 } from "./telegram-chat.js";
 
 export const MAX_POLL_SECONDS = 25;
-/** Minutes after which an unsent reply is considered stale. */
-export const UNSENT_REPLY_MS = 2 * 60_000;
 const FOLLOW_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const FOLLOW_IDLE_FLOOR_MS = 1_000;
 const DELIVERY_CHECK_MS = 1_000;

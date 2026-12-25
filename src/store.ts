@@ -18133,7 +18133,10 @@ export function storeMachine(db: Database): ThisMachine {
 
 /** Load this machine's recorded names for the checks that hold no store; a store that can't read them loads none. */
 export function rememberStoredHostAliases(db: Database): void {
-  try { storeMachine(db); } catch { /* none recorded, or no table to read: only the live names count */ }
+  try {
+    // An empty alias table has nothing to match. Leave the host probes to the first real machine check.
+    if (db.prepare("SELECT 1 FROM machine_host_alias LIMIT 1").get() !== undefined) storeMachine(db);
+  } catch { /* none recorded, or no table to read: only the live names count */ }
 }
 
 /** Record the names this machine is known by right now beside its own id, read here at this moment (never a name a

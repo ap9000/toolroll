@@ -34,6 +34,7 @@ import {
 import { ceilingDigestOf, matchesCeiling, verifyApproverStanding } from "./principal.js";
 import {
   ChatState,
+  chatObject as object,
   ChatDeliveryError,
   chatHash,
   savedChatPart,
@@ -105,11 +106,7 @@ export function heldForWatch(state: ChatState, store: Store, part: number, event
   state.holdPart(part, until!);
   return true;
 }
-export const chatObject = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === "object" && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : {};
-const object = chatObject;
+export { object as chatObject };
 export type ChatActionEffect =
   | { kind: "ack"; text?: string }
   | { kind: "edit"; text: string; keyboard?: InlineButton[][]; entities?: unknown[]; listed?: boolean }

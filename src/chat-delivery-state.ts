@@ -10,6 +10,11 @@ import { WITHHELD } from "./outbound-privacy.js";
 
 export { savedChatPart, chatHash, type ChatContent, type ChatEventBody, type ChatBinding, type ChatProvider };
 
+export const chatObject = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+
 export type ChatIdentity = {
   installation: string;
   team?: string;

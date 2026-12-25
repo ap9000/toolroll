@@ -24,7 +24,7 @@ import type { Runner } from "./backend.js";
 import type { ConnectionChecker, ProviderConnection } from "./provider-connection.js";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
 import { providerName, signInCommand } from "./provider-auth.js";
-import { loadBotToken } from "./telegram.js";
+import { loadBotToken } from "./telegram-api.js";
 import { loadSlackCredentials } from "./slack-api.js";
 import { loadDiscordCredentials } from "./discord-api.js";
 import { loadTeamsCredentials, teamsAccessToken } from "./teams-api.js";
