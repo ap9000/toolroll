@@ -17,6 +17,7 @@ import { cardButtonProject, publicCard, cardOfProposal, cardsFirst, cardWithin }
 import { cardPart, withoutCard } from "./chat-card-part.js";
 import { readChatCard, type ChatCard } from "./contracts/chat-card.js";
 import { readChatPart, savedChatPart } from "./contracts/chat-content.js";
+import { projectLeadCard } from "./engine-chat.js";
 import { htmlString } from "./html.js";
 import { addCardToFlow, flowCardHref } from "./flow-engine.js";
 import { flowDoneCard, flowResultCard } from "./flow-result-card.js";
@@ -222,6 +223,68 @@ describe("the lead shows a card", () => {
     const id = (result.body as { card: number }).card;
     return { id, card: cardOfProposal(store.getLeadProposal(id)!) };
   };
+
+  test("work in progress counts every visible project once, including work beyond the table", () => {
+    const idle = Array.from({ length: 21 }, (_, index) => join(root, `idle-${index}`));
+    who = { ...who, repos: [...idle, repo] };
+    register(store, { name: "desk", host: "desk.local", capacity: 4, repos: [repo, other], now, newToken: () => "desk" });
+    register(store, { name: "mini", host: "mini.local", capacity: 2, repos: [repo], now: new Date(now.getTime() - 120_000), newToken: () => "mini" });
+    const pair = spec({ type: "Table", props: { source: "builders" } }, { type: "Divider" }, { type: "Table", props: { source: "projects" } });
+    const read = () => keptCard(lead("show_card", { spec: pair })).card!;
+    const start = (id: string) => {
+      store.setTaskState(id, "running", now);
+      store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'desk', ?, ?, ?)")
+        .run(id, store.lookupRef(id)!.id, now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
+    };
+    store.createTask({ id: "hidden", title: "Other work" }, now);
+    store.placeTask(store.lookupRef("hidden")!.id, other, {}, now);
+    start("hidden");
+    const quiet = read();
+    expect(quiet).toMatchObject({ activity: { running: 0, failed: 0, queued: 1, idle: idle.map((_, index) => `idle-${index}`),
+      computers: [expect.objectContaining({ name: "desk", running: 0, capacity: 4, online: true }), expect.objectContaining({ name: "mini", online: false })] } });
+    expect(cardPlainText(quiet, now)).toMatch(/^0 running\n1 queued\n\ndesk, 0 of 4 running\nmini, Offline\n\nshop, 1 queued/);
+    start("fix-login");
+    for (const [id, project] of [["retry", idle[20]!], ["next", idle[0]!]] as const) {
+      store.createTask({ id, title: id }, now);
+      store.placeTask(store.lookupRef(id)!.id, project, {}, now);
+    }
+    store.setTaskState("retry", "failed", now);
+    const { id: proposalId, card } = keptCard(lead("show_card", { spec: pair }));
+    const busy = card!;
+    expect(busy.blocks[2]).toMatchObject({ kind: "table", more: 12 });
+    expect(busy.activity).toMatchObject({ running: 1, failed: 1, queued: 1,
+      projects: [{ name: "idle-20", failed: 1 }, { name: "shop", running: 1 }, { name: "idle-0", queued: 1 }] });
+    expect(JSON.stringify(busy)).not.toContain("bank");
+    const plain = cardPlainText(busy, now);
+    expect(plain).toMatch(/^1 running\n1 failed · 1 queued\n\ndesk, 1 of 4 running\nmini, Offline\n\nidle-20, 1 failed\nshop, 1 running\nidle-0, 1 queued/);
+    expect(telegramCardMessage(busy, now).text).toBe(plain);
+    const terminal = projectLeadCard(store.getLeadProposal(proposalId)!, false, null);
+    expect(terminal.lines.join("\n")).toContain(plain);
+    expect(readChatCard({ ...busy, activity: { ...busy.activity, running: 2 } })).toBeNull();
+    expect(readChatCard({ ...busy, blocks: [{ kind: "text", text: "From the lead" }] })).toBeNull();
+    expect(cardPlainText(busy, new Date(now.getTime() + 300_000))).not.toContain("Updated");
+    expect(cardPlainText(busy, new Date(now.getTime() + 300_001))).toContain("Updated");
+    for (const [index, project] of idle.slice(1, 20).entries()) {
+      const id = `queued-${index}`;
+      store.createTask({ id, title: id }, now);
+      store.placeTask(store.lookupRef(id)!.id, project, {}, now);
+    }
+    const full = read();
+    expect(full.activity?.queued).toBe(20);
+    expect(full.activity?.projects).toHaveLength(22);
+    expect(full.activity?.idle).toEqual([]);
+    expect(cardPlainText(full, now)).toContain("idle-19, 1 queued");
+    expect(keptCard(lead("show_card", { spec: spec({ type: "Table", props: { source: "builders" } }) })).card).not.toHaveProperty("activity");
+    // A computer given no slots takes no new work, and still answers.
+    store.handle.prepare("UPDATE runner SET capacity = 0 WHERE name = 'desk'").run();
+    expect(cardPlainText(read(), now)).toContain("desk, 1 running\n");
+    store.setTaskState("fix-login", "done", now);
+    expect(cardPlainText(read(), now)).toContain("desk, Paused\n");
+    // More computers than the overview holds: the two tables answer instead.
+    for (let index = 0; index < 20; index++) register(store, { name: `extra-${index}`, host: `extra-${index}.local`, capacity: 1, repos: [repo], now, newToken: () => `extra-${index}` });
+    expect(read()).not.toHaveProperty("activity");
+    expect(read().blocks).toHaveLength(3);
+  });
 
   test("builder records name this computer, describe activity and count older offline builders", () => {
     const since = new Date(now.getTime() - 84 * 86_400_000);

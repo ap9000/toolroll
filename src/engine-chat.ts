@@ -11,6 +11,7 @@ import type { Scope } from "./scope.js";
 import { projectName } from "./project.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
+import { cardPlainText } from "./card-render.js";
 import { cardInReach, publicCard, cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "./chat-controls.js";
 import { CHAT_TASK_ACTIONS, isChatTaskAction } from "./chat-task-actions.js";
@@ -348,6 +349,12 @@ function fitInformationCard(view: LeadChatCard): LeadChatCard {
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   let size = bytes(view);
   if (size <= APP_CARD_BYTES) return view;
+  // Prefer the original records to a second copy for text clients when space is tight.
+  if (view.card?.activity && view.lines.length) {
+    view.lines = [];
+    size = bytes(view);
+    if (size <= APP_CARD_BYTES) return view;
+  }
   const blocks = view.card?.blocks ?? [];
   for (const block of [...blocks].reverse()) {
     if (block.kind !== "table" && block.kind !== "notes") continue;
@@ -395,7 +402,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
       label: shown?.title ?? "Card",
       state: "pending",
       data: true,
-      lines: shown === null ? [cardPlainOf(proposal)] : [],
+      lines: shown === null ? [cardPlainOf(proposal)] : shown.activity ? cardPlainText(shown).split("\n") : [],
       card: shown,
       said: null,
       note: null,

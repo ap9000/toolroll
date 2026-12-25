@@ -38,6 +38,14 @@ func helloWithoutFeatures() throws {
         return nil
     }
     #expect(counts == [2, 10])
+    let activity = try #require(card.activity)
+    #expect(activity.running == 3 && activity.failed == 1 && activity.queued == 4)
+    #expect(activity.computers.first?.capacity == 8)
+    #expect(activity.projects.first?.failed == 1)
+    #expect(activity.idle.count == 5)
+    let quiet = try SharedDemoFixtures.decode("lead-quiet", as: PhoneChatCard.self)
+    #expect(quiet.card?.activity?.running == 0)
+    #expect(quiet.card?.activity?.idle.count == 8)
     let legacy = try JSONDecoder().decode(PhoneChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
     #expect(legacy.label == "Builders")
     #expect(legacy.card == nil)

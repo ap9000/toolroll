@@ -350,7 +350,7 @@ struct LeadMessageRow: View {
                     let link = card.links.first { $0.href == button.path }
                     onOpenLink?(link ?? LeadChatLink(label: button.label, href: button.path))
                 }
-                .padding(12)
+                .padding(view.activity == nil ? 12 : 18)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else if card.workflow == true, card.state == "pending", let workflowLabel {
                 workflowLabel(card)

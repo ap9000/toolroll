@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "15f8577a7b219881f1a6cf9e254617683bb9a00ca86cc5bca2fb661129568adf"
+    public static let engineContractDigest = "25bae6a82d56245571d77e51af32c649137723485bc0c0016bf6aa899e1d5892"
     public static let engineAPIVersion = 1
 }
 
@@ -2358,6 +2358,52 @@ public struct LeadWork: Codable, Equatable, Sendable {
     }
 }
 
+public struct CardComputer: Codable, Equatable, Sendable {
+    public let name: String
+    public let online: Bool
+    public let running: Int
+    public let capacity: Int
+
+    public init(name: String, online: Bool, running: Int, capacity: Int) {
+        self.name = name
+        self.online = online
+        self.running = running
+        self.capacity = capacity
+    }
+}
+
+public struct CardProject: Codable, Equatable, Sendable {
+    public let name: String
+    public let running: Int
+    public let failed: Int
+    public let queued: Int
+
+    public init(name: String, running: Int, failed: Int, queued: Int) {
+        self.name = name
+        self.running = running
+        self.failed = failed
+        self.queued = queued
+    }
+}
+
+public struct CardActivity: Codable, Equatable, Sendable {
+    public let running: Int
+    public let failed: Int
+    public let queued: Int
+    public let computers: [CardComputer]
+    public let projects: [CardProject]
+    public let idle: [String]
+
+    public init(running: Int, failed: Int, queued: Int, computers: [CardComputer] = [], projects: [CardProject] = [], idle: [String] = []) {
+        self.running = running
+        self.failed = failed
+        self.queued = queued
+        self.computers = computers
+        self.projects = projects
+        self.idle = idle
+    }
+}
+
 public struct ChatCardFact: Codable, Equatable, Sendable {
     public let label: String
     public let value: String
@@ -2481,15 +2527,17 @@ public struct ChatCard: Codable, Equatable, Sendable {
     public let title: String
     public let asOf: String
     public let repos: [String]
+    public let activity: CardActivity?
     public let blocks: [ChatCardBlock]
     public let buttons: [ChatCardButton]
     public let actions: [ChatCardAction]
 
-    public init(version: Int = 1, title: String, asOf: String, repos: [String] = [], blocks: [ChatCardBlock] = [], buttons: [ChatCardButton] = [], actions: [ChatCardAction] = []) {
+    public init(version: Int = 1, title: String, asOf: String, repos: [String] = [], activity: CardActivity? = nil, blocks: [ChatCardBlock] = [], buttons: [ChatCardButton] = [], actions: [ChatCardAction] = []) {
         self.version = version
         self.title = title
         self.asOf = asOf
         self.repos = repos
+        self.activity = activity
         self.blocks = blocks
         self.buttons = buttons
         self.actions = actions

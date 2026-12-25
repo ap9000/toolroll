@@ -1625,17 +1625,22 @@ fn push_card(rows: &mut Vec<ChatRow>, card: &LeadCard, w: usize, active_hit: Opt
     let inner_w = w.saturating_sub(3).max(12);
     // Data card (Toolroll ChatCard)
     if card.data {
+        // The server supplies the same answer-first lines as the CLI and Telegram.
+        let (title, lines, structured) = match (&card.card, card.lines.split_first()) {
+            (Some(c), Some((title, lines))) if c.activity.is_some() => (title, lines, None),
+            _ => (&card.label, card.lines.as_slice(), card.card.as_ref()),
+        };
         rows.push(ChatRow::plain(Line::from(vec![
             Span::styled("│ ", line()),
             Span::styled(
-                fit(&clean(&card.label), inner_w),
+                fit(&clean(title), inner_w),
                 ink().add_modifier(Modifier::BOLD),
             ),
         ])));
-        if let Some(structured) = &card.card {
+        if let Some(structured) = structured {
             push_chat_card_blocks(rows, structured, inner_w);
         } else {
-            for l in &card.lines {
+            for l in lines {
                 for wl in wrap(&clean(l), inner_w) {
                     rows.push(ChatRow::plain(Line::from(vec![
                         Span::styled("│ ", line()),

@@ -3,6 +3,21 @@
   "lines": [], "links": [], "dismissable": false,
   "card": {
     "version": 1, "title": "Builders", "repos": [], "asOf": "2026-12-24T15:07:12.030Z",
+    "activity": {
+      "running": 3, "failed": 1, "queued": 4,
+      "computers": [
+        {"name":"Design Studio","online":true,"running":3,"capacity":8},
+        {"name":"Office Mini","online":true,"running":0,"capacity":4}
+      ],
+      "projects": [
+        {"name":"Search","failed":1,"running":0,"queued":0},
+        {"name":"Checkout","failed":0,"running":2,"queued":1},
+        {"name":"Catalog","failed":0,"running":1,"queued":0},
+        {"name":"Billing","failed":0,"running":0,"queued":2},
+        {"name":"Accounts","failed":0,"running":0,"queued":1}
+      ],
+      "idle": ["Inventory","Shipping","Reports","Returns","Customer support and order history"]
+    },
     "blocks": [
       {
         "kind": "table", "heading": "Builders", "origin": "records", "more": 0,
@@ -12,7 +27,7 @@
         ],
         "rows": [
           ["Design Studio", "3 of 8 running", "8", "3"],
-          ["Office Mini", "Online, nothing running", "4", "0"]
+          ["Office Mini", "0 of 4 running", "4", "0"]
         ]
       },
       {"kind":"divider"},

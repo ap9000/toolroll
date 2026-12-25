@@ -40,7 +40,7 @@ struct ChatCardView: View {
         Group {
             if let view = card.card {
                 LeadInformationView(card: view) { onOpenCardPath($0.path) }
-                    .padding(14)
+                    .padding(view.activity == nil ? 14 : 18)
                     .card(radius: 22)
             } else if card.data {
                 VStack(alignment: .leading, spacing: 8) {

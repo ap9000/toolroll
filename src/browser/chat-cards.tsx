@@ -32,11 +32,13 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
   }
 }
 
+const hasActivity = (card: BrowserActionCard) => card.body[0]?.kind === "chat-card" && card.body[0].card.activity !== undefined;
+
 /** A Toolroll card: data to read and its fixed links. It confirms nothing, so it has no state to show. */
 function DataCard({ card }: { card: BrowserActionCard }) {
   return <section data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="so-chat-card mt-3 overflow-hidden">
-    <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>
-    <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>
+    {!hasActivity(card) && <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>}
+    <div className={hasActivity(card) ? undefined : "px-4 py-2"}><CardBody blocks={card.body} className="so-card-body" /></div>
     {card.links.length > 0 && <footer className="flex flex-wrap gap-2 px-4 pb-3.5 pt-1">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</footer>}
   </section>;
 }
@@ -122,7 +124,7 @@ function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissab
  * its acts. The same doors, checks and fields as the card look; outcomes show in place, never as a toast. */
 function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: string; onChanged: () => void }) {
   if (card.data === true) return <li data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="lc-card lc-data">
-    <p className="lc-data-title">{card.label}</p>
+    {!hasActivity(card) && <p className="lc-data-title">{card.label}</p>}
     <CardBody blocks={card.body} className="lc-card-body" />
     {card.links.length > 0 && <div className="lc-card-acts">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</div>}
   </li>;

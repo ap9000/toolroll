@@ -7,7 +7,8 @@
 import { basename } from "node:path";
 import type { CardSourceName } from "./card-catalog.js";
 import { publicChatText } from "./chat-display.js";
-import { CARD_LIMITS } from "./contracts/chat-card.js";
+import { isAlive } from "./runner.js";
+import { CARD_LIMITS, type CardActivity } from "./contracts/chat-card.js";
 import { familyInReach, findingLine, findingsInReach, findingSourceWords, findingStandingWords } from "./findings.js";
 import { flowInsights } from "./flow-insights.js";
 import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
@@ -132,12 +133,16 @@ function spend(reader: CardReader, query: CardQuery): Read {
 }
 
 function projects(reader: CardReader, query: CardQuery): Read {
-  const { store, now } = reader, repos = reposOf(reader, query), limit = query.limit ?? 10;
+  const { store, now } = reader, repos = reposOf(reader, query);
   const seen = repos.map(repo => {
     const families = store.taskFamiliesAdmitted([repo], false, { limit: 500, order: "created" }).filter(one => !refArchived(store, one.current.refId));
     const of = (state: string) => families.filter(one => one.current.state === state).length;
     return { repo, running: of("running"), queued: of("queued"), failed: of("failed"), mode: store.activeMode(repo, now)?.name ?? "none" };
   });
+  return projectTable(repos, seen, query.limit ?? 10);
+}
+
+function projectTable(repos: readonly string[], seen: { repo: string; running: number; failed: number; queued: number; mode: string }[], limit: number): CardData {
   return {
     heading: "Projects", repos,
     columns: [{ id: "project", label: "Project" }, { id: "running", label: "Running", numeric: true }, { id: "queued", label: "Queued", numeric: true }, { id: "failed", label: "Failed", numeric: true }, { id: "mode", label: "Automatic approvals" }],
@@ -175,13 +180,55 @@ function builders(reader: CardReader, query: CardQuery): Read {
     }
     return [{ ...one, name, state }];
   });
+  return builderTable(repos, list, all.length, limit);
+}
+
+function builderTable(repos: readonly string[], list: { name: string; state: string; capacity: number; running: number }[], total: number, limit: number): CardData {
   return {
     heading: "Builders", repos,
     columns: [{ id: "name", label: "Builder" }, { id: "state", label: "State" }, { id: "capacity", label: "Capacity", numeric: true }, { id: "running", label: "Running", numeric: true }],
     rows: list.slice(0, limit).map(one => ({ name: one.name, state: clean(one.state), capacity: String(one.capacity), running: String(one.running) })),
-    more: all.length - Math.min(list.length, limit),
+    more: total - Math.min(list.length, limit),
     facts: [{ id: "builders", label: "Builders", value: String(list.length) }, { id: "capacity", label: "Capacity", value: String(list.reduce((sum, one) => sum + one.capacity, 0)) }],
     points: count(list.map(one => [one.name, one.running] as [string, number])),
+  };
+}
+
+/** Only the two default tables together have this presentation. Keep their legacy
+ * rows from the same read, without counting claims from outside the visible projects. */
+export function readActivity(reader: CardReader, computersQuery: CardQuery, projectsQuery: CardQuery) {
+  if (!instanceWide(reader)) return INSTANCE_ONLY;
+  if (!reader.workers) return { problem: "Builders can't be read here." };
+  const { store, now } = reader;
+  const repos = reposOf(reader, projectsQuery);
+  if (repos.some(repo => !reader.who.repos.includes(repo))) return { problem: "That project is outside your access." };
+  const byRepo = new Map(repos.map(repo => [repo, { repo, running: 0, failed: 0, queued: 0 }]));
+  const loads = new Map<string, number>();
+  const activity: CardActivity = { running: 0, failed: 0, queued: 0, computers: [], projects: [], idle: [] };
+  for (const { repo, state, runner, count } of store.projectActivity(repos, now)) {
+    byRepo.get(repo)![state] += count;
+    activity[state] += count;
+    if (runner !== null) loads.set(runner, (loads.get(runner) ?? 0) + count);
+  }
+  const rank = (p: { failed: number; running: number; queued: number }) => p.failed ? 0 : p.running ? 1 : p.queued ? 2 : 3;
+  const seen = [...byRepo.values()].sort((a, b) => rank(a) - rank(b));
+  for (const { repo, ...counts } of seen) {
+    if (counts.running || counts.failed || counts.queued) activity.projects.push({ name: projectName(repo), ...counts });
+    else activity.idle.push(projectName(repo));
+  }
+  const runners = store.listRunners().filter(one => one.retiredAt === null && one.repos.some(repo => byRepo.has(repo)));
+  const list = runners.flatMap(one => {
+    const age = now.getTime() - Date.parse(one.heartbeatAt);
+    if (!computersQuery.includeOffline && age > 30 * 86_400_000) return [];
+    const online = isAlive(one, now), running = loads.get(one.name) ?? 0, capacity = one.capacity;
+    const name = clean((one.host && thisComputerName(one.host)) || one.name);
+    activity.computers.push({ name, online, running, capacity });
+    return [{ name, running, capacity, state: online ? `${running} of ${capacity} running` : offlineDuration(age) }];
+  });
+  return {
+    activity,
+    builders: builderTable(repos, list, runners.length, computersQuery.limit ?? 10),
+    projects: projectTable(repos, seen.map(one => ({ ...one, mode: store.activeMode(one.repo, now)?.name ?? "none" })), projectsQuery.limit ?? 10),
   };
 }
 

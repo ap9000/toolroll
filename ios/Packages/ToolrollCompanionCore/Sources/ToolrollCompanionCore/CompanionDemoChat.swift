@@ -319,9 +319,10 @@ actor DemoChatBook {
 
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--sample-builders"),
-           let card = try? SharedDemoFixtures.decode("lead-builders", as: PhoneChatCard.self) {
-            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "Which builders and projects are busy?", createdAt: now(),
+        let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
+        if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),
+           let card = try? SharedDemoFixtures.decode(quiet ? "lead-quiet" : "lead-builders", as: PhoneChatCard.self) {
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "What are you working on?", createdAt: now(),
                                      delivery: ChatDelivery(state: .answered)),
                     PhoneChatMessage(id: 56, role: .assistant, text: "", createdAt: now(), cards: [card])]
         }

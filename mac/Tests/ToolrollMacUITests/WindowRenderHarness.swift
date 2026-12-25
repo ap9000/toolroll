@@ -42,7 +42,7 @@ func renderWindowsForReview() async throws {
     let builders = try SharedDemoFixtures.decode("lead-builders", as: LeadChatCard.self)
     #expect(builders.card?.blocks.count == 3)
     let builderMessages = [
-        LeadMessage(id: 55, role: "operator", text: "Which builders and projects are busy?"),
+        LeadMessage(id: 55, role: "operator", text: "What are you working on?"),
         LeadMessage(id: 56, role: "assistant", text: "", cards: [builders]),
     ]
     var shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [

@@ -14,9 +14,13 @@ public struct LeadInformationView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: card.title).font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(card.blocks.indices, id: \.self) { index in
-                block(card.blocks[index])
+            if let activity = card.activity {
+                WorkInProgress(activity: activity)
+            } else {
+                Text(verbatim: card.title).font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(card.blocks.indices, id: \.self) { index in
+                    block(card.blocks[index])
+                }
             }
             ForEach(card.buttons.indices, id: \.self) { index in
                 let button = card.buttons[index]
@@ -24,7 +28,9 @@ public struct LeadInformationView: View {
             }
             if let date = RelativeTime.date(card.asOf) {
                 TimelineView(.everyMinute) { context in
-                    Text("Updated \(RelativeTime.ago(date, now: context.date))")
+                    if card.activity == nil || context.date.timeIntervalSince(date) > 300 {
+                        Text("Updated \(RelativeTime.ago(date, now: context.date))")
+                    }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
             }
@@ -116,6 +122,118 @@ public struct LeadInformationView: View {
         .frame(height: 140)
         // The following rows expose each formatted value once, including its units.
         .accessibilityHidden(true)
+    }
+}
+
+private struct WorkInProgress: View {
+    let activity: CardActivity
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .body) private var minimumNameWidth = 80
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(activity.running) running").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if activity.failed > 0 || activity.queued > 0 {
+                    counts(activity.failed, nil, activity.queued)
+                }
+            }
+            if !activity.computers.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(activity.computers.indices, id: \.self) { index in
+                        computer(activity.computers[index])
+                    }
+                }
+            }
+            if !activity.projects.isEmpty || !activity.idle.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(activity.projects.indices, id: \.self) { index in
+                        let project = activity.projects[index]
+                        row(project.name, counts(project.failed, project.running, project.queued))
+                            .accessibilityElement(children: .combine)
+                    }
+                    if !activity.idle.isEmpty { idleProjects }
+                }
+            }
+        }
+    }
+
+    private func row(_ name: String, _ detail: Text, bold: Bool = false) -> some View {
+        let label = Text(verbatim: name).fontWeight(bold ? .semibold : .regular)
+        let value = detail.foregroundStyle(.secondary).monospacedDigit()
+        return ViewThatFits(in: .horizontal) {
+            if !type.isAccessibilitySize {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    label.frame(minWidth: minimumNameWidth, maxWidth: .infinity, alignment: .leading)
+                    value.fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                label
+                value
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func counts(_ failed: Int, _ running: Int?, _ queued: Int) -> Text {
+        var value = AttributedString(failed > 0 ? "\(failed) failed" : "")
+        value.foregroundColor = .red
+        let rest = [running.flatMap { $0 > 0 ? "\($0) running" : nil }, queued > 0 ? "\(queued) queued" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+        let separator = failed > 0 && !rest.isEmpty ? (running == nil ? " · " : ", ") : ""
+        value.append(AttributedString(separator + rest))
+        return Text(value).foregroundColor(.secondary)
+    }
+
+    private func computer(_ item: CardComputer) -> some View {
+        let slots = item.online && item.capacity > 0
+        let load = slots ? "\(item.running) of \(item.capacity)"
+            : !item.online ? "Offline" : item.running > 0 ? "\(item.running) running" : "Paused"
+        return VStack(alignment: .leading, spacing: 8) {
+            row(item.name, Text(verbatim: load), bold: true)
+            if slots {
+                HStack(spacing: 3) {
+                    if item.capacity > 16 {
+                        Capsule().fill(DesignTokens.surfaceRaised)
+                            .overlay(alignment: .leading) {
+                                GeometryReader { size in
+                                    Capsule().fill(.primary)
+                                        .frame(width: size.size.width * min(1, CGFloat(item.running) / CGFloat(item.capacity)))
+                                }
+                            }
+                    } else {
+                        ForEach(0..<item.capacity, id: \.self) { index in
+                            Capsule().fill(index < item.running ? Color.primary : DesignTokens.surfaceRaised)
+                        }
+                    }
+                }
+                .frame(height: 6)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(item.name), \(load)" + (slots ? " running" : "")))
+    }
+
+    @ViewBuilder private var idleProjects: some View {
+        Button { expanded.toggle() } label: {
+            HStack {
+                Text("\(activity.idle.count) more")
+                Spacer()
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.footnote)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        if expanded {
+            ForEach(activity.idle.indices, id: \.self) { index in
+                Text(verbatim: activity.idle[index])
+            }
+        }
     }
 }
 

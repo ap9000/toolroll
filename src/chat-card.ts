@@ -5,7 +5,7 @@
  */
 import type { Store } from "./store.js";
 import type { CardPlan, CardSourceName } from "./card-catalog.js";
-import { readCardSource, type CardData, type CardQuery, type CardReader } from "./card-sources.js";
+import { readActivity, readCardSource, type CardData, type CardQuery, type CardReader } from "./card-sources.js";
 import { publicChatText } from "./chat-display.js";
 import { CARD_LIMITS, readChatCard, type ChatCard, type ChatCardBlock } from "./contracts/chat-card.js";
 
@@ -40,6 +40,17 @@ export function buildChatCard(reader: CardReader, plan: CardPlan, repoOf: (id: u
   const blocks: ChatCardBlock[] = [];
   const repos = new Set<string>();
   let title: string | null = null;
+  const parts = plan.parts.filter(part => part.type !== "Divider");
+  const [first, second] = parts;
+  const paired = plan.buttons.length === 0 && parts.length === 2 && parts.every(part => part.type === "Table" && part.props["columns"] === undefined)
+    && first?.props["source"] === "builders" && second?.props["source"] === "projects" && first.props["repo"] === second.props["repo"];
+  let overview;
+  if (paired) {
+    const computers = queryOf(first.props, repoOf), projects = queryOf(second.props, repoOf);
+    if (!computers || !projects) return { ok: false, message: "repo must be one of the ids from list_repos." };
+    overview = readActivity(reader, computers, projects);
+    if ("problem" in overview) return { ok: false, message: overview.problem };
+  }
   for (const part of plan.parts) {
     if (part.type === "Divider") { blocks.push({ kind: "divider" }); continue; }
     if (part.type === "Text") {
@@ -47,10 +58,16 @@ export function buildChatCard(reader: CardReader, plan: CardPlan, repoOf: (id: u
       if (text !== "") blocks.push({ kind: "text", text });
       continue;
     }
-    const query = queryOf(part.props, repoOf);
-    if (query === null) return { ok: false, message: "repo must be one of the ids from list_repos." };
-    const data = readCardSource(reader, part.props["source"] as CardSourceName, query);
-    if ("problem" in data) return { ok: false, message: data.problem };
+    let data: CardData;
+    if (overview) {
+      data = part === first ? overview.builders : overview.projects;
+    } else {
+      const query = queryOf(part.props, repoOf);
+      if (query === null) return { ok: false, message: "repo must be one of the ids from list_repos." };
+      const read = readCardSource(reader, part.props["source"] as CardSourceName, query);
+      if ("problem" in read) return { ok: false, message: read.problem };
+      data = read;
+    }
     title ??= data.heading;
     for (const repo of data.repos) repos.add(repo);
     if (part.type === "Notes") {
@@ -75,7 +92,9 @@ export function buildChatCard(reader: CardReader, plan: CardPlan, repoOf: (id: u
     if (made.button !== undefined) links.push(made.button);
     if (made.action !== undefined) actions.push(made.action);
   }
-  const card = readChatCard({ version: 1, title: title ?? "Toolroll", asOf: reader.now.toISOString(), repos: [...repos], blocks, buttons: links.slice(0, CARD_LIMITS.buttons), actions: actions.slice(0, CARD_LIMITS.actions) });
+  const made = { version: 1 as const, title: title ?? "Toolroll", asOf: reader.now.toISOString(), repos: [...repos], blocks, buttons: links.slice(0, CARD_LIMITS.buttons), actions: actions.slice(0, CARD_LIMITS.actions) };
+  // More computers or projects than the overview holds: the two tables still answer.
+  const card = (overview && readChatCard({ ...made, activity: overview.activity })) ?? readChatCard(made);
   return card === null ? { ok: false, message: "That card doesn't fit. Show fewer parts." } : { ok: true, card };
 }
 

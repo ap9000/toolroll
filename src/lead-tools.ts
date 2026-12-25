@@ -1118,14 +1118,14 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   show_card: {
-    description: `Show Toolroll's own data as a card in this chat: tables, charts and key facts, in every chat app. Prefer it to listing figures in words. Give a json-render spec: root names a Card; elements maps ids to { type, props, children }. ${cardCatalogWords()} Sources: ${CARD_SOURCES.join(", ")}. Toolroll fills every value from its records, so you choose what to show and never type a figure. To offer an act, propose it first, then point a Button's proposal at it in a later step. Passwords never go on a card. Keep your reply to one line about what the card shows; don't repeat its figures.`,
+    description: `Show Toolroll records in chat. For "what are you working on" use just two default Tables, builders then projects. Give a json-render spec: root names a Card; elements maps ids to { type, props, children }. ${cardCatalogWords()} Sources: ${CARD_SOURCES.join(", ")}. Toolroll fills every value from its records, so you choose what to show and never type a figure. To offer an act, propose it first, then point a Button's proposal at it in a later step. Passwords never go on a card. Keep your reply to one line about what the card shows; don't repeat its figures.`,
     handle: (ctx, args) => {
       const read = readCardSpec(args["spec"]);
       if (!read.ok) return { ok: false, message: read.issues.join("\n") };
       const built = buildChatCard(cardReaderOf(ctx), read.plan, id => repoPathOf(ctx.who, id), props => cardButtonOf(ctx, props));
       if (!built.ok) return built;
       const { card } = built;
-      const id = ctx.draft("control", { control: CARD_CONTROL, card, plain: cardPlainText(card) });
+      const id = ctx.draft("control", { control: CARD_CONTROL, card, plain: cardPlainText(card, ctx.now) });
       return id === null ? tooMany() : { ok: true, body: { card: id, title: card.title, shows: card.blocks.map(one => one.kind), action: "shown; nothing changed" } };
     },
   },
