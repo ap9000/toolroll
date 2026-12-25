@@ -18,6 +18,7 @@ import { projectOutcomes } from "./project-outcomes.js";
 import { monthOf } from "./spend.js";
 import { spendReport, spendRows, type SpendLine } from "./spend-report.js";
 import { refArchived, type Store } from "./store.js";
+import { computerLoad } from "./card-activity.js";
 
 export type CardReader = {
   store: Store; now: Date;
@@ -222,8 +223,10 @@ export function readActivity(reader: CardReader, computersQuery: CardQuery, proj
     if (!computersQuery.includeOffline && age > 30 * 86_400_000) return [];
     const online = isAlive(one, now), running = loads.get(one.name) ?? 0, capacity = one.capacity;
     const name = clean((one.host && thisComputerName(one.host)) || one.name);
-    activity.computers.push({ name, online, running, capacity });
-    return [{ name, running, capacity, state: online ? `${running} of ${capacity} running` : offlineDuration(age) }];
+    const computer = { name, online, running, capacity };
+    activity.computers.push(computer);
+    const load = computerLoad(computer);
+    return [{ name, running, capacity, state: online ? load + (capacity ? " running" : "") : offlineDuration(age) }];
   });
   return {
     activity,

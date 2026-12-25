@@ -275,6 +275,16 @@ describe("the lead shows a card", () => {
     expect(full.activity?.idle).toEqual([]);
     expect(cardPlainText(full, now)).toContain("idle-19, 1 queued");
     expect(keptCard(lead("show_card", { spec: spec({ type: "Table", props: { source: "builders" } }) })).card).not.toHaveProperty("activity");
+    // A newer version is queued while the older one still runs: one running task, not one queued.
+    const source = store.startRun({ taskRef: store.lookupRef("fix-login")!.id, leaseId: "source", runner: "desk", branch: "b", worktree: repo, now,
+      role: "builder", route: { phase: "build", routeDigest: "legacy", provider: "claude", model: null, chosen: "legacy" } });
+    const brief = store.saveArtifact({ run: source, kind: "revision-brief", key: "brief.json", sha256: "a".repeat(64), bytesOriginal: 0, bytesStored: 0, truncated: false, capture: "synthetic revision" }, now);
+    store.createTask({ id: "fix-login-2", title: "Fix login again" }, now);
+    store.placeTask(store.lookupRef("fix-login-2")!.id, repo, {}, now);
+    store.markRevision(store.lookupRef("fix-login-2")!.id, "fix-login", brief);
+    expect(read().activity).toMatchObject({ running: 1, queued: 20 });
+    expect(read().activity?.computers).toContainEqual(expect.objectContaining({ name: "desk", running: 1 }));
+    store.setTaskState("fix-login-2", "done", now);
     // A computer given no slots takes no new work, and still answers.
     store.handle.prepare("UPDATE runner SET capacity = 0 WHERE name = 'desk'").run();
     expect(cardPlainText(read(), now)).toContain("desk, 1 running\n");

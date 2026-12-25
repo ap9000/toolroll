@@ -7178,16 +7178,19 @@ export class Store {
   }
 
   /** One snapshot for the Lead's project totals and computer loads, before pagination.
-   * Only a current, live claim can attribute a running task to a computer. */
+   * Only a current, live claim can attribute a running task to a computer. An older version still running
+   * counts its family as running, once, as taskFamilyCounts does. */
   projectActivity(repos: readonly string[], now: Date) {
     const projection = this.taskFamilyProjection(repos, false);
     return this.mapAll(`${projection.sql}
-      SELECT o.repo, o.state, c.runner, COUNT(*) AS n FROM ordered o
+      , picked AS (SELECT o.repo, o.state, o.ref_id, c.runner,
+        ROW_NUMBER() OVER (PARTITION BY o.root_ref ORDER BY c.runner IS NOT NULL DESC, o.version_rank) AS pick FROM ordered o
       LEFT JOIN claim c ON o.state = 'running' AND c.task_ref = o.ref_id AND c.released_at IS NULL AND c.expires_at > ?
-        AND c.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref = o.ref_id)
-      WHERE o.version_rank = 1 AND o.state IN ('running','queued','failed')
-        AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_ref = o.ref_id)
-      GROUP BY o.repo, o.state, c.runner`, row => ({
+        AND c.lease_generation = (SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref = o.ref_id))
+      SELECT repo, state, runner, COUNT(*) AS n FROM picked
+      WHERE pick = 1 AND state IN ('running','queued','failed')
+        AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_ref = picked.ref_id)
+      GROUP BY repo, state, runner`, row => ({
         repo: String(row["repo"]), state: row["state"] as "running" | "queued" | "failed",
         runner: optStr(row["runner"]), count: Number(row["n"]),
       }), ...projection.params, now.toISOString());
