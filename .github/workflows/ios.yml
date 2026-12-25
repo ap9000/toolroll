@@ -45,7 +45,7 @@ jobs:
 
   app-build:
     needs: priority
-    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() }}
     name: App build (Simulator, unsigned)
     runs-on: macos-latest
     timeout-minutes: 40
