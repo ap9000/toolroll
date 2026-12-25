@@ -10,6 +10,7 @@ the older format.
 - Lead’s cache report now counts the last reply even when you close Toolroll right away.
 A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 - **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes to tracked files.
+- **Faster task controls.** Pausing a task and claiming work stay responsive while Toolroll updates large queues.
 
 ## 0.9.220 — 2026-12-24
 
