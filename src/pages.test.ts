@@ -548,3 +548,36 @@ test.each(["\r", "\u2028", "\u2029"])("a line break of any kind can't slip an op
   // One already in the file is a section of its own, as the Page shows it.
   expect(pageSections(`Intro${mark}## Option B: Later${mark}Slow.`).map(s => s.path)).toEqual([["Option B: Later"]]);
 });
+
+test.each([
+  ["a list at the margin", "toolroll: page/v1\ntitle: Plan # ours\nlinks:\n- notes\nteam: web\n"],
+  ["a key with no value", "toolroll: page/v1\ntitle: Plan # ours\n? rationale\nteam: web\n"],
+  ["one line", "{ toolroll: page/v1, title: Plan, team: web, rationale }\n"],
+])("a header written by hand with %s can still be edited", (_what, header) => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  writeFileSync(file, "---\n" + header + "---\nOne\n");
+  expect(createPage(repo, "other", who).ok).toBe(true);
+  expect(linkPage(repo, "plan", "other", who)).toMatchObject({ ok: true, added: true });
+  expect(updatePage(repo, "plan", { ...who, body: "Two\n" })).toMatchObject({ ok: true, page: { body: "Two\n",
+    frontmatter: { title: "Plan", updated_by: who.actor, links: expect.arrayContaining(["other"]) } } });
+  expect(readFileSync(file, "utf8")).toMatch(/team: web/);
+});
+
+test("a save refused because the file just changed never uses up Undo", () => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  let checks = 0, prepared = 0;
+  const saved = updatePage(repo, "plan", { ...who, body: "Two", prepare: () => { prepared++; return () => {}; },
+    // Another app saves after Toolroll read the file, just before it is replaced.
+    allowed: () => { if (++checks === 2) writeFileSync(file, readFileSync(file, "utf8") + "Theirs"); return true; } });
+  expect(saved).toMatchObject({ ok: false, error: "stale" });
+  expect(prepared).toBe(0);
+  expect(readFileSync(file, "utf8")).toContain("Theirs");
+});

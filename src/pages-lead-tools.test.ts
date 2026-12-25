@@ -2,7 +2,7 @@ import { statSync, writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { readPage, updatePage } from "./pages.js";
+import { createPage, readPage, updatePage } from "./pages.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
 import { toolResultBytes, executeLeadTool, LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
 import { openStore, type Store } from "./store.js";
@@ -289,6 +289,14 @@ test.each(["long", "escaped", "redacted"])("%s specs grant edits only to section
   if (!newer.ok) throw Error(newer.message);
   const [revised] = (newer.body as { sections: Part[] }).sections;
   expect(call("page_edit", { ...revised, expected_digest: digest(repo, slug), rationale, operation: "append", value: "Sunday" }).ok).toBe(false);
+  // A save that reached the disk is never reported as too large.
+  const launched = createPage(repo, "launch-day", { actor: "editor", now: new Date(0), rationale, title: "Launch day" });
+  if (!launched.ok) throw Error(launched.message);
+  for (const [name, fields] of [["page_write", { title: "Launch plan" }], ["page_link", { target: "launch-day" }], ["page_attach", { task_id: "launch" }]] as const) {
+    const done = call(name, { ...fields, expected_digest: digest(repo, slug), rationale });
+    expect(done).toMatchObject({ ok: true, body: { page: { slug }, said: expect.any(String) } });
+    expect(toolResultBytes(JSON.stringify(done))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  }
   store.close();
 });
 

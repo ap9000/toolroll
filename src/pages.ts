@@ -11,6 +11,7 @@ import { acquireDeploymentLock } from "./deploy-lock.js";
 import { changeSection } from "./page-sections.js";
 import type { SectionChange } from "./contracts/canvas-page.js";
 import { isUtf8 } from "node:buffer";
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, opendirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
@@ -382,10 +383,12 @@ function writeAtomic(dir: string, slug: string, text: string, input: PageWrite, 
         return fail(409, "exists", "This page already exists.");
       }
     } else {
+      const unchanged = () => { const now = pageFile(dir, slug)?.parsed; return now?.ok === true && now.page.digest === previous.digest; };
+      // Checked before Undo is recorded too: a refused save must not use it up.
+      if (!unchanged()) return stale();
       const commit = input.prepare?.(previous, parsed.page);
       if (input.allowed && !input.allowed()) return denied();
-      const current = pageFile(dir, slug)?.parsed;
-      if (!current?.ok || current.page.digest !== previous.digest) return stale();
+      if (!unchanged()) return stale();
       renameSync(tmp, path);
       commit?.();
     }
@@ -422,7 +425,7 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
 
 // Splice only top-level YAML values. Serializing the document would also rewrite unrelated
 // quotes, comments, line endings and keys that this version of Toolroll doesn't know about.
-function patchHeader(header: string, fields: Record<string, unknown>) {
+function spliceHeader(header: string, fields: Record<string, unknown>) {
   const start = header.indexOf("\n") + 1, end = header.lastIndexOf("---");
   const source = header.slice(start, end), newline = header.slice(3, start);
   const map = parseDocument(source).contents;
@@ -463,6 +466,20 @@ function patchHeader(header: string, fields: Record<string, unknown>) {
     }
   }
   return header.slice(0, start) + out + header.slice(end);
+}
+
+/** Any valid header can be saved. One the splice can't handle (a list at the margin, a key with no value) is written out
+ * again whole: its comments and unknown keys stay, only its spacing may change. */
+function patchHeader(header: string, fields: Record<string, unknown>) {
+  const read = (text: string) => parseDocument(text.slice(text.indexOf("\n") + 1, text.lastIndexOf("---")));
+  const doc = read(header), wanted = { ...doc.toJS() as Record<string, unknown> };
+  for (const [key, value] of Object.entries(fields)) if (value === null) delete wanted[key]; else wanted[key] = value;
+  try {
+    const spliced = spliceHeader(header, fields), check = read(spliced);
+    if (!check.errors.length && isDeepStrictEqual(check.toJS(), wanted)) return spliced;
+  } catch { /* written out below */ }
+  for (const [key, value] of Object.entries(fields)) if (value === null) doc.delete(key); else doc.set(key, value);
+  return "---\n" + doc.toString() + header.slice(header.lastIndexOf("---"));
 }
 
 export function stableHeader(page: PageRecord) {
