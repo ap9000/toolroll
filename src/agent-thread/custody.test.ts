@@ -146,9 +146,9 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
     const launch = custody({ namespaces: ["pid:[4026532042]@s1001"] }), uid = process.getuid!();
     // `reads` looks at the neighbour fail, then it shows a sandbox of its own, or the agent's.
     const neighbour = (reads: number, shows: string) => {
-      const os = fakeOS([row(P(900), { uid, start: "s3000" })], { platform: "linux" }), read = os.io.namespaceOf;
+      const os = fakeOS([row(P(900), { uid, start: "s3000" })], { platform: "linux" }), plain = { ...os.io };
       let looks = 0;
-      os.io.namespaceOf = pid => pid !== P(900) ? read(pid) : ++looks <= reads ? "unreadable" : os.table.has(pid) ? shows : null;
+      os.io.namespaceOf = pid => pid !== P(900) ? plain.namespaceOf(pid) : ++looks <= reads ? "unreadable" : os.table.has(pid) ? shows : null;
       return os;
     };
     const brief = neighbour(2, "pid:[4026532099]");

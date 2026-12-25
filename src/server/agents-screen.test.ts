@@ -14,6 +14,9 @@
  * - the installation's models change through Settings → Models' own write: a solo local owner may; a team install's
  *   local sign-in and a valid token may not.
  */
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { statusWorker } from "../status-executor.js";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +30,39 @@ import { hashPassword } from "../scope.js";
 import { setOwnerMode } from "../owner-mode.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
 
-vi.mock("node:child_process", async original => (await import("../../test/built-status-worker.js")).builtStatusWorker(await original()));
+vi.mock("node:child_process", async original => {
+  const cp = await original<typeof import("node:child_process")>();
+  return { ...cp, fork(file: URL, args: string[], options: import("node:child_process").ForkOptions) {
+    if (!String(file).endsWith("status-worker-child.ts")) return cp.fork(file, args, options);
+    if (loaded) {
+      const child = loaded;
+      loaded = undefined;
+      return child;
+    }
+    if (!preparing) return cp.fork(file, args, options);
+    return cp.fork(new URL("../../test/fixtures/ready-agent-pty.mjs", import.meta.url), args, { ...options, execArgv: [] });
+  } };
+});
+let preparing = false;
+let loaded: ChildProcess | undefined;
+// Each pane owns a fresh worker. Warming the compiler in a different process still charged
+// every module import to the three seconds for checking the command and starting the pane.
+async function withWorker<T>(request: () => Promise<T>): Promise<T> {
+  let child: ChildProcess;
+  preparing = true;
+  try { child = statusWorker(); } finally { preparing = false; }
+  const closed = once(child, "close");
+  try {
+    const [message] = await Promise.race([once(child, "message"), closed]);
+    expect(message).toBe("ready");
+    loaded = child;
+    return await request();
+  } finally {
+    if (loaded === child) loaded = undefined;
+    if (child.connected) child.kill("SIGKILL");
+    await closed;
+  }
+}
 
 type Spawned = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; exit: (code: number) => void; emit: (text: string) => void };
 const spawned: Spawned[] = [];
@@ -109,7 +144,8 @@ const post = (path_: string, who: Session, form: Record<string, string>, more: R
     ...(who.key === null ? {} : { "x-toolroll-key": who.key, "x-toolroll-act": "in-place", "x-toolroll-client": "terminal" }), ...more },
   new URLSearchParams({ csrf: who.csrf, ...form }).toString());
 const start = async (kind: "sign-in" | "install", form: Record<string, string>, who?: Session, more: Record<string, string> = {}) => {
-  const answer = await post(`/term/agent/${kind}`, who ?? await workbench(), { password: "", ...form }, more);
+  const session = who ?? await workbench();
+  const answer = await withWorker(() => post(`/term/agent/${kind}`, session, { password: "", ...form }, more));
   let body: unknown;
   try { body = termStartedSchema.parse(JSON.parse(answer.body)); } catch { body = answer.body; }
   return { status: answer.status, body };
@@ -246,13 +282,11 @@ test("repeated sign-ins never use up a person's terminals; a second one while on
 test("the agent socket closes once the session is no longer this console start's workbench (its terminal epoch changed)", async () => {
   path = trusted;
   const who = await workbench();
-  const answer = await start("sign-in", { agent: "codex" }, who);
-  expect(answer).toMatchObject({ status: 200 });
-  const { id } = answer.body as { id: string };
+  const { id } = (await start("sign-in", { agent: "codex" }, who)).body as { id: string };
   const ws = new WebSocket(`ws://127.0.0.1:${world.port}/term/${id}/socket`, ["toolroll", `toolroll.key.${who.key}`],
     { headers: { cookie: who.cookie, origin: world.origin, host: `127.0.0.1:${world.port}` } });
   const closed = new Promise<number>(resolve => ws.on("close", code => resolve(code)));
-  const hello = new Promise<void>((resolve, reject) => { ws.on("message", (data, binary) => { if (!binary && String(data).includes("hello")) resolve(); }); ws.on("unexpected-response", (_, response) => reject(Error(`refused ${response.statusCode}`))); ws.on("error", reject); });
+  const hello = new Promise<void>((resolve, reject) => { ws.on("message", (data, binary) => { if (!binary && String(data).includes("hello")) resolve(); }); ws.on("unexpected-response", (_, response) => reject(Error(`refused ${response.statusCode}`))); });
   await hello;
   // Another console start re-keys the saved session (its epoch is no longer this start's): the next proof closes it.
   const db = new DatabaseSync(join(world.configDir, "state.db"));
@@ -292,7 +326,8 @@ test("a sign-in pane keeps nothing: no replay, one page once, nothing held after
 
 test("when the sign-in ends, this computer's agents are looked for again", async () => {
   path = trusted;
-  expect((await start("sign-in", { agent: "claude" })).status).toBe(200);
+  const answer = await start("sign-in", { agent: "claude" });
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
   const before = probes;
   spawned[0]!.exit(0);
   await expect.poll(() => probes, { timeout: 10_000 }).toBeGreaterThan(before);
@@ -421,8 +456,8 @@ test("a full browser session starts no agent pane in Secure mode; the Fast owner
     expect((await fetch(`${base}/session/forget-password`, { method: "POST", headers: { cookie, origin: base },
       body: new URLSearchParams({ csrf, return: "/term" }), redirect: "manual" })).status).toBe(303);
     setOwnerMode(store, "fast", "alex", new Date());
-    const fast = await fetch(`${base}/term/agent/sign-in`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
-      body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" });
+    const fast = await withWorker(() => fetch(`${base}/term/agent/sign-in`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
+      body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" }));
     expect({ status: fast.status, body: await fast.json() }).toEqual({ status: 200, body: { ok: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
     expect(spawned).toHaveLength(1);
     expect(spawned[0]!.file).toBe(realpathSync("/bin/sh"));

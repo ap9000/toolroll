@@ -433,6 +433,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   server.emit("listening");
   await expect.poll(() => passes, { timeout: 15_000 }).toBe(1);
   expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
+  // The checks that ran out of time ended their workers, so the next pass needs loaded ones too (loadWorkers).
+  await loadWorkers();
   rmSync(join(dir, "runs"), { force: true });
   writeFileSync(join(dir, "free"), "");
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 45_000, interval: 500 }).toBe("signed-in");
