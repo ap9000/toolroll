@@ -156,10 +156,10 @@ export function undoReplyPage(store: Store, person: string, projects: () => read
     if (!entry || entry.token !== token) return missing();
     const done = { ok: true as const, undone: true };
     if (entry.undo) return done;
-    const text = restore(current.page, entry);
-    if (text === null) return changed();
+    const restored = restore(current.page, entry);
+    if (restored === null) return changed();
     const rationale = "Undid the Lead’s edit.";
-    const saved = replaceLockedPage(row.repo, current.page, text, { actor: person, rationale, now, allowed,
+    const saved = replaceLockedPage(row.repo, current.page, restored, { actor: person, rationale, now, allowed,
       prepare(before, after) {
         const edit = revision(person, rationale, now, before, after);
         return store.transact(() => intent(store, id, now, edit, token));

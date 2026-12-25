@@ -32,7 +32,8 @@ public struct LeadPageLabel: View {
         .frame(maxWidth: .infinity, minHeight: page.latest == true ? 52 : 44, alignment: .leading)
         .padding(.vertical, page.latest == true ? 10 : 0)
         .padding(.horizontal, page.latest == true ? 14 : 0)
-        .background(page.latest == true ? colors.surfaceField : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+        // Standalone workflow buttons supply their own surface. Page rows share one with Undo.
+        .background(page.slug == nil && page.latest == true ? colors.surfaceField : Color.clear, in: RoundedRectangle(cornerRadius: 16))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

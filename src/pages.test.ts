@@ -525,6 +525,10 @@ test("two processes saving the same digest cannot both pass the final comparison
   const first = writer(true);
   try {
     expect((await first.ready)[0]).toBe("renaming");
+    const start = performance.now();
+    const busy = updatePage(repo, "race", { ...who, body: "blocked" });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(busy).toMatchObject({ ok: false, error: "busy", message: "The page is busy. Try again." });
     const other = writer(false);
     await other.ready;
     first.child.stdin!.end("1");

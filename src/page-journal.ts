@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { pageHeader, parsePage, type PageRecord } from "./pages.js";
+import { pageContentDigest, stableHeader, pageHeader, parsePage, type PageRecord } from "./pages.js";
 import { uniqueSection } from "./page-sections.js";
 import type { Store } from "./store.js";
 
@@ -8,7 +8,7 @@ import type { Store } from "./store.js";
 const key = (id: number) => "page-revision:" + id;
 const cutoff = (now: Date) => new Date(now.getTime() - 30 * 86_400_000).toISOString();
 type Change = {
-  actor: string; reason: string; at: string; expected: string; before: string; next: string;
+  actor: string; reason: string; at: string; expected: string; before: string; next: string; content?: string;
   section?: { id: string; after: string };
 };
 type Journal = { token: string; edits: Change[]; undo?: Change; pending?: boolean; previousToken?: string };
@@ -16,7 +16,7 @@ type Journal = { token: string; edits: Change[]; undo?: Change; pending?: boolea
 export function revision(actor: string, reason: string, now: Date, before: PageRecord, after: PageRecord, sectionId?: string): Change {
   const section = sectionId && uniqueSection(after.body, sectionId);
   return { actor, reason, at: now.toISOString(), expected: before.digest, before: pageHeader(before) + before.body, next: after.digest,
-    ...(section ? { section: { id: section.sectionId, after: section.sectionDigest } } : {}) };
+    ...(section ? { section: { id: section.sectionId, after: section.sectionDigest } } : { content: pageContentDigest(after) }) };
 }
 
 export function journal(store: Store, id: number, now: Date, digest: string): Journal | undefined {
@@ -77,8 +77,8 @@ export function restore(page: PageRecord, entry: Journal) {
   for (const edit of [...entry.edits].reverse()) {
     const old = parsePage(page.slug, edit.before);
     if (!old.ok || old.page.digest !== edit.expected) return null;
-    if (current.digest === edit.next) { current = old.page; continue; }
-    if (!edit.section || pageHeader(current) !== pageHeader(old.page)) return null;
+    if (current.digest === edit.next || (edit.content && pageContentDigest(current) === edit.content)) { current = old.page; continue; }
+    if (!edit.section || stableHeader(current) !== stableHeader(old.page)) return null;
     const target = uniqueSection(current.body, edit.section.id), before = uniqueSection(old.page.body, edit.section.id);
     if (!target || !before || target.sectionDigest !== edit.section.after) return null;
     const body = current.body.slice(0, target.start) + old.page.body.slice(before.start, before.end) + current.body.slice(target.end);
@@ -86,5 +86,5 @@ export function restore(page: PageRecord, entry: Journal) {
     if (!restored.ok || uniqueSection(body, edit.section.id)?.sectionDigest !== before.sectionDigest) return null;
     current = restored.page;
   }
-  return pageHeader(current) + current.body;
+  return { header: pageHeader(current), body: current.body };
 }

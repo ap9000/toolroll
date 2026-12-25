@@ -1977,9 +1977,20 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       await waitFor(undo, "Undo on this reply");
       await undo.scrollIntoViewIfNeeded();
       if (await slot.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("Undo overflows its card");
+      const checkAction = () => slot.locator(".lc-undo").evaluate(el => {
+        const card = el.previousElementSibling.getBoundingClientRect(), action = el.getBoundingClientRect();
+        const style = getComputedStyle(el), label = document.createRange();
+        label.selectNodeContents(el);
+        const inset = parseFloat(getComputedStyle(el.previousElementSibling).paddingLeft);
+        if (Math.abs(card.right - label.getBoundingClientRect().right - inset) > 1 || action.width < 44 || action.height < 44 || Math.abs(action.top + action.height / 2 - card.top - card.height / 2) > 1 ||
+            style.borderTopWidth !== "0px" || style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.boxShadow !== "none")
+          throw Error(el.textContent + " needs a centered, unboxed 44px target");
+      });
+      await checkAction();
       await shot("lead-page-undo-" + width);
       await undo.press("Enter");
       await waitFor(slot.getByText("Undone", { exact: true }), "the confirmed Undo");
+      await checkAction();
       if (readPolicy().body !== human) throw Error("Undo changed the refund period");
       await cards.last().click();
       await waitFor(pane.getByText("Within " + days + " days.", { exact: true }), "the saved refund period");

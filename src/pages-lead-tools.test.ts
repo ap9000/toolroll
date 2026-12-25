@@ -1,9 +1,10 @@
-import { writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { statSync, writeFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { readPage, updatePage } from "./pages.js";
-import { executeLeadTool, LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { toolResultBytes, executeLeadTool, LEAD_TOOLS, type LeadToolContext } from "./lead-tools.js";
 import { openStore, type Store } from "./store.js";
 import { verifyApproverStanding } from "./principal.js";
 
@@ -181,24 +182,29 @@ test("committed Page references survive stop and failure, collapse across window
   const after = parsePage("pricing", pageHeader(before) + before.body.replace("Lower", "Higher"));
   if (!after.ok) throw Error(after.message);
   const interrupted = start();
+  let prepared = "";
   // Lose the writer after the durable intent, both before and after the atomic rename.
   expect(() => updatePage(repo, "pricing", { actor: "Lead", rationale: "Change rate", now,
     expectedDigest: before.digest, body: after.page.body, prepare(old, next) {
       expect(readFileSync(file, "utf8")).toBe(bytes);
+      prepared = pageHeader(next) + next.body;
       prepareReplyPage(store, interrupted.id, repo, project, old, next, false, "Lead", "Change rate", now);
       throw Error("Interrupted before rename");
     } })).toThrow("Interrupted before rename");
   expect(readFileSync(file, "utf8")).toBe(bytes);
   expect(pageRefsFor(store, name, [repo], [interrupted.id]).size).toBe(0);
-  writeFileSync(file, bytes.replace("Lower", "Higher"));
+  writeFileSync(file, prepared);
   const interruptedRef = pageRefsFor(store, name, [repo], [interrupted.id]).get(interrupted.id)![0]!.id;
   const token = replyPages(store, name, [repo], [interruptedRef], now)[0]!.undo;
   expect(token).toBeTruthy();
-  const undo = (viewer = name, repos = [repo]) => undoReplyPage(store, viewer, () => repos, project, "pricing", String(interruptedRef), token, now);
+  const undoneAt = new Date(now.getTime() + 1000);
+  const undo = (viewer = name, repos = [repo]) => undoReplyPage(store, viewer, () => repos, project, "pricing", String(interruptedRef), token, undoneAt);
   expect(undo("someone").ok).toBe(false);
   expect(undo(name, []).ok).toBe(false);
   expect(undo().ok).toBe(true);
-  expect(readFileSync(file, "utf8")).toBe(bytes);
+  const restored = bytes.replace(now.toISOString(), undoneAt.toISOString()).replace('updated_by: "lead for reader"', 'updated_by: "reader"')
+    .replace('rationale: "Review pricing"', 'rationale: "Undid the Lead’s edit."');
+  expect(readFileSync(file, "utf8")).toBe(restored);
   expect(undo().ok).toBe(true);
   store.failLiveLeadTurnsFor(name, "stopped", now);
   const edit = start();
@@ -209,14 +215,14 @@ test("committed Page references survive stop and failure, collapse across window
   const ref = pageRefsFor(store, name, [repo], [edit.id]).get(edit.id)![0]!.id;
   const card = () => replyPages(store, name, [repo], [ref], now)[0]!;
   const editToken = card().undo;
-  const revert = () => undoReplyPage(store, name, () => [repo], project, "pricing", String(ref), editToken, now);
+  const revert = () => undoReplyPage(store, name, () => [repo], project, "pricing", String(ref), editToken, undoneAt);
   const edited = readFileSync(file, "utf8");
   writeFileSync(file, edited.replace("Weekend only", "My policy"));
   expect(revert()).toMatchObject({ ok: false, status: 409 });
   expect(readFileSync(file, "utf8")).toContain("My policy");
-  writeFileSync(file, edited.replace("Free", "Within 14 days"));
+  writeFileSync(file, edited.replace("Free", "Within 14 days").replace("Review pricing", "My refund terms"));
   expect(revert().ok).toBe(true);
-  expect(readFileSync(file, "utf8")).toBe(bytes.replace("Free", "Within 14 days"));
+  expect(readFileSync(file, "utf8")).toBe(restored.replace("Free", "Within 14 days"));
   expect(card()).toMatchObject({ undone: true });
   expect(JSON.parse(store.installationFact("page-revision:" + ref)!).undo.actor).toBe(name);
   writeFileSync(file, bytes + "Later");
@@ -228,7 +234,7 @@ test("committed Page references survive stop and failure, collapse across window
   store.close();
 });
 
-test("a Lead can only change the section it saw, preserving raw metadata and concurrent edits", () => {
+function sectionTools() {
   const store = openStore(":memory:"), repo = temp("sections"), now = new Date("2026-12-21T11:00:00Z");
   const person = "reader";
   store.handle.prepare("INSERT INTO approver(name,credential_hash,added_at) VALUES(?, 'unused','t')").run(person);
@@ -239,7 +245,56 @@ test("a Lead can only change the section it saw, preserving raw metadata and con
   const slug = "plan", call = (name: string, fields = {}) => executeLeadTool(ctx, name, { slug, ...fields });
   expect(call("page_create", { rationale: "Start" }).ok).toBe(true);
   const file = join(repo, "docs/pages/plan.md");
-  const raw = "---\r\nextra: 001 # keep\r\ntitle: Plan\r\ntoolroll: page/v1\r\n---\r\n";
+  return { store, repo, file, person, now, slug, call };
+}
+
+test.each(["long", "escaped", "redacted"])("%s specs grant edits only to sections actually returned within the tool budget", kind => {
+  const { store, repo, file, slug, call } = sectionTools();
+  const launch = "## Launch\nCafé opens Friday.\n";
+  const notes = "## Notes\n" + (kind === "long" ? "Details. ".repeat(2000) : kind === "escaped" ? '"'.repeat(5000) : "a".repeat(18000)) + "\n";
+  const rest = kind === "long" ? Array.from({ length: 110 }, (_, i) => "## Topic " + i + "\n").join("") : "";
+  const body = launch + notes + rest;
+  const rationale = "Change dates";
+  const saved = updatePage(repo, slug, { actor: "editor", now: new Date(0), rationale, body });
+  if (!saved.ok) throw Error(saved.message);
+  const original = readFileSync(file, "utf8");
+  const expected_digest = saved.page.digest;
+  const index = call("page_read");
+  if (!index.ok) throw Error(index.message);
+  expect(toolResultBytes(JSON.stringify(index.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  type Part = { sectionId: string; sectionDigest: string };
+  const { page, sections, nextOffset } = index.body as { page: object; sections: Part[]; nextOffset?: number };
+  expect(page).toMatchObject({ digest: expected_digest, frontmatter: { title: "plan" } });
+  expect(page).not.toHaveProperty("body");
+  expect(sections.slice(0, 2)).toMatchObject([{ bytes: Buffer.byteLength(launch) }, { bytes: Buffer.byteLength(notes) }]);
+  if (rest) {
+    expect(nextOffset).toBe(sections.length);
+    const more = call("page_read", { offset: nextOffset });
+    if (!more.ok) throw Error(more.message);
+    expect((more.body as { sections: Part[] }).sections[0]).toMatchObject({ path: ["Topic " + (sections.length - 2)] });
+  }
+  const edit = (part: Part) => call("page_edit", { ...part, expected_digest, rationale, operation: "replace", value: "Saturday" });
+  expect(edit(sections[0]!).ok).toBe(false);
+  expect(call("page_read", { sectionId: sections[1]!.sectionId })).toMatchObject({ ok: false, message: expect.stringMatching(/section.*too large/i) });
+  const part = call("page_read", { sectionId: sections[0]!.sectionId });
+  expect(part).toMatchObject({ ok: true, body: { section: launch } });
+  expect(edit(sections[1]!).ok).toBe(false);
+  expect(call("page_write", { body: "Lost", rationale, expected_digest }).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  const changed = edit(sections[0]!);
+  expect(changed.ok).toBe(true);
+  expect(toolResultBytes(JSON.stringify(changed))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+  expect(readPage(repo, slug)).toMatchObject({ page: { body: "## Launch\nSaturday\n" + notes + rest } });
+  const newer = call("page_read");
+  if (!newer.ok) throw Error(newer.message);
+  const [revised] = (newer.body as { sections: Part[] }).sections;
+  expect(call("page_edit", { ...revised, expected_digest: digest(repo, slug), rationale, operation: "append", value: "Sunday" }).ok).toBe(false);
+  store.close();
+});
+
+test("a Lead can only change the section it saw, preserving raw metadata and concurrent edits", () => {
+  const { store, repo, file, person, now, slug, call } = sectionTools();
+  const raw = "---\r\nextra: 001 # keep\r\nupdated_by: 'owner' # last writer\r\ntitle: 'Plan'\r\ntoolroll: page/v1\r\n---\r\n";
   const body = "# Plan\r\n~~~~\r\n## Launch\r\n~~~~\r\n## Launch\r\n- [ ] Ship\r\n## Notes\r\nCafé";
   writeFileSync(file, raw + body);
   function read() {
@@ -254,14 +309,20 @@ test("a Lead can only change the section it saw, preserving raw metadata and con
   const original = read();
   const human = body.replace("Café", "Café opens Friday");
   expect(updatePage(repo, slug, { actor: person, now, rationale: "Notes", title: "Plan", body: human, expectedDigest: original.expected_digest }).ok).toBe(true);
+  const stamp = (actor: string, reason: string) => raw.replace("'owner'", JSON.stringify(actor))
+    .replace(/---\r\n$/, `updated_at: "${now.toISOString()}"\r\nrationale: "${reason}"\r\n---\r\n`);
+  expect(readFileSync(file, "utf8")).toBe(stamp(person, "Notes") + human);
+  const inode = statSync(file).ino;
+  expect(updatePage(repo, slug, { actor: "editor", now, rationale: "No change", body: human }).ok).toBe(true);
+  expect(statSync(file).ino).toBe(inode);
   const edit = (fields = {}) => call("page_edit", { ...original, operation: "append", value: "Friday", ...fields });
   expect(edit()).toMatchObject({ ok: true });
-  const full = raw + human.replace("## Notes", "Friday\r\n## Notes");
+  const full = stamp("lead for reader", "Set dates") + human.replace("## Notes", "Friday\r\n## Notes");
   expect(readFileSync(file, "utf8")).toBe(full);
   expect(edit()).toMatchObject({ ok: false, message: expect.stringMatching(/read.*again/i) });
   const next = read();
   expect(next.sectionId).toBe(original.sectionId);
-  for (const competing of [full.replace("001", "002"), full.replace("Friday", "Saturday"), full + "\n## Launch\nFriday"]) {
+  for (const competing of [full.replace("001", "002"), full.replace("# last writer", "# modified"), full.replace("Friday", "Saturday"), full + "\n## Launch\nFriday"]) {
     writeFileSync(file, competing);
     expect(edit(next)).toMatchObject({ ok: false });
     expect(readFileSync(file, "utf8")).toBe(competing);

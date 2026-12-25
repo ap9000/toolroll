@@ -218,11 +218,12 @@
   .lc[data-workspace-chat] > .cv-pane { position: absolute; inset: 0 0 0 51%; }
   .lc[data-workspace-chat] > .cv-pane[data-focus] { left: 0; z-index: 2; }
 }
-.lc .lc-page-actions { position: relative; }
-.lc .lc-page-actions .lc-page { padding-inline-end: 5.5em; }
-.lc .lc-undo {
-  position: absolute; inset-inline-end: 0; top: 0; display: grid; place-items: center;
-  min-height: 44px; min-width: 44px; padding-inline: 12px; color: var(--so-muted); font-size: 14px;
+.lc .lc-page-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+.lc .lc-page-actions .lc-page { grid-area: 1 / 1; padding-inline-end: 5.5em; }
+.lc .lc-page-actions .lc-undo {
+  grid-area: 1 / 1; place-self: center end; display: grid; place-items: center end; text-align: end;
+  min-height: 44px; min-width: 44px; margin-inline-end: 14px; padding: 0;
+  border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--so-muted); font: inherit;
 }
 .lc button.lc-undo:hover { text-decoration: underline; }
 .lc button.lc-undo:focus-visible { outline: 2px solid var(--tr-focus); }

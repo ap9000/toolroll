@@ -340,7 +340,7 @@ export const LEAD_TOOL_INPUTS = {
     ...handoffIntentCommon,
   }),
   page_list: z.strictObject({ repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
-  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80) }),
+  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),

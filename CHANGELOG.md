@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-- **Undo Page edits.** The Lead can edit one section while you work elsewhere on the Page. Choose Undo on its reply to restore that section.
+- **Undo Page edits.** The Lead can edit a section of a long Page while you work elsewhere on it. Choose Undo on its reply to restore that section.
 
 ## 0.9.224 — 2026-12-25
 

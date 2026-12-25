@@ -14,7 +14,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlinkSync, openSync, opendirSync, readSync, realpathSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
-import { parseDocument } from "yaml";
+import { isMap, isNode, isScalar, parseDocument } from "yaml";
 export { pageBase, pageProjectId } from "./page-history.js";
 import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBlocksRequest, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
@@ -318,7 +318,6 @@ export type PageWrite = {
   threadIds?: string[]; taskIds?: string[];
   /** "A".."Z" chooses an option; null reopens the decision; undefined keeps it. */
   chosenOption?: string | null;
-  /** Body-only edits preserve the file header, including its original attribution. */
   actor: string; rationale: string; now: Date;
   /** Optimistic concurrency: the digest read earlier. */
   expectedDigest?: string;
@@ -359,7 +358,7 @@ export function withPageLock<T>(project: string, slug: unknown, work: (name: str
     const home = realpathSync(homedir());
     if (gitViewsRoot(home) === project || gitViewsRoot(home).startsWith(project + "/")) return denied();
     const root = ensureGitViewsRoot(home);
-    lock = acquireDeploymentLock(join(root, "page-" + digestOf(JSON.stringify([project, slug]))));
+    lock = acquireDeploymentLock(join(root, "page-" + digestOf(JSON.stringify([project, slug]))), 100);
   } catch { return fail(409, "busy", "The page is busy. Try again."); }
   try { return work(slug as string); } finally { lock.release(); }
 }
@@ -421,11 +420,67 @@ export function updatePage(project: string, slug: unknown, input: PageWrite): Re
   return withPageLock(project, slug, name => updateLocked(project, name, input));
 }
 
-/** Called only inside withPageLock. Restore a journaled preimage through the same final comparison. */
-export function replaceLockedPage(project: string, before: PageRecord, text: string, input: PageWrite): ParsedPage {
+// Splice only top-level YAML values. Serializing the document would also rewrite unrelated
+// quotes, comments, line endings and keys that this version of Toolroll doesn't know about.
+function patchHeader(header: string, fields: Record<string, unknown>) {
+  const start = header.indexOf("\n") + 1, end = header.lastIndexOf("---");
+  const source = header.slice(start, end), newline = header.slice(3, start);
+  const map = parseDocument(source).contents;
+  if (!isMap(map)) throw Error("Invalid Page header.");
+  const pending = new Map(Object.entries(fields));
+  const additions: string[] = [];
+  let out = "", offset = 0;
+  for (const { key, value } of map.items) {
+    if (!isScalar(key) || typeof key.value !== "string" || !pending.has(key.value)) continue;
+    if (!key.range || !isNode(value) || !value.range) throw Error("Invalid Page field.");
+    const next = pending.get(key.value);
+    pending.delete(key.value);
+    const [from, to] = value.range;
+    const original = source.slice(from, to);
+    const comment = /^[|>][+\d-]*([ \t]+#[^\r\n]*)/.exec(original)?.[1] ?? "";
+    const ending = /\r?\n$/.exec(original)?.[0] ?? "";
+    if (next === null) {
+      const startKey = map.flow ? key.range[0] : source.lastIndexOf("\n", key.range[0] - 1) + 1;
+      out += source.slice(offset, startKey) + (comment ? comment + ending : "");
+      offset = to;
+      if (map.flow) offset += /^\s*,[ \t]*/.exec(source.slice(to))?.[0].length ?? 0;
+      else if (!ending) offset += /^\r?\n/.exec(source.slice(to))?.[0].length ?? 0;
+    } else {
+      out += source.slice(offset, from) + (source[from - 1] === ":" ? " " : "") + JSON.stringify(next) + comment;
+      if (ending) out += ending;
+      else if (source[to] === "#") out += " ";
+      offset = to;
+    }
+  }
+  out += source.slice(offset);
+  for (const [key, value] of pending) if (value !== null) additions.push(key + ": " + JSON.stringify(value));
+  if (additions.length) {
+    const at = map.range![0];
+    if (map.flow) out = out.slice(0, at + 1) + additions.join(", ") + ", " + out.slice(at + 1);
+    else {
+      const indent = source.slice(source.lastIndexOf("\n", at - 1) + 1, at);
+      out += additions.map(line => indent + line + newline).join("");
+    }
+  }
+  return header.slice(0, start) + out + header.slice(end);
+}
+
+export function stableHeader(page: PageRecord) {
+  return patchHeader(pageHeader(page), { updated_at: null, updated_by: null, rationale: null });
+}
+
+export function pageContentDigest(page: PageRecord) {
+  return digestOf(JSON.stringify([stableHeader(page), page.body]));
+}
+
+/** Called only inside withPageLock. Undo publishes the restored content as a new save too. */
+export function replaceLockedPage(project: string, before: PageRecord, source: { header: string; body: string }, input: PageWrite,
+  changes: Record<string, unknown> = {}): ParsedPage {
   const dir = pagesDir(project, false);
   if (!dir) return fail(404, "not-found", "No such page in this project.");
-  const result = writeAtomic(dir, before.slug, text, input, before);
+  const header = patchHeader(source.header, { ...changes, updated_at: input.now.toISOString(),
+    updated_by: input.actor.trim(), rationale: input.rationale.trim() });
+  const result = writeAtomic(dir, before.slug, header + source.body, input, before);
   if (result.ok) input.published?.(before, result.page);
   return result;
 }
@@ -438,11 +493,11 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
   if (!current.ok) return current;
   const page = current.page, f = page.frontmatter, header = pageHeader(page);
   if (input.section) {
-    if (!input.expectedDigest || header !== input.section.header) return stale();
+    if (!input.expectedDigest || stableHeader(page) !== input.section.header) return stale();
     const body = changeSection(page.body, input.section.change);
     if (body === null) return conflict();
     if (body === page.body) return current;
-    return replaceLockedPage(project, page, header + body, input);
+    return replaceLockedPage(project, page, { header, body }, input);
   }
   if (input.expectedDigest !== undefined && input.expectedDigest !== page.digest) return stale();
   const body = input.body ?? page.body;
@@ -451,21 +506,14 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
   }
   const fields = { title: input.title?.trim(), genre: input.genre, status: input.status, links: input.links,
     thread_ids: input.threadIds, task_ids: input.taskIds, chosen_option: input.chosenOption };
-  const changes = Object.entries(fields).filter(([key, value]) =>
-    value !== undefined && JSON.stringify(value) !== JSON.stringify(f[key as keyof typeof fields]));
-  if (!changes.length) {
-    if (body === page.body) return current;
-    return replaceLockedPage(project, page, header + body, input);
+  const changes: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const next = Array.isArray(value) ? [...new Set(value)] : value;
+    if (next === undefined || JSON.stringify(next) === JSON.stringify(f[key as keyof typeof fields])) continue;
+    changes[key] = Array.isArray(next) && !next.length && key.endsWith("_ids") ? null : next;
   }
-  const doc = parseDocument(header.replace(/^---\r?\n/, "").replace(/\r?\n---\r?\n?$/, ""));
-  for (const [key, value] of changes) {
-    if (value === null || (key.endsWith("_ids") && Array.isArray(value) && !value.length)) doc.delete(key);
-    else doc.set(key, Array.isArray(value) ? [...new Set(value)] : value);
-  }
-  doc.set("updated_at", input.now.toISOString());
-  doc.set("updated_by", input.actor.trim());
-  doc.set("rationale", input.rationale.trim());
-  return replaceLockedPage(project, page, "---\n" + doc.toString() + "---\n" + body, input);
+  if (!Object.keys(changes).length && body === page.body) return current;
+  return replaceLockedPage(project, page, { header, body }, input, changes);
 }
 
 /** Adds target to the page's frontmatter links (idempotent). The body is untouched. */
