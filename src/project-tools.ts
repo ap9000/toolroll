@@ -739,10 +739,10 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
 const longestOf = (values: Readonly<Record<string, string>>): number => Math.max(0, ...Object.values(values).map(one => one.length));
 
 /** One line of a server's own words, never a secret: not one of the tool's own `values`, nor anything shaped like one.
- * Both are looked for before the line is shortened. Text already `cut` at its start may open with the end of a value, so that much goes. */
+ * Both are looked for before the line is shortened. Text already `cut` at its start may open with the end of a value, so that much goes. A server can send any amount: the scan reads ten times what is shown. */
 function safeLine(text: string, values: Readonly<Record<string, string>> = {}, cut = false): string {
   for (const value of Object.values(values).filter(one => one.length >= 4).sort((a, b) => b.length - a.length)) text = text.replaceAll(value, "[secret]");
-  const line = (cut ? text.slice(longestOf(values)) : text).replace(/\s+/g, " ").trim();
+  const line = (cut ? text.slice(longestOf(values)) : text).replace(/\s+/g, " ").trim().slice(0, 2_000);
   return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line.slice(0, 200);
 }
 
