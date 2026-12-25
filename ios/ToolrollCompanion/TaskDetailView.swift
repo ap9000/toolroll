@@ -2559,7 +2559,7 @@ private struct TaskStages: View {
     }
 }
 
-private struct UnlockedLine: View {
+struct UnlockedLine: View {
     let until: Date
     let appState: CompanionAppState
 

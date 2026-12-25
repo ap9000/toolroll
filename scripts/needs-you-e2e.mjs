@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// Scripted only. Two isolated browser sessions read the same plan and the same decision.
+import assert from "node:assert/strict";
+import { assertNoHorizontalOverflow, option, saveShot, SCRIPTED, untilHydrated, watchHydration, world } from "./e2e-kit.mjs";
+import { openStore } from "../dist/store.js";
+import { setOwnerMode } from "../dist/owner-mode.js";
+import { setPasswordless } from "../dist/passwordless.js";
+
+if (option("--journeys", null) !== SCRIPTED) throw Error("Run with --journeys scripted");
+if (!option("--output", null)) process.argv.push("--output", "evidence/needs-you");
+const w = await world("needs-you");
+await w.check("Answer and approve the same Needs you cards on two devices", [], async () => {
+  const { base, auth, cli, page, repo, rows, until } = w;
+  const who = auth[1];
+  const store = openStore(w.db);
+  try {
+    setOwnerMode(store, "secure", who, new Date());
+    setPasswordless(store, false, who, new Date());
+  } finally { store.close(); }
+
+  const phone = await w.signIn(who, { width: 390, height: 844 }, "dark");
+  const screens = [page, phone];
+  const home = base + "/?view=needs-you";
+  const id = "daily-balance";
+  const link = home + "&task=" + id;
+  const card = on => on.locator(`[data-card="${id}"]`);
+  const shot = async (on, name) => {
+    await assertNoHorizontalOverflow(on, name);
+    await saveShot(on, "synthetic-" + name + (on === phone ? "-phone" : "-desktop"), w.out, null);
+  };
+  for (const on of screens) {
+    await watchHydration(on);
+    await on.goto(home);
+    await untilHydrated(on);
+    assert.equal(await on.locator("[data-card]").count(), 0);
+    await shot(on, "empty");
+    const forget = on.locator("form[data-fresh-chip]").first();
+    if (await forget.count()) {
+      await Promise.all([on.waitForResponse(r => r.url().endsWith("/session/forget-password")), forget.evaluate(form => form.requestSubmit())]);
+    }
+  }
+
+  w.script(
+    { role: "builder", when: [/daily.balance/i], times: 1, answer: { park: {
+      question: "What should the summary show for an account with no entries?",
+      recap: "The daily balance is printed on statements and exported for reconciliation. A blank value could mean that the statement has not arrived yet.",
+      options: [
+        { id: "zero", label: "Show zero", consequence: "An empty account has a numeric balance.", reversible: true },
+        { id: "omit", label: "Discard the statement", consequence: "The empty statement cannot be recovered.", reversible: false },
+      ], recommendation: "zero",
+    } } },
+    { role: "builder", when: [/daily.balance/i], answer: { files: {
+      "src/math.js": "export const add = (a, b) => a + b;\nexport const balance = entries => entries.reduce(add, 0);\n",
+      "test/balance.test.js": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { balance } from '../src/math.js';\ntest('empty balance', () => assert.equal(balance([]), 0));\n",
+    }, conclusion: "Added the daily balance and checked the empty statement." } },
+  );
+  cli(["task", "add", "Calculate the daily balance for statements, including days without transactions", "--id", id, "--repo", repo, ...auth]);
+  cli(["task", "scope", id, "--goal", "Add a daily balance function in src/math.js and test it in test/balance.test.js.", "--acceptance", "Balance totals the entries|check", ...auth]);
+  let version;
+  for (const on of screens) {
+    await on.goto(link);
+    await card(on).locator("[data-home-confirm]").click();
+    await untilHydrated(on);
+    assert.equal(new URL(on.url()).pathname, "/");
+    const plan = card(on);
+    const approve = plan.locator('[data-home-ready] [data-approval-mode="password"]');
+    await approve.waitFor();
+    await plan.locator("[data-home-version] summary").click();
+    const displayed = await plan.locator("[data-home-version] code").innerText();
+    assert.match(displayed, /^[a-f0-9]{32,64}$/);
+    version ??= displayed;
+    assert.equal(displayed, version);
+    await approve.scrollIntoViewIfNeeded();
+    await shot(on, "plan");
+    await approve.click();
+    await on.getByLabel("Your password", { exact: true }).waitFor();
+    await shot(on, "confirm");
+  }
+  const confirm = async on => {
+    const field = on.getByLabel("Your password", { exact: true });
+    await field.fill(w.passwords[who]);
+    await field.press("Enter");
+  };
+  await confirm(page);
+  await page.locator("[data-work-said]", { hasText: "Approved" }).waitFor();
+  await card(page).waitFor({ state: "detached" });
+  await confirm(phone);
+  await card(phone).getByText(/already approved|plan changed/i).first().waitFor();
+  await shot(phone, "already-approved");
+
+  const ask = await until("the daily balance question", () => rows(`SELECT d.id, d.run FROM decision d JOIN run r ON r.id=d.run
+    JOIN task_ref t ON t.id=r.task_ref WHERE t.external_id='${id}' AND d.state='open'`)[0]);
+  for (const on of screens) {
+    // Leave both reads still while the other device answers.
+    await on.goto(link + "&confirm=plan");
+    const panel = card(on);
+    await panel.locator('input[value="omit"]').check();
+    const send = panel.getByRole("button", { name: "Save & next" });
+    assert.equal(await send.isDisabled(), true);
+    await panel.getByRole("checkbox", { name: /can’t be undone/ }).check();
+    assert.equal(await send.isEnabled(), true);
+    await panel.locator('input[value="zero"]').check();
+    await panel.getByLabel("Add a note").fill(on === phone ? "Keep the zero in exports too." : "Keep the statement date.");
+    await send.scrollIntoViewIfNeeded();
+    await shot(on, "reply");
+  }
+  for (const on of [phone, page]) {
+    await card(on).getByRole("button", { name: "Save & next" }).click();
+    if (on === phone) {
+      await on.locator("[data-work-said]", { hasText: "Answered" }).waitFor();
+      await card(on).waitFor({ state: "detached" });
+    } else {
+      await card(on).getByText(/already answered/i).waitFor();
+      assert.equal(await card(on).getByLabel("Add a note").inputValue(), "Keep the statement date.");
+      await shot(on, "already-answered");
+    }
+    assert.equal(new URL(on.url()).pathname, "/");
+  }
+  assert.equal(rows(`SELECT note FROM decision WHERE id=${ask.id}`)[0].note, "Keep the zero in exports too.");
+  await until("the checked result", () => rows(`SELECT r.id FROM run r JOIN task_ref t ON t.id=r.task_ref
+    WHERE t.external_id='${id}' AND r.id>${ask.run} AND r.outcome='built'`)[0]);
+  for (const on of screens) {
+    await on.goto(link);
+    await card(on).locator("[data-work-open]").first().click();
+    await on.locator('a[data-result-tab="changes"]').click();
+    await on.locator('[data-result-view="changes"]').waitFor();
+    await shot(on, "changes");
+  }
+  await phone.goto(link);
+  const form = card(phone).locator("[data-work-send-back]");
+  await form.locator("textarea").fill("Please cover a refund and a deposit on the same day.");
+  await form.locator('button[type="submit"]').click();
+  await until("a single revision", () => rows(`SELECT id FROM task_ref WHERE revision_of='${id}'`).length === 1);
+}, { mode: SCRIPTED });
+await w.finish();

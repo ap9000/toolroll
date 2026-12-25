@@ -1,24 +1,12 @@
-/**
- * Home's own approval (docs/plans/live-pages-and-home.md B2.1-B2.4), written for Home: not the task page's open step
- * and not KApprove (which can open a password dialog). It renders only the plan, the terms line, one Approve button and
- * one link, and never a password field.
- *
- * The selected task is read as data with `x-toolroll-read: prefetch` (nothing minted, the session not extended) into
- * one pinned snapshot. Every read carries a generation; a late or older one is dropped. A newer read of the same task
- * whose digest moved redraws the plan and says so, and Approve takes no press for REDRAW_HOLD_MS after any redraw.
- *
- * Approve is offered only when the rules ask for no password, the page is not a password page and the plan sheet holds
- * no form control. Anything else is the plan and one link, Review the plan, which loads the task page as its own
- * document (`data-full-load`): the password is asked there.
- *
- * A press mints for exactly what is shown (a header-less read; a moved digest posts nothing), then posts in place
- * (src/browser/act.ts). A lost answer is never called a failure: Home reads the task again and says what it now says.
- */
+/** A live Home never collects credentials. Confirm here reloads the selected card in a sensitive Home
+ * document with no live rooms. Both paths pin the displayed terms and mint only on an explicit press. */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserHomeRow, BrowserWorkspace } from "../../browser-workspace.js";
-import { mintedNonce, mintRead, offersApprove, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf, type ApprovalSnapshot } from "../act.js";
-import { KButton, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
-import { FormToken, PlanSheet } from "../ui/index.js";
+import { approvalAsk } from "../../design/kit.js";
+import { searchOf, usePagePath } from "../render-env.js";
+import { postConfirmedPlan, mintedNonce, mintRead, offersApprove, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf, type ApprovalSnapshot } from "../act.js";
+import { KApprove, KButton, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
+import { FormToken, LocalStepUpContext, PlanSheet, StepUpContext } from "../ui/index.js";
 
 /** A selection read waits this long after the last move, so arrowing down a long list reads only where it stops. */
 export const SELECTION_SETTLE_MS = 150;
@@ -29,13 +17,14 @@ const taskChatHref = (taskId: string): string => `/chat?task=${encodeURIComponen
 type Shown = { phase: "reading" } | { phase: "shown"; snapshot: ApprovalSnapshot | null; sensitive: boolean } | { phase: "unread" };
 type Said = { tone: "refused" | "words" | "checking"; text: string } | null;
 
-export function HomeApproval({ row, header, preview, facts, onApproved, onChanged, onSettled }: {
+export function HomeApproval({ row, secure, header, preview, facts, onApproved, onChanged, onSettled }: {
   row: BrowserHomeRow;
+  secure: boolean;
   header: (showTaskLink: boolean) => ReactNode;
   preview: string | null;
   facts: ReactNode;
   /** The approval was kept: Home takes the row out and selects the next one. */
-  onApproved: (id: string) => void;
+  onApproved: (id: string, version?: string) => void;
   /** Something changed that Home's own list should show (a vote, a refusal's re-read): Home reads itself again. */
   onChanged: () => void;
   /** The selection moved while this approval's answer was on its way: what became of it, for this row (never drawn in
@@ -55,6 +44,16 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
   const armedRef = useRef(false);
   const holdTimer = useRef<number | undefined>(undefined);
   const href = row.href;
+  const stepUp = useContext(StepUpContext);
+  const localStepUp = useContext(LocalStepUpContext);
+  const params = searchOf(usePagePath());
+  const expected = params.get("task") === row.id ? params.get("planVersion") : null;
+  params.set("task", row.id);
+  params.set("confirm", "plan");
+  const canConfirm = (one: ApprovalSnapshot | null) => stepUp === undefined && localStepUp === undefined && one !== null && one.sheet?.digest === one.digest &&
+    one.sheet.release === null && one.kind === "standard" && approvalAsk(one.kind, one.facts) !== "automatic";
+  const allowed = (one: ApprovalSnapshot | null, sensitive: boolean) =>
+    offersApprove(one, sensitive) || (secure && canConfirm(one));
 
   /** Any redraw of the plan holds Approve for REDRAW_HOLD_MS. */
   const redraw = () => {
@@ -68,7 +67,7 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
     if (workspace === null) { pinned.current = { snapshot: null, sensitive: true }; setShown({ phase: "unread" }); return; }
     const snapshot = snapshotOf(workspace);
     const before = pinned.current.snapshot;
-    if (forceChanged || (before !== null && snapshot !== null && before.taskId === snapshot.taskId && before.digest !== snapshot.digest)) setChanged(true);
+    if (forceChanged || (secure && expected && snapshot && expected !== snapshot.digest) || (before !== null && snapshot !== null && before.taskId === snapshot.taskId && before.digest !== snapshot.digest)) setChanged(true);
     pinned.current = { snapshot, sensitive: workspace.sensitive };
     setShown({ phase: "shown", snapshot, sensitive: workspace.sensitive });
     redraw();
@@ -98,18 +97,19 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
   }, [href]);
   useEffect(() => () => window.clearTimeout(holdTimer.current), []);
 
-  // Home never shows a password field: checked after every read and every redraw. One found takes the plan off.
+  // A live document must never show a password field, even after a redraw.
   useLayoutEffect(() => {
-    if (pane.current?.querySelector('input[type="password"]') && pinned.current.snapshot !== null) {
+    if (!secure && pane.current?.querySelector('input[type="password"]') && pinned.current.snapshot !== null) {
       pinned.current = { snapshot: null, sensitive: true };
       setShown({ phase: "shown", snapshot: null, sensitive: true });
     }
   });
 
-  const press = async () => {
+  const press = async (token: string | null = null) => {
     const shownNow = pinned.current;
-    if (pressing.current || !armedRef.current || !offersApprove(shownNow.snapshot, shownNow.sensitive)) return;
+    if (pressing.current || !armedRef.current || !allowed(shownNow.snapshot, shownNow.sensitive)) return;
     const snapshot = shownNow.snapshot!;
+    if ((approvalAsk(snapshot.kind, snapshot.facts) === "password") !== (token !== null) || (token !== null && !secure)) return;
     pressing.current = true;
     setBusy("sending"); setSaid(null);
     const finish = () => { pressing.current = false; setBusy(null); };
@@ -121,15 +121,27 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
     const latest = snapshotOf(minted);
     const nonce = mintedNonce(minted);
     if (minted === null) { finish(); setSaid({ tone: "refused", text: "Couldn’t read the plan just now. Nothing changed." }); void readAgain(); return; }
+    if (latest === null && taskViewOf(minted)?.id === snapshot.taskId && taskViewOf(minted)?.approved != null) {
+      finish();
+      setSaid({ tone: "words", text: "This plan was already approved." });
+      accept(minted);
+      return;
+    }
+    if (minted.csrf !== csrf) {
+      finish();
+      setSaid({ tone: "refused", text: "Your sign-in changed. Reload to review this plan." });
+      accept(null);
+      return;
+    }
     if (latest === null || nonce === null || latest.taskId !== snapshot.taskId || latest.action !== snapshot.action || latest.digest !== snapshot.digest
-      || latest.rebuild !== snapshot.rebuild || !offersApprove(latest, minted.sensitive)) {
+      || latest.rebuild !== snapshot.rebuild || !allowed(latest, minted.sensitive)
+      || latest.kind !== snapshot.kind || approvalAsk(latest.kind, latest.facts) !== approvalAsk(snapshot.kind, snapshot.facts)) {
       // A newer plan is never approved by the press that found it: nothing is posted, the plan is drawn again.
       finish();
       accept(minted, true);
       return;
     }
-    // 2. Post in place: the snapshot's action, digest and rebuild; the nonce just minted; never a password.
-    const answer = await postInPlace(snapshot, csrf, nonce);
+    const answer = token === null ? await postInPlace(snapshot, csrf, nonce) : await postConfirmedPlan(snapshot, csrf, nonce, token);
     // The selection moved while the answer was on its way: this pane is another task's now. Nothing of the old task is
     // drawn, read or loaded here, whatever the answer; Home reads its list again, which says where that task stands.
     if (mine !== generation.current) {
@@ -137,8 +149,8 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
         : answer.kind === "lost" ? "No answer came back. Open the task to see where it stands." : "Open the task to see where it stands.");
       onChanged(); return;
     }
-    if (answer.kind === "elsewhere") { window.location.assign(href); return; }
-    if (answer.kind === "answer" && answer.outcome === "approved") { onApproved(row.id); return; }
+    if (answer.kind === "elsewhere" && !secure) { window.location.assign(href); return; }
+    if (answer.kind === "answer" && answer.outcome === "approved") { onApproved(row.id, snapshot.digest); return; }
     if (answer.kind === "answer" && answer.outcome === "refused") {
       setSaid({ tone: "refused", text: `${sentence(answer.words)} Nothing changed.` });
       setBusy("checking");
@@ -167,24 +179,33 @@ export function HomeApproval({ row, header, preview, facts, onApproved, onChange
   };
 
   const snapshot = shown.phase === "shown" ? shown.snapshot : null;
-  const offer = shown.phase === "shown" && offersApprove(snapshot, shown.sensitive);
+  if (snapshot) params.set("planVersion", snapshot.digest);
+  const offer = shown.phase === "shown" && allowed(snapshot, shown.sensitive);
+  const label = snapshot?.rebuild ? "Approve and retry" : snapshot?.sheet?.deliverable === "report" ? "Approve investigation" : "Approve and build";
   return <>{header(offer || shown.phase === "reading")}
-  <div ref={pane} className="so-home-approval" data-home-approval={shown.phase === "shown" ? (offer ? "approve" : "review") : shown.phase}>
+  <div ref={pane} className="so-home-approval" data-home-ready={armed && !busy ? "" : undefined} data-home-approval={shown.phase === "shown" ? (offer ? "approve" : "review") : shown.phase}>
     {snapshot && snapshot.heading !== "Plan ready" && <p className="so-open-chip">{snapshot.heading}</p>}
     {changed && <p className="so-home-changed" role="status" data-home-changed>The plan changed. Read it again.</p>}
     {shown.phase === "reading" && <p className="so-open-x">{preview || "Reading the plan…"}</p>}
     {shown.phase === "unread" && <p className="so-open-x">Couldn’t load the plan here.</p>}
     {snapshot?.sheet != null && <PlanSheet key={snapshot.digest} sheet={snapshot.sheet} className="so-home-plan" preview />}
+    {snapshot?.sheet && <details className="k-note" data-home-version=""><summary>Approval version {snapshot.digest.slice(0, 12)}</summary>
+      <code style={{ overflowWrap: "anywhere" }}>{snapshot.digest}</code></details>}
     {offer && snapshot !== null ? <div className="so-home-do">
       <p className="so-home-terms" data-home-terms>{[snapshot.text, snapshot.termsWords].filter(Boolean).join(" ")}</p>
       {facts}
       <div className="k-acts">
-        <KButton variant="primary" label={snapshot.rebuild ? "Approve and retry" : snapshot.sheet?.deliverable === "report" ? "Approve investigation" : "Approve and build"} busy={busy === "sending" ? "Approving…" : busy === "checking" ? "Checking…" : false}
-          aria-disabled={!armed || busy !== null ? true : undefined} data-home-approve="" onClick={event => { if (pressedByPerson(event)) void press(); }} />
+        {secure && approvalAsk(snapshot.kind, snapshot.facts) === "password"
+          ? <KApprove key={snapshot.digest} kind={snapshot.kind} facts={snapshot.facts} label={label} text={row.title}
+              terms={`Approval version ${snapshot.digest.slice(0, 12)} · ${snapshot.text}`} check={() => armedRef.current && !pressing.current}
+              onApprove={async token => { await press(token); return null; }} />
+          : <KButton variant="primary" label={label} busy={busy === "sending" ? "Approving…" : busy === "checking" ? "Checking…" : false}
+          aria-disabled={!armed || busy !== null ? true : undefined} data-home-approve="" onClick={event => { if (pressedByPerson(event)) void press(); }} />}
         <KLinkButton href={taskChatHref(snapshot.taskId)} data-home-changes="" label="Request changes" />
       </div>
     </div> : <>{facts}{shown.phase !== "reading" && <div className="k-acts">
       {shown.phase === "unread" && <KButton label="Retry" onClick={() => void readAgain()} />}
+      {!secure && canConfirm(snapshot) && <KLinkButton variant="primary" label="Confirm here" href={`/?${params}`} data-full-load="" data-home-confirm="" />}
       <KLinkButton label="Review the plan" href={href} data-full-load="" data-home-review="" />
     </div>}</>}
     {said && <p className={`so-home-said${said.tone === "refused" ? " is-refused" : ""}`} role="status" data-home-said={said.tone}>{said.text}</p>}

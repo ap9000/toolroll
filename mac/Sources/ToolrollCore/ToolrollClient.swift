@@ -2114,8 +2114,9 @@ public actor ToolrollClient {
         )
     }
 
-    public func answerQuestion(questionId: Int, optionId: String, note: String = "") async throws -> String {
-        var fields = [("choice", optionId), ("confirm", "yes"), ("return", "next")]
+    public func answerQuestion(questionId: Int, optionId: String, note: String = "", confirmed: Bool = true) async throws -> String {
+        var fields = [("choice", optionId), ("return", "next")]
+        if confirmed { fields.insert(("confirm", "yes"), at: 1) }
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty { fields.append(("note", note)) }
         return try await sendFormAct(

@@ -1274,11 +1274,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const status = answered.reason === "bad-option" || answered.reason === "bad-note" ? 400 : 409;
       const closed = answered.reason === "closed" ? store.getDecision(id)?.supersededReason ?? null : null;
       const why = closed !== null ? closedQuestionWords(closed) : answered.reason === "already-answered" ? "already answered — somebody got there first" : answered.reason;
+      if (answersInPlace(ctx.request)) return answerActInPlace(response, "refused", status === 409 ? why : "Check your choice and note.", status);
       if (inPlace && answered.reason !== "closed" && answered.reason !== "already-answered") {
         return decisionScreen(ctx, id, pageBack, answered.reason === "bad-option" ? "Choose one of the options" : answered.reason === "bad-note" ? `The note is too long or can't be sent (up to ${LIMITS.note} characters)` : why, status, now, { choice, note });
       }
       return refuse(response, who, status, why, requestedReturn === null ? `/d/${id}` : decisionBack);
     }
+    if (answersInPlace(ctx.request)) return answerActInPlace(response, "done", "Answered.", 200);
     return redirect(response, decisionBack);
   }
 
@@ -2624,6 +2626,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         // re-check is spent, and the answer says so in words.
         const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => { try { return store.transact(() => {
           if (formDigestNow() !== digest) return { ok: false as const, reason: "changed" as const };
+          // Two devices can hold different valid forms for the same plan.
+          if (approvalOf(store.getScope(taskId)).approved) return { ok: false as const, reason: "already-approved" as const };
           const kept = approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey);
           const unsaved = kept.ok && approvalNote !== null ? fileApprovalNote(store, who, taskId, approvalNote, now) : null;
           if (unsaved !== null) throw new ApprovalNoteRefused(unsaved);
@@ -2634,6 +2638,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         } }),
           result => !result.ok && !(result.reason === "second-approver" && !result.already));
         if (!approved.ok) {
+          if (approved.reason === "already-approved") return approvalProblem("refused", "This plan was already approved.", 409);
           if (approved.reason === "note-refused") {
             return approvalProblem("refused", `Not approved: your note couldn't be saved (${approved.problem}). Change or remove the note and approve again.`, 400);
           }

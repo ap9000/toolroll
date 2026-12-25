@@ -239,7 +239,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       const stepWaits = built.view.needs.some(group => group.rows.some(row => row.id.startsWith("turbo:")));
       if (who.via === "cookie" && url.search === "" && built.view.setup !== null && !stepWaits && !store.hasAnyWork()) return redirect(response, "/chat");
       const chrome = chromeFor(ctx.project, "work", undefined, ctx.project === null && !unscopedMode ? "all" : undefined);
-      sendScreen(response, 200, viewScreen("Work", built.view, { chrome }));
+      sendScreen(response, 200, viewScreen("Work", built.view, { chrome, ...(url.searchParams.get("confirm") === "plan" ? { sensitive: true } : {}) }));
     });
   }
 

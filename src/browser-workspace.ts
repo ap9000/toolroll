@@ -1989,7 +1989,9 @@ export type BrowserHomeRow = {
   /** The one act that resolves it (a link), or null. A release, a flow card or a setup step is never acted on at
    * Home: its one link opens its own page. */
   action: { label: string; href: string } | null;
-  /** An agent's question, answered in place (POST /d/<id>/answer, one click); null when it must be answered on its page. */
+  /** Fetch this decision's full options before answering. Older clients still open the question. */
+  confirmDecision?: number;
+  /** A question with only reversible choices. */
   question: { id: number; text: string; recap: string; agent?: string | null; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
   /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
   agentQuote?: { attribution: string; text: string; count?: number } | null;
