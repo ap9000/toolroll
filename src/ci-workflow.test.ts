@@ -1335,7 +1335,8 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(runsOf(app).filter(Boolean)).toEqual([toolchain, command("release")]);
     expect(runsOf(full).filter(Boolean)).toEqual([toolchain, command("debug"), command("release"), command("device")]);
     expect(full.steps?.[0]).toEqual(app.steps?.[0]);
-    for (const step of core.steps!) expect(step.if).toBe(step.run?.includes("build-ci.sh") || step.uses?.startsWith("actions/cache/") ? IOS_BUILD : undefined);
+    // Without `!cancelled()`, so a step that fails still stops the ones after it.
+    for (const step of core.steps!) expect(step.if).toBe(step.run?.includes("build-ci.sh") || step.uses?.startsWith("actions/cache/") ? IOS_BUILD.replace("!cancelled() && ", "") : undefined);
     expect(app.steps?.every(step => !step.if)).toBe(true);
     expect(full.steps?.filter(step => step.if)).toEqual([expect.objectContaining({ uses: expect.stringMatching(/^actions\/cache\/save@/) })]);
     expect(JSON.stringify(ios)).not.toMatch(/screenshots|simctl/);

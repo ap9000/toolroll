@@ -52,7 +52,7 @@ jobs:
         working-directory: ios/Packages/ToolrollCompanionCore
         run: swift test
       - name: Restore SwiftPM downloads
-        if: &build-app ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: &build-app ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with: &downloads
           path: |
@@ -68,7 +68,7 @@ jobs:
 
   app-build:
     needs: priority
-    if: *build-app
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}
     name: App build (Simulator, unsigned)
     runs-on: macos-latest
     timeout-minutes: 40
