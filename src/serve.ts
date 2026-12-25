@@ -53,6 +53,7 @@ import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFol
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
+import { writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
@@ -277,6 +278,8 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+backgroundWrites,
+briefly,
 isDatabaseBusy,
 latestLeadTurnOfThread,
 liftOldSubscriptionTurnDefault,
@@ -944,7 +947,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const flushBudget = () => {
       try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
       if (!leadClosing && options.rehearsal !== true) {
-        engineHandlers.upkeep();
+        // Like the queue timers, let busy upkeep retry next tick without holding up HTTP.
+        backgroundWrites(store, () => engineHandlers.upkeep());
         void updateActivities();
       }
     };
@@ -2734,13 +2738,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (!options.backgroundChecks) void syncLibrary();
     team.start();
     personalQueue.start();
-    const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
-      live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
-        end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
-      provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
-      fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
-      // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
-      ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    const runFollow = async (trigger: "receipt" | "sweep") => {
+      // Even an idle pass opens a write transaction to settle expired turns. Wait off the console thread.
+      if (!await writerFree(store, WRITER_WAIT_MS, { shouldStop: () => leadClosing })) return;
+      return runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
+        live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
+          end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
+        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+        fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
+        // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
+        ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });
+    };
     // Safety fallback sweep (10 s) for commitments and non-worker transitions; worker done receipts wake immediately via WakeHub below.
     leadMaintenance = startMaintenance({ intervalMs: 10_000, shouldStop: () => leadClosing,
       run: () => runFollow("sweep"),
@@ -2772,8 +2780,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   let libraryFirstAt = Number.POSITIVE_INFINITY;
   let libraryFirst: ReturnType<typeof setTimeout> | null = null;
   const LIBRARY_FIRST_DELAY_MS = 15_000;
+  // The first timer and the recurring pass must not interleave projections from different snapshots.
+  let indexing = false;
   async function syncLibrary() {
-    if (leadClosing || store.isDemo()) return;
+    if (leadClosing || indexing || store.isDemo()) return;
+    indexing = true;
     try {
       const file = store.databaseFile();
       const shown = visibleNow();
@@ -2784,7 +2795,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } catch {
       // The next maintenance pass retries. Reads still recheck the native source.
       libraryState = "delayed";
-    }
+    } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
@@ -2822,9 +2833,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // grant past its expiry, a stalled update, old coordinator proposals. (Lead turns past their deadline are the
         // follow pass's, which settles them even while an update drains.)
         const at = clock();
-        store.closeExpiredModes(at);
-        closeExpiredUnattendedGrants(store, at);
-        store.sweepCoordinatorProposals(at);
+        try {
+          briefly(store, () => {
+            store.closeExpiredModes(at);
+            closeExpiredUnattendedGrants(store, at);
+            store.sweepCoordinatorProposals(at);
+          }, 25);
+        } catch (error) { if (!isDatabaseBusy(error)) throw error; } // Still expired. Retry cleanup next pass.
         // The demo's scripted story, if a beat timer missed (its pages only read it).
         try { options.demoLead?.advance(at); } catch { /* the next pass tries again */ }
         const databaseFile = store.databaseFile();

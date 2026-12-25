@@ -18,6 +18,7 @@ A chat's copy is kept when Toolroll can't tell whether it holds unsaved work.
 ### New
 - **Workflows everywhere.** Start one, or review the Lead's draft, on web, Mac and iPhone.
   The review shows what starts it and every step before you say yes.
+- **Quick under load.** Toolroll keeps answering while its background upkeep waits for the database.
 
 ## 0.9.220 — 2026-12-24
 
