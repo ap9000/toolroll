@@ -5,9 +5,24 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.225 — 2026-12-25
 
-- **Undo Page edits.** The Lead can edit a section of a long Page while you work elsewhere on it. Choose Undo on its reply to restore that section.
+The Lead edits your Pages without losing your words, and you can undo it.
+
+### New
+
+- **Undo the Lead's edits.** Choose Undo on the Page in its reply, on web, Mac and iPhone, for 30 days.
+
+### Changed
+
+- **Edits to one section.** Ask the Lead to add or change part of a Page and the rest stays as it is, including what
+  you're writing elsewhere on it.
+- **Long Pages in chat.** The Lead can read and edit Pages too long for one reply, part by part.
+
+### Fixed
+
+- **Your newest words stay.** The Lead can no longer replace a Page you changed since it read it.
+- **Why a tool can't be reached.** Giving a subagent a tool that can't start now says what went wrong.
 
 ## 0.9.224 — 2026-12-25
 
