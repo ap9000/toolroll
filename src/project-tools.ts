@@ -681,8 +681,10 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
-    child.on("exit", code => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${stderr.trim() === "" ? "" : `: ${safeLine(stderr, values)}`}.` }));
-    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2_000); });
+    child.on("exit", code => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${stderr.trim() === "" ? "" : `: ${safeLine(stderr, values, cut)}`}.` }));
+    const kept = 2_000 + longestOf(values);
+    let cut = false;
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; cut ||= stderr.length > kept; stderr = stderr.slice(-kept); });
     child.stdout?.on("data", (chunk: Buffer) => {
       buffer += chunk.toString("utf8");
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
@@ -734,11 +736,14 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
   }
 }
 
-/** One line of a server's own words, never a secret: not one of the tool's own `values`, nor anything shaped like one. */
-function safeLine(text: string, values: Readonly<Record<string, string>> = {}): string {
+const longestOf = (values: Readonly<Record<string, string>>): number => Math.max(0, ...Object.values(values).map(one => one.length));
+
+/** One line of a server's own words, never a secret: not one of the tool's own `values`, nor anything shaped like one.
+ * Both are looked for before the line is shortened. Text already `cut` at its start may open with the end of a value, so that much goes. */
+function safeLine(text: string, values: Readonly<Record<string, string>> = {}, cut = false): string {
   for (const value of Object.values(values).filter(one => one.length >= 4).sort((a, b) => b.length - a.length)) text = text.replaceAll(value, "[secret]");
-  const line = text.replace(/\s+/g, " ").trim().slice(0, 200);
-  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line;
+  const line = (cut ? text.slice(longestOf(values)) : text).replace(/\s+/g, " ").trim();
+  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line.slice(0, 200);
 }
 
 // ---- launch ------------------------------------------------------------------------

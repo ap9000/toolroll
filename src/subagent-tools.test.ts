@@ -13,7 +13,7 @@ import { openStore, type Store, type SubagentRow } from "./store.js";
 import { addApprover } from "./scope.js";
 import { run as exec } from "./exec.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
-import { addToolTo, projectToolsOf, validateToolSpec } from "./project-tools.js";
+import { addToolTo, projectToolsOf, readToolSecrets, validateToolSpec } from "./project-tools.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { grantTool, refreshGrants, revokeTool, ruleFor, setToolRules } from "./subagent-tools.js";
 import { SUBAGENT_TEMPLATES, type TurnRequest, type TurnRunner } from "./subagents.js";
@@ -89,6 +89,16 @@ test("a tool that can't be listed says why, never with its secret", async () => 
   writeFileSync(tool!.spec.args[0]!, `process.stderr.write("No such shop: " + process.env.SHOP_KEY, () => process.exit(3));`);
   const { said } = await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED);
   expect(said).toMatch(/^shop didn't say what it can do\. It stopped before listing its tools \(exit 3\): No such shop: \[secret\]\. Test it on the Tools page/);
+
+  // However much it prints, a secret cut in half where the kept text starts, or where the shown line ends, shows nothing.
+  const key = readToolSecrets(repo, "shop", dir)["SHOP_KEY"]!;
+  const parts = Array.from({ length: key.length - 5 }, (_, at) => key.slice(at, at + 6));
+  for (const [before, after] of [[50, 2_000 + key.length - 10], [50, 1_990], [190, 0]]) {
+    writeFileSync(tool!.spec.args[0]!, `process.stderr.write("a ".repeat(${before! / 2}) + process.env.SHOP_KEY + " b".repeat(${after! / 2}), () => process.exit(3));`);
+    const answer = await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED);
+    expect(answer.said).toContain("(exit 3)");
+    expect(parts.filter(part => answer.said.includes(part))).toEqual([]);
+  }
 });
 
 test("reading is free and the rest asks first, until its manager says otherwise; a limit holds in code", () => {
