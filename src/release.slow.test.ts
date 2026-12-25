@@ -1633,7 +1633,7 @@ describe("toolroll release: approve automatically when checks pass", () => {
     }
   });
 
-  test("only the optional iPhone app skip from GitHub Actions in ios.yml passes, with earlier failures preserved", () => {
+  test("only the optional iPhone app skip from GitHub Actions in ios.yml passes, and never over an earlier failure", () => {
     const app: CheckRun = { name: "App build (Simulator, unsigned)", head: SHA, app: "github-actions", workflowPath: ".github/workflows/ios.yml",
       id: 2, workflow: 3, suite: 4, status: "completed", conclusion: "skipped" };
     const earlier = { ...app, id: 1, conclusion: "failure" };
@@ -1647,8 +1647,13 @@ describe("toolroll release: approve automatically when checks pass", () => {
       expect(prChecksVerdict([app], SHA, [app.name], options).state).toBe("failed");
       expect(verdict({}).state).toBe("passed");
     }
-    expect(prChecksVerdict([app, earlier], SHA, [])).toMatchObject({ state: "passed", failures: [{ id: 1, name: app.name }] });
-    expect(prChecksVerdict([app, earlier], SHA, [], { auto: true })).toMatchObject({ state: "failed", failed: [expect.stringContaining("failed once")] });
+    // A later skip proves nothing: it never replaces an attempt on this commit that failed or didn't finish.
+    for (const options of [{}, { auto: true as const }]) {
+      for (const change of [{}, { conclusion: "cancelled" }, { status: "in_progress", conclusion: null }, { workflowPath: ".github/workflows/ios-nightly.yml", workflow: 9 }]) {
+        expect(prChecksVerdict([app, { ...earlier, ...change }], SHA, [], options).state, JSON.stringify(change)).toBe("failed");
+      }
+      for (const conclusion of ["success", "skipped"]) expect(prChecksVerdict([app, { ...earlier, conclusion }], SHA, [], options).state).toBe("passed");
+    }
   });
 
   test("test-matrix: a skipped required check never passes a release, and each name counts only from its own workflow", () => {
