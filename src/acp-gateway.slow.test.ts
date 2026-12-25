@@ -250,10 +250,10 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
   for (const mode of ["pipe-holder", "escaped-pipe-holder"] as const) {
     test(`a stray holding the agent's pipes (${mode === "pipe-holder" ? "in its group" : "in a group of its own"}) doesn't hold the run open`, async () => {
       check();
-      const started = Date.now();
       const result = await run(mode);
-      expect(Date.now() - started).toBeLessThan(15_000);
-      expect(result.kind).toBe("ran");
+      if (result.kind !== "ran") throw new Error(JSON.stringify(result));
+      // A held run never returns: this test's own limit catches it.
+      expect(result.outcome.timedOut).toBe(false);
       // The group dies with the agent; the detached Mac holder exits on pipe closure.
       // Don't signal a possibly reused pid (on Linux it belongs to the sandbox's pid namespace).
       const pid = Number(readFileSync(join(worktree, "stray.pid"), "utf8"));

@@ -1,3 +1,4 @@
+import { changeSection, pageSections } from "./page-sections.js";
 import fs, { Dir, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -484,4 +485,99 @@ test.each(JSON.parse(readFileSync(new URL("../test/fixtures/canvas-page-parts.js
   expect([parts.before, parts.after]).toEqual([before, after]);
   expect(parts.options.map(({ key, body }) => [key, body])).toEqual(
     Object.entries(sections).map(([key, section]) => [key, section.replace(/^.*(?:\r?\n|$)?/, "")]));
+});
+
+test("two processes saving the same digest cannot both pass the final comparison", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { checkedEnv } = await import("../scripts/e2e-kit.mjs");
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "race", { ...who, body: "original" });
+  if (!made.ok) throw Error(made.message);
+  const writer = (first: boolean) => {
+    const code = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { DatabaseSync } from "node:sqlite";
+      import { updatePage } from ${JSON.stringify(new URL("../dist/pages.js", import.meta.url).href)};
+      const rename = fs.renameSync, exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function(sql) {
+        if (!${first} && sql.includes("BEGIN EXCLUSIVE")) process.send("waiting");
+        return exec.call(this, sql);
+      };
+      fs.renameSync = (...args) => {
+        process.send("renaming");
+        if (${first}) fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+        rename(...args);
+      };
+      syncBuiltinESMExports();
+      const result = updatePage(${JSON.stringify(repo)}, "race", {
+        now: new Date(0), actor: "editor", rationale: "Notes", body: "${first ? "one" : "two"}",
+        expectedDigest: "${made.page.digest}" });
+      process.exitCode = result.ok ? 0 : result.error === "stale" ? 2 : 1;
+      process.disconnect();
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code],
+      { env: checkedEnv(process.env), stdio: ["pipe", "inherit", "inherit", "ipc"] });
+    const exit = once(child, "exit");
+    return { child, exit, ready: Promise.race([once(child, "message"), exit]) };
+  };
+  const first = writer(true);
+  try {
+    expect((await first.ready)[0]).toBe("renaming");
+    const start = performance.now();
+    const busy = updatePage(repo, "race", { ...who, body: "blocked" });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(busy).toMatchObject({ ok: false, error: "busy", message: "The page is busy. Try again." });
+    const other = writer(false);
+    await other.ready;
+    first.child.stdin!.end("1");
+    expect((await first.exit)[0]).toBe(0);
+    expect((await other.exit)[0]).toBe(2);
+    expect(readPage(repo, "race")).toMatchObject({ page: { body: "one" } });
+  } finally { first.child.stdin!.destroy(); }
+});
+
+test.each(["\r", "\u2028", "\u2029"])("a line break of any kind can't slip an option past a section edit (%j)", mark => {
+  const body = "## Plan\nShip it.\n\n## Option A: Now\nFast.\n";
+  const [plan] = pageSections(body);
+  const edit = { sectionId: plan!.sectionId, sectionDigest: plan!.sectionDigest, operation: "append" as const };
+  expect(changeSection(body, { ...edit, value: `Done.${mark}## Option B: Later\nSlow.` })).toBeNull();
+  expect(changeSection(body, { ...edit, value: `One.${mark}Two.` })).toBe("## Plan\nShip it.\n\nOne.\nTwo.\n## Option A: Now\nFast.\n");
+  // One already in the file is a section of its own, as the Page shows it.
+  expect(pageSections(`Intro${mark}## Option B: Later${mark}Slow.`).map(s => s.path)).toEqual([["Option B: Later"]]);
+});
+
+test.each([
+  ["a list at the margin", "toolroll: page/v1\ntitle: Plan # ours\nlinks:\n- notes\nteam: web\n"],
+  ["a key with no value", "toolroll: page/v1\ntitle: Plan # ours\n? rationale\nteam: web\n"],
+  ["one line", "{ toolroll: page/v1, title: Plan, team: web, rationale }\n"],
+])("a header written by hand with %s can still be edited", (_what, header) => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  writeFileSync(file, "---\n" + header + "---\nOne\n");
+  expect(createPage(repo, "other", who).ok).toBe(true);
+  expect(linkPage(repo, "plan", "other", who)).toMatchObject({ ok: true, added: true });
+  expect(updatePage(repo, "plan", { ...who, body: "Two\n" })).toMatchObject({ ok: true, page: { body: "Two\n",
+    frontmatter: { title: "Plan", updated_by: who.actor, links: expect.arrayContaining(["other"]) } } });
+  expect(readFileSync(file, "utf8")).toMatch(/team: web/);
+});
+
+test("a save refused because the file just changed never uses up Undo", () => {
+  const { repo, store } = world();
+  store.close();
+  const made = createPage(repo, "plan", { ...who, body: "One" });
+  if (!made.ok) throw Error(made.message);
+  const file = join(repo, "docs/pages/plan.md");
+  let checks = 0, prepared = 0;
+  const saved = updatePage(repo, "plan", { ...who, body: "Two", prepare: () => { prepared++; return () => {}; },
+    // Another app saves after Toolroll read the file, just before it is replaced.
+    allowed: () => { if (++checks === 2) writeFileSync(file, readFileSync(file, "utf8") + "Theirs"); return true; } });
+  expect(saved).toMatchObject({ ok: false, error: "stale" });
+  expect(prepared).toBe(0);
+  expect(readFileSync(file, "utf8")).toContain("Theirs");
 });

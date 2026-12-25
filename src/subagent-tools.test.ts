@@ -13,7 +13,7 @@ import { openStore, type Store, type SubagentRow } from "./store.js";
 import { addApprover } from "./scope.js";
 import { run as exec } from "./exec.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
-import { addToolTo, validateToolSpec } from "./project-tools.js";
+import { addToolTo, listProjectToolActions, projectToolsOf, readToolSecrets, setToolSecrets, validateToolSpec } from "./project-tools.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { grantTool, refreshGrants, revokeTool, ruleFor, setToolRules } from "./subagent-tools.js";
 import { SUBAGENT_TEMPLATES, type TurnRequest, type TurnRunner } from "./subagents.js";
@@ -62,7 +62,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   mate = store.subagentByHandle(repo, "maya")!;
   // Without the person's proof a grant is refused; with it, made.
   expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir })).toMatchObject({ ok: false, said: expect.stringContaining("takes your password") });
-  expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).toMatchObject({ ok: true });
+  expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).toEqual({ ok: true, said: expect.any(String) });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -82,6 +82,46 @@ function turns(...answers: Record<string, unknown>[]): TurnRunner & { prompts: s
 const io = (subagent: TurnRunner): StepIo => ({ gh: exec, git: exec, shell: exec, fetch, dir, scratch: join(dir, "scratch"), base: "main", toolHome: dir, subagent });
 const made = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as { name: string; arguments: Record<string, unknown> }) : [];
 const cardFor = (title: string) => store.addFlowCard({ flow, title, description: "From priya@example.com", stage: "maya", by: "alex", byKind: "person" }, T0);
+
+test("a tool that can't be listed says why, never with its secret", async () => {
+  revokeTool(store, mate, "shop", "alex", T0);
+  const [tool] = projectToolsOf(store, repo);
+  writeFileSync(tool!.spec.args[0]!, `process.stderr.write("No such shop: " + process.env.SHOP_KEY, () => process.exit(3));`);
+  const { said } = await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED);
+  expect(said).toMatch(/^shop didn't say what it can do\. It stopped before listing its tools \(exit 3\): No such shop: \[secret\]\. Test it on the Tools page/);
+
+  // However much it prints, a secret cut in half where the kept text starts, or where the shown line ends, shows nothing.
+  const key = readToolSecrets(repo, "shop", dir)["SHOP_KEY"]!;
+  const other = ["ghp", "Zz9".repeat(12)].join("_"), short = key.slice(-4);
+  const says = async (words: string) => {
+    writeFileSync(tool!.spec.args[0]!, `process.stderr.write(${JSON.stringify(words)}, () => process.exit(3));`);
+    return (await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).said;
+  };
+  const partsOf = (secret: string) => Array.from({ length: secret.length - 5 }, (_, at) => secret.slice(at, at + 6));
+  for (const secret of [key, other]) for (const words of [
+    `${"a ".repeat(25)}${secret}${" b".repeat((2_000 + key.length - 10) / 2)}`,
+    `${"a ".repeat(25)}${secret}${" b".repeat(995)}`,
+    `${"a ".repeat(95)}${secret}`,
+  ]) {
+    const said = await says(words);
+    expect(said).toMatch(/\(exit 3\): (a a|b b|\[secret\]|\(its message was withheld)/);
+    expect(partsOf(secret).filter(part => said.includes(part))).toEqual([]);
+  }
+  setToolSecrets(repo, "shop", { SHOP_KEY: short }, dir);
+  expect(await says(`${short} `.repeat(3))).toContain("(exit 3): [secret] [secret] [secret].");
+});
+
+test("hiding a tool's short secret never brings the end of a longer one back into its error", async () => {
+  const spec = validateToolSpec({ name: "two", command: process.execPath, args: ["two.mjs"], secrets: [], about: "Two" });
+  // The kept text starts inside the longer secret, wherever that is. Its spaces mean dropping one cut word is not enough.
+  await Promise.all([2_001, 2_004, 2_008, 2_012].map(async after => {
+    const file = join(dir, `two-${after}.mjs`);
+    writeFileSync(file, `process.stderr.write("aa " + process.env.LONG + "b ".repeat(1_100).slice(0, ${after}), () => process.exit(3));`);
+    const answer = await listProjectToolActions({ ...spec, args: [file] }, { SHORT: "1234", LONG: "x1234 1234 SECRET" }, { server: { fence: null } });
+    expect(answer).toMatchObject({ ok: false, problem: expect.stringContaining("b b") });
+    expect(JSON.stringify(answer)).not.toMatch(/1234|SEC|RET/);
+  }));
+});
 
 test("reading is free and the rest asks first, until its manager says otherwise; a limit holds in code", () => {
   const grant = store.subagentGrant(mate.id, "shop")!;

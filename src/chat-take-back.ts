@@ -161,6 +161,7 @@ export function takeBackLeadMessage(
         }
         // Clean up proposals, asks, evidence, and any partial/completed assistant replies from this turn.
         db.prepare("DELETE FROM lead_proposal WHERE turn = ? AND state IN ('drafting', 'pending')").run(turnId);
+        db.prepare("DELETE FROM installation_fact WHERE key IN (SELECT 'page-revision:' || id FROM lead_turn_page_ref WHERE turn = ?)").run(turnId);
         db.prepare("DELETE FROM lead_turn_page_ref WHERE turn = ?").run(turnId);
         db.prepare("DELETE FROM lead_turn_evidence WHERE turn = ?").run(turnId);
         db.prepare("DELETE FROM lead_ask WHERE turn = ?").run(turnId);

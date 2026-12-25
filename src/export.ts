@@ -156,6 +156,8 @@ export function buildExport(store: Store, options: { who: string; now: Date; evi
     try { rows = db.prepare(select).all() as Record<string, unknown>[]; }
     catch { rows = db.prepare(select.replace(/ ORDER BY rowid$/, "")).all() as Record<string, unknown>[]; }
     for (const row of rows) {
+      // The Page text Undo keeps isn't a setting: Pages live in their project, and it goes after 30 days.
+      if (table === "installation_fact" && String(row["key"]).startsWith("page-revision:")) continue;
       const clean: Record<string, unknown> = {};
       for (const column of kept) {
         const read = CLEANED_COLUMNS[`${table}.${column}`];

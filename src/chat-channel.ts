@@ -768,6 +768,7 @@ export const CHAT_ACTION_PARITY: Record<
   page_list: { support: "direct", how: "Lists a project's Pages in an accessible project, or only those attached to one Direct Chat thread or task.", gap: "Live channel delivery is unverified." },
   page_read: { support: "direct", how: "Reads one Page with its links, backlinks, A/B/C options and the threads and tasks it returns to.", gap: "Live channel delivery is unverified." },
   page_create: { support: "direct", how: "Creates a Page file in an accessible project from one of six genres, recorded with the lead as its writer and the reason.", gap: "Live channel delivery is unverified." },
+  page_edit: { support: "direct", how: "Changes one section of a Page and offers Undo on its reply card.", gap: "Undo needs the Page card in Toolroll." },
   page_write: { support: "direct", how: "Edits a Page's title, genre, status or body, or chooses an A/B/C option, recorded with the reason; an edit made against an older version can be refused.", gap: "Live channel delivery is unverified." },
   page_link: { support: "direct", how: "Links one Page to another, recorded with the reason.", gap: "Live channel delivery is unverified." },
   page_attach: { support: "direct", how: "Attaches a Page to a Direct Chat thread or a task, or detaches it, recorded with the reason.", gap: "Live channel delivery is unverified." },

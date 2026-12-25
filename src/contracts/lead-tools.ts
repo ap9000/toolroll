@@ -102,6 +102,7 @@ const cardProps = z.strictObject({
 });
 const cardSpec = z.strictObject({ root: z.string().max(40), elements: z.object({}).catchall(z.strictObject({ type: enumOf(Object.keys(CARD_CATALOG.data.components)), props: cardProps, children: z.array(z.string().max(40)).max(16) })) });
 
+const pageDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const LEAD_TOOL_INPUTS = {
   get_brief: z.strictObject({ repo: repoId.optional() }),
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
@@ -339,21 +340,26 @@ export const LEAD_TOOL_INPUTS = {
     ...handoffIntentCommon,
   }),
   page_list: z.strictObject({ repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
-  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80) }),
+  page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
     body: z.string().max(64_000).optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), rationale: z.string().min(1).max(500),
   }),
+  page_edit: z.strictObject({
+    repo: repoId.optional(), slug: z.string().min(1).max(80), expected_digest: pageDigest,
+    sectionId: pageDigest, sectionDigest: pageDigest, operation: z.enum(["append", "replace", "toggle"]),
+    value: z.string().max(64_000), rationale: z.string().min(1).max(500),
+  }),
   page_write: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
     genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
     status: z.enum(["draft", "active", "decided", "archived"]).optional(), body: z.string().max(64_000).optional(),
-    expected_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
+    expected_digest: pageDigest, chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
     rationale: z.string().min(1).max(500),
   }),
-  page_link: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), target: z.string().min(1).max(80), rationale: z.string().min(1).max(500) }),
-  page_attach: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(),
+  page_link: z.strictObject({ expected_digest: pageDigest, repo: repoId.optional(), slug: z.string().min(1).max(80), target: z.string().min(1).max(80), rationale: z.string().min(1).max(500) }),
+  page_attach: z.strictObject({ expected_digest: pageDigest, repo: repoId.optional(), slug: z.string().min(1).max(80), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(),
     detach: z.boolean().optional(), rationale: z.string().min(1).max(500) }),
   roadmap_schema: z.strictObject({ board: z.string().max(80).optional() }),
   list_roadmap: z.strictObject({
@@ -575,8 +581,9 @@ export const LEAD_TOOL_OUTPUTS = {
   handoff_task: cardDrafted,
   orchestrate_workflow: cardDrafted,
   page_list: z.looseObject({ repo: str, pages: list }),
-  page_read: z.looseObject({ page: z.looseObject({}), links: list, backlinks: list }),
+  page_read: z.looseObject({ sections: list, page: z.looseObject({}), links: list, backlinks: list }),
   page_create: z.looseObject({ page: z.looseObject({}), said: str }),
+  page_edit: z.looseObject({ page: z.looseObject({}), said: str }),
   page_write: z.looseObject({ page: z.looseObject({}), said: str }),
   page_link: z.looseObject({ page: z.looseObject({}), added: z.boolean(), said: str }),
   page_attach: z.looseObject({ page: z.looseObject({}), changed: z.boolean(), returns: list, said: str }),

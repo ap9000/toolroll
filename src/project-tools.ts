@@ -681,21 +681,30 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     const timer = setTimeout(() => finish({ ok: false, problem: `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }), timeoutMs);
     const send = (message: unknown) => { try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* the exit handler reports */ } };
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
-    child.on("exit", code => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${stderr.trim() === "" ? "" : `: ${safeLine(stderr)}`}.` }));
-    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2_000); });
-    child.stdout?.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString("utf8");
+    // What it said last can arrive just after its exit. A process it left behind may hold the pipe open: a second is enough.
+    child.on("exit", code => {
+      if (settled) return;
+      const said = () => safeLine(stderr, values, cut);
+      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.` });
+      const held = setTimeout(ended, 1_000);
+      child.on("close", () => { clearTimeout(held); ended(); });
+    });
+    const kept = 2_000 + longestOf(values);
+    let cut = false;
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; cut ||= stderr.length > kept; stderr = stderr.slice(-kept); });
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      buffer += chunk;
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
         let message: { id?: unknown; result?: unknown; error?: { message?: unknown } };
         try { message = JSON.parse(line) as typeof message; } catch { continue; }
         if (message.id === 1) {
-          if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"))}.` }); return; }
+          if (message.error !== undefined) { finish({ ok: false, problem: `It refused to start a session: ${safeLine(String(message.error.message ?? "error"), values)}.` }); return; }
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
           send({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params });
         } else if (message.id === 2) {
-          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"))}.` });
+          if (message.error !== undefined) finish({ ok: false, problem: `It refused ${request.doing}: ${safeLine(String(message.error.message ?? "error"), values)}.` });
           else finish({ ok: true, result: message.result });
         }
       }
@@ -723,21 +732,27 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     const opened = await call(initialize(1), null);
     if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
-    if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"))}.` };
+    if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
     await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
     if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).` };
-    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"))}.` };
+    if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };
     return { ok: true, result: answered.message.result };
   } catch (error) {
     return { ok: false, problem: error instanceof Error && error.name === "TimeoutError" ? `It did not answer within ${Math.round(timeoutMs / 1000)} seconds.` : localAppOf(spec)?.offline ?? "It could not be reached." };
   }
 }
 
-/** One line of a server's own words, never a secret. */
-function safeLine(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim().slice(0, 200);
-  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line;
+const longestOf = (values: Readonly<Record<string, string>>): number => Math.max(0, ...Object.values(values).map(one => one.length));
+
+/** One line of a server's own words, never a secret: not one of the tool's own `values`, nor anything shaped like one.
+ * Both are looked for before the line is shortened. Each value becomes one character first, so text only gets shorter:
+ * where it was `cut` at its start, the length of the longest value and the word it lands in cover any half-kept secret. */
+function safeLine(text: string, values: Readonly<Record<string, string>> = {}, cut = false): string {
+  for (const value of Object.values(values).filter(one => one.length >= 4).sort((a, b) => b.length - a.length)) text = text.replaceAll(value, "\0");
+  if (cut) text = text.slice(longestOf(values)).replace(/^\S+/, "");
+  const line = text.replace(/\s+/g, " ").trim().slice(0, 2_000).replaceAll("\0", "[secret]");
+  return scanForSecrets(line).length > 0 ? "(its message was withheld: it looked like a secret)" : line.slice(0, 200);
 }
 
 // ---- launch ------------------------------------------------------------------------
