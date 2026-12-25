@@ -22,7 +22,7 @@ const flags = [
   { name: 'choice', takesValue: true, meaning: 'what a clean-up does: keep:<id>, both or new; rewrite or retire; for a restore, retire or keep' },
   { name: 'revision', takesValue: true, meaning: 'the saved knowledge version a reference comes back from, for memory restore' },
   { name: 'sessions', takesValue: true, meaning: 'at most this many newest sessions for one pass (default 100)' },
-  { name: 'no-local', takesValue: false, meaning: 'read only the plane\'s own transcripts, not local Claude Code or Codex session files' },
+  { name: 'no-local', takesValue: false, meaning: 'read only the plane\'s own transcripts, exclude local Claude Code, Codex and Gemini CLI sessions' },
 ] as const;
 export const MEMORY_DESCRIPTORS = [
   { action: 'search', synopsis: 'search decisions, instructions, references, lessons and your conversations', mutation: 'none', takesQuery: true, flags },

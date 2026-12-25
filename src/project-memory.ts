@@ -15,6 +15,7 @@ import { activeRemote } from './remote-run.js';
 import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
 import { learningIdentity } from './project-learning.js';
+import { syncProjectMemoryFiles } from './memory-snapshot.js';
 import { endNoteWatch } from './lesson-notes.js';
 import { TEXT_LIMITS } from './text-limits.js';
 import { contractError } from './contracts/contract.js';
@@ -51,6 +52,13 @@ function checked<T>(schema: z.ZodType<T>, value: unknown): T {
   return read.data;
 }
 const history = (payload: Omit<DecisionChange, 'version'>): string => JSON.stringify(checked(decisionChangeSchema, { version: DECISION_CHANGE_VERSION, ...payload }));
+
+/** Project exports verify the full saved row before quoting or clipping any part of it. */
+export function verifiedMemoryDecision(row: Record<string, unknown>): Decision | null {
+  const d = decisionOf(row);
+  if (!d || digestOf(d) !== row['sha']) return null;
+  return [d.claim, d.why, d.decidedBy, d.decidedAt].some(value => scanForSecrets(value).length) ? null : d;
+}
 
 export function listDecisions(store: Store, repo: string, actor: string, options: { status?: Decision['status'] | 'all'; limit?: number } = {}): Decision[] {
   admission(store, repo, actor);
@@ -107,6 +115,7 @@ export function recordDecision(store: Store, args: { repo: string; actor: string
     store.handle.prepare('INSERT INTO decision_change(decision,revision,actor,at,action,payload,sha) VALUES (?,?,?,?,?,?,?)').run(id, 1, args.actor, now.toISOString(), 'record', history(record), digestOf(record));
     if (supersedes !== null) changeStatus(store, args.repo, args.actor, supersedes, 'superseded', `Replaced by decision ${id}.`, now);
     reindexProjectMemory(store, args.repo);
+    syncProjectMemoryFiles(store, args.repo);
     return { id, ...record };
   });
 }
@@ -124,6 +133,7 @@ export function reactivateDecision(store: Store, repo: string, actor: string, id
   const next: DecisionRecord = { ...was, revision: existing.revision + 1, status: 'active' };
   store.handle.prepare('UPDATE project_decision SET revision=?,status=?,sha=? WHERE id=?').run(next.revision, 'active', digestOf(next), id);
   store.handle.prepare('INSERT INTO decision_change(decision,revision,actor,at,action,payload,sha) VALUES (?,?,?,?,?,?,?)').run(id, next.revision, actor, now.toISOString(), action, history({ reason }), digestOf(next));
+  syncProjectMemoryFiles(store, repo);
   return { id, ...next };
 }
 function changeStatus(store: Store, repo: string, actor: string, id: number, status: 'superseded' | 'retired', reason: string, now: Date): Decision {
@@ -135,6 +145,7 @@ function changeStatus(store: Store, repo: string, actor: string, id: number, sta
   store.handle.prepare('UPDATE project_decision SET revision=?,status=?,sha=? WHERE id=?').run(next.revision, status, digestOf(next), id);
   store.handle.prepare('INSERT INTO decision_change(decision,revision,actor,at,action,payload,sha) VALUES (?,?,?,?,?,?,?)').run(id, next.revision, actor, now.toISOString(), status, history({ reason }), digestOf(next));
   endNoteWatch(store, existing.sourceRef, now);
+  syncProjectMemoryFiles(store, repo);
   return { id, ...next };
 }
 /** Retire a decision that no longer holds; history keeps it. */
@@ -241,7 +252,7 @@ function reindexConversations(store: Store): void {
   });
 }
 
-const ftsQuery = (query: string): string => {
+export const ftsQuery = (query: string): string => {
   const terms = (query.match(/[\p{L}\p{N}_-]{2,}/gu) ?? []).slice(0, 12).map(t => `"${t.replaceAll('"', '')}"`);
   return terms.join(' ');
 };

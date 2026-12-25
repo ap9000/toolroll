@@ -2991,6 +2991,8 @@ await journey("console", SCRIPTED, "Knowledge: instructions saved for a project 
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
   if (!/Every function gets a test/.test(await page.locator("body").innerText())) throw new Error("the instructions aren't shown back");
+  try { await (await import("./project-memory-journey.mjs")).checkProjectMemory(w, await alexPhone("dark")); }
+  finally { await putPhoneDown(); }
 });
 
 await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's public https address, then used to sign in from the button and from the Username field; removed, it stops working and signs its browser out", [], async () => {

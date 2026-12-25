@@ -35,6 +35,7 @@ import { V238_DDL } from "../src/lead-pages-schema.js";
 import { V237_DDL } from "../src/turbo-schema.js";
 import { V236_EFFORT_COLUMN } from "../src/phase-effort-schema.js";
 import { V234_LIVE_COLUMN, V234_WORK_COLUMN } from "../src/lead-work-schema.js";
+import { V238_MEMORY_SESSION_KIND_CHECK, V239_MEMORY_SESSION_KIND_CHECK } from "../src/memory-session-schema.js";
 import { V233_ALL_ADDED_DDL, V233_SESSION_COLUMN } from "../src/web-login-passkey-schema.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -67,8 +68,10 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+export const V238_SHAPE_SHA256 = "65b7b205db074e6a46bb777318a895586c08c620012f276405875844fe93223f";
+export const v238Schema = (): string => BASELINE_SCHEMA.replace(V239_MEMORY_SESSION_KIND_CHECK, V238_MEMORY_SESSION_KIND_CHECK);
 export const V237_SHAPE_SHA256 = "6cafdea0f3846e2f9a2d2372a2042830bb6df15f36429c660504d8b93288f037";
-export const v237Schema = (): string => [...V238_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+export const v237Schema = (): string => [...V238_DDL].reverse().reduce(withoutAdded, v238Schema());
 
 /** Before v237 added Turbo mode's settings and steps. */
 export const V236_SHAPE_SHA256 = "40a2c2f1d01b34584769f6dd855d29e381e51b759e342ee2caf5ffa732eea7c6";

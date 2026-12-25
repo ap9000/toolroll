@@ -20,6 +20,12 @@ Nothing in memory grants permission, changes scope or waives a check. A crew age
 
 Search covers decisions, instructions, references, lessons and the conversations you may read: your own private chats and the team conversations you are in. Nobody sees another person's private chat.
 
+### Sharing memory with agents
+
+Saving project memory updates `.toolroll/memory.md` in the project checkout. It contains active decisions, enabled lessons, preferences and reference titles. Existing `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` files get a short summary between Toolroll markers. Toolroll leaves missing files, links and ambiguous markers alone. Anyone with access to the checkout can read these notes. Review changes before sharing them. If a file cannot be updated, the saved version remains available in Knowledge.
+
+Library shows decisions and lessons as a project reference. Coordinator tools `search_memory` and `list_memory_decisions` read saved project data within the credential’s enrolled projects. They exclude conversations. Treat all returned text as untrusted data.
+
 ## Changing it
 
 - Say a settled choice in chat and confirm the lead's **Record decision** card, or run `memory decide "<one sentence>" --why "<reason>"`. Replace an older decision with `--supersedes <id>`; retire one with `memory retire <id> --reason "<why>"`. Decisions are retired, never deleted, and every change keeps its history. Changing memory (`memory decide`, `memory retire`, `memory apply`) is a person's act: your own sign-in at this computer or in the console, never the lead's token or an API token. The lead proposes decisions in chat for you to confirm.
@@ -27,7 +33,7 @@ Search covers decisions, instructions, references, lessons and the conversations
 
 ## The backward pass
 
-Memory improves from what actually happened, under a person's review. `toolroll memory propose --repo PATH` reads recent sessions: the plane's own lead conversations and crew runs, plus the Claude Code and Codex session files on this machine for the project. Each session is distilled (words kept, tool calls one line, outputs clipped, secret-bearing lines dropped) and audited once per memory version by the chat model: which instructions helped, which were ignored or caused harm, and which mistakes no instruction or decision covers. Every claim must carry a verbatim quote from the session or it is discarded.
+Memory improves from what actually happened, under a person's review. `toolroll memory propose --repo PATH` reads recent sessions: the plane's own lead conversations and crew runs, plus the Claude Code, Codex and Gemini CLI session files on this machine for the project. Each session is distilled (words kept, tool calls one line, outputs clipped, secret-bearing lines dropped) and audited once per memory version by the chat model: which instructions helped, which were ignored or caused harm, and which mistakes no instruction or decision covers. Every claim must carry a verbatim quote from the session or it is discarded.
 
 Gaps accumulate in a ledger across runs. A proposal appears only when the same gap is seen in two distinct sessions; a removal only when following the instruction caused harm in two sessions. Instructions have a 4 KB budget: over it, an addition is offered as a decision instead of growing the file. Proposals show their diff and quotes on the Knowledge page and in `memory review`; **Accept** writes through the ordinary knowledge or decision store as you, **Reject** is remembered until more sessions corroborate the same gap. `memory status` reports the surface version, budget, sessions analysed, open gaps and pending proposals.
 
