@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const gitIn = (dir: string, ...argv: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...argv], { encoding: "utf8" }).trim();
+// No background maintenance: its lock can vanish while a test copies the folder.
+const gitIn = (dir: string, ...argv: string[]) => execFileSync("git", ["-C", dir, "-c", "maintenance.auto=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...argv], { encoding: "utf8" }).trim();
 /** A repository in `dir` with `base` committed, then one commit with `change`; the base commit. */
 const repoWith = (dir: string, base: Record<string, string>, change: Record<string, string>) => {
   const git = (...argv: string[]) => gitIn(dir, ...argv);
