@@ -104,6 +104,20 @@ function scratch(): string {
  * - `EPERM` proves exit ONLY when `startFn(pid)` returns a known, non-null start time differing from `recordedStart`
  *   (PID/PGID reused by another user's process). Unknown (`null`) start is `"unknown"`, never proof of exit.
  */
+/** The agent a run host starts, once its journal names it. Ends early only if the host itself is gone; the test's own limit bounds the rest. */
+async function agentSpawned(eventsPath: string, host: { pid: number }): Promise<{ pid: number; started: string | null }> {
+  for (;;) {
+    let hostGone = false;
+    try { process.kill(host.pid, 0); } catch { hostGone = true; }
+    for (const line of existsSync(eventsPath) ? readFileSync(eventsPath, "utf8").split("\n").slice(0, -1) : []) {
+      const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
+      if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) return { pid: ev.pid, started: realProcessProbe.start(ev.pid) };
+    }
+    if (hostGone) throw new Error("The run host ended before it started its agent.");
+    await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned in events.jsonl
+  }
+}
+
 function probeGroupExitState(
   pid: number,
   recordedStart: string | null,
@@ -2188,25 +2202,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
 
       // Wait until the detached host has spawned the agent in its own process group and recorded `agent-spawned`.
       const eventsPath = join(hostDir, "events.jsonl");
-      const waitDeadline = Date.now() + 8_000;
-      while (Date.now() < waitDeadline) {
-        if (existsSync(eventsPath)) {
-          const lines = readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0);
-          for (const line of lines) {
-            try {
-              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
-                survivingAgentPid = ev.pid;
-                survivingAgentStarted = realProcessProbe.start(ev.pid);
-                break;
-              }
-            } catch { /* partial line */ }
-          }
-          if (survivingAgentPid !== null) break;
-        }
-        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval while waiting for agent-spawned in events.jsonl
-      }
-      expect(survivingAgentPid).not.toBeNull();
+      ({ pid: survivingAgentPid, started: survivingAgentStarted } = await agentSpawned(eventsPath, launched));
 
       // Kill ONLY the detached host process (NOT the agent's process group!) so exit.json is never written
       // while the agent survives in its own process group.
@@ -2650,24 +2646,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
-      const waitDeadline = Date.now() + 8_000;
-      while (Date.now() < waitDeadline) {
-        if (existsSync(eventsPath)) {
-          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
-            try {
-              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
-                survivingAgentPid = ev.pid;
-                survivingAgentStarted = realProcessProbe.start(ev.pid);
-                break;
-              }
-            } catch { /* partial line */ }
-          }
-          if (survivingAgentPid !== null) break;
-        }
-        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned in events.jsonl
-      }
-      expect(survivingAgentPid).not.toBeNull();
+      ({ pid: survivingAgentPid, started: survivingAgentStarted } = await agentSpawned(eventsPath, launched));
 
       // Kill ONLY the detached host process so exit.json is never written while the agent survives.
       process.kill(launched.pid, "SIGKILL");
@@ -2895,24 +2874,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
 
       // Wait until the live host spawns its detached agent and emits `agent-spawned` (host is STILL ALIVE at adoption!).
       const eventsPath = join(hostDir, "events.jsonl");
-      const spawnDeadline = Date.now() + 8_000;
-      while (Date.now() < spawnDeadline) {
-        if (existsSync(eventsPath)) {
-          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
-            try {
-              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
-                survivingAgentPid = ev.pid;
-                survivingAgentStarted = realProcessProbe.start(ev.pid);
-                break;
-              }
-            } catch { /* partial line */ }
-          }
-          if (survivingAgentPid !== null) break;
-        }
-        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for live host agent-spawned
-      }
-      expect(survivingAgentPid).not.toBeNull();
+      ({ pid: survivingAgentPid, started: survivingAgentStarted } = await agentSpawned(eventsPath, launched));
 
       // Stub git so build() passes checkout/branch checks without needing an external git repo.
       const gitStub: Runner = async (_file, args) => {
@@ -3130,24 +3092,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
-      const spawnDeadline = Date.now() + 8_000;
-      while (Date.now() < spawnDeadline) {
-        if (existsSync(eventsPath)) {
-          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
-            try {
-              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
-                survivingAgentPid = ev.pid;
-                survivingAgentStarted = realProcessProbe.start(ev.pid);
-                break;
-              }
-            } catch { /* partial line */ }
-          }
-          if (survivingAgentPid !== null) break;
-        }
-        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned
-      }
-      expect(survivingAgentPid).not.toBeNull();
+      ({ pid: survivingAgentPid, started: survivingAgentStarted } = await agentSpawned(eventsPath, launched));
 
       const gitStub: Runner = async (_file, args) => {
         if (args.includes("rev-parse") && args.includes("--abbrev-ref")) return { code: 0, stdout: "task/r4-stop\n", stderr: "", timedOut: false, notFound: false };
@@ -3305,24 +3250,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       launched.releaseGate();
 
       const eventsPath = join(hostDir, "events.jsonl");
-      const waitDeadline = Date.now() + 8_000;
-      while (Date.now() < waitDeadline) {
-        if (existsSync(eventsPath)) {
-          for (const line of readFileSync(eventsPath, "utf8").split("\n").filter(l => l.trim().length > 0)) {
-            try {
-              const ev = JSON.parse(line) as { kind?: unknown; pid?: unknown };
-              if (ev.kind === "agent-spawned" && typeof ev.pid === "number" && ev.pid > 0) {
-                survivingAgentPid = ev.pid;
-                survivingAgentStarted = realProcessProbe.start(ev.pid);
-                break;
-              }
-            } catch { /* partial line */ }
-          }
-          if (survivingAgentPid !== null) break;
-        }
-        await new Promise(r => setTimeout(r, 25)); // guard: bound poll interval waiting for agent-spawned in events.jsonl
-      }
-      expect(survivingAgentPid).not.toBeNull();
+      ({ pid: survivingAgentPid, started: survivingAgentStarted } = await agentSpawned(eventsPath, launched));
 
       process.kill(launched.pid, "SIGKILL");
       expect(await waitForHostExit({ pid: launched.pid, started: launched.started }, probe, 5_000)).toBe(true);

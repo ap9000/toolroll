@@ -156,18 +156,18 @@ export async function grantTool(store: Store, mate: SubagentRow, tool: string, b
   if (store.subagentGrant(mate.id, tool) !== null) return { ok: true, said: `It can already use ${tool}.` };
   const listed = await listed_(store, found, mate.repo, io);
   if (options.stillProved !== undefined && !options.stillProved()) return grantRefused(tool);
-  return grantListed(store, mate, found, listed.ok ? listed.actions : null, by, now, { widening: "proved" });
+  return grantListed(store, mate, found, listed.ok ? listed.actions : null, by, now, { widening: "proved", ...(listed.ok ? {} : { problem: listed.problem }) });
 }
 
 const grantRefused = (tool: string): Done => ({ ok: false, said: `Letting it use ${tool} takes your password. Do it on its page in Toolroll.` });
 
 /** A grant from what the tool offers (or, not reachable now, the names its last test found). Every road to a grant
  * comes here: it takes the person's proof, and a tool it already uses keeps its rules (a grant never resets them). */
-export function grantListed(store: Store, mate: SubagentRow, tool: ProjectTool, actions: ToolActionInfo[] | null, by: string, now: Date, options: { widening?: "proved" } = {}): Done {
+export function grantListed(store: Store, mate: SubagentRow, tool: ProjectTool, actions: ToolActionInfo[] | null, by: string, now: Date, options: { widening?: "proved"; problem?: string } = {}): Done {
   if (options.widening !== "proved") return grantRefused(tool.name);
   if (store.subagentGrant(mate.id, tool.name) !== null) return { ok: true, said: `It can already use ${tool.name}.` };
   const offered = actions ?? namesOnly(tool);
-  if (offered.length === 0) return { ok: false, said: `${tool.name} didn't say what it can do. Test it on the Tools page, then try again.` };
+  if (offered.length === 0) return { ok: false, said: `${tool.name} didn't say what it can do. ${options.problem === undefined ? "" : `${options.problem} `}Test it on the Tools page, then try again.` };
   store.saveSubagentGrant({ subagent: mate.id, tool: tool.name, ...withActions({}, offered), listedAt: actions === null ? null : now.toISOString() }, by, now);
   const free = offered.filter(one => defaultRule(one).use === "free").length;
   return { ok: true, said: `It can use ${tool.name} now: ${free} of its ${offered.length} action${offered.length === 1 ? "" : "s"} freely (the ones that only read), and the rest after a person approves each call. Change that under Tools.` };

@@ -13,7 +13,7 @@ import { openStore, type Store, type SubagentRow } from "./store.js";
 import { addApprover } from "./scope.js";
 import { run as exec } from "./exec.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
-import { addToolTo, validateToolSpec } from "./project-tools.js";
+import { addToolTo, projectToolsOf, validateToolSpec } from "./project-tools.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { grantTool, refreshGrants, revokeTool, ruleFor, setToolRules } from "./subagent-tools.js";
 import { SUBAGENT_TEMPLATES, type TurnRequest, type TurnRunner } from "./subagents.js";
@@ -62,7 +62,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   mate = store.subagentByHandle(repo, "maya")!;
   // Without the person's proof a grant is refused; with it, made.
   expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir })).toMatchObject({ ok: false, said: expect.stringContaining("takes your password") });
-  expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).toMatchObject({ ok: true });
+  expect(await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED)).toEqual({ ok: true, said: expect.any(String) });
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -82,6 +82,14 @@ function turns(...answers: Record<string, unknown>[]): TurnRunner & { prompts: s
 const io = (subagent: TurnRunner): StepIo => ({ gh: exec, git: exec, shell: exec, fetch, dir, scratch: join(dir, "scratch"), base: "main", toolHome: dir, subagent });
 const made = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as { name: string; arguments: Record<string, unknown> }) : [];
 const cardFor = (title: string) => store.addFlowCard({ flow, title, description: "From priya@example.com", stage: "maya", by: "alex", byKind: "person" }, T0);
+
+test("a tool that can't be listed says why, never with its secret", async () => {
+  revokeTool(store, mate, "shop", "alex", T0);
+  const [tool] = projectToolsOf(store, repo);
+  writeFileSync(tool!.spec.args[0]!, `process.stderr.write("No such shop: " + process.env.SHOP_KEY, () => process.exit(3));`);
+  const { said } = await grantTool(store, mate, "shop", "alex", T0, { toolHome: dir }, PROVED);
+  expect(said).toMatch(/^shop didn't say what it can do\. It stopped before listing its tools \(exit 3\): No such shop: \[secret\]\. Test it on the Tools page/);
+});
 
 test("reading is free and the rest asks first, until its manager says otherwise; a limit holds in code", () => {
   const grant = store.subagentGrant(mate.id, "shop")!;
