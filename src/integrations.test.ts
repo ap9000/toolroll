@@ -247,12 +247,16 @@ test("a render never waits on an integration check: the page answers while every
     writeFileSync(join(dir, "telegram-token"), `${BOT_TOKEN}\n`, { mode: 0o600 });
     const other = new DatabaseSync(join(dir, "orders.db"));
     other.exec("BEGIN IMMEDIATE");
-    // The other writer lets go from a timer here: a save that held this process while it waited could never see it let go.
-    const release = setTimeout(() => { other.exec("ROLLBACK"); }, 400);
+    // The other writer lets go only once this process has gone on for 200 turns after the check answered: a save that held
+    // the process while it waited would never see it let go.
+    let turns = 0;
+    const turn = () => { turns += 1; if (turns < 200) setImmediate(turn); else if (other.isOpen) other.exec("ROLLBACK"); };
+    const answered = (async () => { setImmediate(turn); return new Response(JSON.stringify({ ok: true, result: { username: "shop_alerts_bot" } })); }) as typeof fetch;
     try {
-      const list = await checkIntegrations(io(), ["telegram"]);
+      const list = await checkIntegrations(io({ fetch: answered }), ["telegram"]);
       expect(one(list, "telegram")).toMatchObject({ checked: true, state: "connected" });
-    } finally { clearTimeout(release); other.close(); }
+      expect(turns).toBe(200);
+    } finally { other.close(); }
   }, 30_000);
 
   test("scrubbing removes token shapes", () => {

@@ -79,7 +79,8 @@ describe("flow gallery", () => {
     store.upsertProject(repo, "shop", T0, { remoteUrl: "https://github.com/alex/shop.git" });
     for (const template of [...GALLERY, BLANK]) {
       const preview = previewGallery(store, template, repo, SAMPLE, "alex", T0);
-      const installed = useGalleryTemplate(store, template, repo, SAMPLE, { ...input, previewed: preview.digest,
+      // Named after the preview was drawn: the name is typed beside the button, so it creates at once.
+      const installed = useGalleryTemplate(store, template, repo, SAMPLE, { ...input, previewed: preview.digest, name: `My ${template.name}`,
         ...(galleryAdmitsAnyone(template) ? { widening: "proved" as const } : {}) });
       if (!installed.ok) throw Error(installed.said);
       const starts = store.flowTriggers(installed.flow).map(row => describeTrigger(triggerConfigOf(row)!, store));

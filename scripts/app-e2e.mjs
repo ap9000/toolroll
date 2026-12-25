@@ -4790,7 +4790,9 @@ await journey("pages", SCRIPTED, "The demo starts with flows already moving, and
     await visitor.fill('input[name="name"]', started.login.name); await visitor.fill('input[name="token"]', password);
     await Promise.all([visitor.waitForNavigation(), visitor.press('input[name="token"]', "Enter")]);
     await visitor.goto(`${started.url}/flows`);
-    const text = await visitor.locator("body").innerText();
+    await visitor.getByLabel("Project", { exact: true }).selectOption({ label: "web-console" });
+    await visitor.locator("[data-workflow-picker] [data-flow]", { hasText: "Support desk" }).waitFor();
+    const text = await visitor.locator("[data-workflow-picker]").innerText();
     await context.close();
     if (!/Customer replies/.test(text) || !/Support desk/.test(text)) throw new Error(`the demo's flows: ${text.slice(0, 300)}`);
   } finally { await stopGroups([demo.pid]); }
@@ -5899,17 +5901,16 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
   const install = fresh.laptop, on = install.page;
   try {
     if (laptopRows("SELECT COUNT(*) AS n FROM web_session WHERE authority = 'local-owner'")[0].n === 0) await on.goto(install.link);
-    // Flows → Try an example: making a flow is more than attended work on a task, which a local owner can't do.
+    // Workflows: making one is more than attended work on a task, which a local owner can't do.
     const flowsBefore = laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n;
-    const tryExample = async () => {
-      await on.goto(`${install.base}/flows`);
-      const button = on.locator('form[action="/flows/example"] button[type="submit"]');
-      await waitFor(button, "Try an example", { timeoutMs: 15_000, seen: () => saysNow(on) });
-      return Promise.all([on.waitForNavigation(), button.click()]);
-    };
-    await tryExample();
+    await on.goto(`${install.base}/flows`);
+    await waitFor(on.locator("[data-workflow-picker] .wf-row").first(), "the workflow templates", { timeoutMs: 15_000, seen: () => saysNow(on) });
+    // The act itself, posted as the page would: refused with the same words, and nothing made.
+    const act = await on.request.post(`${install.base}/flows/example`, { form: { csrf: await csrfOf(on) }, headers: await keyedHeaders(on, { origin: install.base }), maxRedirects: 0 });
+    const words = await act.text();
+    if (act.status() !== 403 || !words.includes("Set a password to do this.")) throw new Error(`the refusal: ${act.status()} ${words.slice(0, 300)}`);
     const refused = await saysNow(on);
-    if (!refused.includes("Set a password to do this.")) throw new Error(`the refusal says: ${refused}`);
+    if (!refused.includes("Set a password to do this.")) throw new Error(`Workflows says: ${refused}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore) throw new Error("a refused act made a flow");
     const setLink = on.locator('a[href^="/password/set"]', { hasText: "Set a password" }).first();
     await waitFor(setLink, "Set a password", { timeoutMs: 10_000 });
@@ -5935,12 +5936,17 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     const sessions = laptopRows("SELECT authority FROM web_session");
     if (sessions.length !== 1 || sessions[0].authority !== "full") throw new Error(`after setting it, sessions are ${JSON.stringify(sessions)}`);
     if (laptopRows("SELECT password_set FROM approver")[0]?.password_set !== 1) throw new Error("the password wasn't recorded as set");
-    // The example flow drafts a reply to its sample card at once. The install stops a moment later, so the draft usually
-    // never starts; when it does, it is answered here, like every other model call in a scripted run.
-    script({ role: "draft", when: [/Do you ship to Canada\?/], answer: { text: "Hi Sam,\n\nYes, we ship to Toronto. Orders to Canada take about a week to arrive." } });
     // The act, again: now it goes through, as a full session with this browser's fresh key.
-    await tryExample();
-    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Try an example went to ${on.url()}: ${await saysNow(on)}`);
+    const picker = on.locator("[data-workflow-picker]"), search = await picker.locator(".wf-search").boundingBox();
+    // The list keeps the page's margins: it touches neither the sidebar nor the window's edge.
+    if (search === null || search.x < 208 + 16 || search.x + search.width > on.viewportSize().width - 16) throw new Error(`the list runs to the edge: ${JSON.stringify(search)}`);
+    await picker.locator(".wf-row", { hasText: "Coding workflow" }).first().click();
+    await picker.getByRole("textbox").first().fill("Shop replies");
+    await picker.getByRole("button", { name: "Review", exact: true }).click();
+    await picker.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await picker.getByText("Workflow created.", { exact: true }).waitFor();
+    await Promise.all([on.waitForNavigation(), picker.getByRole("link", { name: "Open", exact: true }).click()]);
+    if (!/^\/flows\/\d+/.test(new URL(on.url()).pathname)) throw new Error(`Open went to ${on.url()}: ${await saysNow(on)}`);
     if (laptopRows("SELECT COUNT(*) AS n FROM flow")[0].n !== flowsBefore + 1) throw new Error("no flow was made after setting a password");
     await bothSizes(on, "11-act-done", "easy-start");
     return { password: "set", flow: new URL(on.url()).pathname };

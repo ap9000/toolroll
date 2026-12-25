@@ -75,7 +75,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   function sendGalleryUse(response: ServerResponse, who: Who, template: NonNullable<ReturnType<typeof galleryTemplateOf>>, projects: readonly string[], repo: string, given: GalleryAnswers | null, name: string, notice: string | null, said: string | null = null): void {
     const answers = given ?? galleryDefaults(store, template, repo);
     let preview: GalleryPreview | null = null, problem = notice;
-    try { preview = previewGallery(store, template, repo, answers, who.name, clock(), name); }
+    try { preview = previewGallery(store, template, repo, answers, who.name, clock()); }
     catch (error) { problem = error instanceof Error ? error.message : "That can't be made here."; }
     const diagram = preview?.built.definition ?? galleryDiagram(template);
     const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo));
@@ -173,13 +173,13 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   async function flowsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
-    const flows = who.via === "cookie" && who.role === "approver" ? [] : store.listFlows(projects);
+    const picks = who.via === "cookie" && who.role === "approver", flows = picks ? [] : store.listFlows(projects);
     return sendScreen(response, 200, {
       title: "Workflows",
       body: html``,
       chrome: chromeFor(project, "flows"),
       workspace: {
-        view: flowsListViewData(store, flows, projects, who.via === "cookie" && who.role === "approver", url.searchParams.get("problem"), url.searchParams.get("project"), clock()),
+        view: flowsListViewData(store, flows, projects, picks, url.searchParams.get("problem"), url.searchParams.get("project") ?? (picks ? project : null), clock()),
       },
     });
   }

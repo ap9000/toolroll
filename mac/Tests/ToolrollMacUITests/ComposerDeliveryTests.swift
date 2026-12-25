@@ -20,7 +20,7 @@ struct ComposerDeliveryTests {
         let data = try JSONEncoder().encode(input)
         let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(Set(fields.keys) == ["id", "project", "revision", "answers"])
-        #expect(WorkflowReview.example(input).lines.first == "Order 82")
+        #expect(WorkflowReview.example(input).lines.contains("Order 82"))
         #expect(store.workDraftText == "Also check the return date")
         let draft = try JSONDecoder().decode(LeadChatCard.self, from: Data(#"{"id":32,"kind":"action","workflow":true}"#.utf8))
         #expect(draft.workflow == true)

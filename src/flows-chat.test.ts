@@ -144,6 +144,19 @@ describe("the lead builds and runs a flow", () => {
   };
   const confirm = (id: number) => confirmLeadProposal(store, who, id, now, { authority: "full", via: "telegram", evidenceRoot: root });
 
+  test("the workflow list opens on the project whose workflow changed last, never one the person can't see", () => {
+    const drawing = JSON.stringify(flowFromSteps([{ title: "Check", kind: "inbox" }]));
+    const [first, last, hidden] = ["a-first", "z-last", "hidden"].map(name => { const at = join(root, name); mkdirSync(at); return at; }) as [string, string, string];
+    const verified = verifyApproverStanding(store, "operator", store.accountOf("operator")!.generation, [first, last]);
+    if (!verified.ok) throw Error("identity");
+    const named = (list: ReturnType<typeof workflowList>) => list.projects.find(one => one.id === list.project)!.name;
+    expect(named(workflowList(store, verified.who))).toBe("a-first");
+    store.createFlow({ repo: last, name: "Returns", by: who.name, definitionJson: drawing }, now);
+    store.createFlow({ repo: hidden, name: "Private", by: who.name, definitionJson: drawing }, new Date(now.getTime() + 60_000));
+    expect(named(workflowList(store, verified.who))).toBe("z-last");
+    expect(named(workflowList(store, verified.who, first))).toBe("a-first");
+  });
+
   test("workflow rows preserve reviewed values and only the drawing supplies steps", () => {
     const id = store.createFlow({ repo, name: "Returns", by: who.name, definitionJson: JSON.stringify(flowFromSteps([
       { title: "Check the receipt", kind: "inbox" },

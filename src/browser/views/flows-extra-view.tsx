@@ -81,7 +81,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
       <KPageHeader title="Workflows" right={<>{more}{making && <KLinkButton variant="primary" sm lead="plus" label="New workflow" href="/flows/new" />}</>} />
       <div className="fl-pbar k-phone-only">{more}{making && <KLinkButton label="New workflow" href="/flows/new" />}</div>
       {view.problem && <KNotice>{view.problem}</KNotice>}
-      {making ? <WorkflowPicker project={view.scope} /> : view.groups.flatMap(group => group.rows).map(row =>
+      {making ? <KDoc><WorkflowPicker project={view.scope} /></KDoc> : view.groups.flatMap(group => group.rows).map(row =>
         <KRow key={row.id} href={row.href} chip={row.chip.label} title={row.name} desc={row.desc} meta={row.projectName} />)}
       {!making && !view.totalFlows && <KEmpty title="No workflows yet." />}
 

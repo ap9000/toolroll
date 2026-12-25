@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useRef, useState } from "react";
 import type { WorkflowList, WorkflowReview, WorkflowResult, WorkflowSelection, WorkflowRow } from "../workflow-start.js";
 import { keyed } from "./mutation-key.js";
 import { FormToken } from "./ui/post-form.js";
+import { ReauthProof } from "./ui/step-up.js";
 import { KButton, KDisclose, KField, KFilter, KIcon, KLinkButton, KNote, KNotice, KOverlay, KSelect, KTextarea } from "./ui/kit/index.js";
 import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import { move } from "./canvas/pane.js";
@@ -31,6 +32,9 @@ function Review({ review }: { review: WorkflowReview }) {
     {!review.nonce && <KNote>Demo only</KNote>}
   </>;
 }
+
+/** Without a password yet: the way to set one, then back here. */
+const SignInFully = () => <ReauthProof kind="typed-password" field="password"><KNote>Sign in fully to start a workflow.</KNote></ReauthProof>;
 
 export default function WorkflowPicker({ trigger, project, proposal, close, changed }: Props) {
   const csrf = useContext(FormToken);
@@ -147,7 +151,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
                 if (field === i) { fail(""); highlight(undefined); }
                 edit(answers.map((v, j) => j === i ? e.target.value : v));
               }} />}</KField>)
-          : <KNote>Sign in fully to start a workflow.</KNote>}
+          : <SignInFully />}
         <KDisclose summary="About this workflow">
           <div>{row.detail ?? row.summary}</div>
           {!row.template && <KNote>{row.state}</KNote>}
@@ -157,7 +161,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
       : !list ? busy && !retrying && <span role="status" aria-label="Loading workflows" className="k-spin" />
       : <>
         {list.projects.length > 1 && <KSelect aria-label="Project" disabled={busy} value={list.project} items={list.projects.map(p => [p.id, p.name] as const)} onChange={e => void load(e.target.value)} />}
-        {!list.canAct && <KNote>Sign in fully to start a workflow.</KNote>}
+        {!list.canAct && <SignInFully />}
         {!list.rows.length ? <KNote>No workflows yet. Describe one to the Lead.</KNote> : <div className="wf-search">
           <KFilter label="Search workflows" value={query} onChange={search} />
           {query && <KButton variant="ghost" iconOnly="x" label="Clear search" onClick={() => {

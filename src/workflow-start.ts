@@ -55,7 +55,10 @@ const scheduleWords = (value: string) => describeSchedule(parseSchedule(value)!)
 export function workflowList(store: Store, who: VerifiedApprover, project?: string, offset = 0): WorkflowList {
   if (!Number.isSafeInteger(offset) || offset < 0) throw Error(changed);
   const repos = projectsFor(store, who);
-  const repo = project ? repos.find(r => hash(r) === project || r === project) : repos[0];
+  // With none chosen: the project whose workflow changed last, not the first by name.
+  const latest = () => store.handle.prepare("SELECT repo FROM flow WHERE state='active' AND repo IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC, id DESC LIMIT 1")
+    .get(JSON.stringify(repos))?.["repo"];
+  const repo = project ? repos.find(r => hash(r) === project || r === project) : latest() as string | undefined ?? repos[0];
   if (project && !repo) throw Error("Choose an available project.");
   const projects = repos.slice(0, 100).map(r => ({ id: hash(r), name: projectName(r).slice(0, 200) }));
   if (!repo) return { projects, project: "", rows: [], more: false };

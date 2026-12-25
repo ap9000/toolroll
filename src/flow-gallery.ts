@@ -655,12 +655,12 @@ export function galleryDiagram(template: GalleryTemplate): FlowDefinition {
 export type GalleryPreview = { built: GalleryBuilt; startsFrom: string[]; steps: string[]; tools: GalleryTool[]; digest: string };
 
 /** What using a template will do, in words, before anything is made: its triggers checked as the flow will have them. Throws. */
-export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, _now: Date, name = template.name): GalleryPreview {
-  const { built, startsFrom, steps, digest } = resolveGallery(store, template, repo, given, actor, name);
+export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, _now: Date): GalleryPreview {
+  const { built, startsFrom, steps, digest } = resolveGallery(store, template, repo, given, actor);
   return { built, startsFrom, steps, digest, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo)) };
 }
 
-function resolveGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, name: string) {
+function resolveGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string) {
   const built = buildFromGallery(store, template, repo, given);
   const starts = built.triggers.map(trigger => validateTriggerConfig({ ...trigger, zone: trigger.zone ?? built.definition.start },
     { store, flow: { id: 0, repo }, definition: built.definition, actor }));
@@ -670,7 +670,8 @@ function resolveGallery(store: Store, template: GalleryTemplate, repo: string, g
     const what = script.existing ? `Uses the ${script.name} script · version ${script.version}` : `Adds the ${script.name} script`;
     steps.push(`${what} · up to ${script.timeoutMinutes} minutes${script.held ? " · Awaiting approval" : ""}\n${script.body}`);
   }
-  const digest = createHash("sha256").update(JSON.stringify([template.id, repo, actor, name, built.answers, built.definition, starts, built.scripts, startsFrom, steps])).digest("hex").slice(0, 24);
+  // Not the name: it is typed beside the button that creates it, so there is nothing about it to preview.
+  const digest = createHash("sha256").update(JSON.stringify([template.id, repo, actor, built.answers, built.definition, starts, built.scripts, startsFrom, steps])).digest("hex").slice(0, 24);
   return { built, starts, startsFrom, steps, digest };
 }
 
@@ -687,7 +688,7 @@ export function useGalleryTemplate(store: Store, template: GalleryTemplate, repo
     const name = (input.name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || template.name;
     let hook = false;
     const flow = store.transact(() => {
-      const { built, starts, digest } = resolveGallery(store, template, repo, given, input.by, name);
+      const { built, starts, digest } = resolveGallery(store, template, repo, given, input.by);
       if (input.previewed !== digest) throw Error("This workflow changed. Check the preview before creating it.");
       for (const script of built.scripts) if (!script.existing) {
         const saved = saveScript(store, repo, { name: script.name, about: script.about, body: script.body, timeoutMinutes: script.timeoutMinutes }, input.by, input.now);
