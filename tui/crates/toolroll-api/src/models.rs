@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737";
+    "f68ecea400c570aa8c7fcd6b5ad9aea188feca95f919bdbf8dc0cb48d8e8a61a";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1224,6 +1224,15 @@ pub struct AgentsRead {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReviewSuggestion {
+    pub provider: String,
+    pub model: String,
+    pub words: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelOption {
     pub value: String,
     pub label: String,
@@ -1261,6 +1270,8 @@ pub struct AgentPreset {
 pub struct ModelsRead {
     pub version: u32,
     pub can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_suggestion: Option<ReviewSuggestion>,
     pub digest: String,
     pub problem: Option<String>,
     pub roles: Vec<ModelRole>,

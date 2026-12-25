@@ -5,6 +5,7 @@ import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-serv
 import { applyModelChoices, browserWords, rowAt, SLOTS, stateDigest, withRepairFollowing } from "../model-choices.js";
 import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lead.js";
 import type { ServerRuntime } from "../server/runtime.js";
+import { reviewSuggestion } from "../server/review-suggestion.js";
 import type { createSettingsHandlers } from "../server/settings.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { verifyPasskeyAction, type PasskeyAssertionProof } from "./passkey-gate.js";
@@ -74,10 +75,13 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       const pair = resolved.ok && resolved.source !== "default" ? resolved.spec : rowAt(store, scope, slot);
       return { role: slot.phase, provider: pair?.provider ?? null, model: pair?.model ?? null, overridden: repo !== null && rowAt(store, scope, slot) !== null };
     });
+    const catalog = canChange ? catalogOf(p, scope) : [];
+    const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
     return { version: 1, project, projects, canChange, digest,
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null, overridden: projectLead(store, repo) !== null }],
-      catalog: canChange ? catalogOf(p, scope) : [] };
+      catalog, ...(offer && catalog.some(group => group.provider === offer.provider && group.roles.includes("review") &&
+        group.options.some(option => option.value === offer.model)) ? { reviewSuggestion: offer } : {}) };
   }
 
   function derive(p: Phone, params: Params) {

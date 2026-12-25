@@ -218,6 +218,7 @@ const PATH_TYPE_NAMES = {
   "responses.agents.agents[].build": { rust: "AgentBuildUse", swift: "AgentBuildUse" },
   "responses.agents.firstTask": { rust: "FirstTask", swift: "FirstTaskAgent" },
   "responses.models": { rust: "ModelsRead", swift: "ModelsReadResponse" },
+  "responses.models.reviewSuggestion": { rust: "ReviewSuggestion", swift: "ReviewSuggestion" },
   "responses.models.roles[]": { rust: "ModelRole", swift: "ModelRoleSummary" },
   "responses.models.roles[].choices[]": { rust: "ModelChoice", swift: "ModelChoice" },
   "responses.models.roles[].choices[].models[]": { rust: "ModelOption", swift: "ModelOption" },

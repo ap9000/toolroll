@@ -10,6 +10,7 @@ import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
+import struct ToolrollShared.ReviewSuggestion
 import struct ToolrollShared.WorkActivity
 import struct ToolrollShared.TurboStep
 import enum ToolrollShared.WorkStatusKind
@@ -556,7 +557,7 @@ public final class WorkbenchStore {
     public var modelPasswordPrompt: String?
     public var modelChangeError: String?
     public var isCheckingModelCatalog: Bool = false
-    private var pendingModelFields: [String: String]?
+    private var pendingModelFields: (fields: [String: String], digest: String?)?
     public private(set) var candidatesResponse: CandidatesListResponse?
     public private(set) var diffResponse: ResultDiffResponse?
     public private(set) var selectedDiffPath: String?
@@ -4023,11 +4024,27 @@ public final class WorkbenchStore {
     }
 
     public func retryPendingModelChange(password: String) async {
-        guard let fields = pendingModelFields else { return }
-        await submitModelFields(fields, friendlyLabel: "model selection", password: password)
+        guard let pending = pendingModelFields else { return }
+        await submitModelFields(pending.fields, friendlyLabel: "model selection", password: password, digest: pending.digest)
     }
 
-    private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "") async {
+    func respondToReviewSuggestion(_ offer: ToolrollShared.ReviewSuggestion, digest: String, dismiss: Bool) async {
+        guard let client, modelsRead.digest == digest, modelsRead.canChange,
+              offer == modelsRead.reviewSuggestion, busyLabel == nil else { return }
+        if !dismiss {
+            await submitModelFields(["review": "\(offer.provider)|\(offer.model)"], friendlyLabel: offer.model, digest: modelsRead.digest)
+            return
+        }
+        busyLabel = "Dismissing…"
+        defer { busyLabel = nil }
+        modelChangeError = nil
+        do {
+            try await client.dismissReviewSuggestion()
+            modelsRead = try await client.fetchModels()
+        } catch { modelChangeError = error.localizedDescription }
+    }
+
+    private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "", digest: String? = nil) async {
         busyLabel = "Switching to \(friendlyLabel)…"
         modelChangeError = nil
         defer { busyLabel = nil }
@@ -4051,9 +4068,8 @@ public final class WorkbenchStore {
 
         guard let client else { return }
         do {
-            let latest = (try? await client.fetchModels()) ?? modelsRead
-            modelsRead = latest
-            let reply = try await client.updateModels(digest: latest.digest, fields: fields, password: password)
+            if digest == nil { modelsRead = (try? await client.fetchModels()) ?? modelsRead }
+            let reply = try await client.updateModels(digest: digest ?? modelsRead.digest, fields: fields, password: password)
             modelPasswordPrompt = nil
             modelChangeError = nil
             pendingModelFields = nil
@@ -4063,7 +4079,7 @@ public final class WorkbenchStore {
             }
         } catch let error as ToolrollClientError where handleSignInRefusal(error) {
         } catch ToolrollClientError.passwordRequired(let msg) {
-            pendingModelFields = fields
+            pendingModelFields = (fields, digest)
             modelPasswordPrompt = msg
             modelChangeError = nil
         } catch {

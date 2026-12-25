@@ -433,6 +433,7 @@ export type AcpCheckSectionView = {
 };
 
 export type ModelsView = {
+  reviewSuggestion?: import("./contracts/engine-api.js").ModelsRead["reviewSuggestion"];
   runtimes: RuntimeState[];
   watch: WatchState;
   steps: StepRow[];

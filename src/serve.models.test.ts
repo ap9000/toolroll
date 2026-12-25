@@ -30,6 +30,7 @@ import { setOwnerMode } from "./owner-mode.js";
 import { runOperate } from "./operate.js";
 
 let dir: string, repo: string, store: Store, server: Server, password: string;
+let codexSignedIn: boolean;
 const host = "127.0.0.1:49211";
 
 beforeEach(() => {
@@ -39,7 +40,11 @@ beforeEach(() => {
   const added = addApprover(store, "alex", new Date());
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
-  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, allowedHosts: [host], terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
+  codexSignedIn = true;
+  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], configDir: dir, allowedHosts: [host], terminalHost: null,
+    connectionHome: dir, connectionProbe: async (file: string) => ({ code: file === "codex" && !codexSignedIn ? 1 : 0,
+      stdout: file !== "codex" ? JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }) : codexSignedIn ? "Logged in using ChatGPT" : "Not logged in",
+      stderr: "", timedOut: false, notFound: false }) } as Parameters<typeof createDecisionServer>[0]);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -61,6 +66,50 @@ const post = async (headers: Record<string, string>, path: string, body: URLSear
   return { status: response.status, location: decodeURIComponent(response.headers.get("location") ?? "") };
 };
 const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.phase}:${one.model}`);
+
+test("a second signed-in agent is an offer only, saved through the model guard or dismissed across sessions", async () => {
+  const owner = store.listApprovers()[0]!.name;
+  const cookie = await login(owner, password);
+  const now = new Date();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, owner, now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, owner, now);
+  const before = await page(cookie);
+  expect(before.reviewSuggestion).toBeUndefined();
+  const csrf = before.csrf;
+  expect((await post({ cookie }, "/engine/agents/check", new URLSearchParams({ csrf }))).status).toBe(200);
+  const offered = await page(cookie);
+  expect(offered.reviewSuggestion).toMatchObject({ provider: "codex", model: expect.any(String) });
+  const engine = async (suffix: string) => JSON.parse((await serverRequest(server, "/engine/models" + suffix, { host, cookie })).body);
+  expect((await engine("")).reviewSuggestion).toBeUndefined();
+  expect((await engine("?reviewSuggestion=1")).reviewSuggestion).toEqual(offered.reviewSuggestion);
+  const check = () => post({ cookie }, "/settings/connection/check", new URLSearchParams({ csrf, provider: "codex" }));
+  codexSignedIn = false;
+  await check();
+  expect((await page(cookie)).reviewSuggestion).toBeUndefined();
+  codexSignedIn = true;
+  await check();
+  expect((await page(cookie)).reviewSuggestion).toEqual(offered.reviewSuggestion);
+  expect(store.reviewSwitch(repo, now).on).toBe(false);
+  const review = "codex|" + offered.reviewSuggestion!.model;
+  const save = (proof: string) => post({ cookie }, "/settings/models/agent", new URLSearchParams({ csrf, digest: offered.scope.digest, review, password: proof }));
+  expect((await save("")).location).toContain("problem=");
+  expect(store.reviewSwitch(repo, now).on).toBe(false);
+  expect((await save(password)).location).toContain("said=");
+  expect(store.reviewSwitch(repo, now).on).toBe(true);
+  expect((await page(cookie)).reviewSuggestion).toBeUndefined();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "codex", offered.reviewSuggestion!.model, owner, now);
+  expect((await page(cookie)).reviewSuggestion?.provider).toBe("claude");
+  store.setReviewSwitch(repo, false, owner, now);
+  expect((await page(cookie, "/settings/models?scope=" + encodeURIComponent(repo))).reviewSuggestion).toBeUndefined();
+  const previous = rows();
+  const dismiss = (token: string) => post({ cookie }, "/settings/models/not-now", new URLSearchParams({ csrf: token, id: "review-default" }));
+  expect((await dismiss("")).status).toBe(403);
+  expect((await dismiss(csrf)).location).toContain("said=");
+  expect((await page(await login(owner, password))).reviewSuggestion).toBeUndefined();
+  expect((await engine("?reviewSuggestion=1")).reviewSuggestion).toBeUndefined();
+  expect(store.reviewSwitch(repo, now).on).toBe(false);
+  expect(rows()).toEqual(previous);
+});
 
 test("the editor's save: forged, foreign, bearer, ended and limited callers change nothing; the operator's password saves", async () => {
   const cookie = await login("alex", password);

@@ -728,7 +728,7 @@ impl Client {
     /// The installation's planner, builder and reviewer and what each may be (GET /engine/models).
     pub async fn models(&self) -> Result<ModelsRead, ApiError> {
         versioned(
-            self.get::<ModelsRead>("/engine/models", "the models")
+            self.get::<ModelsRead>("/engine/models?reviewSuggestion=1", "the models")
                 .await?,
             |r| r.version,
         )

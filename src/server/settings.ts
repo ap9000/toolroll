@@ -169,6 +169,7 @@ import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleCh
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { dismissReviewSuggestion, reviewSuggestion } from "./review-suggestion.js";
 import { isEffortLevel } from "../contracts/provider.js";
 import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
@@ -460,7 +461,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     });
     return sendScreen(response, 200, settingsViewScreen("Models", {
       kind: "settings-models",
-      view: { ...view, facts: approvalFactsNow() },
+      view: { ...view, facts: approvalFactsNow(), reviewSuggestion: view.canManage && !view.preview
+        ? reviewSuggestion(runtime, who.name, view.scope.value === INSTALLATION_SCOPE ? null : view.scope.value, now) : undefined },
       projects: consoleProjects().map(repo => ({ repo, name: projectName(repo) })),
       repo: view.scope.value,
       providerKeys,
@@ -3493,6 +3495,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("models", {
       version: ENGINE_API_VERSION, canChange, digest: stateDigest(store, INSTALLATION_SCOPE), problem: checked.kind === "ok" ? null : browserWords(checked.problem),
       roles, defaultAgent: build?.provider ?? null, presets,
+      // Older terminal clients reject unknown fields.
+      ...(canChange && ctx.url.searchParams.get("reviewSuggestion") === "1"
+        ? { reviewSuggestion: reviewSuggestion(runtime, who.name, null, now) } : {}),
     })));
   }
   /** One save of the whole editor: every role at the scope, sets and clears, as one change. */
@@ -3716,6 +3721,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const repo = body.get("scope") ?? "";
     const back = (key: "said" | "problem", words: string) => redirect(response, `/settings/models?scope=${encodeURIComponent(repo)}&${key}=${encodeURIComponent(words)}#models-suggested`);
     if (["scope", "password", "id", "rule"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    if (kind === "not-now" && body.get("id") === "review-default" && !repo) {
+      const door: RuleDoor = who.authority === "local-owner" ? { kind: "local-owner", actor: who.name } : { kind: "person", person: modelsAuthority(who, "session") };
+      const done = dismissReviewSuggestion(store, door);
+      return modelsBack(response, INSTALLATION_SCOPE)(done ? "said" : "problem", done ? "Suggestion dismissed." : "Couldn’t dismiss the suggestion. Reload and try again.");
+    }
     if (!consoleProjects().includes(repo) || !store.accountCanAccess(who.name, repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/models");
     let door: RuleDoor;
     if (kind === "accept" || kind === "keep" || kind === "suggest-on" || kind === "try") {

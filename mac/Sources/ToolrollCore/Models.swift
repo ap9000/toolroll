@@ -1992,6 +1992,7 @@ public struct ModelRoleSummary: Codable, Sendable, Equatable, Identifiable {
 public struct ModelsReadResponse: Codable, Sendable, Equatable {
     public let version: Int
     public let canChange: Bool
+    public let reviewSuggestion: ToolrollShared.ReviewSuggestion?
     public let digest: String
     public let problem: String?
     public let defaultAgent: String?
@@ -2012,6 +2013,7 @@ public struct ModelsReadResponse: Codable, Sendable, Equatable {
         self.digest = digest
         self.problem = problem
         self.defaultAgent = defaultAgent
+        self.reviewSuggestion = nil
         self.roles = roles
         self.presets = presets
     }
@@ -2023,6 +2025,7 @@ public struct ModelsReadResponse: Codable, Sendable, Equatable {
         digest = try c.decodeIfPresent(String.self, forKey: .digest) ?? ""
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         defaultAgent = try c.decodeIfPresent(String.self, forKey: .defaultAgent)
+        reviewSuggestion = try c.decodeIfPresent(ToolrollShared.ReviewSuggestion.self, forKey: .reviewSuggestion)
         roles = try c.decodeIfPresent([ModelRoleSummary].self, forKey: .roles) ?? []
         presets = try c.decodeIfPresent([AgentPreset].self, forKey: .presets) ?? []
     }

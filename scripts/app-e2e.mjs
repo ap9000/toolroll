@@ -3361,6 +3361,51 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
           candidates: resolved.candidates, size: { size: "large", risky: false, source: "heuristic", reason: "" } });
         const planner = legOf(route, "plan");
         if (planner.model !== exact || planner.effort !== pick.efforts.at(-1)) throw Error("Large tasks still use the old planner");
+        // Two signed-in agents. Merely reading the suggestion leaves the saved route alone.
+        const prior = await saved();
+        const check = await on.request.post(fixture.base + "/engine/agents/check", {
+          headers: await keyedHeaders(on, { origin: fixture.base }), form: { csrf: prior.csrf },
+        });
+        if (!check.ok()) throw Error("Could not check the fixture agents");
+        await on.goto(url);
+        await untilHydrated(on);
+        const offered = await saved();
+        if (prior.scope.digest !== offered.scope.digest || offered.reviewSuggestion?.provider !== "codex") throw Error("Expected a Codex offer without a model change");
+        const use = mode(offered.reviewSuggestion.action);
+        await use.scrollIntoViewIfNeeded();
+        await inspectModels(on, name + "-review-offer");
+        if (colorScheme === "dark") {
+          await mode("Dismiss").click();
+          await use.waitFor({ state: "hidden" });
+          await on.goto(url);
+          await untilHydrated(on);
+          if (await use.count() || (await saved()).scope.digest !== prior.scope.digest) throw Error("Dismissal failed or changed models");
+        } else {
+          if (viewport.width === 390) {
+            const enabled = await on.request.post(fixture.base + "/settings/passwordless", {
+              headers: await keyedHeaders(on, { origin: fixture.base }), maxRedirects: 0,
+              form: { csrf: prior.csrf, action: "on", password: OWNER.password },
+            });
+            if (!enabled.headers().location?.includes("said=")) throw Error("Couldn’t set up one-click approvals");
+            await on.reload();
+            await untilHydrated(on);
+            await Promise.all([on.waitForEvent("load"), use.click()]);
+            await untilHydrated(on);
+          } else {
+            await use.press("Enter");
+            await saveModels(on, "wrong-password", true);
+            if ((await saved()).scope.digest !== prior.scope.digest) throw Error("A refused review choice was saved");
+            await inspectModels(on, name + "-review-refused");
+            await saveModels(on, OWNER.password);
+          }
+          const accepted = await saved();
+          const review = accepted.steps.find(step => step.key === "review");
+          if (accepted.reviewSuggestion || review.own?.provider !== "codex" || review.own.model !== offered.reviewSuggestion.model ||
+              review.slots[0].own?.provider !== "claude" || accepted.steps.find(step => step.key === "build").effective.provider !== "claude") {
+            throw Error("Only the default reviewer should have changed");
+          }
+          await inspectModels(on, name + "-review-saved");
+        }
         if (errors.length) throw Error(errors.join("\n"));
         results.push({ colorScheme, models: shown.length, build: pick.label, effort: word, largePlan: planner.model });
       } finally {

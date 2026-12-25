@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737"
+    public static let engineContractDigest = "f68ecea400c570aa8c7fcd6b5ad9aea188feca95f919bdbf8dc0cb48d8e8a61a"
     public static let engineAPIVersion = 1
 }
 
@@ -2179,6 +2179,20 @@ public struct AgentsReadResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct ReviewSuggestion: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+    public let words: String
+    public let action: String
+
+    public init(provider: String, model: String, words: String, action: String) {
+        self.provider = provider
+        self.model = model
+        self.words = words
+        self.action = action
+    }
+}
+
 public struct ModelOption: Codable, Equatable, Sendable {
     public let value: String
     public let label: String
@@ -2237,15 +2251,17 @@ public struct AgentPreset: Codable, Equatable, Sendable, Identifiable {
 public struct ModelsReadResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let canChange: Bool
+    public let reviewSuggestion: ReviewSuggestion?
     public let digest: String
     public let problem: String?
     public let roles: [ModelRoleSummary]
     public let defaultAgent: String?
     public let presets: [AgentPreset]
 
-    public init(version: Int = 1, canChange: Bool, digest: String, problem: String? = nil, roles: [ModelRoleSummary] = [], defaultAgent: String? = nil, presets: [AgentPreset] = []) {
+    public init(version: Int = 1, canChange: Bool, reviewSuggestion: ReviewSuggestion? = nil, digest: String, problem: String? = nil, roles: [ModelRoleSummary] = [], defaultAgent: String? = nil, presets: [AgentPreset] = []) {
         self.version = version
         self.canChange = canChange
+        self.reviewSuggestion = reviewSuggestion
         self.digest = digest
         self.problem = problem
         self.roles = roles

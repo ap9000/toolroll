@@ -608,6 +608,7 @@ export const agentsReadSchema = z.object({
 export const modelsReadSchema = z.object({
   version,
   canChange: z.boolean(),
+  reviewSuggestion: z.object({ provider: z.string(), model: z.string(), words: z.string(), action: z.string() }).optional(),
   digest: z.string(),
   problem: z.string().nullable(),
   roles: z.array(z.object({

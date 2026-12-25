@@ -1158,7 +1158,11 @@ public actor ToolrollClient {
     }
 
     public func fetchModels() async throws -> ModelsReadResponse {
-        try await send(try makeRequest(path: "/engine/models"), as: ModelsReadResponse.self)
+        try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
+    }
+
+    public func dismissReviewSuggestion() async throws {
+        _ = try await sendFormAct(path: "/settings/models/not-now", fields: [("id", "review-default")], defaultDone: "Suggestion dismissed.")
     }
 
     public func updateModels(digest: String, fields: [String: String], password: String = "") async throws -> String {
