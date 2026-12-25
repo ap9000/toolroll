@@ -3,7 +3,9 @@
  * its own. It takes its whole start from the parent over the IPC channel (never from arguments or the environment, so
  * the runner token is in no process listing), and stops when the parent says so or goes away.
  */
-import { parentMessage, startMessage, type ParentToRole, type RolePort, type RoleToParent } from "./up-processes.js";
+import { fileURLToPath } from "node:url";
+import { buildIdentity, parentMessage, startMessage, type ParentToRole, type RolePort, type RoleToParent } from "./up-processes.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 if (process.send === undefined || !process.connected) {
   process.stderr.write("This process is started by `toolroll up`; run `toolroll up` instead.\n");
@@ -21,7 +23,10 @@ process.emitWarning = ((warning: unknown, ...rest: unknown[]) => {
 const handlers: ((message: ParentToRole) => void)[] = [];
 const stops: ((hard: boolean) => void)[] = [];
 let stopRequested = false;
+let waiting = true;
 const stop = (hard: boolean): void => {
+  // Before runUpRole there is no database, engine or lease to drain. This also covers IPC loss during import.
+  if (waiting) process.exit(0);
   stopRequested = true;
   for (const one of stops) one(hard);
 };
@@ -45,11 +50,21 @@ process.once("disconnect", () => {
   setTimeout(() => { stop(true); setTimeout(() => process.exit(1), 5_000).unref(); }, 60_000).unref();
 });
 
-const start = await new Promise<unknown>(resolve => {
+const start = new Promise<unknown>(resolve => {
   const timer = setTimeout(() => resolve(null), 60_000);
   process.once("message", value => { clearTimeout(timer); resolve(value); });
 });
-const checked = startMessage(start);
+// Load the worker's command and long-running services while the console binds. Pin the module before loading
+// as well as checking it again in upRoleCommand: an update can replace the files while this process waits.
+const workerBuild = process.argv[2] === "worker"
+  ? buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./operate.ts" : "./operate.js", import.meta.url)))
+  : null;
+const loading = workerBuild === null ? null : import("./operate.js").then(async command => {
+  await import("./operate-services.js");
+  return command;
+});
+void loading?.catch(() => {}); // Report an import failure below only if the parent actually starts the worker.
+const checked = startMessage(await start);
 // The role named on the command line (for a process listing) and the one started must be the same.
 if (checked === null || checked.role !== process.argv[2]) {
   process.stderr.write("The start message from `toolroll up` was not understood.\n");
@@ -62,10 +77,17 @@ process.on("message", value => {
   for (const one of handlers) one(message);
 });
 
-const { runUpRole } = await import("./operate.js");
 let code = 1;
-try { code = await runUpRole(checked, port); }
-catch (error) { port.send({ type: "fatal", detail: error instanceof Error ? error.message : String(error) }); }
+try {
+  const { runUpRole, EXIT } = await (loading ?? import("./operate.js"));
+  waiting = false;
+  if (workerBuild !== null && checked.build !== workerBuild) {
+    port.send({ type: "failed", reason: "start", detail: "the worker loaded a different build from the one that started it" });
+    code = EXIT.refused;
+  } else {
+    code = await runUpRole(checked, port);
+  }
+} catch (error) { waiting = false; port.send({ type: "fatal", detail: error instanceof Error ? error.message : String(error) }); }
 // Everything this role owned is closed; leave promptly even if a stray handle lingers.
 if (process.connected) process.disconnect?.();
 setTimeout(() => process.exit(code), 200).unref();

@@ -8,17 +8,17 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { serverRequest } from "../test/server-request.js";
 import { raceWrite } from "../test/writer-race.js";
 import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
-import { createDecisionServer } from "./serve.js";
+import { createDecisionServer, type ServeOptions } from "./serve.js";
 import { openStore, shortWriterWait } from "./store.js";
 
 const start = new Date("2026-12-01T00:00:00Z");
 
-function consoleProbe(onBackgroundPass: () => void) {
+function consoleProbe(onBackgroundPass: () => void, extra: Partial<ServeOptions> = {}) {
   const root = mkdtempSync(join(tmpdir(), "probe-"));
   const file = join(root, "orders.db");
   const store = openStore(file);
   const server = createDecisionServer({ store, evidenceRoot: root, readWorkers: 0, repo: "/repo/main", clock: () => start,
-    backgroundChecks: true, onBackgroundPass });
+    backgroundChecks: true, onBackgroundPass, ...extra });
   onTestFinished(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();
@@ -26,6 +26,32 @@ function consoleProbe(onBackgroundPass: () => void) {
   });
   return { file, server, store, probe: () => serverRequest(server, "/healthz") };
 }
+
+test("sign-in is checked again while learning recovery is still waiting", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.stubEnv("PATH", ""); // No asynchronous executable searches during agent detection.
+  onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  const learning = Promise.withResolvers<"done">();
+  let recovering = false, asked = 0, passes = 0;
+  const { server } = consoleProbe(() => { passes++; }, {
+    clock: () => new Date(), backgroundChecksMs: 100,
+    learningRunner: () => { recovering = true; return learning.promise; },
+    connectionProbe: async file => {
+      if (file === "claude") asked++;
+      return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: true };
+    },
+  });
+  try {
+    server.emit("listening");
+    await setImmediate();
+    expect(recovering).toBe(true);
+    expect(asked).toBe(1);
+    vi.setSystemTime(Date.now() + 31_000); // Past the first answer's cache.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked).toBe(2);
+    expect(passes).toBe(0);
+  } finally { learning.resolve("done"); }
+});
 
 test("/healthz answers while console upkeep contends with a worker writing to SQLite", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });

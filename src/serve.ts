@@ -2798,6 +2798,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
+  let signInChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
     libraryFirstAt = Date.now() + LIBRARY_FIRST_DELAY_MS;
@@ -2805,14 +2806,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     libraryFirst.unref?.();
     // This Toolroll's folder for secrets, checked once now, so a page can read which are set without preparing it.
     try { secretFolder(); } catch { /* a page says secrets can't be read; the next action reports why */ }
-    backgroundChecks = startMaintenance({ intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
-      run: () => consoleFolders(options, identities, async () => {
+    const schedule = { intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
+      onError: () => { /* each check keeps its own last answer; the next pass asks again */ } };
+    // Start this timer first. A full pass joins these checks, but a slow recovery or lookup never holds the next sign-in.
+    let signInPass = Promise.resolve();
+    signInChecks = startMaintenance({ ...schedule,
+      run: () => signInPass = consoleFolders(options, identities, async () => {
         const now = Date.now();
         const waits: Promise<unknown>[] = [];
         // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
         // it is asked again on every pass, not two minutes later: the welcome would say "couldn't check" all that time.
         const regular = options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS;
-        const unread = localSignIn !== null && !localSignIn.signedIn && Object.values(localSignIn.states).includes("unverified");
+        // Not while a sign-in seen minutes ago is still shown (heldSignIn): the regular check is soon enough for that.
+        const at = clock().getTime();
+        const held = [...signedInSeen.values()].some(seen => at - seen.at < SIGNED_IN_HOLD_MS);
+        const unread = localSignIn !== null && !localSignIn.signedIn && !held && Object.values(localSignIn.states).includes("unverified");
         if (unread || now - agentsCheckedAt >= regular) {
           agentsCheckedAt = now;
           // Asked again past the checks' short cache, which would only repeat the answer that couldn't be read.
@@ -2820,6 +2828,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           // The other agents Settings lists: their last answer is what the page shows.
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
+        await Promise.all(waits);
+      }),
+    });
+    void signInChecks.runNow();
+    backgroundChecks = startMaintenance({ ...schedule,
+      run: () => consoleFolders(options, identities, async () => {
+        const waits: Promise<unknown>[] = [signInPass];
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
         waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(() => Date.now() >= libraryFirstAt ? syncLibrary() : undefined));
         integrations.refreshIfDue();
@@ -2888,12 +2903,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (options.identities !== undefined && lastChecks.due(`project-mcp:${repo}`, 10 * 60_000)) {
             waits.push(lastChecks.run(`project-mcp:${repo}`, async () => { const looked = await lookProjectMcp(repo); if (looked.ok) savedProjectMcp.set(repo, looked.value); return looked.ok; }));
           }
-          // Only for a Codex the last sign-in check saw signed in: a signed-out (or not yet checked) Codex is never started
-          // for its servers (eight stranger 2).
-          // The last answer said signed in: asked again, fresh, right before Codex is started (a sign-out since is seen).
-          if (SIGNED_IN_STATES.has(knownConnections.get("codex")?.state ?? "") && lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) {
-            waits.push(lastChecks.run(`codex-tools:${repo}`, async () => SIGNED_IN_STATES.has((await connectionCheck("codex", true)).state) ? codexServers(repo) : null));
-          }
+          // Wait for this pass's answer, then verify again just before starting Codex. The shared connection checker
+          // joins any in-flight probe for the same credentials, including one from the next sign-in pass.
+          if (lastChecks.due(`codex-tools:${repo}`, 10 * 60_000)) waits.push(signInPass.then(() => {
+            if (leadClosing || !SIGNED_IN_STATES.has(knownConnections.get("codex")?.state ?? "")) return;
+            return lastChecks.run(`codex-tools:${repo}`, async () => SIGNED_IN_STATES.has((await connectionCheck("codex", true)).state) ? codexServers(repo) : null);
+          }));
         }
         if (databaseFile !== null && lastChecks.due("storage", 30 * 60_000)) {
           // On a thread of its own (checkout-plan-off-loop.ts): each checkout's look is a whole synchronous .git walk.
@@ -2905,7 +2920,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (databaseFile !== null) { try { waitingUpdate(databaseFile, run => store.stopQuiescenceProblem(run) !== null, at); } catch { /* shown as last saved */ } }
         await Promise.all(waits);
       }).finally(() => options.onBackgroundPass?.()),
-      onError: () => { /* each check keeps its own last answer; the next pass asks again */ },
     });
     void backgroundChecks.runNow();
   });
@@ -2946,7 +2960,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     detachReads();
     liveFollower.close();
     if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
-    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
