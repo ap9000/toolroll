@@ -7,7 +7,7 @@
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
 import { quarantined } from "./checkout-hold.js";
-import { copyMarksArgs, copyMayHideWork } from "./copy-deletion.js";
+import { copyMarksArgs, copyMayHideWork, reflogCommits } from "./copy-deletion.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
@@ -1569,11 +1569,18 @@ export class TerminalHost {
     const unreadable = `Toolroll couldn't check this copy for unsaved work. It stays at ${folder}. Copy what you need, then delete the folder.`;
     const stays = (what: string) => `This copy holds ${what} that exist nowhere else, so it stays at ${folder}. Copy what you need out of it, then delete the folder.`;
     try {
-      const own = await read(["rev-list", "--all", "--reflog", "--not", base, "--"]);
-      if (own.code !== 0) return unreadable;
+      const places = await read(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]);
+      if (places.code !== 0) return unreadable;
+      const history = reflogCommits(places.stdout.trim().split("\n"));
+      const unsaved = new Set<string>();
+      for (let at = 0; at === 0 || at < history.length; at += 500) {
+        const own = await read(["rev-list", "--ignore-missing", "--all", ...history.slice(at, at + 500), `^${base}`, "--"]);
+        if (own.code !== 0) return unreadable;
+        for (const line of own.stdout.split("\n")) if (/^[0-9a-f]{40,64}$/.test(line)) unsaved.add(line);
+      }
       const status = await read(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
       if (status.code !== 0) return unreadable;
-      const commits = own.stdout.split("\n").filter(line => /^[0-9a-f]{40,64}$/.test(line));
+      const commits = [...unsaved];
       const lost: string[] = [];
       if (commits.length > 0) {
         const named = await read(["log", "--no-walk=unsorted", "--format=%h %s", ...commits.slice(0, 5), "--"]);

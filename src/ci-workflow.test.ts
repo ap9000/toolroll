@@ -1277,7 +1277,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
       for (const [event, build] of [[pr([path]), true], [release([path]), false], [fork, true]] as const) {
         const jobs = reported(event);
         expect(jobs.map(job => job.name)).not.toContain("iOS Simulator screenshots");
-        expect(jobs.filter(job => job.workflow === ".github/workflows/ios.yml").map(job => [job.name, job.runs]).sort())
+        expect(jobs.filter(job => job.workflow === ".github/workflows/ios.yml").map(job => [job.name, job.runs]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
           .toEqual([["App build (Simulator, unsigned)", build], ["Core tests (swift test)", true]]);
       }
     }
