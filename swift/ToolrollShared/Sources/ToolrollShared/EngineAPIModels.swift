@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "9e8cdf5a5fc98c6c95aeeae0df0b9ee687b66e209d0dd735af375be42d7b48f1"
+    public static let engineContractDigest = "ce68cc10b86933ad15ef5ebe137aa1aa6b6683086c529038dfb405a727591c78"
     public static let engineAPIVersion = 1
 }
 
@@ -3294,6 +3294,52 @@ public struct DirectChatSlashCommand: Codable, Equatable, Sendable {
     }
 }
 
+public struct ProviderCommandCapability: Codable, Equatable, Sendable {
+    public let name: String
+    public let description: String
+    public let argsHint: String?
+    public let opensInTerminal: Bool?
+
+    public init(name: String, description: String, argsHint: String? = nil, opensInTerminal: Bool? = nil) {
+        self.name = name
+        self.description = description
+        self.argsHint = argsHint
+        self.opensInTerminal = opensInTerminal
+    }
+}
+
+public struct ProviderModelCapability: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let efforts: [String]?
+    public let defaultEffort: String?
+
+    public init(id: String, label: String, efforts: [String]? = nil, defaultEffort: String? = nil) {
+        self.id = id
+        self.label = label
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+    }
+}
+
+public struct DirectChatProviderCapabilities: Codable, Equatable, Sendable {
+    public let provider: String
+    public let source: String
+    public let commands: [ProviderCommandCapability]?
+    public let models: [ProviderModelCapability]?
+    public let skills: [ProviderCommandCapability]?
+    public let discoveredAt: String?
+
+    public init(provider: String, source: String, commands: [ProviderCommandCapability]? = nil, models: [ProviderModelCapability]? = nil, skills: [ProviderCommandCapability]? = nil, discoveredAt: String? = nil) {
+        self.provider = provider
+        self.source = source
+        self.commands = commands
+        self.models = models
+        self.skills = skills
+        self.discoveredAt = discoveredAt
+    }
+}
+
 public struct TurboScope: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let label: String
@@ -3359,9 +3405,10 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let sessionView: SessionView?
     public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let slashCommands: [DirectChatSlashCommand]?
+    public let providerCapabilities: DirectChatProviderCapabilities?
     public let guardrails: DirectChatGuardrails?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, guardrails: DirectChatGuardrails? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, slashCommands: [DirectChatSlashCommand]? = nil, providerCapabilities: DirectChatProviderCapabilities? = nil, guardrails: DirectChatGuardrails? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3372,6 +3419,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.sessionView = sessionView
         self.queuedFollowUp = queuedFollowUp
         self.slashCommands = slashCommands
+        self.providerCapabilities = providerCapabilities
         self.guardrails = guardrails
     }
 }
@@ -3382,13 +3430,15 @@ public struct DirectChatSlashReceipt: Codable, Equatable, Sendable {
     public let message: String
     public let opensInTerminal: Bool?
     public let terminalUrl: String?
+    public let reviewPath: String?
 
-    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil) {
+    public init(command: String, kind: String, message: String, opensInTerminal: Bool? = nil, terminalUrl: String? = nil, reviewPath: String? = nil) {
         self.command = command
         self.kind = kind
         self.message = message
         self.opensInTerminal = opensInTerminal
         self.terminalUrl = terminalUrl
+        self.reviewPath = reviewPath
     }
 }
 
