@@ -2,6 +2,7 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { DIFF_CUT } from "../agent-thread/turn-patch.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
@@ -66,6 +67,15 @@ const HIDDEN = "[sensitive text hidden]";
 // change inside a key may not include that first line: long runs of key characters are hidden too.
 const holdsPrivateKey = (text: string) => /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----|PuTTY-User-Key-File-\d+:|^Private-Lines:/m.test(text);
 const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
+// Remove the diff sign before checking a line beginning with a path or key body.
+function phonePatch(patch: string): string {
+  const lines = patch.split("\n").map(line => {
+    const sign = /^[-+ ]/.test(line) ? line[0]! : "";
+    const text = line.slice(sign.length);
+    return sign + (keyBody(text) ? HIDDEN : phoneChatText(text, 2000)) + (text.length > 2000 ? "…" : "");
+  });
+  return clip(lines.join("\n"), 40000);
+}
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
   if (held.startsWith("You stopped")) return "You stopped the agent before this message went out.";
@@ -428,6 +438,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       ...(sv ? { sessionView: sv } : {}) };
     const rows = store.handle.prepare(`SELECT id, request_id, switched_from_provider, seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
+    const patches = host.failedPatches(t, rows.filter(r => r["status"] === "failed").map(r => String(r["id"])));
     const turns = [];
     let size = bytes(result);
     let provider = host.switchedFrom(t.id) ?? t.provider;
@@ -444,7 +455,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const onlyLead = parts.length > 0 && parts.every(id => prompts.has(id)) && parts.map(id => prompts.get(id)).join("\n\n") === prompt;
       const origin = originFor(onlyLead ? parts : [request, ...parts]);
       const shownPrompt = phoneChatText(prompt, 16000);
+      const patch = patches.get(String(r["id"]));
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
+        ...(patch ? { failedPatch: phonePatch(patch) } : {}),
         retryable: !!problem && r["status"] !== "stopped" && shownPrompt === prompt,
         status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
       size += bytes(turn) + 1;
@@ -458,7 +471,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const patch = t.diffCache.diffText;
     const parsed = parseReviewDiff(patch.slice(0, 40000));
     const files: Array<{ file: number; path: string; meta: string[]; hunks: ReturnType<typeof parseReviewDiff>["files"][number]["hunks"] }> = [];
-    let truncated = parsed.linesTruncated || patch.length >= 40000 || parsed.files.length < t.diffCache.changedFiles.length;
+    let truncated = parsed.linesTruncated || patch.length >= 40000 || patch.endsWith(DIFF_CUT) || parsed.files.length < t.diffCache.changedFiles.length;
     let size = 0;
     // The cut can land inside a token, which its own pattern then misses: the last, partial line isn't shown.
     if (patch.length >= 40000) parsed.files.at(-1)?.hunks.at(-1)?.lines.pop();

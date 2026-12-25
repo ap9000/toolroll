@@ -357,6 +357,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
     public let status: String
     public let assistantText: String
     public let errorText: String?
+    public let failedPatch: String?
     public let createdAt: String
     public let finishedAt: String?
     public let usage: DirectChatUsage?
@@ -371,6 +372,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         status: String,
         assistantText: String,
         errorText: String? = nil,
+        failedPatch: String? = nil,
         createdAt: String,
         finishedAt: String? = nil,
         usage: DirectChatUsage? = nil,
@@ -384,6 +386,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
         self.status = status
         self.assistantText = assistantText
         self.errorText = errorText
+        self.failedPatch = failedPatch
         self.createdAt = createdAt
         self.finishedAt = finishedAt
         self.usage = usage
@@ -657,6 +660,7 @@ public enum AgentChatRole: String, Codable, Sendable {
 
 public struct AgentChatMessage: Codable, Equatable, Identifiable, Sendable {
     public fileprivate(set) var turnID: String?
+    public fileprivate(set) var failedPatch: String?
     public let id: String
     public let role: AgentChatRole
     public var text: String
@@ -893,6 +897,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 usage: turn.usage
             )
             assistant.turnID = turn.id
+            assistant.failedPatch = turn.failedPatch
             out.append(assistant)
         }
         return out

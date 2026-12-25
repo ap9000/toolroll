@@ -881,6 +881,7 @@ export const directChatTurnSchema = z.object({
   status: z.enum(["running", "completed", "stopped", "failed", "interrupted"]),
   assistantText: z.string(),
   errorText: z.string().nullable(),
+  failedPatch: z.string().optional(),
   createdAt: iso,
   finishedAt: iso.nullable(),
   usage: directChatUsageSchema.nullable(),

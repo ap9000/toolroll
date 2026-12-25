@@ -1296,6 +1296,14 @@ public struct AgentChatView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                     }
 
+                    if let patch = msg.failedPatch {
+                        DisclosureGroup("Changes before the error") {
+                            ScrollView([.horizontal, .vertical]) {
+                                Text(verbatim: patch).font(.callout.monospaced()).textSelection(.enabled)
+                            }
+                            .frame(minHeight: 140, maxHeight: 320)
+                        }
+                    }
                     if !msg.artifacts.isEmpty {
                         artifactGallery(msg.artifacts)
                             .padding(.top, 2)

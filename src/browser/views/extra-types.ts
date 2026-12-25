@@ -1045,6 +1045,7 @@ export type BrowserDirectChatDetailView = {
     finishedAt?: string | null;
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     provider?: string;
     providerLabel?: string;
     switchedFromProvider?: string | null;

@@ -6377,7 +6377,12 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (prompt.includes("Run the long audit")) {
+if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
+  if (prompt.includes("Draft the rounding note")) {
+    fs.writeFileSync("rounding.md", "Round the final price once.\\nKeep the original precision while applying each discount. Round to the nearest cent only after applying the last discount so the receipt matches the checkout total.\\n");
+  }
+  say({ type: "result", subtype: "error_during_execution", is_error: true, result: "The model connection closed.", session_id: session, usage });
+} else if (prompt.includes("Run the long audit")) {
   const readId = "toolu_long_read";
   const bashId = "toolu_long_bash";
   say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
@@ -6794,15 +6799,35 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
     if (!thirdWords.includes("Continued after stopping:")) throw new Error(`continued answer missing words: ${thirdWords}`);
 
+    // A failure keeps just its own edits, even after another failure and a reload.
+    const failed = on.locator("[data-turn]").nth(3);
+    const unchanged = on.locator("[data-turn]").nth(4);
+    for (const [message, turn] of [["Draft the rounding note", failed], ["Check the note without editing", unchanged]]) {
+      await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the previous turn to finish");
+      await on.fill("#direct-chat-reply", message);
+      await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+      await waitFor(turn.getByText("The model connection closed."), "the reason the reply failed", { seen: () => saysNow(on) });
+      if (turn === failed) await waitFor(failed.locator("[data-failed-patch] summary"), "this turn's changes");
+    }
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the unchanged turn to finish");
+    await on.reload();
+    const changes = failed.locator("[data-failed-patch]");
+    await changes.locator("summary").click();
+    const patch = await changes.locator("pre").innerText();
+    if (!patch.includes("+Round the final price once.") || patch.includes("README.md")) throw new Error("The failed turn showed the wrong changes");
+    if (await unchanged.locator("[data-failed-patch]").count()) throw new Error("The unchanged failure repeated earlier edits");
+
     // Verify no horizontal overflow on desktop and phone.
     for (const [width, height] of [[1440, 900], [390, 844]]) {
       await on.setViewportSize({ width, height });
       await settle(on);
+      await changes.locator("summary").scrollIntoViewIfNeeded();
+      await on.screenshot({ path: join(w.out, `direct-chat-failed-turn-${width}.png`) });
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
     await (await import("./direct-chat-comments.mjs")).reviewThreadDiff(on, w.out, settle);
-    return { turns: 7, stopped: true, continued: true, commentBatches: 2 };
+    return { stopped: true, continued: true, commentBatches: 2, failedPatch: true };
   } finally {
     await install.stop();
   }

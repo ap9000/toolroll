@@ -765,6 +765,8 @@
   color: var(--so-muted);
   font-size: 12.5px;
 }
+.dc [data-failed-patch] { min-width: 0; max-width: 100%; }
+.dc [data-failed-patch] > summary { min-height: 44px; line-height: 36px; cursor: pointer; }
 .dc-diff-pre {
   margin: 6px 0 0;
   padding: 10px 12px;

@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "f68ecea400c570aa8c7fcd6b5ad9aea188feca95f919bdbf8dc0cb48d8e8a61a"
+    public static let engineContractDigest = "9e8cdf5a5fc98c6c95aeeae0df0b9ee687b66e209d0dd735af375be42d7b48f1"
     public static let engineAPIVersion = 1
 }
 
@@ -3194,6 +3194,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let status: DirectChatTurnStatus
     public let assistantText: String
     public let errorText: String?
+    public let failedPatch: String?
     public let createdAt: String
     public let finishedAt: String?
     public let usage: DirectChatUsage?
@@ -3201,7 +3202,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let artifacts: [DirectChatArtifact]
     public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, failedPatch: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
@@ -3209,6 +3210,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
         self.status = status
         self.assistantText = assistantText
         self.errorText = errorText
+        self.failedPatch = failedPatch
         self.createdAt = createdAt
         self.finishedAt = finishedAt
         self.usage = usage

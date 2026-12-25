@@ -600,6 +600,15 @@ struct DirectChatView: View {
                                     Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
                                 } else if let problem = turn.problem {
                                     Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                                    if let patch = turn.failedPatch {
+                                        DisclosureGroup("Changes before the error") {
+                                            ScrollView([.horizontal, .vertical]) {
+                                                Text(verbatim: patch).font(.footnote.monospaced()).textSelection(.enabled)
+                                            }
+                                            .frame(minHeight: 140, maxHeight: 320)
+                                        }
+                                        .frame(minHeight: 44)
+                                    }
                                     if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                         Button("Try again") { write(turn.prompt, retry: true) }
                                             .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(!canAct(on: value) || value.running || value.held)

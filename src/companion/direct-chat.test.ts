@@ -315,6 +315,18 @@ test("a private key in a changed file never reaches the phone", async () => {
   expect(cut).toContain('"truncated":true');
   expect(cut).toContain("word word");
   expect(cut).not.toContain("ghp_");
+
+  const chat = host.getThread(who.name, String(threadId))!;
+  const turn = chat.turns[0]!;
+  writeFileSync(join(chat.thread.clonePath, "notes.txt"), [
+    "Round once", "/private/notes", "pid 9876", dashes + "BEGIN PRIVATE KEY" + dashes, short, dashes + "END PRIVATE KEY" + dashes,
+  ].join("\n"));
+  writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "turn.failed", message: "Connection lost" })]);
+  custody.kill(turn.pid!);
+  host.reconcileRunningTurns();
+  const failed = await call("read", { threadId });
+  expect(failed).toMatchObject({ turns: [{ problem: expect.any(String), failedPatch: expect.stringContaining("+Round once") }] });
+  expect(JSON.stringify(failed)).not.toMatch(/shortLastKeyLine|private\/notes|pid 9876/);
 });
 
 test("cached changes, ownership, project visibility, secrets, normal send and six writes a minute", async () => {

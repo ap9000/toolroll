@@ -355,6 +355,33 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host2.getThread("alex", c1.thread.id)?.diff.changedFiles.sort()).toEqual(["first.txt", "second.txt"]);
       const d2 = host2.readTurnDiff("alex", c1.thread.id, c2.turn.id)!;
       expect(d2.changedFiles).toEqual(["second.txt"]); expect(d2.diffText).toContain("hello from turn 2"); expect(d2.diffText).not.toContain("hello from turn 1");
+      const { owner, id: threadId, clonePath } = c1.thread;
+      const fail = async (requestId: string, edit: boolean) => {
+        const sent = await host2.sendMessage({ owner, threadId, requestId, prompt: "Check rounding" });
+        if (!sent.ok) throw new Error(sent.error);
+        if (edit) {
+          const fence = "-".repeat(5);
+          writeFileSync(join(clonePath, "rounding.txt"), [
+            "Round once", fence + "BEGIN PRIVATE KEY" + fence, "hidden body", fence + "END PRIVATE KEY" + fence,
+            "x".repeat(39800) + " ghp_" + "Ab12".repeat(9), "after cut",
+          ].join("\n"));
+          writeFileSync(join(clonePath, "example.ppk"), "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nhidden body\n");
+        }
+        writeDirectChatLogFixture(sent.turn.logPath, [JSON.stringify({ type: "result", is_error: true, result: "Connection lost" })]);
+        custody.kill(sent.turn.pid!);
+        host2.reconcileRunningTurns();
+      };
+      await fail("33".repeat(16), true);
+      await fail("44".repeat(16), false);
+      const turns = host2.getThread(owner, threadId)!.turns;
+      expect(turns[2]).toMatchObject({ status: "failed", errorText: "Connection lost", failedPatch: expect.stringContaining("+Round once") });
+      const patch = turns[2]!.failedPatch!;
+      expect(patch).toContain("diff truncated");
+      expect(patch).not.toMatch(/first.txt|second.txt|hidden body|Ab12|after cut/);
+      expect(Buffer.byteLength(patch)).toBeLessThanOrEqual(40000);
+      expect(turns[1]).not.toHaveProperty("failedPatch");
+      expect(turns[3]).toMatchObject({ status: "failed" });
+      expect(turns[3]).not.toHaveProperty("failedPatch");
     } finally { host2.close(); store.close(); }
   });
 

@@ -947,7 +947,7 @@ const isSafeRelPath = (rel: string): boolean =>
     && !rel.split("/").some(part => part === ".." || part === "." || part === "");
 
 /** Redact every line flagged by `scanPatchForSecrets` on top of `shownPatch`'s key-block & keyShaped filter. */
-function redactLivePatch(rawPatch: string): string {
+export function redactLivePatch(rawPatch: string): string {
   const cleaned = shownPatch(rawPatch);
   const hits = scanPatchForSecrets(cleaned);
   if (hits.length === 0) return cleaned;

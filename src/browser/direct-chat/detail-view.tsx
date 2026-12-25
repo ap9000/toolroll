@@ -113,6 +113,7 @@ type EngineDetailPayload = {
     status: "running" | "completed" | "stopped" | "failed" | "interrupted";
     assistantText: string;
     errorText: string | null;
+    failedPatch?: string;
     createdAt?: string;
     finishedAt?: string | null;
     tools?: BrowserDirectChatTool[];
@@ -183,6 +184,7 @@ function mergeEngineDetail(
       userPrompt: t.userPrompt,
       assistantText: t.assistantText,
       errorText: t.errorText,
+      ...(t.failedPatch ? { failedPatch: t.failedPatch } : {}),
       tools,
       searches,
       ...(t.timeline !== undefined ? { timeline: t.timeline } : old?.timeline !== undefined ? { timeline: old.timeline } : {}),
@@ -1402,7 +1404,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                 const isStoppedTurn = turn.status === "stopped" || (turn.status === "interrupted" && !turn.errorText);
                 const turnProvider = turn.provider ?? state.pickerProvider ?? state.provider;
                 const turnProviderLabel = turn.providerLabel ?? state.providerLabel;
-                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : null;
+                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : turn.failedPatch ? "The agent stopped before it could finish." : null;
                 const hasAgentContent = isRunningTurn
                   || turn.assistantText.trim() !== ""
                   || (turn.tools?.length ?? 0) > 0
@@ -1443,6 +1445,12 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         {isStoppedTurn && <p className="lc-stopped" data-stopped-answer="">{STOPPED_ANSWER}</p>}
 
                         {friendlyErr !== null && <KNotice>{friendlyErr}</KNotice>}
+                        {turn.failedPatch && (
+                          <details className="dc-diff-fold" data-failed-patch="">
+                            <summary>Changes before the error</summary>
+                            <pre className="k-mono dc-diff-pre" tabIndex={0} aria-label="Changes before the error">{turn.failedPatch}</pre>
+                          </details>
+                        )}
                       </Message>
                     )}
                     {!state.isLegacy && !state.running && !isRunningTurn && (
