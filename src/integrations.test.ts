@@ -12,6 +12,7 @@ import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildIntegrationsSections } from "./server/settings.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
@@ -241,6 +242,18 @@ test("a render never waits on an integration check: the page answers while every
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(calls).toBeGreaterThan(before);
   });
+
+  test("saving a check while the database is busy never stops the rest of Toolroll", async () => {
+    writeFileSync(join(dir, "telegram-token"), `${BOT_TOKEN}\n`, { mode: 0o600 });
+    const other = new DatabaseSync(join(dir, "orders.db"));
+    other.exec("BEGIN IMMEDIATE");
+    // The other writer lets go from a timer here: a save that held this process while it waited could never see it let go.
+    const release = setTimeout(() => { other.exec("ROLLBACK"); }, 400);
+    try {
+      const list = await checkIntegrations(io(), ["telegram"]);
+      expect(one(list, "telegram")).toMatchObject({ checked: true, state: "connected" });
+    } finally { clearTimeout(release); other.close(); }
+  }, 30_000);
 
   test("scrubbing removes token shapes", () => {
     expect(scrubIntegrationText(`failed with ${BOT_TOKEN} and xoxb-1234567890-abcdef and https://user:pw@host/x`)).not.toMatch(/AAAA|xoxb-1|user:pw/);
