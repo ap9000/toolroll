@@ -21,7 +21,7 @@ import type { ServerRuntime } from "./runtime.js";
 import { FULL_SESSION, type Session, type SignInLink } from "./session.js";
 
 export type LinkRoad = "browser" | "terminal";
-type Runtime = Pick<ServerRuntime, "signInLinks" | "linkKey" | "fromThisComputer" | "store" | "passwordAllowed" | "sessions" | "recordSignIn" | "arrival" | "defaultProject">;
+type Runtime = Pick<ServerRuntime, "signInLinks" | "linkKey" | "fromThisComputer" | "store" | "passwordAllowed" | "sessions" | "recordSignIn" | "arrival" | "defaultProject" | "clock">;
 /** Why a link was refused, and the status each road answers with. */
 export type LinkRefusal = { status: 403 | 410; why: "elsewhere" | "used" | "local-owner" | "account" | "provider" };
 const CODE = /^[A-Za-z0-9_-]{43}$/;
@@ -58,7 +58,7 @@ export function admitLink(runtime: Runtime, request: IncomingMessage, held: Sign
 export function saveLinkSession(runtime: Runtime, request: IncomingMessage, held: SignInLink, road: LinkRoad,
   made: { id: string; csrf: string; keys: Pick<Session, "keyEpoch" | "keyHash"> }): boolean {
   const { store, sessions } = runtime;
-  const at = Date.now();
+  const at = runtime.clock().getTime();
   const base = { ...runtime.arrival(request), name: held.account, csrf: made.csrf, role: "approver" as const, createdAt: at, lastSeen: at, sawBoardAt: null,
     project: runtime.defaultProject, projectRevision: 1 };
   const saved = store.transact(() => {

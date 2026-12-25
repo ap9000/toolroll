@@ -344,6 +344,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get actionTarget() { return actionTarget; },
     get team() { return team; },
     get joinSourceOf() { return joinSourceOf; },
+    get clock() { return clock; },
     get signInBudget() { return signInBudget; },
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
@@ -367,7 +368,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   // Live terminals (docs/plans/live-terminal.md): on a machine that runs agents, when this install has a pty library.
   const terminals = terminalHostFor(store, options);
-  const serverClock = options.clock ?? (() => new Date());
+  const serverClock = options.clock ?? (() => new Date(Date.now()));
   const clock = () => {
     const reads = pageReadsOf(store);
     return reads === null ? serverClock() : new Date(reads.value("page-now", () => serverClock().getTime()));
@@ -568,7 +569,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The same validity lookupSession applies, read again at the act: held here, within its idle and absolute
     // lifetimes, under the account's current credential generation, not revoked.
     const live = () => {
-      const now = Date.now(), account = store.accountOf(who.name);
+      // Session stamps are on the server clock (login, touch), so the lifetime re-check reads that clock too.
+      const now = clock().getTime(), account = store.accountOf(who.name);
       return sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, now)
         && account !== null && account.revokedAt === null && account.generation === session.generation;
     };

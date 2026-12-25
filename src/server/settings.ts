@@ -2040,7 +2040,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     } else {
       const session = who.session;
       door = who.authority === "full"
-        ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) }
+        ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, clock().getTime()) }
         : { kind: "local-owner", actor: who.name };
     }
     // Older forms used "theme" for the scheme alone.
@@ -3449,7 +3449,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // transaction that checks the form against what is stored, validates the result and writes and ledgers every row.
   function modelsAuthority(who: Extract<HandlerContext["who"], { via: "cookie" }>, method: string): ModelAuthority {
     const session = who.session;
-    return { actor: who.name, generation: session.generation, method, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) };
+    return { actor: who.name, generation: session.generation, method, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, clock().getTime()) };
   }
   function modelsBack(response: HandlerContext["response"], scope: string) {
     return sayTo(response, `/settings/models${scope === INSTALLATION_SCOPE ? "" : `?scope=${encodeURIComponent(scope)}`}`);
@@ -3783,7 +3783,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const on = values[0] === "on";
     const session = who.session;
     const door: AdvancedDoor = who.authority === "full"
-      ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) }
+      ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, clock().getTime()) }
       : { kind: "local-owner", actor: who.name };
     const done = setAdvancedPreference(store, door, on, now);
     if (!done.ok) return refuse(response, who, 403, done.problem, "/settings/general?section=advanced");

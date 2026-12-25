@@ -172,7 +172,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       if (store.isDemo() || hash === null) return false;
       const saved = store.webSession(hash);
       const account = store.accountOf(who.name);
-      if (saved === null || !sessionWithinLifetime(saved, Date.now()) || saved.account !== who.name || saved.csrf !== who.session.csrf
+      if (saved === null || !sessionWithinLifetime(saved, runtime.clock().getTime()) || saved.account !== who.name || saved.csrf !== who.session.csrf
         || saved.authority !== who.authority || saved.localGeneration !== who.session.localGeneration
         || account === null || account.revokedAt !== null || account.generation !== who.session.generation
         || saved.generation !== account.generation || saved.role !== account.role || account.role !== "approver") return false;

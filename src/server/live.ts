@@ -221,13 +221,13 @@ type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number
 
 /** The same session, still signed in, from the cookie and the account (never this request's context): a live room's and
  * a live terminal's re-proof. Null when it was signed out, ended elsewhere, revoked, rotated or re-roled. */
-export function rereadBrowser(runtime: Pick<ServerRuntime, "identify" | "sessions" | "store">, request: IncomingMessage, who: Who & { via: "cookie" }): (Who & { via: "cookie" }) | null {
+export function rereadBrowser(runtime: Pick<ServerRuntime, "identify" | "sessions" | "store" | "clock">, request: IncomingMessage, who: Who & { via: "cookie" }): (Who & { via: "cookie" }) | null {
   const again = runtime.identify(request, false);
   if (again?.via !== "cookie" || again.name !== who.name || again.session !== who.session) return null;
   // The in-memory session may still exist after another process ends the saved session.
   const hash = runtime.sessions.hashOf(again.session);
   const saved = hash === null ? null : runtime.store.webSession(hash), account = runtime.store.accountOf(again.name);
-  if (saved === null || !sessionWithinLifetime(saved, Date.now()) || saved.account !== who.name || saved.csrf !== who.session.csrf
+  if (saved === null || !sessionWithinLifetime(saved, runtime.clock().getTime()) || saved.account !== who.name || saved.csrf !== who.session.csrf
     || saved.authority !== who.authority || saved.localGeneration !== who.session.localGeneration
     || account === null || account.revokedAt !== null || account.generation !== again.session.generation
     || saved.generation !== account.generation || saved.role !== account.role || again.role !== account.role) return null;

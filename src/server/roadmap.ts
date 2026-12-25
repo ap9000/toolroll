@@ -64,6 +64,7 @@ import {
   promoteRoadmapItem,
   saveRoadmapView,
   splitProjectBoard,
+  transactRoadmap,
   updateRoadmapConfig,
   updateRoadmapItem,
   type RoadmapWriteContext,
@@ -916,7 +917,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
 
     const byId = new Map(ranked.items.map(i => [i.id, i]));
     const uniqueIds = [...new Set(parsed.data.itemIds)];
-    const selected = [];
+    const selected: (typeof ranked.items)[number][] = [];
     for (const id of uniqueIds) {
       const item = byId.get(id);
       if (!item) return checked(ctx, 404, "refusal", { error: "not-found" });
@@ -928,20 +929,28 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     let applied = false;
     if (parsed.data.apply === true) {
       if (unapprovedIds.length > 0) return checked(ctx, 409, "refusal", { error: "unapproved-items" });
-      for (const item of selected) {
-        const detail = readRoadmapItemDetail(store, writer.access, ctx.now, item.id);
-        if (detail === null) continue;
-        if (detail.item.schemaId === "roadmap@1") {
-          const updated = updateRoadmapItem(store, writer.writeCtx, item.id, {
-            version: detail.item.version,
-            fields: { ...detail.item.fields, build_state: "in_progress" },
+      // One transaction for the whole batch: a failure on any item rolls back every earlier item's
+      // build_state and comment, so a refused batch never leaves half-started items behind.
+      // Only SQLite reads and writes run inside it; publish() waits until after the commit.
+      const outcome = transactRoadmap(store, () => {
+        for (const item of selected) {
+          const detail = readRoadmapItemDetail(store, writer.access, ctx.now, item.id);
+          if (detail === null) continue;
+          if (detail.item.schemaId === "roadmap@1") {
+            const updated = updateRoadmapItem(store, writer.writeCtx, item.id, {
+              version: detail.item.version,
+              fields: { ...detail.item.fields, build_state: "in_progress" },
+            });
+            if (!updated.ok) return updated;
+          }
+          const commented = addRoadmapComment(store, writer.writeCtx, item.id, {
+            body: `Batch started${releaseBranch ? ` on ${releaseBranch}` : ""} (${writer.writeCtx.actor.person}): ${parsed.data.rationale}`,
           });
-          if (!updated.ok) return checked(ctx, updated.status, "refusal", { error: updated.error });
+          if (!commented.ok) return commented;
         }
-        addRoadmapComment(store, writer.writeCtx, item.id, {
-          body: `Batch started${releaseBranch ? ` on ${releaseBranch}` : ""} (${writer.writeCtx.actor.person}): ${parsed.data.rationale}`,
-        });
-      }
+        return { ok: true as const };
+      });
+      if (!outcome.ok) return checked(ctx, outcome.status, "refusal", { error: outcome.error });
       applied = true;
       publish(boardId);
     }
