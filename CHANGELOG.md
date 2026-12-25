@@ -5,6 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+- **Quicker commands.** `toolroll task`, `status`, `config` and other quick commands start about a third sooner.
+
 ## 0.9.222 — 2026-12-25
 
 Workflows from every screen, a Lead that shows its answers, and a console that doesn't freeze.

@@ -13,7 +13,7 @@ import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { ENVELOPE_VERSION, envelopeJson, type EnvelopePayload } from "../envelope.js";
 import { parseContract } from "./contract.js";
-import { taskNowSchema, int, list, LISTED_TASK_STATES, nullable, rows, str } from "./lead-tools.js";
+import { taskNowSchema, int, list, LISTED_TASK_STATES, nullable, rows, str } from "./task-fields.js";
 import { healthSnapshotSchema } from './health.js';
 
 

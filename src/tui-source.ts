@@ -74,6 +74,8 @@ export function createTuiSource(options: TuiSourceOptions): TuiSource & { close(
     const [name = "", ...rest] = argv;
     let out = "";
     const { runOperate } = await import("./operate.js");
+    // The screen stays open for hours, so its first command loads what a later one may need (operate-services.ts).
+    await import("./operate-services.js");
     await runAsLocalOwner(() => runOperate(name, [...rest, "--json", "--db", file], text => { out += `${text}\n`; }, options.operate ?? {}));
     try { return record(JSON.parse(out.trim())) as Envelope; }
     catch {

@@ -13,24 +13,10 @@ import { CANVAS_INPUTS, CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { envelopeSchema } from "./cli.js";
 import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, int, list, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, rows, scopeText, str, taskRef as ref, text, touches } from "./lead-tools.js";
+import { ASSIGNMENT_INPUTS, limit, projectPath } from "./task-fields.js";
+export { ASSIGNMENT_INPUTS, type AssignmentInput, type AssignmentOperation } from "./task-fields.js";
 
-const projectPath = text("projectPath").min(1);
 const gatewayRepo = text("gatewayRepo").min(1);
-const consumer = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]{0,63}$/, { error: "must be a stable consumer name: lowercase letters, digits and hyphens" });
-const limit = (most: number) => z.int().min(1).max(most);
-
-/** The assignment tools, by the operation `toolroll assignment` names them. */
-export const ASSIGNMENT_INPUTS = {
-  show: z.strictObject({ ref }),
-  updates: z.strictObject({ after: z.int().min(0).optional(), limit: limit(100).optional() }),
-  claim: z.strictObject({ ref }),
-  check: z.strictObject({ ref, digest: z.string().min(64).max(64).regex(/^[a-f0-9]{64}$/, { error: "must be the exact 64-character receipt digest from assignment show" }) }),
-  brief: z.strictObject({ repo: projectPath.optional(), limit: limit(25).optional() }),
-  inbox: z.strictObject({ consumer, limit: limit(100).optional() }),
-  ack: z.strictObject({ consumer, batchId: z.string().min(32).max(32).regex(/^[a-f0-9]{32}$/, { error: "must be the exact batchId from assignment inbox" }) }),
-} as const;
-export type AssignmentOperation = keyof typeof ASSIGNMENT_INPUTS;
-export type AssignmentInput<O extends AssignmentOperation> = z.infer<(typeof ASSIGNMENT_INPUTS)[O]>;
 
 export const GATEWAY_TOOL_INPUTS = {
   get_project_context: z.strictObject({ repo: projectPath, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),

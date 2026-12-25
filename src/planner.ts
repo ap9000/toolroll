@@ -47,8 +47,7 @@ import { AbortedHostLaunch } from "./process-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
-import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
-import { LEAD_TOKEN_ENVS } from "./names.js";
+import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS } from "./names.js";
 import {
   evidenceRoot,
   mailboxName,

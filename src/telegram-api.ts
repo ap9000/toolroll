@@ -2,7 +2,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NO_PHONE_LINK, NO_TASK_LINK, type PhoneLink } from "./chat-channel.js";
+import type { PhoneLink } from "./chat-channel.js";
 import type { TelegramCallbackButton } from "./contracts/telegram-callback.js";
 import { envValue } from "./names.js";
 import { guardTelegram } from "./outbound-privacy.js";
@@ -14,6 +14,8 @@ export { TELEGRAM_TOKEN_ENV as TOKEN_ENV, TELEGRAM_TOKEN_ENVS as TOKEN_ENVS } fr
 /** BotFather's shape: numeric bot id, colon, secret. */
 const TOKEN_SHAPE = /^(\d+):[A-Za-z0-9_-]{20,}$/;
 
+/** Minutes after which an unsent reply is considered stale. */
+export const UNSENT_REPLY_MS = 2 * 60_000;
 export const PAIRING_TTL_MS = 10 * 60_000;
 export const BRIDGE_LEASE_MS = 2 * 60_000;
 export const DELIVERY_CLAIM_MS = 2 * 60_000;
@@ -209,6 +211,13 @@ export function phoneLinkButton(origin: string | null, link: PhoneLink | null): 
   if (origin === null || link === null) return null;
   return [{ text: link.label, url: `${origin}${link.path}` }];
 }
+
+/** No trusted https origin is configured: one honest line, no localhost, no promise. */
+export const NO_PHONE_LINK =
+  "Phone access isn't configured. Open Toolroll on your computer.";
+/** An origin exists but the card's task is not one this phone may reach now: said as that, never as missing setup. */
+export const NO_TASK_LINK =
+  "No phone link: this task is outside your connected projects now, so open Toolroll on the computer.";
 
 export function linkNote(origin: string | null, link: PhoneLink | null): string | null {
   if (origin === null) return NO_PHONE_LINK;
