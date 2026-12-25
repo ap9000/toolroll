@@ -683,7 +683,9 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     child.on("error", error => finish({ ok: false, problem: `It could not start: ${error.message}.` }));
     // What it said last can arrive just after its exit. A process it left behind may hold the pipe open: a second is enough.
     child.on("exit", code => {
-      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${stderr.trim() === "" ? "" : `: ${safeLine(stderr, values, cut)}`}.` });
+      if (settled) return;
+      const said = () => safeLine(stderr, values, cut);
+      const ended = () => finish({ ok: false, problem: `It stopped before ${request.doing} (exit ${code ?? "signal"})${said() === "" ? "" : `: ${said()}`}.` });
       const held = setTimeout(ended, 1_000);
       child.on("close", () => { clearTimeout(held); ended(); });
     });

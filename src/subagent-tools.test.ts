@@ -112,11 +112,10 @@ test("a tool that can't be listed says why, never with its secret", async () => 
 });
 
 test("hiding a tool's short secret never brings the end of a longer one back into its error", async () => {
-  const server = join(dir, "two.mjs");
-  const spec = validateToolSpec({ name: "two", command: process.execPath, args: [server], secrets: [], about: "Two" });
+  const spec = validateToolSpec({ name: "two", command: process.execPath, args: ["two.mjs"], secrets: [], about: "Two" });
   // The kept text starts inside the longer secret, wherever that is. Its spaces mean dropping one cut word is not enough.
   await Promise.all([2_001, 2_004, 2_008, 2_012].map(async after => {
-    const file = server.replace("two", `two-${after}`);
+    const file = join(dir, `two-${after}.mjs`);
     writeFileSync(file, `process.stderr.write("aa " + process.env.LONG + "b ".repeat(1_100).slice(0, ${after}), () => process.exit(3));`);
     const answer = await listProjectToolActions({ ...spec, args: [file] }, { SHORT: "1234", LONG: "x1234 1234 SECRET" }, { server: { fence: null } });
     expect(answer).toMatchObject({ ok: false, problem: expect.stringContaining("b b") });
