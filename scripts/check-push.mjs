@@ -128,7 +128,9 @@ async function main(args) {
     return false;
   }
   const { base, scans, tests, ios } = pushPlan(root, ref);
-  const parts = [["wire", "npm", "run", "test:perf:wire"]];
+  // One visit per page: the downloads it judges are the same every time, and it never judges a timing.
+  const parts = [["wire", "npm", "run", "test:perf:wire"],
+    ["speed", "node", "scripts/speed-budget.mjs", "--samples", "1", "--protocols", "h1", "--output", join(dir, "speed")]];
   if (tests.length) parts.push(["tests", "vitest", "run", "--maxWorkers=4", ...tests]);
   const builds = ios ? ["debug", "release", "device"].map(mode => [mode, "bash", "ios/scripts/build-ci.sh", mode, join(dir, "dd")]) : [];
   if (planOnly) {
