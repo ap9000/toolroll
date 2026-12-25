@@ -322,8 +322,10 @@ if [ -n "${3:-}" ]; then
   test "${#plans[@]}" -eq 1 && test -f "${plans[0]}" || { echo "Expected one built UI test plan" >&2; exit 1; }
   TEST_RUNNER_E2E_OUT="$out_dir" xcodebuild test-without-building \
     -xctestrun "${plans[0]}" -destination "platform=iOS Simulator,id=$udid" \
-    -parallel-testing-enabled NO -only-testing:ToolrollCompanionUITests/TurboModeJourneyUITests
+    -parallel-testing-enabled NO -only-testing:ToolrollCompanionUITests/TurboModeJourneyUITests \
+    -only-testing:ToolrollCompanionUITests/LeadTranscriptJourneyUITests/testBuildersAndProjects
   for mode in light dark; do
+    test -s "$out_dir/lead-builders-$mode.png"
     for screen in status card details activity paused long hidden; do
       test -s "$out_dir/turbo-$mode-$screen.png"
     done

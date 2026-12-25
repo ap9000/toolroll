@@ -44,7 +44,7 @@ impl FleetState {
 pub fn open(app: &mut App) -> Vec<Effect> {
     if app.mode == Mode::LiveFleet {
         app.mode = Mode::Normal;
-        return vec![];
+        return vec![Effect::Watch(app.rooms())];
     }
     if !app.fleet.loaded && app.fleet.tiles.is_empty() {
         app.fleet.tiles = synthesize_tiles(app);
@@ -52,7 +52,7 @@ pub fn open(app: &mut App) -> Vec<Effect> {
     app.fleet.clamp();
     app.fleet.fetching = true;
     app.mode = Mode::LiveFleet;
-    vec![Effect::FetchLiveFleet]
+    vec![Effect::FetchLiveFleet, Effect::Watch(app.rooms())]
 }
 
 fn has_tree_structure(tiles: &[LiveFleetTile]) -> bool {
@@ -242,6 +242,14 @@ pub fn synthesize_tiles(app: &App) -> Vec<LiveFleetTile> {
 
 /// Handle a key while `Mode::LiveFleet` is open.
 pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let mut fx = fleet_key(app, key);
+    if app.mode != Mode::LiveFleet {
+        fx.push(Effect::Watch(app.rooms()));
+    }
+    fx
+}
+
+fn fleet_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     match key.code {
         KeyCode::Esc | KeyCode::Char('L') => {
             app.mode = Mode::Normal;

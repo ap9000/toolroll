@@ -159,7 +159,7 @@ describe("template references, checked when a flow is saved", () => {
     expect(flowFromSteps([{ id: "research" }, { id: "write", instructions: "Reply from {{stage.research.summary}}, briefly" }], before).stages[1]!.instructions).toBe("Reply from {{stage.research.summary}}, briefly");
   });
 
-  it("passes every flow Toolroll ships and every recorded saved flow and flow file as it is", () => {
+  it("passes every flow Toolroll ships and every recorded saved flow and workflow file as it is", () => {
     const all: [string, () => FlowDefinition][] = [
       ...GALLERY.flatMap(template => [[`gallery ${template.id}`, () => galleryDiagram(template)], [`gallery ${template.id} + send`, () => withSendResult(galleryDiagram(template))],
         ...(template.ownSteps === undefined ? [] : [[`gallery ${template.id} (own)`, () => flowFromSteps(template.ownSteps!, null)]])] as [string, () => FlowDefinition][]),

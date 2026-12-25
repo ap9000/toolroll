@@ -240,6 +240,12 @@ struct LeadChatView: View {
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
     @State private var showConversations = false
+    @State private var workflow: PhoneChatCard?
+    @State private var workflowOnMac = false
+    @State private var showWorkflows = false
+    @State private var showCardSettings = false
+    @State private var cardSettings: SettingsPage?
+    @Environment(\.openURL) private var openURL
     @State private var showArchived = false
     @State private var editingQueue = false
     @State private var queueBefore: [Int] = []
@@ -468,6 +474,10 @@ struct LeadChatView: View {
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
         .alert(chat.alert ?? "", isPresented: Binding(get: { chat.alert != nil }, set: { if !$0 { chat.alert = nil } })) { Button("OK") {} }
+        .sheet(isPresented: $showCardSettings) { SettingsView(appState: appState, initialPage: cardSettings) }
+        .sheet(isPresented: $showWorkflows) {
+            PhoneWorkflowSheet(app: appState, onMac: { openCardPage("/flows") })
+        }
         .sheet(isPresented: $showNewLead) {
             NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
                 try await chat.addLead(name: name, projects: projects)
@@ -477,6 +487,14 @@ struct LeadChatView: View {
 
     var body: some View {
         conversationSheets
+        .sheet(item: $workflow, onDismiss: {
+            if workflowOnMac { workflowOnMac = false; handoffTask = nil; showOpenOnMac = true }
+            Task { await chat.refresh() }
+        }) { card in
+            PhoneWorkflowSheet(app: appState, proposal: card.id,
+                               onMac: { workflowOnMac = true },
+                               dismissDraft: { chat.dismissCard(card.id) })
+        }
         .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }
         .task(id: pageTicket) {
             guard pagePhase == .active, !appState.isOffline else { return }
@@ -531,6 +549,51 @@ struct LeadChatView: View {
             if macDestination != nil { Button("Check again") { Task { await chat.refresh() } } }
             handoffActions(handoffURL)
         } message: { macDestination.map { Text("Open Toolroll → \($0.name).") } ?? handoffMessage(handoffURL) }
+    }
+
+    private func openCardTask(_ id: String) {
+        if chat.usesTabs { chat.openThread(.route(.task(id)), from: .lead) }
+        else { path = [.task(id)] }
+    }
+
+    private func openCardPath(_ href: String) {
+        dismissKeyboard()
+        if let url = URLComponents(string: href) {
+            if url.path == "/chat", url.queryItems?.count == 1, url.queryItems?.first?.name == "task",
+               let id = CompanionTaskId.valid(url.queryItems?.first?.value) {
+                openCardTask(id)
+                return
+            }
+            // Preserve the exact result, run and section on links the task screen cannot reproduce.
+            if url.query == nil, url.fragment == nil, let id = CompanionTaskId.fromHref(href), href == "/t/\(id)" {
+                openCardTask(id)
+                return
+            }
+        }
+        switch href {
+        case "/settings": cardSettings = nil
+        case "/settings/general?section=appearance": cardSettings = .appearance
+        case "/settings/lead": configureLead = true; return
+        case "/settings/agents#providers": cardSettings = .agents
+        case "/settings/approval#fast-approvals": cardSettings = .approvals
+        case "/projects": cardSettings = .projects
+        case "/flows", "/recipes":
+            if appState.usesDemoData || appState.macFeatures?.contains("workflows.v1") == true { showWorkflows = true }
+            else { openCardPage(href) }
+            return
+        default: openCardPage(href); return
+        }
+        showCardSettings = true
+    }
+
+    private func openCardPage(_ href: String) {
+        guard let url = appState.listURL(href) else {
+            chat.alert = "The web address is unavailable. Reconnect to your Mac and try again."
+            return
+        }
+        openURL(url) { accepted in
+            if !accepted { chat.alert = "Couldn’t open the web page. Try again." }
+        }
     }
 
     private func openOnMac(_ name: String, _ path: String) {
@@ -1021,11 +1084,9 @@ struct LeadChatView: View {
         ChatMessageRow(
             item: item,
             leadName: chat.chat?.leadName ?? "Lead",
-            onOpenTask: { id in
-                if chat.usesTabs { chat.openThread(.route(.task(id)), from: .lead) }
-                else { path = [.task(id)] }
-            },
+            onOpenTask: openCardTask,
             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
+            onOpenCardPath: openCardPath,
             taskLink: { appState.handoffURL(task: $0) },
             onRetry: { chat.retry($0) },
             canRetry: chat.canRetry,
@@ -1042,6 +1103,7 @@ struct LeadChatView: View {
                 else { chat.direct.id = id }
             } : nil,
             threads: chat.directList ?? [], offline: appState.isOffline,
+            onWorkflow: { workflow = $0 },
             onConfirmCard: { chat.confirmCard($0) },
             onDismissCard: { chat.dismissCard($0) },
             onApproveCard: { dismissKeyboard(); chat.approve($0) },
@@ -1231,6 +1293,7 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
+                if chat.thread == .lead { PhoneWorkflowButton(app: appState) }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,

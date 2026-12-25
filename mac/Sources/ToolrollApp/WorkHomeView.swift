@@ -578,6 +578,7 @@ struct WorkHomeView: View {
             Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
             Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
             Button("New task") { store.preferredOrchestrationMode = "task" }
+            Button(Vocabulary.Verbs.workflow) { store.isWorkflowListOpen = true }
             Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
                 .disabled(!store.supportsProjectTerminals)
             Divider()
@@ -1125,5 +1126,53 @@ struct LeadSendRecovery: View {
         default: Button("Open chat") { store.openInBrowser(path: "/chat") }
         }
         refresh
+    }
+}
+
+struct MacWorkflowSheet: View {
+    let store: WorkbenchStore
+    var project: String? = nil
+    var card: LeadChatCard? = nil
+    var close: (() -> Void)? = nil
+    @State private var signedIn: Bool?
+    @Environment(\.dismiss) private var dismiss
+
+    private func finish() {
+        if let close { close() } else { dismiss() }
+    }
+
+    var body: some View {
+        let demo = store.activeProfile.isDemo
+        Group {
+            if demo {
+                WorkflowSheet(proposal: card?.id, load: { _, _ in .example }, preview: { .example($0) },
+                              confirm: { input, _ in .example(input) }, close: close)
+            } else if signedIn == nil {
+                ProgressView().padding().task { signedIn = await store.client?.canConfirmWorkflow ?? false }
+            } else if let client = store.client, store.isLocalSession {
+                WorkflowSheet(project: store.resolvedProjectPath(for: project), proposal: card?.id,
+                              load: { try await client.workflowList(project: $0, offset: $1) },
+                              preview: { input in
+                                  do { return try await client.workflowReview(input) }
+                                  catch ToolrollClientError.refused(let message) where message.contains("hidden characters") {
+                                      throw WorkflowProblem.hiddenText
+                                  }
+                              },
+                              confirm: { try await client.workflowConfirm($0, review: $1) },
+                              signIn: signedIn == false ? { finished in
+                                  let session = store.pageSessionID
+                                  return AnyView(SignInPasswordSheet(store: store, finished: { success in
+                                      guard store.pageSessionID == session else { return }
+                                      finished(success)
+                                  }))
+                              } : nil,
+                              dismissDraft: card.map { draft in { _ = Task { await store.dismissLeadProposal(draft) } } }, close: close)
+            } else {
+                VStack {
+                    Text("Sign in on the Mac running Toolroll to use workflows.")
+                    Button("Done") { finish() }
+                }.padding()
+            }
+        }.onChange(of: store.pageSessionID) { _, _ in finish() }
     }
 }

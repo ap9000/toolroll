@@ -425,6 +425,8 @@ public enum DemoFixtures {
                     LeadChatCard(id: 100 + index, kind: "control", label: example.0,
                         links: [.init(label: "Open task", href: "/t/checkout-\(index)", task: "checkout-\(index)")], taskHeadline: example.1)
                 }),
+            LeadMessage(id: 54, role: "assistant", text: "Here’s how I’d review returns.", at: "18:13",
+                cards: [LeadChatCard(id: 154, kind: "action", label: "Create workflow", workflow: true)]),
             LeadMessage(id: 53, role: "assistant", text: "I added the refund calculation to both options.", at: "18:14",
                 pageRefs: [.init(id: 3, latest: true, options: true)]),
         ],

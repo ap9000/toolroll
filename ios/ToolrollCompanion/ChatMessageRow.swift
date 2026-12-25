@@ -15,6 +15,7 @@ struct ChatMessageRow: View {
     let leadName: String
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var onOpenCardPath: (String) -> Void = { _ in }
     var taskLink: (String) -> URL? = { _ in nil }
     let onRetry: (String) -> Void
     var canRetry = false
@@ -30,6 +31,7 @@ struct ChatMessageRow: View {
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
     var offline = false
+    var onWorkflow: ((PhoneChatCard) -> Void)? = nil
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -212,7 +214,15 @@ struct ChatMessageRow: View {
     }
 
     @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
-        if let direct = card.direct, let id = direct.threadId, let onDirect,
+        if card.workflow, let onWorkflow {
+            Button { onWorkflow(card) } label: { LeadPageLabel(.workflow(card.id, title: card.label)) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lead.workflow.\(card.id)")
+                .disabled(!canActOnCards)
+            if case .refused(let words)? = cardOutcomes[card.id], card.showsTapRefusal {
+                Text(verbatim: words).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let direct = card.direct, let id = direct.threadId, let onDirect,
            !direct.reply || direct.message != nil,
            let item = threads.first(where: { $0.id == id }) {
             if direct.reply, let text = direct.message {
@@ -235,7 +245,7 @@ struct ChatMessageRow: View {
         } else {
             ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
                          outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
-                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, taskLink: taskLink, onDirect: onDirect,
+                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, onOpenCardPath: onOpenCardPath, taskLink: taskLink, onDirect: onDirect,
                          onConfirm: { onConfirmCard(card.id) }, onDismiss: { onDismissCard(card.id) },
                          onApprove: { onApproveCard(card) })
         }

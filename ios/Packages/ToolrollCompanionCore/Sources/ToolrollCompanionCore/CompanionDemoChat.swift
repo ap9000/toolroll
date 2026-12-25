@@ -318,6 +318,15 @@ actor DemoChatBook {
     }
 
     private static func leadSeed() -> [PhoneChatMessage] {
+        #if DEBUG
+        let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
+        if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),
+           let card = try? SharedDemoFixtures.decode(quiet ? "lead-quiet" : "lead-builders", as: PhoneChatCard.self) {
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "What are you working on?", createdAt: now(),
+                                     delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: "", createdAt: now(), cards: [card])]
+        }
+        #endif
         let earlier = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_600))
         let mid = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_570))
         let later = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_540))
@@ -409,6 +418,8 @@ actor DemoChatBook {
                     PhoneChatCard(id: 100 + index, kind: "control", label: example.0, state: "pending",
                                   task: "checkout-\(index)", taskHeadline: example.1)
                 }),
+            PhoneChatMessage(id: 54, role: .assistant, text: "Here’s how I’d review returns.", createdAt: later,
+                cards: [PhoneChatCard(id: 154, kind: "action", label: "Create workflow", state: "pending", workflow: true)]),
             PhoneChatMessage(id: 53, role: .assistant, text: "I added the refund calculation to both options.", createdAt: later,
                 pageRefs: [.init(id: 3, latest: true, options: true)]),
         ]

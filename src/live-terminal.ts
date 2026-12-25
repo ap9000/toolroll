@@ -7,6 +7,7 @@
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
 import { quarantined } from "./checkout-hold.js";
+import { copyMarksArgs, copyMayHideWork, reflogCommits } from "./copy-deletion.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
@@ -15,7 +16,7 @@ import { userInfo } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
-import { checkoutGitSync, teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
+import { checkoutGit, checkoutGitSync, teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
 import { run, type ExecResult } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -1563,13 +1564,23 @@ export class TerminalHost {
    * the recorded base is the person's own work, and so is any change not committed. Unreadable is never "nothing".
    */
   private async copyHasWork(folder: string, base: string): Promise<string | null> {
-    const read = async (args: string[]) => (this.options.copyGit ?? run)("git", [...TEARDOWN_FLAGS, ...args], { cwd: folder, envAllowlist: ENV_ALLOWLIST, env: { ...ENV }, timeoutMs: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    const git = checkoutGit(this.options.copyGit ?? run, "read", { repo: folder });
+    const read = (args: string[]) => git("git", args, { cwd: folder, envAllowlist: ENV_ALLOWLIST, env: { ...ENV }, timeoutMs: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    const unreadable = `Toolroll couldn't check this copy for unsaved work. It stays at ${folder}. Copy what you need, then delete the folder.`;
     const stays = (what: string) => `This copy holds ${what} that exist nowhere else, so it stays at ${folder}. Copy what you need out of it, then delete the folder.`;
     try {
-      const own = await read(["rev-list", "--all", "--reflog", "--not", base, "--"]);
+      const places = await read(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]);
+      if (places.code !== 0) return unreadable;
+      const history = reflogCommits(places.stdout.trim().split("\n"));
+      const unsaved = new Set<string>();
+      for (let at = 0; at === 0 || at < history.length; at += 500) {
+        const own = await read(["rev-list", "--ignore-missing", "--all", ...history.slice(at, at + 500), `^${base}`, "--"]);
+        if (own.code !== 0) return unreadable;
+        for (const line of own.stdout.split("\n")) if (/^[0-9a-f]{40,64}$/.test(line)) unsaved.add(line);
+      }
       const status = await read(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]);
-      if (own.code !== 0 || status.code !== 0) return stays("work (its git couldn't be read)");
-      const commits = own.stdout.split("\n").filter(line => /^[0-9a-f]{40,64}$/.test(line));
+      if (status.code !== 0) return unreadable;
+      const commits = [...unsaved];
       const lost: string[] = [];
       if (commits.length > 0) {
         const named = await read(["log", "--no-walk=unsorted", "--format=%h %s", ...commits.slice(0, 5), "--"]);
@@ -1577,8 +1588,10 @@ export class TerminalHost {
         lost.push(`${commits.length} commit${commits.length === 1 ? "" : "s"} (${list}${commits.length > 5 ? "; …" : ""})`);
       }
       if (status.stdout.trim() !== "") lost.push("changes not committed");
-      return lost.length === 0 ? null : stays(lost.join(" and "));
-    } catch { return stays("work (its git couldn't be read)"); }
+      if (lost.length > 0) return stays(lost.join(" and "));
+      const marks = await read(copyMarksArgs);
+      return marks.code !== 0 || copyMayHideWork(folder, marks.stdout) ? unreadable : null;
+    } catch { return unreadable; }
   }
 
   /** Whether new sessions may start (false once the console is stopping). */

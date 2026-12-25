@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { HANDOFF_HOLD } from "../checkout-hold.js";
-import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -149,6 +149,43 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, keepClone: true }).ok).toBe(true);
       expect(existsSync(s.thread.clonePath)).toBe(true); expect(host.getThread("alex", s.thread.id)).toBeNull();
+    } finally { host.close(); store.close(); }
+  });
+
+  test.each(["failed", "refused", "missing", "clean", "skip-worktree"])("deleting a chat checks its copy before removal (%s)", async state => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    const host = makeHost(store, join(root, "state"), custody, () => {
+      const pid = fakePid(120);
+      custody.add(pid, pid, "started");
+      return { pid, pgid: pid, startIdentity: "started" };
+    });
+    try {
+      const owner = "owner";
+      const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "Check the README" });
+      if (!made.ok) throw new Error(made.error);
+      const { id: threadId, clonePath, gitDir } = made.thread;
+      const request = { owner, threadId };
+      expect(host.stopThread(owner, threadId)).toMatchObject({ ok: true, stopping: false });
+      if (state === "missing") rmSync(clonePath, { recursive: true });
+      if (state === "missing" || state === "clean") {
+        expect(host.deleteThread(request)).toEqual({ ok: true, removedClone: state === "clean" });
+        expect(host.getThread(owner, threadId)).toBeNull();
+      } else {
+        const hidden = state === "skip-worktree";
+        const draft = join(clonePath, hidden ? "README.md" : "notes.txt");
+        if (hidden) gitOut(clonePath, "update-index", "--skip-worktree", "README.md");
+        writeFileSync(draft, "unsaved notes");
+        if (state === "failed") writeFileSync(join(gitDir!, "index"), "incomplete");
+        else if (hidden) expect(gitOut(clonePath, "status", "--porcelain")).toBe("");
+        else unlinkSync(join(clonePath, ".git"));
+        expect(gw.assertTrustedCloneGit(host.bindingOf(made.thread)!).ok).toBe(state !== "refused");
+        expect(host.deleteThread(request)).toMatchObject({ ok: false, status: 409, code: "unmerged_changes", error: expect.stringMatching(/couldn't check/i) });
+        expect(host.getThread(owner, threadId)).not.toBeNull();
+        expect(readFileSync(draft, "utf8")).toBe("unsaved notes");
+        expect(existsSync(gitDir!)).toBe(true);
+        expect(host.deleteThread({ ...request, discardChanges: true })).toEqual({ ok: true, removedClone: true });
+      }
+      expect(existsSync(clonePath)).toBe(false);
     } finally { host.close(); store.close(); }
   });
 

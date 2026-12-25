@@ -14,6 +14,7 @@ import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
 import { comparePositions, encodeCursor, parseMessageKey, parseThreadKey, type TimelinePosition } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
+import { cardInReach } from "../chat-card.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { projectReplyPages } from "../lead-pages.js";
 import { replyTaskStatus, taskHeadlines } from "../lead-reply-status.js";
@@ -85,7 +86,7 @@ function enrichItems(runtime: ServerRuntime, person: string, items: readonly Tim
     }
     const turns = new Set(messages.flatMap(one => one.role === "assistant" && one.turn !== null ? [one.turn] : []));
     const proposals: LeadProposal[] = leadThreads.flatMap(thread => store.listLeadProposals(thread, ["pending", "confirming", "confirmed", "refused", "dismissed", "expired"]))
-      .filter(one => turns.has(one.turn))
+      .filter(one => turns.has(one.turn) && cardInReach(one, repos))
       .filter(one => { const repo = proposalProjectOf(store, one); return repo === null ? access === null : visible(repo) && projectAccessAllows(access, repo); });
     if (proposals.length > 0) {
       taskHeadlines(proposals, replyTaskStatus(store, repos, runtime.clock(), runtime.evidenceRoot));

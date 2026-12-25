@@ -787,9 +787,14 @@ describe("tick, against real git", () => {
     const after = allowWhereUnfenced(openStore(db));
     try {
       const items = workIndexPage(after, T0, { principal: "operator", repos: null, includeUnplaced: true }).items;
-      for (const id of skipped) {
-        expect(items.find(one => one.activeTaskId === id)?.status).toMatchObject({ label: "Needs you", detail: "Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself." });
-      }
+      const words = "Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself.";
+      const held = items.filter(one => skipped.includes(one.activeTaskId ?? ""));
+      // One sign-in holds both: one row asks for it and names every task it holds, the other waits with the same reason.
+      expect(held.map(one => one.status.label).sort()).toEqual(["Needs you", "Waiting"]);
+      for (const one of held) expect(one.status.detail).toContain(words);
+      const asks = held.find(one => one.status.label === "Needs you")!;
+      expect(asks.blocker?.count).toBe(2);
+      expect([...asks.blocker!.tasks].sort()).toEqual(["t-built", "t-plan"]);
     } finally { after.close(); }
     await run(["task", "show", "t-plan", "--json"]);
     expect(payload().dispatch).toMatchObject({ code: "signed-out", summary: "Claude needs you to sign in again" });

@@ -1076,7 +1076,6 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             </div>
           </section>
         )}
-        <KNote>Work you do often? <a className="k-link" href="/recipes">Use a saved recipe</a>.</KNote>
       </KDoc>
       <KDock><KButton variant="primary" type="submit" form="nt-form" label={label} disabled={filing} busy={filing && "Filing…"} /></KDock>
     </div>

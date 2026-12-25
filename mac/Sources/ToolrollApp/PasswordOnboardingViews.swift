@@ -164,7 +164,12 @@ public struct SignInPasswordSheet: View {
     @State private var password = ""
     @State private var saveToTouchID = false
 
-    public init(store: WorkbenchStore) { self.store = store }
+    private let finished: ((Bool) -> Void)?
+
+    public init(store: WorkbenchStore, finished: ((Bool) -> Void)? = nil) {
+        self.store = store
+        self.finished = finished
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -217,6 +222,7 @@ public struct SignInPasswordSheet: View {
                         Task {
                             if await store.signInWithTouchID() {
                                 password = ""
+                                finished?(true)
                             }
                         }
                     } label: {
@@ -235,6 +241,7 @@ public struct SignInPasswordSheet: View {
                 Button("Cancel") {
                     store.isSignInSheetOpen = false
                     store.signInProblem = nil
+                    finished?(false)
                 }
                 .keyboardShortcut(.cancelAction)
 
@@ -255,6 +262,7 @@ public struct SignInPasswordSheet: View {
         Task {
             if await store.signInWithPassword(typed, saveToTouchID: enableBiometry) {
                 password = ""
+                finished?(true)
             }
         }
     }

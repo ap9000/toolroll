@@ -1272,3 +1272,43 @@ private struct PageImage: Transferable {
         return data
     }
 }
+
+struct PhoneWorkflowButton: View {
+    let app: CompanionAppState
+    @State private var presented = false
+    @State private var handoff = false
+
+    var body: some View {
+        if app.usesDemoData || app.macFeatures?.contains("workflows.v1") == true {
+            Button { presented = true } label: {
+                Text(Vocabulary.Verbs.workflow).font(.subheadline.weight(.medium))
+                    .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("workflow.open")
+            .sheet(isPresented: $presented) { PhoneWorkflowSheet(app: app, onMac: { handoff = true }) }
+            .confirmationDialog("Open on your Mac", isPresented: $handoff, titleVisibility: .visible) {
+                if let base = CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: .lead),
+                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
+                    Button("Copy link") { UIPasteboard.general.url = link }
+                }
+                Button("OK", role: .cancel) {}
+            } message: { Text("Open Toolroll → Workflows.") }
+        }
+    }
+}
+
+struct PhoneWorkflowSheet: View {
+    let app: CompanionAppState
+    var proposal: Int? = nil
+    let onMac: () -> Void
+    var dismissDraft: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        WorkflowSheet(project: app.workProject?.id, proposal: proposal, offline: app.isOffline,
+                      load: { try await app.workflowList($0, $1) },
+                      preview: { try await app.workflowPreview($0) },
+                      confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac, dismissDraft: dismissDraft)
+            .onChange(of: app.canvasSession) { _, _ in dismiss() }
+    }
+}

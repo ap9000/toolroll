@@ -2,8 +2,9 @@
  * server's own body), one act, and the result — without leaving the
  * conversation. Every act posts to the card's own door with this session's
  * token; the refreshed conversation carries the card's new state. */
+import { WorkflowButton } from "./workflow-button.js";
 import { PostForm } from "./ui/index.js";
-import { useId, useState } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
 import { CardBody } from "./ui/chat-card-view.js";
 import { Button, cn } from "./ui/index.js";
@@ -12,6 +13,15 @@ import { KButton, KChip, KIcon, KLinkButton } from "./ui/kit/index.js";
 import type { ChipTone, KitIcon } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
 import { usePagePath } from "./render-env.js";
+import { ReplyLabel } from "./reply-label.js";
+
+const PresentReview = createContext<((sheet: ReactNode) => void) | null>(null);
+
+// A confirmed card replaces the button. Keep the review mounted with its conversation.
+export function WorkflowReviews({ children }: { children: ReactNode }) {
+  const [sheet, present] = useState<ReactNode>();
+  return <PresentReview.Provider value={present}>{children}{sheet}</PresentReview.Provider>;
+}
 
 const sentence = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
@@ -31,11 +41,13 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
   }
 }
 
+const hasActivity = (card: BrowserActionCard) => card.body[0]?.kind === "chat-card" && card.body[0].card.activity !== undefined;
+
 /** A Toolroll card: data to read and its fixed links. It confirms nothing, so it has no state to show. */
 function DataCard({ card }: { card: BrowserActionCard }) {
   return <section data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="so-chat-card mt-3 overflow-hidden">
-    <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>
-    <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>
+    {!hasActivity(card) && <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>}
+    <div className={hasActivity(card) ? undefined : "px-4 py-2"}><CardBody blocks={card.body} className="so-card-body" /></div>
     {card.links.length > 0 && <footer className="flex flex-wrap gap-2 px-4 pb-3.5 pt-1">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</footer>}
   </section>;
 }
@@ -121,7 +133,7 @@ function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissab
  * its acts. The same doors, checks and fields as the card look; outcomes show in place, never as a toast. */
 function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: string; onChanged: () => void }) {
   if (card.data === true) return <li data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="lc-card lc-data">
-    <p className="lc-data-title">{card.label}</p>
+    {!hasActivity(card) && <p className="lc-data-title">{card.label}</p>}
     <CardBody blocks={card.body} className="lc-card-body" />
     {card.links.length > 0 && <div className="lc-card-acts">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</div>}
   </li>;
@@ -180,8 +192,12 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
 
 export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
   const shown = (card: BrowserActionCard) => readOnly ? { ...card, primary: null, dismissable: false } : card;
-  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
-  return <div className="so-action-cards">{cards.map(card => <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
+  const present = useContext(PresentReview);
+  const workflow = (card: BrowserActionCard) => card.workflow && card.primary && !readOnly
+    ? <WorkflowButton key={card.id} proposal={card.id} changed={onChanged} present={present}
+      trigger={open => <ReplyLabel data-workflow={card.id} onClick={event => open(event.currentTarget)}><strong>{card.label}</strong><small>Review · Lead</small></ReplyLabel>} /> : null;
+  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => card.workflow && !readOnly ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
+  return <div className="so-action-cards">{cards.map(card => workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
 }
 
 /** Quick starts for the composer: type "/" to pick one. A trailing space

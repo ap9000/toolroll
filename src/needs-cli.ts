@@ -107,13 +107,14 @@ export function collectNeeds(store: Store, now: Date, opts: CollectNeedsOptions)
     const group: WorkAskGroup = item.askGroup ?? "other";
     const kind: NeedItemKind = group === "release" ? "release" : "task";
     const href = taskNeedHref(item);
+    const repo = item.blocker && item.signInProvider ? null : item.repo;
     all.push(makeItem({
       id: item.rootId,
       kind,
       group,
       title: item.title,
-      project: item.repo === null ? null : projectName(item.repo),
-      repo: item.repo,
+      project: repo === null ? null : projectName(repo),
+      repo,
       status: item.status.label,
       reason: item.status.detail || item.status.label,
       action: item.primaryAction?.label ?? item.status.label,
@@ -170,6 +171,7 @@ export function collectNeeds(store: Store, now: Date, opts: CollectNeedsOptions)
 
   if (opts.access.repos === null && project === null) {
     for (const pause of openAuthPauses(store)) {
+      if (page.items.some(item => item.signInProvider === pause.provider)) continue;
       const href = "/settings/agents";
       all.push(makeItem({
         id: `sign-in:${pause.provider}`,

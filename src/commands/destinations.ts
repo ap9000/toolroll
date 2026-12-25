@@ -31,13 +31,13 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Spend", "/spend", "Settings → Spend", "monthly limits budget cap cost usage"],
   ["Terminals", "/term", "Agents", "shell console"],
   ["Direct Chats", "/direct-chats", "Chat", "direct chat claude codex gemini pi conversation review ship"],
+  ["Workflows", "/flows", "Agents", "automation recipes one-time work"],
   ["Roadmap", "/roadmap", "Home", "backlog board inbox next up kanban issues"],
   ["Archive", "/archive", "Home", "archived put away restore done"],
 ];
 /** Old names people still type, and where each thing lives now. */
 export const LEGACY: readonly (readonly [title: string, href: string, now: string, also?: string])[] = [
-  ["Recipes", "/flows/new", "Flows → New flow", "recipe one-time work"],
-  ["Kits", "/flows/new?group=kits", "Flows → New flow", "kit starter"],
+  ["Templates", "/flows/new", "New workflow", "kit starter"],
   ["Limits", "/spend", "Spend → Monthly limits", "budget"],
   ["Live", "/agents", "Agents", "live view peek"],
   ["Builders", "/settings/computers?section=builders", "Settings → Computers", "builder runner fleet workers"],

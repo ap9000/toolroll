@@ -28,6 +28,7 @@ the words people read; this file holds the words builders and reviewers use. Add
 | Thread groups | Waiting for you, Busy, Finished | iPhone Threads |
 | Agent face | Arch for Lead, hexagon for Codex, starburst for Claude, star for Gemini and a neutral shape for other agents. Pair the symbol with a written status. | Thread cards and conversation headers |
 | Message receipt | One line under the sent text tracks acceptance, receipt, completion or a problem with the same message. | Lead and thread conversations |
+| Workflow review | Title and project, grouped facts, then one numbered list of steps. Actions stay visible while the review scrolls. | Web drawer, Mac grouped form with footer, iPhone inset grouped list with toolbar |
 | Work row | Status glyph · title (body medium, ≤2 lines) · metadata (footnote secondary "project · age") · summary · chevron | Tasks and asks in Needs you on every platform |
 | Folded work row | One quiet line for a group of finished steps in the Lead chat ("Read 3 tasks, checked the queue"), a chevron, details in place. A failed step stands under it with the Error glyph. No check marks. | Lead chat on every platform |
 | Live row | The last line while the Lead works: live mark (three slanted bars), what it is reading by name, and the time so far | Lead chat on every platform |

@@ -44,6 +44,9 @@ public struct MainWorkbenchView: View {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isWorkflowListOpen) {
+            MacWorkflowSheet(store: store, project: store.activeProject ?? store.selectedProject ?? store.allProjects.first)
+        }
         .sheet(isPresented: $store.isNewLeadSheetOpen) {
             NewLeadSheet(store: store)
         }

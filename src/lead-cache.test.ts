@@ -507,7 +507,7 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     }
   });
 
-  test("records lead_step only AFTER step and reply settlement have committed", async () => {
+  test.each(["next turn", "store close"])("records lead_step only AFTER step and reply settlement have committed, on %s", async when => {
     const who = setupPrincipal();
     const session = openSession(who, credentialKeyOf("anthropic-api", directKey), 200_000_000, BASE_NOW);
     const thread = store.openLeadThread(who.name, who.ceilingDigest, BASE_NOW).thread;
@@ -548,6 +548,10 @@ describe("lead_step ledger isolation (never touches or delays a reply)", () => {
     });
     expect(out).toMatchObject({ ok: true, reply: "All clear." });
     if (!out.ok || out.replayed) throw new Error("expected answered turn");
+    if (when === "store close") {
+      store.close();
+      store = openStore(join(dir, "orders.db"));
+    }
     await new Promise<void>(resolve => setImmediate(resolve));
     // The trigger allowed the insert ONLY because settlement committed first.
     expect(listLeadSteps(store, out.turn)).toHaveLength(1);

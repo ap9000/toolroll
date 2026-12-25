@@ -281,6 +281,7 @@ public final class WorkbenchStore {
     public private(set) var directChatAlerts: [DirectChatAlert] = []
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
+    var isWorkflowListOpen = false
     public var isAddProjectSheetOpen: Bool = false
     public private(set) var isAutoConnectingLocal: Bool = false
     public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
@@ -800,7 +801,7 @@ public final class WorkbenchStore {
     private let profileStore: ProfileStore
     private let preferences: UserDefaults
     private let pageDraftDirectory: URL
-    private var pageDraftIdentity: (account: String, install: String)?
+    private var pageDraftIdentity: (account: String, install: String, origin: String)?
     private(set) var pageDrafts: CanvasPageDraftStore?
     private(set) var pageSessionID = UUID()
     @ObservationIgnored var pageReturnPosition: (key: String, offset: CGFloat)?
@@ -4425,9 +4426,9 @@ public final class WorkbenchStore {
         let name = String(creds.cookieHeader[..<eq])
         let value = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
         let install = ToolrollClient.installPath(creds.databasePath)
-        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install {
+        if pageDrafts == nil || pageDraftIdentity?.account != creds.account || pageDraftIdentity?.install != install || pageDraftIdentity?.origin != creds.origin {
             resetPageDrafts(session: value)
-            pageDraftIdentity = (creds.account, install)
+            pageDraftIdentity = (creds.account, install, creds.origin)
         }
         localSessionCookie = (name, value, creds.origin)
     }
@@ -7042,6 +7043,11 @@ public final class WorkbenchStore {
     }
 
     public func openLeadLink(_ link: LeadChatLink) async {
+        let destination = URLComponents(string: link.href)
+        if destination?.fragment == "findings" || destination?.queryItems?.contains(where: { ["run", "result"].contains($0.name) }) == true {
+            openInBrowser(path: link.href)
+            return
+        }
         if let taskId = link.task, !taskId.isEmpty {
             await selectTask(taskId)
             if link.tab == "diff" {
@@ -7065,9 +7071,14 @@ public final class WorkbenchStore {
             isAddProjectSheetOpen = true
             return
         }
-        if href == "/settings/appearance" {
-            showSettings(.appearance)
-            return
+        switch href {
+        case "/recipes": isWorkflowListOpen = true; return
+        case "/settings": showSettings(.general); return
+        case "/settings/approval#fast-approvals" where isLocalSession: showSettings(.general); return
+        case "/settings/appearance", "/settings/general?section=appearance": showSettings(.appearance); return
+        case "/settings/lead", "/settings/agents#providers": showSettings(.agents); return
+        case "/settings/phone#phone-devices": showSettings(.phone); return
+        default: break
         }
         if href.hasPrefix("/direct-chats/") {
             let tail = String(href.dropFirst("/direct-chats/".count)).components(separatedBy: "?").first ?? ""
@@ -7515,8 +7526,8 @@ public final class WorkbenchStore {
 
     public func startAutomationWithLead() {
         openLeadCanvas()
-        workDraftText = "Set up an automation: every "
-        leadDraftSeed = "Set up an automation: every "
+        workDraftText = "Set up a workflow that runs every "
+        leadDraftSeed = "Set up a workflow that runs every "
     }
 
     public func openTaskInBrowser(taskId: String) {
@@ -8269,6 +8280,7 @@ public final class WorkbenchStore {
         if rooms == sseRooms && sseTask != nil { return }
         sseRooms = rooms
         sseTask?.cancel()
+        sseConnected = false
         guard let client else { return }
 
         sseTask = Task { [weak self] in
@@ -8276,6 +8288,7 @@ public final class WorkbenchStore {
             while !Task.isCancelled {
                 guard let self else { return }
                 let stream = await client.streamLive(rooms: rooms)
+                let reconnecting = backoffSeconds > 1
                 self.lastLiveFrameAt = Date()
                 let watchTick: @Sendable () async -> Void = { [weak self] in
                     while !Task.isCancelled {
@@ -8290,8 +8303,8 @@ public final class WorkbenchStore {
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { [weak self] in
                         for await signal in stream {
-                            guard let self, !Task.isCancelled else { return }
-                            await self.receiveLiveStreamSignal(signal)
+                            guard let self, !Task.isCancelled, signal != .ended else { return }
+                            await self.receiveLiveStreamSignal(signal, reconnecting: reconnecting)
                         }
                     }
                     group.addTask(operation: watchTick)
@@ -8307,21 +8320,18 @@ public final class WorkbenchStore {
         }
     }
 
-    private func receiveLiveStreamSignal(_ signal: LiveSignal) async {
+    private func receiveLiveStreamSignal(_ signal: LiveSignal, reconnecting: Bool) async {
+        guard !Task.isCancelled else { return }
         lastLiveFrameAt = Date()
-        await handleLiveStreamSignal(signal)
-    }
-
-    private func handleLiveStreamSignal(_ signal: LiveSignal) async {
+        if !sseConnected {
+            sseConnected = true
+            if reconnecting && signal != .reload { await refreshAll() }
+        }
         switch signal {
-        case .hello:
-            sseConnected = true
-        case .tick:
-            sseConnected = true
+        case .hello, .tick, .ended:
+            break
         case .leadTurn(let room, let turn):
             await handleLiveLeadTurn(room: room, turn: turn)
-        case .ended:
-            sseConnected = false
         case .change, .turn, .gone, .reload:
             if let route = LiveRoomRoute.of(signal) { await handleLiveRoute(route) }
         }

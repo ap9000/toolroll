@@ -35,10 +35,10 @@ import { isDirectChatProvider } from "../converse.js";
 import { taskResultOf } from "../engine-reads.js";
 import { effectiveCheckLevel } from "../check-levels.js";
 import { publicChatText } from "../chat-display.js";
-import { sharedActionPayload } from "../chat-actions.js";
+import { sharedActionPayload, workflowOperation } from "../chat-actions.js";
 import { projectReplyPages } from "../lead-pages.js";
 import { prepareReplyWindow, REPLY_CARDS, REPLY_TASK_FINGERPRINT, replyTaskStatus } from "../lead-reply-status.js";
-import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
+import { APP_CARD_BYTES, leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
 import { abortRunningLeadTurn, flushRunningTurnWorkForStop, livePersonalTurnFor, waitingDetailForRow } from "../lead-join.js";
@@ -261,7 +261,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { card?: import("../contracts/chat-card.js").ChatCard; data?: true; workflow?: boolean; taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -276,7 +276,7 @@ type PhoneMessage = { pageRefs?: import("../contracts/engine-api.js").LeadPageRe
 type PhoneAsk = { turn: number; question: string; options: string[]; open: boolean };
 
 /** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
-const READ_LIMITS = { cards: 8, cardBytes: 24 * 1024, label: 200, kind: 40, state: 20, task: 200, activity: 200, detail: 300, key: 64, createdAt: 40,
+const READ_LIMITS = { cards: 8, cardBytes: APP_CARD_BYTES, label: 200, kind: 40, state: 20, task: 200, activity: 200, detail: 300, key: 64, createdAt: 40,
   leadName: 80, problem: 500, title: 300, threadKey: 220, attachments: 24, askOptions: 8, askOption: 300, filename: 120, caption: 300 } as const;
 
 /** One listed attachment, every field capped. */
@@ -294,10 +294,16 @@ export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
 function boundedCard(card: PhoneCard): PhoneCard {
   const head = { ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}), id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
+  // The engine already fitted the larger envelope. Never turn a view or its saved words into a task shortcut.
+  if (card.data) {
+    const info = { ...head, data: true as const, lines: card.lines, said: null, note: null, ...(card.card ? { card: card.card } : {}) };
+    return bytesOf(info) <= READ_LIMITS.cardBytes ? info : { ...head, data: true, lines: ["This view is too long."], said: null, note: null };
+  }
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
   // A layout too long to show whole is left out, never cut, and an action never stands without the words it acts on: the
   // approval sheet names the task and digest only, so a plan or result whose terms aren't on the card opens its task
   // instead, where they're all shown. A one-tap card loses its action the same way.
+  if (card.workflow) return { ...head, workflow: true, lines: [], said: null, note: "Open on your Mac." };
   const wanted = card.display;
   const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
     && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
@@ -576,11 +582,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const rows = store.listLeadMessages(thread.id, MESSAGES_READ + 1);
     const earlier = rows.length > MESSAGES_READ;
     const messages = earlier ? rows.slice(1) : rows;
-    projectReplyPages(store, who.name, who.repos.filter(repo => gate.canSee(principal, repo)), messages, pending?.id);
+    const repos = who.repos.filter(repo => gate.canSee(principal, repo));
+    projectReplyPages(store, who.name, repos, messages, pending?.id);
     const proposals = store.listLeadProposals(thread.id);
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The console's own projection (engine-chat.ts): the same shaped replies and the same cards as /chat.
-    const projected = leadChatOf({ room, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,
+    const projected = leadChatOf({ room, repos, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,
       messages, proposals, decisions: decisionsFor(store, proposals), pending, ask: null, asks });
     const queueRows = deps.queue.queue.forThread(thread.id);
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
@@ -611,24 +618,34 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(message.ask === null ? {} : { ask: { turn: message.ask.turn, question: message.ask.question, options: message.ask.options,
           open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
         cards: message.cards.map(card => {
+          if (card.data) return { id: card.id, kind: card.kind, label: card.label, state: card.state, data: true as const,
+            lines: card.lines, task: null, said: null, note: null, ...(card.card ? { card: card.card } : {}) };
           const proposal = proposalById.get(card.id);
-          const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
+          if (proposal?.kind === "action" && card.state === "pending") {
+            const operation = sharedActionPayload(proposal.payload)?.operation;
+            if (workflowOperation(operation)) return {
+              id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
+              label: operation === "flow_create" ? "Create workflow" : "Start workflow",
+              ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
+            };
+          }
+          const direct = proposal ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
               ...(direct.receipt ? { receipt: direct.receipt } : {}), ...(direct.message ? { message: direct.message } : {}), ...(direct.agent ? { agent: direct.agent } : {}), ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
               ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
-          const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
+          const act = proposal === undefined ? null : phoneCardActOf(proposal);
           // The card's own task opens here even while a reply holds its action back: the Mac is never the only way on.
           const originalTask = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null)
             ?? (act !== null && "task" in act ? act.task : null);
-          const named = originalTask ?? (proposal?.kind === "action" && !card.data ? sharedActionPayload(proposal.payload)?.state["task"] : proposal?.payload["task"]);
+          const named = originalTask ?? (proposal?.kind === "action" ? sharedActionPayload(proposal.payload)?.state["task"] : proposal?.payload["task"]);
           const ref = typeof named === "string" ? store.lookupRef(named) : null;
           const visible = ref?.repo && who.repos.includes(ref.repo) && asAccount(principal, () => runtime.visible(ref.repo)) ? ref : null;
           const task = originalTask ?? (card.state !== "pending" || act?.kind === "tap" ? visible?.externalId ?? null : null);
           const title = visible ? store.getTask(visible.externalId)?.title : undefined;
           const scope = act?.kind === "approve" && visible?.externalId === act.task ? store.getScope(act.task) : null;
           const exact = act?.kind === "approve" && scope?.digest === act.digest ? scope : undefined;
-          const display = proposal && !card.data ? phoneCardDisplay(proposal, card, {
+          const display = proposal ? phoneCardDisplay(proposal, card, {
             title: title && publicChatText(title, Number.MAX_SAFE_INTEGER),
             scope: exact,
             checksOff: !!exact && !!visible && effectiveCheckLevel(store, visible.repo, exact.taskId).level === "off",

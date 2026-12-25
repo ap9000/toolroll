@@ -319,7 +319,7 @@ test("a person who can't sign reads why, and a flow without a schedule shows not
   expect(await menuItem("Run on its own…")).toBeUndefined();
 });
 
-test.each([false, true])("the primary never changes its act under a press: New card pressed as a card starts waiting still opens New card; Review after the settle (phone=%s)", async phone => {
+test.each([false, true])("the primary never changes its act under a press: New run pressed as a card starts waiting still opens New run; Review after the settle (phone=%s)", async phone => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   try {
     vi.spyOn(window, "matchMedia").mockImplementation(query => ({ matches: phone && query === "(max-width: 760px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
@@ -340,20 +340,20 @@ test.each([false, true])("the primary never changes its act under a press: New c
       await act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
     };
     const said = () => document.querySelector("[data-flow-primary-said]")!.textContent;
-    expect(primary().textContent).toBe("New card");
+    expect(primary().textContent).toBe("New run");
 
-    // The press starts on New card; the card starts waiting before the click lands: New card opens, not the card.
+    // The press starts on New run; the card starts waiting before the click lands: New run opens, not the card.
     const pressed = primary();
     await press(pressed, () => update(editable("second", true)));
     expect(document.querySelector("[data-flow-card-panel]")).toBeNull();
-    expect([...document.querySelectorAll("button")].some(one => one.textContent === "Add card")).toBe(true);
+    expect([...document.querySelectorAll("button")].some(one => one.textContent === "Start run")).toBe(true);
     // Meanwhile the label held still and the change was said politely, not swapped under the finger.
-    expect(primary().textContent).toBe("New card");
+    expect(primary().textContent).toBe("New run");
     expect(said()).toBe("Review is next.");
     await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await act(async () => vi.advanceTimersByTimeAsync(300));
-    // A press right after the change, still inside the settle window, still does what it says (New card).
-    expect(primary().textContent).toBe("New card");
+    // A press right after the change, still inside the settle window, still does what it says (New run).
+    expect(primary().textContent).toBe("New run");
 
     // After the settle window the need shows: Review, and a press there opens the waiting card.
     await act(async () => vi.advanceTimersByTimeAsync(400));

@@ -15,7 +15,7 @@ export function advancedShownNow(): boolean {
  * operator can open it, so only they see the link. */
 export type AdvancedPage = { title: string; href: string; words: string; operator?: true };
 export const ADVANCED_PAGES: readonly AdvancedPage[] = Object.freeze([
-  { title: "Flows", href: "/flows", words: "Work that starts on a schedule, a webhook or a form" },
+  { title: "Workflows", href: "/flows", words: "Work that starts on a schedule, a webhook or a form" },
   { title: "Spend", href: "/spend", words: "What agent work cost, and monthly limits", operator: true },
   { title: "Subagents", href: "/settings/lead/subagents", words: "Helpers the lead looks after" },
   { title: "Learning", href: "/settings/learning", words: "Lessons kept from finished work" },

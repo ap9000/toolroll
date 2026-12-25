@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "b07d71b1d0f3bc1f46727143f5d2abc9699633b5b916150d6e1c43625e035744"
+    public static let engineContractDigest = "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737"
     public static let engineAPIVersion = 1
 }
 
@@ -2358,6 +2358,52 @@ public struct LeadWork: Codable, Equatable, Sendable {
     }
 }
 
+public struct CardComputer: Codable, Equatable, Sendable {
+    public let name: String
+    public let online: Bool
+    public let running: Int
+    public let capacity: Int
+
+    public init(name: String, online: Bool, running: Int, capacity: Int) {
+        self.name = name
+        self.online = online
+        self.running = running
+        self.capacity = capacity
+    }
+}
+
+public struct CardProject: Codable, Equatable, Sendable {
+    public let name: String
+    public let running: Int
+    public let failed: Int
+    public let queued: Int
+
+    public init(name: String, running: Int, failed: Int, queued: Int) {
+        self.name = name
+        self.running = running
+        self.failed = failed
+        self.queued = queued
+    }
+}
+
+public struct CardActivity: Codable, Equatable, Sendable {
+    public let running: Int
+    public let failed: Int
+    public let queued: Int
+    public let computers: [CardComputer]
+    public let projects: [CardProject]
+    public let idle: [String]
+
+    public init(running: Int, failed: Int, queued: Int, computers: [CardComputer] = [], projects: [CardProject] = [], idle: [String] = []) {
+        self.running = running
+        self.failed = failed
+        self.queued = queued
+        self.computers = computers
+        self.projects = projects
+        self.idle = idle
+    }
+}
+
 public struct ChatCardFact: Codable, Equatable, Sendable {
     public let label: String
     public let value: String
@@ -2481,15 +2527,17 @@ public struct ChatCard: Codable, Equatable, Sendable {
     public let title: String
     public let asOf: String
     public let repos: [String]
+    public let activity: CardActivity?
     public let blocks: [ChatCardBlock]
     public let buttons: [ChatCardButton]
     public let actions: [ChatCardAction]
 
-    public init(version: Int = 1, title: String, asOf: String, repos: [String] = [], blocks: [ChatCardBlock] = [], buttons: [ChatCardButton] = [], actions: [ChatCardAction] = []) {
+    public init(version: Int = 1, title: String, asOf: String, repos: [String] = [], activity: CardActivity? = nil, blocks: [ChatCardBlock] = [], buttons: [ChatCardButton] = [], actions: [ChatCardAction] = []) {
         self.version = version
         self.title = title
         self.asOf = asOf
         self.repos = repos
+        self.activity = activity
         self.blocks = blocks
         self.buttons = buttons
         self.actions = actions
@@ -2546,6 +2594,7 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
+    public let workflow: Bool?
     public let taskHeadline: String?
     public let id: Int
     public let kind: String
@@ -2560,7 +2609,8 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+    public init(workflow: Bool? = nil, taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+        self.workflow = workflow
         self.taskHeadline = taskHeadline
         self.id = id
         self.kind = kind

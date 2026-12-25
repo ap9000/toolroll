@@ -100,6 +100,7 @@ describe("leadChatOf", () => {
     const out = leadChatOf({
       room: "chat",
       session: 7,
+      repos: ["/projects/shop"],
       leadName: "Lead",
       canSend: true,
       problem: null,
@@ -120,6 +121,8 @@ describe("leadChatOf", () => {
     const assistant = out.messages[1]!;
     expect(assistant.cards).toHaveLength(2);
     expect(assistant.cards[0]!.data).toBe(true);
+    expect(assistant.cards[0]!.card?.blocks).toEqual([{ kind: "facts", heading: "Counts", items: [{ label: "Ready", value: "1" }] }]);
+    expect(JSON.stringify(assistant.cards[0])).not.toContain("/projects/shop");
     expect(assistant.cards[0]!.links[0]).toMatchObject({ task: "t-done", tab: "diff" });
     expect(assistant.cards[1]!.lines.join(" ")).toContain("shop");
     expect(assistant.cards[1]!.data).toBe(false);

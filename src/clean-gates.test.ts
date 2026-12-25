@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 
 type CleanGatesModule = {
   DEFAULT_TIMEOUT_MS: number;
@@ -58,12 +59,17 @@ wait "$CHILD_PID"
   );
   chmodSync(fakeBin, 0o755);
 
+  // The limit passes only once the tool is running: on a busy computer, starting it can take longer than any short limit.
   let thrown: unknown = null;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    await runGateTool("hang-tool", [], { binDir, cwd: dir, timeoutMs: 300, killGraceMs: 100 });
-  } catch (error) {
-    thrown = error;
-  }
+    const ended = runGateTool("hang-tool", [], { binDir, cwd: dir, timeoutMs: 300, killGraceMs: 100 }).catch((error: unknown) => { thrown = error; });
+    while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").endsWith("\n")) await pause(10);
+    expect(thrown).toBeNull();
+    vi.advanceTimersByTime(300);
+    vi.advanceTimersByTime(100);
+    await ended;
+  } finally { vi.useRealTimers(); }
 
   expect(thrown).toBeInstanceOf(Error);
   expect((thrown as Error).message).toMatch(/hang-tool: timed out after [\d.]+ min/);

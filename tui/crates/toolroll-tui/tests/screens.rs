@@ -609,6 +609,21 @@ fn while_the_live_stream_is_up_its_rooms_drive_the_reads_not_the_tick() {
     assert!(polled > 0);
 }
 
+#[test]
+fn live_stream_refreshes_the_open_diff_and_recovers_after_reload() {
+    let mut app = scenario_app("t-live");
+    app.tab = Tab::Diff;
+    app.update(Msg::Signal(LiveSignal::Up));
+    let changed = Msg::Signal(LiveSignal::Change(format!("agent:{}", fake::LIVE_RUN)));
+    assert!(app
+        .update(changed)
+        .iter()
+        .any(|e| matches!(e, Effect::FetchLiveRunDiff(_))));
+    let reload = app.update(Msg::Signal(LiveSignal::Reload));
+    assert!(reload.contains(&Effect::FetchWork));
+    assert!(!app.live_up);
+}
+
 /// A pinned panel on `task`, showing `run`, with the given steps.
 fn pinned(
     task: &str,

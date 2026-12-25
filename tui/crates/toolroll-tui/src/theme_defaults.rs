@@ -165,6 +165,7 @@ pub mod symbols {
     pub const NEXT_UP: &str = "text.line.first.and.arrowtriangle.forward";
 }
 pub mod verbs {
+    pub const WORKFLOW: &str = "Workflow";
     pub const REVIEW_PLAN: &str = "Review plan";
     pub const APPROVE: &str = "Approve";
     pub const SEND_BACK: &str = "Send back";
@@ -217,9 +218,9 @@ pub mod commands {
     pub const LEAD_PROVIDER: &str = "Lead runs on…";
     pub const AGENT_SIGN_IN: &str = "Sign in to…";
     pub const FLEET_SHOW: &str = "Live fleet";
-    pub const FLOW_RUN: &str = "Run flow…";
-    pub const FLOW_PAUSE: &str = "Pause flow";
-    pub const FLOW_RESUME: &str = "Resume flow";
+    pub const FLOW_RUN: &str = "Run workflow…";
+    pub const FLOW_PAUSE: &str = "Pause workflow";
+    pub const FLOW_RESUME: &str = "Resume workflow";
     pub const CHAT_STATUS: &str = "What needs me";
     pub const CHAT_NEXT: &str = "What next";
     pub const CHAT_SUMMARY: &str = "Summarise";

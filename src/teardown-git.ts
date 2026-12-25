@@ -58,6 +58,11 @@ export type Git = (cwd: string, args: readonly string[], beforeRemove?: () => bo
 /** Fixed on every teardown command, ahead of its own arguments. */
 export const TEARDOWN_FLAGS: readonly string[] = [
   "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
+  "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=normal",
+  "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+  // The operator's ignore file at git's default place, never the checkout's value. Their own global or system
+  // value (carriedSettings, later in argv) still wins.
+  "-c", "core.excludesFile=" + join(process.env["XDG_CONFIG_HOME"] || join(homedir(), ".config"), "git", "ignore"),
   "-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
 ];
 
@@ -662,7 +667,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       if (name === "sparse-checkout" && dirs.linked) continue;
       const path = join(dirs.common, "info", name);
       if (!existsSync(path)) continue;
-      const text = regularFile(path);
+      const text = name === "sparse-checkout" ? regularFileBytes(path) : regularFile(path);
       // A write that dropped the operator's exclude or attributes could stage what they keep out: refused instead.
       if (text === null && kind === "write") throw new Error(`the checkout's info/${name} couldn't be read as a plain file`);
       if (text !== null) writeFileSync(join(view, "info", name), text, { mode: 0o600 });

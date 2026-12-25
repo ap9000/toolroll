@@ -75,7 +75,7 @@ export function measureWriteWait<T>(db: Database, body: () => T): T {
  * Native SQLite does not expose busy-handler time for autocommit writes: report their whole duration separately.
  * Runtime explicit IMMEDIATE/EXCLUSIVE transactions report acquisition and hold; startup migrations are excluded.
  */
-export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, options: { cacheStatements?: boolean } = {}): Database {
+export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, options: { cacheStatements?: boolean; standaloneWrite?: <T>(body: () => T) => T } = {}): Database {
   const state: State = { telemetry, measuringWait: false };
   let heldAt: number | null = null;
   const elapsed = (at: number) => (telemetry.clock() - at) / 1000;
@@ -84,7 +84,7 @@ export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, opt
   const standalone = <T>(write: boolean, body: () => T): T => {
     if (!write || heldAt !== null) return body();
     const at = telemetry.clock();
-    try { return body(); } finally { telemetry.writeStatement.observe(elapsed(at)); }
+    try { return options.standaloneWrite ? options.standaloneWrite(body) : body(); } finally { telemetry.writeStatement.observe(elapsed(at)); }
   };
   const finish = () => { if (heldAt !== null) { telemetry.writeHold.observe(elapsed(heldAt)); heldAt = null; } };
   /** The write count when this connection's open transaction began (null with none open). */

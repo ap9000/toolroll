@@ -668,6 +668,7 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 /** One card attached to a Lead reply: either a Toolroll data card (`data: true`, with `card` carrying the validated
  * `ChatCard` blocks) or an actionable proposal (`data: false`, plain-text `lines`, confirmable via POST /chat/proposal/<id>/confirm). */
 export const leadChatCardSchema = z.object({
+  workflow: z.boolean().optional(),
   taskHeadline: z.string().optional(),
   id: z.number().int(),
   kind: z.string(),

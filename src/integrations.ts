@@ -18,7 +18,8 @@
 import { connect as tcpConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { basename } from "node:path";
-import type { Store } from "./store.js";
+import { briefly, isDatabaseBusy, type Store } from "./store.js";
+import { writerFree } from "./loop-yield.js";
 import type { Runner } from "./backend.js";
 import type { ConnectionChecker, ProviderConnection } from "./provider-connection.js";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
@@ -169,6 +170,16 @@ export function recordIntegrationCheck(store: Store, key: string, result: ProbeR
       checked_at = excluded.checked_at, ok_at = COALESCE(excluded.ok_at, integration_check.ok_at),
       error = COALESCE(excluded.error, integration_check.error), error_at = COALESCE(excluded.error_at, integration_check.error_at)`)
     .run(key, result.outcome, account, detail, problem, at, result.outcome === "ok" ? at : null, result.outcome === "failed" ? problem : null, result.outcome === "failed" ? at : null);
+}
+
+/** The console runs these checks: a save waits up to 15 s for a busy database, never holding the process meanwhile. */
+async function saveCheck(store: Store, key: string, result: ProbeResult, now: Date): Promise<void> {
+  const deadline = performance.now() + 15_000;
+  for (;;) {
+    await writerFree(store, Math.max(0, deadline - performance.now()));
+    try { return briefly(store, () => recordIntegrationCheck(store, key, result, now), 0); }
+    catch (error) { if (!isDatabaseBusy(error) || performance.now() >= deadline) throw error; }
+  }
 }
 
 const later = (a: string | null, b: string | null): string | null => (a === null ? b : b === null ? a : a > b ? a : b);
@@ -559,7 +570,7 @@ export async function checkIntegrations(io: IntegrationIo, keys?: readonly strin
   await Promise.all(wanted.map(async target => {
     let result: ProbeResult;
     try { result = await target.probe!(io); } catch { result = { outcome: "failed", problem: "The check stopped unexpectedly. Try again." }; }
-    recordIntegrationCheck(io.store, target.key, result, clock());
+    await saveCheck(io.store, target.key, result, clock());
   }));
   return integrationsNow(io);
 }

@@ -2,10 +2,11 @@ import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
+import { copyMarksArgs, copyMayHideWork } from "../copy-deletion.js";
 import { piHomeFiles } from "../pi-build.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
@@ -501,11 +502,19 @@ export class DirectChatHost {
       await Promise.allSettled((await readdir(trashRoot)).map(name => this.removeTrash(join(trashRoot, name))));
     })());
   }
-  private hasUnmergedChanges(thread: DirectChatThreadRow): boolean {
-    const binding = this.bindingOf(thread); if (binding === null) return false;
-    if (this.hasCustomReadDiff) return this.readDiffFn({ binding, baseSha: thread.baseSha }).dirty;
-    if (!existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return false;
-    try { return runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "" || runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== ""; } catch { return false; }
+  private copyStateForDeletion(thread: DirectChatThreadRow): "missing" | "unreadable" | "changed" | "clean" {
+    try {
+      if (!thread.clonePath || lstatSync(thread.clonePath, { throwIfNoEntry: false }) === undefined) return "missing";
+      const binding = this.bindingOf(thread);
+      if (binding === null) return "unreadable";
+      if (this.hasCustomReadDiff) {
+        const diff = this.readDiffFn({ binding, baseSha: thread.baseSha });
+        return diff.unread ? "unreadable" : diff.dirty ? "changed" : "clean";
+      }
+      if (runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "") return "changed";
+      if (runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== "") return "changed";
+      return copyMayHideWork(binding.clonePath, runTrustedCloneGit(binding, copyMarksArgs)) ? "unreadable" : "clean";
+    } catch { return "unreadable"; }
   }
   bindingOf = (t: Pick<DirectChatThreadRow, "clonePath" | "gitDir" | "configSha256">): TrustedCloneBinding | null =>
     !t.gitDir || !t.configSha256 ? null : { stateRoot: this.stateRoot, clonePath: t.clonePath, gitDir: t.gitDir, configSha256: t.configSha256 };
@@ -1707,7 +1716,9 @@ export class DirectChatHost {
     if (hookDelete !== undefined && !hookDelete.ok) return hookDelete;
     if (this.isTurnRunning(thread.id)) { const stopAttempt = this.stopThread(input.owner, thread.id); if (!stopAttempt.ok) return stopAttempt; if (stopAttempt.stopping) return { ok: false, status: 409, code: "turn_stopping", error: "This chat's agent is still stopping. Wait a moment for it to exit, then delete." }; }
     if (!input.keepClone && quarantined(thread.clonePath)) return { ok: false, status: 409, error: "The checkout transfer didn't finish. Keep the branch to delete this chat." };
-    if (!input.discardChanges && !input.keepClone && this.hasUnmergedChanges(thread)) return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
+    const copy = input.discardChanges || input.keepClone ? null : this.copyStateForDeletion(thread);
+    if (copy === "unreadable") return { ok: false, status: 409, code: "unmerged_changes", error: "Toolroll couldn't check this chat's copy for unsaved work. Keep the branch or confirm you want to discard changes." };
+    if (copy === "changed") return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
     this.queuedSwitchByThread.delete(thread.id);
     this.setQueuedFollowUp(thread.id, null);
     this.pendingSwitchFrom.delete(thread.id);
@@ -1716,7 +1727,10 @@ export class DirectChatHost {
     this.touchAndNotify(thread.id, null, "change", { sql: "archived_at = ?", vals: [this.now().toISOString()] });
     let removedClone = false;
     if (!input.keepClone) {
-      const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (managed.ok) { this.scheduleAsyncDelete(managed.realClone); removedClone = true; }
+      if (copy !== "missing") {
+        const managed = assertManagedClonePath(this.stateRoot, thread.clonePath);
+        if (managed.ok) { this.scheduleAsyncDelete(managed.realClone); removedClone = true; }
+      }
       // The chat's own provider folders (chat-home.ts): its sign-in copies and sessions go with it.
       this.scheduleAsyncDelete(chatHomesOf(this.stateRoot, thread.id));
       const gitDirsRoot = join(this.stateRoot, "direct-chat", "gitdirs");

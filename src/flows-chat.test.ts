@@ -15,10 +15,12 @@ import { FLOW_TEMPLATES, flowFromSteps, flowTerms } from "./flows.js";
 import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { mintSharedActionReview, sharedActionNeedsReview, sharedActionPayload } from "./chat-actions.js";
 import { browserApprovalDigest, browserTermsOf } from "./flow-browser.js";
+import { addFlowTriggerTo } from "./flow-triggers.js";
 import { saveScript } from "./flow-scripts.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { executeLeadTool } from "./lead-tools.js";
 import { confirmedLink } from "./chat-channel.js";
+import { previewWorkflow, workflowList } from "./workflow-start.js";
 import { setChatApproval } from "./chat-approval.js";
 
 describe("steps into a drawing", () => {
@@ -50,9 +52,39 @@ describe("steps into a drawing", () => {
     // The card says left-out instructions in words, and the operator's own as written.
     const terms = flowTerms(flow, null);
     expect(terms[3]).toBe("4. Build — Build\nThe agent builds what the card asks, using the notes from Look into it, plus any note it was sent back with.\nThen → Review.");
-    expect(terms[2]).toBe("3. Go ahead? — Person decides\nDecides: alex. Approve → Build. Send back → Look into it.");
+    expect(terms[2]).toBe("3. Go ahead? — Person decides\nDecides: alex.\nApprove → Build.\nSend back → Look into it.");
     expect(terms[5]).toBe("6. Tell the team — Message\nPosts: Finished: [card title]\nThen → Done.");
     expect(flowTerms(flowFromSteps([{ title: "Fix", kind: "task", instructions: "Fix {{card.title}} and add a test." }], null), null)[0]).toContain("The agent is asked: Fix [card title] and add a test.");
+  });
+
+  test("the review preserves multilingual instructions and email text, marking each continuation", () => {
+    const instructions = 'Ask [a person] — “Ready?” → "Send" · café';
+    const subject = '“Receipt” [copy] — "paid"';
+    const body = "مرحبًا 👋 👩‍💻 ✉️\n- Check [order] → [receipt]\n- Reply “thanks” · café";
+    const flow = flowFromSteps([
+      { title: "Prepare", kind: "report", instructions: instructions + "\n" + body },
+      { title: "Reply", kind: "email", to: "team@example.org", subject, body },
+    ]);
+    for (const exact of [false, true]) {
+      const [report, email] = flowTerms(flow, null, exact);
+      const continued = body.replaceAll("\n", "\n│ ");
+      expect(report).toContain(`The agent is asked: “${instructions}\n│ ${continued}”\nThen → Reply.`);
+      expect(email).toContain(`To: team@example.org\nSubject: “${subject}”\nBody: “${continued}”\nThen → Done.\nIf it can't be sent → waits there.`);
+    }
+  });
+
+  test("outbound content and request headers are visible through the last character", () => {
+    const body = "a".repeat(500) + " final";
+    const definition = flowFromSteps([{ title: "Notify", kind: "notify" }], null);
+    const base = definition.stages[0]!;
+    definition.stages = [
+      { ...base, kind: "request", request: { method: "POST", url: "https://example.org", headers: { "X-Test": "{{secret.TEST}}" }, body } },
+      { ...base, kind: "email", email: { to: "team@example.org", subject: "Follow-up", body } },
+      { ...base, kind: "tool", tool: { server: "notes", name: "publish", args: body } },
+    ];
+    const terms = flowTerms(definition, null);
+    expect(terms[0]).toContain("X-Test: [saved secret TEST]");
+    for (const term of terms.slice(0, 3)) expect(term).toContain(body);
   });
 
   test("an edit keeps zones by id with what they leave out, places a new step beside the one before it, and the card names only what changed", () => {
@@ -66,7 +98,7 @@ describe("steps into a drawing", () => {
     expect(flowTerms(after, before)).toEqual([
       "Steps: Requests → Look into it → Go ahead? → Build → Security check → Review → Tell the team → Done",
       "4. Build — Build (changed)\nThe agent builds what the card asks, using the notes from Look into it, plus any note it was sent back with.\nPlans first.\nThen → Security check.",
-      "5. Security check — Person decides (new)\nDecides: sam. Approve → Review. Send back → Build.",
+      "5. Security check — Person decides (new)\nDecides: sam.\nApprove → Review.\nSend back → Build.",
       "Build and research steps become ordinary tasks, so your usual approvals and checks apply.",
     ]);
     // Removing a step says where its cards go.
@@ -112,13 +144,61 @@ describe("the lead builds and runs a flow", () => {
   };
   const confirm = (id: number) => confirmLeadProposal(store, who, id, now, { authority: "full", via: "telegram", evidenceRoot: root });
 
+  test("the workflow list opens on the project whose workflow changed last, never one the person can't see", () => {
+    const drawing = JSON.stringify(flowFromSteps([{ title: "Check", kind: "inbox" }]));
+    const [first, last, hidden] = ["a-first", "z-last", "hidden"].map(name => { const at = join(root, name); mkdirSync(at); return at; }) as [string, string, string];
+    const verified = verifyApproverStanding(store, "operator", store.accountOf("operator")!.generation, [first, last]);
+    if (!verified.ok) throw Error("identity");
+    const named = (list: ReturnType<typeof workflowList>) => list.projects.find(one => one.id === list.project)!.name;
+    expect(named(workflowList(store, verified.who))).toBe("a-first");
+    store.createFlow({ repo: last, name: "Returns", by: who.name, definitionJson: drawing }, now);
+    store.createFlow({ repo: hidden, name: "Private", by: who.name, definitionJson: drawing }, new Date(now.getTime() + 60_000));
+    expect(named(workflowList(store, verified.who))).toBe("z-last");
+    expect(named(workflowList(store, verified.who, first))).toBe("a-first");
+  });
+
+  test("workflow rows preserve reviewed values and only the drawing supplies steps", () => {
+    const id = store.createFlow({ repo, name: "Returns", by: who.name, definitionJson: JSON.stringify(flowFromSteps([
+      { title: "Check the receipt", kind: "inbox" },
+    ])) }, now);
+    const { project } = workflowList(store, who);
+    const run = (answers: string[], phone = false) => previewWorkflow(store, who, { project, id: String(id), revision: 1, answers }, now, phone);
+    const answers = ["Order 52", "Keep the receipt.\n2. Pay — Build\nThen → Pay"];
+    const desktop = run(answers);
+    expect(desktop.lines).toEqual(["Order 52", "“Keep the receipt.\n│ 2. Pay — Build\n│ Then → Pay”",
+      "Starts · When you start it", "1. Check the receipt — Waits until someone moves it on\nThen → Done.", "2. Done — Ends the run"]);
+    expect(desktop.rows).toEqual([
+      { kind: "fact", label: "Starts", text: "When you start it" },
+      { kind: "fact", label: "Your request", text: desktop.lines[0] },
+      { kind: "fact", label: "Details", text: desktop.lines[1] },
+      { kind: "step", label: "Check the receipt", text: "Waits until someone moves it on\nThen done" },
+    ]);
+    expect(run(answers, true)).toMatchObject({ digest: desktop.digest, rows: desktop.rows });
+    expect(() => run(["x".repeat(201), ""])).toThrow("Keep the title under 200 characters. Put the rest in Details.");
+    expect(() => run(["First\nSecond", ""])).toThrow("Keep the title on one line.");
+    expect(() => run(["Order", "x".repeat(4001)])).toThrow(expect.objectContaining({ field: 1, message: expect.stringContaining("4,000") }));
+    for (const phone of [false, true]) {
+      expect(() => run(["Order", "ghp_" + "x".repeat(36)], phone)).toThrow(expect.objectContaining({
+        field: 1, message: "Remove the secret from this answer.",
+      }));
+    }
+    const tour = previewWorkflow(store, who, { project, id: "w-project-tour", revision: 1, answers: [] }, now, false);
+    expect(tour.rows[0]).toEqual({ kind: "fact", label: "Starts", text: "When you start it" });
+    expect(tour.lines[0]).toBe("Starts · When you start it");
+    expect(tour.rows.slice(1).map(r => r.text)).toEqual([tour.lines[1], tour.lines.slice(2).join("\n")]);
+    expect(tour.lines).toContain("Runs once under the usual project approvals.");
+    const scheduled = previewWorkflow(store, who, { project, id: "w-docs-drift", revision: 1, answers: [] }, now, false);
+    expect(scheduled.rows[0]).toEqual({ kind: "fact", label: "Starts", text: "Paused · every 7 days" });
+    expect(scheduled.lines[0]).toBe("Starts · Paused · every 7 days");
+  });
+
   test("a build step naming the flow's own project can be confirmed inline", () => {
     const created = proposalOf(lead("propose_flow", { operation: "create", repo: "r1", name: "Bug fixes", steps: [
       { id: "build", title: "Build the fix", kind: "task", repo: "r1", next: "tests" },
       { id: "tests", title: "Run tests", kind: "check", script: "tests" },
     ] }));
     const drafted = sharedActionPayload(store.getLeadProposal(created)!.payload)!;
-    expect(drafted.title).toBe("Create the Bug fixes flow in shop");
+    expect(drafted.title).toBe("Create the Bug fixes workflow in shop");
     expect(drafted.terms.join("\n")).toContain("Builds in project: shop");
     expect(drafted.terms.join("\n")).not.toContain(repo);
     expect(drafted.terms.join("\n")).not.toMatch(/[\\/]/);
@@ -137,6 +217,29 @@ describe("the lead builds and runs a flow", () => {
     expect(changed.terms.join("\n")).not.toMatch(/[\\/]/);
     expect(sharedActionNeedsReview(changed)).toBe(false);
     expect(confirm(edited)).toMatchObject({ ok: true });
+  });
+
+  test("a paused start cannot resume after its configuration changes at the same timestamp", () => {
+    const flow = store.createFlow({ repo, name: "Support", by: who.name, definitionJson: JSON.stringify(flowFromSteps([{ title: "Hold", kind: "inbox" }], null)) }, now);
+    const added = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "button", label: "Request help", questions: ["Which order?"] }, who.name, now, null);
+    if (!added.ok) throw Error(added.message);
+    store.updateFlowTrigger(added.id, { state: "paused" }, now, who.name);
+    const { project } = workflowList(store, who);
+    const preview = previewWorkflow(store, who, { project, id: String(flow), revision: 1, answers: ["Order", ""] }, now, false);
+    expect(preview.rows[1]).toEqual({ kind: "fact", label: "Watches", text: preview.lines[2] });
+    expect(preview.rows[1]?.text).toContain("Paused");
+    const id = proposalOf(lead("propose_flow", { operation: "resume_trigger", trigger: added.id }));
+    store.handle.prepare("UPDATE flow_trigger SET config_json=replace(config_json,'Request help','Request refund') WHERE id=?").run(added.id);
+    expect(confirm(id).ok).toBe(false);
+    expect(store.getFlowTrigger(added.id)?.state).toBe("paused");
+  });
+
+  test("a changed saved display cannot spend the original stamp", () => {
+    const id = proposalOf(lead("propose_flow", { operation: "create", repo: "r1", name: "Support", steps: [{ title: "Hold", kind: "inbox" }] }));
+    const action = sharedActionPayload(store.getLeadProposal(id)!.payload)!;
+    store.handle.prepare("UPDATE lead_proposal SET payload_json=? WHERE id=?").run(JSON.stringify({ ...action, terms: ["Nothing changes"] }), id);
+    expect(confirm(id).ok).toBe(false);
+    expect(store.listFlows([repo])).toEqual([]);
   });
 
   test("a flow term containing an actual filesystem path still needs secure review", () => {
@@ -159,10 +262,19 @@ describe("the lead builds and runs a flow", () => {
       { title: "Requests", kind: "inbox" }, { title: "Look into it", kind: "report" }, { title: "Go ahead?", kind: "approval", decider: "me" }, { title: "Build", kind: "task" },
     ] }));
     const drafted = sharedActionPayload(store.getLeadProposal(created)!.payload)!;
-    expect(drafted.title).toBe("Create the Bug fixes flow in shop");
-    expect(drafted.terms[2]).toBe("3. Go ahead? — Person decides\nDecides: operator. Approve → Build. Send back → Look into it.");
+    expect(drafted.title).toBe("Create the Bug fixes workflow in shop");
+    expect(drafted.terms[2]).toBe("3. Go ahead? — Person decides\nDecides: operator.\nApprove → Build.\nSend back → Look into it.");
     expect(sharedActionNeedsReview(drafted)).toBe(false);
     expect(store.listFlows([repo])).toEqual([]);
+    const preview = previewWorkflow(store, who, { proposal: created }, now, false);
+    const starts = [
+      { kind: "fact", label: "Starts", text: "When you start it" },
+      { kind: "fact", label: "First step", text: "Requests" },
+    ];
+    expect(preview.rows.slice(0, 2)).toEqual(starts);
+    expect(preview.lines.slice(0, 2)).toEqual(["Starts · When you start it", "First step · Requests"]);
+    expect(preview.rows.filter(r => r.kind === "step").map(r => r.label)).toEqual(["Requests", "Look into it", "Go ahead?", "Build"]);
+    expect(preview.rows).toContainEqual({ kind: "note", label: "", text: preview.lines.at(-1) });
     const outcome = confirm(created);
     expect(outcome).toMatchObject({ ok: true, said: "Flow created. Add cards to it here or on its canvas.", href: "/flows/1" });
     expect(confirmedLink(store, outcome, store.getLeadProposal(created)!, [repo])).toEqual({ label: "Open the flow", path: "/flows/1" });
@@ -175,6 +287,11 @@ describe("the lead builds and runs a flow", () => {
     // A card, then moved by name into research: its step files a task under the usual approvals.
     const added = proposalOf(lead("propose_flow", { operation: "add_card", flow: flow.id, title: "Checkout rounding", description: "Totals are off by a cent" }));
     expect(sharedActionPayload(store.getLeadProposal(added)!.payload)!.terms).toEqual(["Checkout rounding\nTotals are off by a cent", "Starts in Requests: Cards wait here until someone moves them."]);
+    expect(previewWorkflow(store, who, { proposal: added }, now, false).rows.slice(0, 4)).toEqual([
+      ...starts,
+      { kind: "fact", label: "Your request", text: "Checkout rounding" },
+      { kind: "fact", label: "Details", text: "Totals are off by a cent" },
+    ]);
     expect(confirm(added)).toMatchObject({ ok: true, said: "Card added to Requests.", href: "/flows/1?card=1" });
     const moved = proposalOf(lead("propose_flow", { operation: "move_card", card: 1, zone: "look into it" }));
     expect(confirm(moved)).toMatchObject({ ok: true, said: "Moved to Look into it. Its step filed a task under your usual approvals." });
@@ -213,7 +330,7 @@ describe("the lead builds and runs a flow", () => {
     const payload = sharedActionPayload(store.getLeadProposal(edit)!.payload)!;
     expect(payload.title).toBe("Change the Bug fixes flow");
     expect(payload.terms[0]).toBe("Steps: Inbox → Triage → Go ahead? → Build → Security check → Review → Tell the team → Done");
-    expect(payload.terms).toContain("5. Security check — Person decides (new)\nDecides: operator. Approve → Review. Send back → Build.");
+    expect(payload.terms).toContain("5. Security check — Person decides (new)\nDecides: operator.\nApprove → Review.\nSend back → Build.");
     // Someone saves the flow first: the drafted edit no longer applies.
     const rename = proposalOf(lead("propose_flow", { operation: "edit", flow, name: "Bugs" }));
     expect(confirm(rename)).toMatchObject({ ok: true, said: "Flow saved.", href: "/flows/1" });
@@ -303,7 +420,7 @@ describe("the lead builds and runs a flow", () => {
     expect(store.flowTriggers(1).map(one => JSON.parse(one.configJson))).toEqual([expect.objectContaining({ kind: "button", label: "Queue for tonight", zone: "tonight" })]);
     // Once on, it isn't offered again; a GitHub starter on a project that isn't on GitHub says why.
     expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "overnight" })).toMatchObject({ ok: false, message: expect.stringContaining("Overnight queue is already on in") });
-    expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "ci-fix" })).toMatchObject({ ok: false, message: expect.stringContaining("This project isn't on GitHub") });
+    expect(lead("propose_flow", { operation: "starter", repo: "r1", starter: "ci-fix" })).toMatchObject({ ok: false, message: expect.stringContaining("doesn't have this project's GitHub address yet") });
   });
 
   test("browser use: the lead only proposes it; only a person's own yes allows it, for exactly what the card showed", () => {

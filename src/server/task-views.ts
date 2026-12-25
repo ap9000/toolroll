@@ -76,6 +76,7 @@ type Scope
 import { oneLineOf } from "../plain-words.js";
 import { type Chrome, type Screen } from "./screen.js";
 import { refuse } from "./refuse.js";
+import { archiveVersionOf } from "../work-index.js";
 import { chatResultHref,refusedInPlace,taskChatHref,taskHref,type ServeOptions } from "./http.js";
 import { decisionsFor, type TaskChatFocus } from "./chat-projection.js";
 import { type ProjectPeek,type WorkRow } from "../task-projection.js";
@@ -992,7 +993,10 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
 
   function loadTaskPage(who: Who, taskId: string, family: TaskFamily | null, problem: string | null,
     scopeDraft: URLSearchParams | undefined, cancelDraft: string | undefined, editPlan: boolean, extras: TaskPageExtras) {
-    const data = taskViewData(taskId, who, problem, { mintNonce: requestContext.getStore()?.readPurpose !== "prefetch" });
+    const prefetch = requestContext.getStore()?.readPurpose === "prefetch";
+    const archiveVersion = prefetch && who.via === "cookie" && who.role === "approver" && family?.current.id === taskId
+      ? archiveVersionOf(runtime.store, family.versions.map(one => one.refId)) : null;
+    const data = taskViewData(taskId, who, problem, { mintNonce: !prefetch });
     if (data === null) return null;
     const taskRefId = runtime.store.lookupRef(taskId)?.id ?? null;
     const roadmapArchive = taskRoadmapArchiveStateOf(runtime.store, taskRefId, family?.root.id ?? taskId, runtime.visible);
@@ -1049,7 +1053,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const machine = machineChecked(runtime.store, taskId);
     const words = machine ? machineCheckWords(runtime.store, taskId, data.liveRunId ?? null, release ?? null, runtime.clock()) : null;
     return {
-      data: presentedData, rootId, family, extras, chrome, docked, live, mergeReady, ship, release, machine, words,
+      data: presentedData, rootId, family, archiveVersion, extras, chrome, docked, live, mergeReady, ship, release, machine, words,
       browser: who.via === "cookie", approver: who.role === "approver", localOwner: who.via === "cookie" && who.authority === "local-owner",
       refreshSeconds: runtime.liveRefreshSeconds(),
     } as const;
@@ -1080,6 +1084,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       : null;
     let taskView: BrowserTaskView = {
       ...builtView,
+      ...(page.archiveVersion === null ? {} : { archiveVersion: page.archiveVersion }),
       ...(decide === null ? {} : { decide }),
       ...(docked === null ? {} : { tabs: [] }),
       ...(page.approver ? {} : { chatHref: null }),

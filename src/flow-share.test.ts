@@ -1,5 +1,5 @@
 /**
- * Flow files (flow-share.ts): a flow exported here imports on another
+ * Workflow files (flow-share.ts): a flow exported here imports on another
  * installation with the same zones and paths, its triggers off and its
  * scripts held; secrets, hook addresses, names and cards never leave; and a
  * malformed or oversized file is refused with a plain reason.
@@ -48,10 +48,10 @@ beforeEach(() => {
   if (!alex.ok) throw new Error("alex");
   alexToken = alex.token;
   addApprover(store, "priya", NOW, { name: "alex", token: alexToken });
-  store.upsertProject(repo, "shop", NOW);
+  store.upsertProject(repo, "shop", NOW, { remoteUrl: "git@github.com:acme/shop.git" });
   other = openStore(join(there, "orders.db"));
   if (!addApprover(other, "sam", NOW).ok) throw new Error("sam");
-  other.upsertProject(theirs, "their-shop", NOW);
+  other.upsertProject(theirs, "their-shop", NOW, { remoteUrl: "git@github.com:acme/shop.git" });
 });
 afterEach(() => { store.close(); other.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -146,7 +146,7 @@ describe("export then import", () => {
     }
   });
 
-  test("a flow file written before subagents were named so (D5) reads exactly as one written since", () => {
+  test("a workflow file written before subagents were named so (D5) reads exactly as one written since", () => {
     const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/flows/flow-files.json", import.meta.url), "utf8")) as { files: { json: string }[] };
     const today = recorded.files.find(one => one.json.includes('"kind": "subagent"'))!.json;
     const before = today.replaceAll('"kind": "subagent"', '"kind": "teammate"').replaceAll('"subagent": ', '"teammate": ').replaceAll('"subagent:', '"teammate:');
@@ -204,7 +204,7 @@ describe("what never leaves", () => {
     // The secret is named, so the import knows to ask for it; the header that held a key is gone.
     expect(exported.file.needs).toContain("secret:CRM_KEY");
     expect(text).toContain("Bearer {{secret.CRM_KEY}}");
-    // It's still a flow file another installation reads.
+    // It's still a workflow file another installation reads.
     expect(() => parseFlowFile(text)).not.toThrow();
   });
 });
@@ -218,9 +218,9 @@ describe("refusals and the preview", () => {
   test("a malformed or oversized file is refused with a plain reason", () => {
     const file = good();
     const refused = (text: string) => { try { parseFlowFile(text); return null; } catch (error) { return (error as Error).message; } };
-    expect(refused("{ not json")).toBe("That isn't a flow file: it isn't valid JSON.");
-    expect(refused("[]")).toBe("That isn't a flow file: it should be one JSON object.");
-    expect(refused(JSON.stringify({ ...file, format: "n8n" }))).toBe("That isn't a Toolroll flow file: its format isn't \"toolroll-flow\".");
+    expect(refused("{ not json")).toBe("That isn't a workflow file: it isn't valid JSON.");
+    expect(refused("[]")).toBe("That isn't a workflow file: it should be one JSON object.");
+    expect(refused(JSON.stringify({ ...file, format: "n8n" }))).toBe("That isn't a Toolroll workflow file: its format isn't \"toolroll-flow\".");
     expect(refused(JSON.stringify({ ...file, version: 2 }))).toBe("version: made by a newer Toolroll (version 2; this one reads up to 1)");
     expect(refused(JSON.stringify({ ...file, zones: [] }))).toBe("zones: at least 1 item");
     expect(refused(JSON.stringify({ ...file, zones: [{ ...file.zones[0], next: "nowhere" }, ...file.zones.slice(1)] }))).toBe("zones[0].next: there's no zone called nowhere");
@@ -230,7 +230,7 @@ describe("refusals and the preview", () => {
     // A field another kind of zone has is refused by name, and a key from the saved drawing's words names the step's.
     expect(refused(JSON.stringify({ ...file, zones: [{ ...file.zones[0], decider: "owner" }, ...file.zones.slice(1)] }))).toBe("zones[0]: unknown key 'decider'");
     expect(refused(JSON.stringify({ ...file, zones: [{ ...file.zones[0], onFail: "inbox" }, ...file.zones.slice(1)] }))).toBe("zones[0]: unknown key 'onFail' (did you mean ifFails?)");
-    expect(refused(JSON.stringify({ ...file, about: "x".repeat(FLOW_FILE_MAX_BYTES) }))).toBe("That file is too big: a flow file is at most 256 KB.");
+    expect(refused(JSON.stringify({ ...file, about: "x".repeat(FLOW_FILE_MAX_BYTES) }))).toBe("That file is too big: a workflow file is at most 256 KB.");
   });
 
   test("the import previews in plain words: instructions as untrusted text, triggers off, scripts held, what it asks for", async () => {
@@ -277,10 +277,10 @@ describe("refusals and the preview", () => {
     const big = join(dir, "big.toolroll-flow.json");
     writeFileSync(big, " ".repeat(FLOW_FILE_MAX_BYTES + 1));
     expect(await cli(["import", big, "--repo", repo, "--as", "alex", "--token", alexToken])).toBe(3);
-    expect(JSON.parse(lines.pop()!)).toMatchObject({ reason: "invalid-file", message: "That file is too big: a flow file is at most 256 KB." });
+    expect(JSON.parse(lines.pop()!)).toMatchObject({ reason: "invalid-file", message: "That file is too big: a workflow file is at most 256 KB." });
     const never = vi.fn<FetchLike>();
     expect(await cli(["import", "http://gist.github.com/sam/abc", "--repo", repo, "--as", "alex", "--token", alexToken], never)).toBe(3);
-    expect(JSON.parse(lines.pop()!)).toMatchObject({ message: "Flow files are fetched over HTTPS only. Use an https:// address, or download the file and import it." });
+    expect(JSON.parse(lines.pop()!)).toMatchObject({ message: "Workflow files are fetched over HTTPS only. Use an https:// address, or download the file and import it." });
     expect(never).not.toHaveBeenCalled();
   });
 
@@ -290,8 +290,8 @@ describe("refusals and the preview", () => {
     expect(rawFlowUrl("https://example.com/flow.json")).toBeNull();
     const stream = (bytes: number) => new ReadableStream<Uint8Array>({ start(controller) { for (let sent = 0; sent < bytes; sent += 65_536) controller.enqueue(new Uint8Array(Math.min(65_536, bytes - sent)).fill(32)); controller.close(); } });
     const answer = (body: ReadableStream<Uint8Array>, url = "https://gist.githubusercontent.com/sam/0123abcd/raw/x.json"): FetchLike => async () => ({ ok: true, status: 200, url, headers: new Headers(), body });
-    await expect(fetchFlowFile("https://example.com/flow.json", answer(stream(10)))).rejects.toThrow("Toolroll fetches flow files from a gist or a file on GitHub. Download it and import the file instead.");
-    await expect(fetchFlowFile("https://gist.github.com/sam/0123abcd", answer(stream(FLOW_FILE_MAX_BYTES + 10)))).rejects.toThrow("That file is too big: a flow file is at most 256 KB.");
+    await expect(fetchFlowFile("https://example.com/flow.json", answer(stream(10)))).rejects.toThrow("Toolroll fetches workflow files from a gist or a file on GitHub. Download it and import the file instead.");
+    await expect(fetchFlowFile("https://gist.github.com/sam/0123abcd", answer(stream(FLOW_FILE_MAX_BYTES + 10)))).rejects.toThrow("That file is too big: a workflow file is at most 256 KB.");
     await expect(fetchFlowFile("https://gist.github.com/sam/0123abcd", answer(stream(10), "https://evil.example/x"))).rejects.toThrow("That address sent Toolroll somewhere other than GitHub.");
     expect(await fetchFlowFile("https://gist.github.com/sam/0123abcd", answer(stream(10)))).toBe(" ".repeat(10));
   });
@@ -318,13 +318,13 @@ describe("the console", () => {
       expect(document).not.toContain("priya");
 
       const list = await (await fetch(`${base}/flows`, { headers: { cookie } })).text();
-      expect(list).toContain("Import a flow file");
+      expect(list).toContain("Import a workflow file");
       const csrf = /name="csrf" value="([^"]+)"/.exec(list)![1]!;
       const bad = await post(cookie, { csrf, repo, document: "{ nope" });
       expect(bad.status).toBe(303);
-      expect(decodeURIComponent(bad.headers.get("location")!)).toBe("/flows?problem=That isn't a flow file: it isn't valid JSON.");
+      expect(decodeURIComponent(bad.headers.get("location")!)).toBe("/flows?problem=That isn't a workflow file: it isn't valid JSON.");
       const insecure = await post(cookie, { csrf, repo, document: "", url: "http://gist.github.com/sam/1" });
-      expect(decodeURIComponent(insecure.headers.get("location")!)).toContain("Flow files are fetched over HTTPS only.");
+      expect(decodeURIComponent(insecure.headers.get("location")!)).toContain("Workflow files are fetched over HTTPS only.");
 
       store.removeFlowScript(repo, "triage");
       const preview = await post(cookie, { csrf, repo, document });

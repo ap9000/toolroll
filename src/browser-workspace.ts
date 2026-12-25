@@ -219,6 +219,7 @@ export type BrowserCardBlock =
 
 /** A card the lead proposed: what it would do and the one act it offers. Confirming posts to the card's own door. */
 export type BrowserActionCard = {
+  workflow?: boolean;
   taskHeadline?: string;
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';
@@ -764,6 +765,8 @@ export type BrowserPlanDocEditor = {
 export type BrowserTaskDetailGroup = { title: 'Work' | 'Links' | 'Review' | 'About'; facts: BrowserTaskFact[] };
 export type BrowserTaskView = {
   kind: 'task';
+  /** The family as read for a batch preview. */
+  archiveVersion?: string;
   id: string; title: string; project: string | null; scout: boolean;
   tabs: (BrowserLink & { active: boolean })[];
   version: { label: string; current: BrowserLink } | null;
@@ -1963,6 +1966,7 @@ export type WorkNeedsGroup = 'decide' | 'review' | 'unblock';
 /** What a waiting row asks (work-index.ts WorkAskGroup), plus a flow card waiting on you and a first-run step. */
 export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong' | 'review' | 'setup' | 'other';
 export type BrowserHomeRow = {
+  blocker?: { count: number; tasks: string[]; reason: string };
   /** Preview only. A plan is reviewed through the existing task controls. */
   plan?: Pick<import("./decide-deck-types.js").DecideCard, "summary" | "facts">;
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */

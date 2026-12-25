@@ -433,6 +433,7 @@ public enum Vocabulary {
         public static let nextUp = "text.line.first.and.arrowtriangle.forward"
     }
     public enum Verbs {
+        public static let workflow = "Workflow"
         public static let reviewPlan = "Review plan"
         public static let approve = "Approve"
         public static let sendBack = "Send back"
@@ -485,9 +486,9 @@ public enum Vocabulary {
         public static let leadProvider = "Lead runs on…"
         public static let agentSignIn = "Sign in to…"
         public static let fleetShow = "Live fleet"
-        public static let flowRun = "Run flow…"
-        public static let flowPause = "Pause flow"
-        public static let flowResume = "Resume flow"
+        public static let flowRun = "Run workflow…"
+        public static let flowPause = "Pause workflow"
+        public static let flowResume = "Resume workflow"
         public static let chatStatus = "What needs me"
         public static let chatNext = "What next"
         public static let chatSummary = "Summarise"

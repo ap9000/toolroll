@@ -74,6 +74,8 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(isSafeInstantLocalProposal("answer", { decision: 1, option: "a" })).toBe(false);
     const aboutAction = prepareSharedAction(store, who, "lead_about_you", { line: "keep copy terse" }, undefined, T0);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction })).toBe(true);
+    for (const operation of ["flow_trigger_pause", "flow_browser_off", "flow_unattended_off"])
+      expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation, request: operation === "flow_trigger_pause" ? { trigger: 1 } : { flow: 1 } })).toBe(false);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation: "scope_approve", protected: true })).toBe(false);
     expect(isSafeInstantLocalProposal("action", { ...aboutAction, operation: "tool_add", protected: true, password: true })).toBe(false);
   });

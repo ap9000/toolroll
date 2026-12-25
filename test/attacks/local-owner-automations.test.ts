@@ -59,6 +59,15 @@ const triggerRow = (id: number) => JSON.stringify(world.store.handle.prepare("SE
 const cards = (flow: number) => world.store.flowCards(flow, false).length;
 
 describe("who may act on a trigger", () => {
+  test("an unlocked Mac cannot preview or confirm a new workflow act", async () => {
+    const { flow } = flowWith([BUTTON]);
+    for (const step of ["preview", "confirm"]) {
+      const answer = await world.post("/engine/workflows", cookie, { csrf, step, workflow: JSON.stringify({ proposal: flow }) }, "application/json");
+      expect(answer.status).toBe(403);
+    }
+    expect(cards(flow)).toBe(0);
+  });
+
   test("a local owner's share, renew, secret, setup, sender, scope, remove, unshare and dropped are refused before the handler, and nothing changes", async () => {
     const { flow, triggers: [button, hook] } = flowWith([BUTTON, WEBHOOK]);
     const before = [triggerRow(button!), triggerRow(hook!)];
