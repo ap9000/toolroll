@@ -17,6 +17,8 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { configPath, loadRepos } from "./repos.js";
 import { addedWords, admitProject, commandLineActor, consoleRunning, proveProjectRoot, registryBeside, releaseProject, type AdmissionActor } from "./project-admission.js";
+import { addedQuickChecks, quickCheckLines } from "./quick-checks-cli.js";
+import type { QuickSuggestion } from "./quick-checks.js";
 import { envValue } from "./names.js";
 import { CAPABILITIES, ENVELOPE_VERSION, capturedEnvelope, onEnvelopeCaptured, resetCapturedEnvelope } from "./envelope.js";
 // Every envelope is checked against its command's schema (logged, never refused), then serialized unchanged.
@@ -747,7 +749,7 @@ async function runReposCommand(argv: readonly string[], write: Write, onboard?: 
   const said: { reason?: string; projects?: unknown[] } = {};
   const say = json ? (line: string) => lines.push(line) : write;
   const code = await withAdmission({ databaseFile, registryFile: file, ...(leadToken === undefined ? {} : { leadToken }) }, say, said, admission =>
-    action === "add" ? addToRepos(admission, targets, say, said, remoteUrl) : removeFromRepos(admission, targets, say, said));
+    action === "add" ? addToRepos(admission, targets, say, said, json, remoteUrl) : removeFromRepos(admission, targets, say, said));
   if (json) {
     write(
       envelopeJson({
@@ -822,7 +824,7 @@ function admissionExit(reason: string): number {
   return reason === "not-git" || reason === "unavailable" ? USAGE_EXIT : 1;
 }
 
-async function addToRepos(admission: Admission, targets: readonly string[], write: Write, said: { reason?: string; projects?: unknown[] }, remoteUrl?: string): Promise<number> {
+async function addToRepos(admission: Admission, targets: readonly string[], write: Write, said: { reason?: string; projects?: unknown[] }, json: boolean, remoteUrl?: string): Promise<number> {
   // Every folder is proved before anything is written: one that is not a
   // repository fails here, not later and further away.
   let refused = false;
@@ -837,7 +839,7 @@ async function addToRepos(admission: Admission, targets: readonly string[], writ
   if (refused) return USAGE_EXIT;
   const now = new Date();
   const running = consoleRunning(admission.store, now);
-  const projects: { repo: string; name: string; added: boolean; remoteUrl: string | null }[] = [];
+  const projects: { repo: string; name: string; added: boolean; remoteUrl: string | null; quickSuggestions?: QuickSuggestion[] }[] = [];
   for (const path of targets) {
     const admitted = await admitProject(admission.store, { registryFile: admission.registryFile, path, actor: admission.actor, now, captureOrigin: true, ...(remoteUrl === undefined ? {} : { remoteUrl }) });
     if (!admitted.ok) {
@@ -848,10 +850,12 @@ async function addToRepos(admission: Admission, targets: readonly string[], writ
       write(admitted.message);
       return admissionExit(admitted.reason);
     }
-    projects.push({ repo: admitted.repo, name: admitted.name, added: admitted.added, remoteUrl: admitted.remote.url });
+    const quickSuggestions = await addedQuickChecks(admission.store, admitted);
+    projects.push({ repo: admitted.repo, name: admitted.name, added: admitted.added, remoteUrl: admitted.remote.url, ...(quickSuggestions.length ? { quickSuggestions } : {}) });
     write(addedWords(admitted.name, admitted.added, running));
     // A remote is named only when there is one: a repository with none needs nothing more to start (day-one words).
     if (admitted.remote.url !== null) write(`Remote: ${admitted.remote.url}`);
+    if (!json) quickCheckLines(admitted.repo, quickSuggestions, write);
   }
   said.projects = projects;
   return 0;
@@ -982,6 +986,7 @@ async function addFromGithubCommand(
   }
   // The clone joins through the same admission as `repos add` and the console.
   let words = "";
+  let quickSuggestions: QuickSuggestion[] = [];
   const code = await withAdmission(where, line => problems.push(line), said, async admission => {
     const now = new Date();
     const admitted = await admitProject(admission.store, { registryFile: admission.registryFile, path: cloned.target, actor: admission.actor, now });
@@ -990,16 +995,18 @@ async function addFromGithubCommand(
       problems.push(`${cloned.target} is cloned but not added — ${admitted.message} Add it with \`repos add ${cloned.target}\`.`);
       return 1;
     }
+    quickSuggestions = await addedQuickChecks(admission.store, admitted);
     words = addedWords(admitted.name, admitted.added, consoleRunning(admission.store, now));
     return 0;
   });
   if (code !== 0) return answer(said.reason ?? "failed", problems.join(" "), code);
   if (json) {
-    write(envelopeJson({ ok: true, command, target: cloned.target, nameWithOwner: previewed.preview.nameWithOwner }));
+    write(envelopeJson({ ok: true, command, target: cloned.target, nameWithOwner: previewed.preview.nameWithOwner, ...(quickSuggestions.length ? { quickSuggestions } : {}) }));
     return 0;
   }
   write(`Cloned ${previewed.preview.nameWithOwner} into ${cloned.target}.`);
   write(words);
+  quickCheckLines(cloned.target, quickSuggestions, write);
   write("Large-file objects were not downloaded — run `git lfs pull` in the repository when you need them.");
   return 0;
 }

@@ -38,7 +38,8 @@ import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { parseApiToken,tokenLive } from "../api-tokens.js";
 import { classify } from "../board.js";
 import { retainBrowserAssets, serveBrowserAsset, WORKSPACE_STYLE } from '../browser-shell.js';
-import { projectCheckLevel } from '../check-levels.js';
+import { liveQuickCommand, projectCheckLevel } from '../check-levels.js';
+import { suggestQuickChecks } from "../quick-checks.js";
 import { checkResponse,CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { hasForbiddenControls } from "../decision.js";
 import { exportDay,ledgerExportChunks } from "../evidence-pack.js";
@@ -730,6 +731,26 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     return redirect(response, back);
   }
 
+  // Read only after admission, outside its transaction. Opening a known project can
+  // refresh the choices in Settings, but never interrupts the project switcher.
+  async function offerQuickCheck(ctx: HandlerContext, project: { repo: string; added: boolean }, back: string): Promise<boolean> {
+    const { repo, added } = project;
+    if (ctx.who.role !== "approver" || store.isDemo() || liveQuickCommand(store, repo)) return false;
+    const key = `quick-checks:${repo}`;
+    if (!added && !lastChecks.due(key, 60_000, clock().getTime())) return false;
+    const choices = await lastChecks.run(key, () => suggestQuickChecks(repo));
+    if (!added || !choices.length || !visible(repo) || liveQuickCommand(store, repo)) return false;
+    if (answersInPlace(ctx.request)) {
+      // The Mac's existing add notice. A person reviews and approves in the same browser form.
+      const commands = choices.map(one => one.best ? one.command + " (best)" : one.command).join(", ");
+      const words = `Project added. Suggested quick checks include ${commands}. Review them in the browser under Projects → Setup → Checks.`;
+      respond(ctx.response, 200, "application/json", JSON.stringify({ outcome: "done", words }));
+    } else {
+      redirect(ctx.response, `/settings/checks?${new URLSearchParams({ repo, setup: back })}`);
+    }
+    return true;
+  }
+
   async function projectsOpen(ctx: HandlerContext): Promise<void> {
     const { who, response, posted, now } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectsOpen);
@@ -836,6 +857,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     sessions.persist(who.session);
     // The switcher (board pass) opens a project from any screen and
     // returns there — a same-site path only, never an off-site road.
+    if (await offerQuickCheck(ctx, admitted, back)) return;
     return redirect(response, back);
   }
 
@@ -1026,6 +1048,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     who.session.project = admitted;
     who.session.projectRevision += 1;
     sessions.persist(who.session);
+    if (await offerQuickCheck(ctx, joined, "/projects")) return;
     return projectsScreen(
       response,
       who,

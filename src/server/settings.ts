@@ -140,7 +140,8 @@ import { BATCH_HINT, projectBatchChecks,setProjectBatchChecks } from '../batch-p
 import { fastStartOn,setFastStart } from '../fast-start.js';
 import { ALL_PROJECTS as CHAT_APPROVAL_ALL,chatApprovalWords,setChatApproval } from "../chat-approval.js";
 import { ChatState } from "../chat-delivery-state.js";
-import { CHECK_LEVELS, CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel,suggestQuickCommand, type CheckLevel } from '../check-levels.js';
+import { CHECK_LEVELS, CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel, type CheckLevel } from '../check-levels.js';
+import type { QuickSuggestion } from "../quick-checks.js";
 import { checkoutPlan,cleanCheckouts,discardCheckout,previewDigest,whyWords, type CheckoutItem, type CheckoutPlan } from "../checkout-cleanup.js";
 import { approveSetup,previewSetup,type SetupInputs } from "../control-setup.js";
 import { connectionWords } from "../provider-connection.js";
@@ -855,13 +856,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const canChange = who.role === "approver" && !store.isDemo();
     const level = projectCheckLevel(store, repo).level;
     const full = store.liveVerifyCommand(repo);
-    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const suggestions = quick === null && canChange ? lastChecks.known<QuickSuggestion[]>(`quick-checks:${repo}`)?.value ?? [] : [];
+    const setup = ctx.url.searchParams.get("setup");
     const review = store.reviewSwitch(repo, clock());
     const batch = projectBatchChecks(store, repo).on;
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
     const reviewChecks = listReviewChecks(store, repo);
-    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword, reviewChecks) }, "projects");
+    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks);
+    if (setup !== null && suggestions.length) {
+      const section = sections.find(one => one.id === "quick-check")!;
+      section.state = "";
+      section.right = { items: [{ type: "actions", actions: [{ label: "Skip", variant: "ghost", href: safeReturn(setup) }] }] };
+      return areaScreen(ctx, "Project setup", { group: "projects", lead: projectName(repo), sections: [section] }, "projects");
+    }
+    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections }, "projects");
   }
   // Sprint 8: Settings → Backups, how the last backup went and the schedule. An instance operator's page.
   async function backupsPage(ctx: HandlerContext): Promise<void> {
@@ -4961,7 +4970,7 @@ export function buildChecksSections(
   level: CheckLevel,
   full: VerifyCommand | null,
   quick: VerifyCommand | null,
-  suggestion: string | null,
+  suggestions: readonly QuickSuggestion[] | null,
   reviewOn: boolean,
   batch: boolean,
   fast: boolean,
@@ -4972,7 +4981,7 @@ export function buildChecksSections(
   const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
   const fallsBack = level === "quick" && quick === null;
   const levelItems: SettingsBlockItem[] = [
-    ...(fallsBack ? [{ type: "note", text: "No quick command yet, so builds run the full check." } satisfies SettingsBlockItem] : []),
+    ...(fallsBack ? [{ type: "note", text: full ? "No quick command yet, so builds run the full check." : "No check is set." } satisfies SettingsBlockItem] : []),
     ...(level !== "full" && full !== null ? [{ type: "note", text: "The full check still runs when a pull request opens, and Merge waits for it." } satisfies SettingsBlockItem] : []),
     ...(!canChange ? [] : [{
       type: "form",
@@ -4995,6 +5004,7 @@ export function buildChecksSections(
       },
     } satisfies SettingsBlockItem]),
   ];
+  const choices = suggestions?.map(one => one.command) ?? [];
   const quickForm = (id: string, value: string, submit: string): SettingsBlockItem => ({
     type: "form",
     form: {
@@ -5003,9 +5013,9 @@ export function buildChecksSections(
       action: "/settings/checks",
       hidden: { repo, act: "quick" },
       save: { label: submit, variant: "tinted" },
-      note: "Runs unattended right after every Quick build, in that build's checkout. Plain environment: no credentials.",
+      note: "Runs automatically in the build folder after each Quick build, without credentials.",
       fields: [
-        { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, rows: 2, required: true, mono: true, layout: "wide" },
+        { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, ...(choices.length && quick === null ? { suggestions: choices } : {}), rows: 2, required: true, mono: true, layout: "wide" },
         { kind: "input", id: `${id}-timeout`, name: "timeout", type: "number", label: "Time limit", hint: "Seconds, up to 3600.", value: String(quick === null ? 180 : Math.round(quick.timeoutMs / 1000)), min: 1, max: 3600, required: true, layout: "inline" },
       ],
     },
@@ -5047,9 +5057,9 @@ export function buildChecksSections(
       id: "quick-check",
       title: "Quick check",
       state: quick === null ? " · None yet" : "",
-      ...(quick === null && canChange ? { lead: suggestion === null ? "Typecheck and the tests near the change, ideally under 2 minutes." : "Suggested from the project's scripts. Edit it before approving." } : {}),
+      ...(quick === null && canChange ? { lead: choices.length ? "Review the project scripts before approving a command." : "Typecheck and the tests near the change, ideally under 2 minutes." } : {}),
       items: quick === null
-        ? (canChange ? [quickForm("quick-form", suggestion ?? "", "Approve quick check")] : [])
+        ? (canChange ? [quickForm("quick-form", "", "Approve quick check")] : [])
         : [
             ...cmdItems(quick),
             ...(canChange ? [

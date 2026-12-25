@@ -156,7 +156,8 @@ function checksOf(store: Store, repo: string): ProjectCapabilities["checks"] {
   const releaseCheck = store.liveVerifyCommand(repo) !== null, quickCheck = liveQuickCommand(store, repo) !== null;
   const base = { name: "Checks", level: CHECK_LEVEL_WORDS[level], quickCheck, releaseCheck, lets: "say whether a result's checks passed before you call it done" };
   if (level === "off") return { ...base, state: "Off", ok: false, next: "Builds are not checked. Turn checks on for the project if results need them.", link: "projects" };
-  if (!releaseCheck) return { ...base, state: `${CHECK_LEVEL_WORDS[level]} · no release check`, ok: false, next: "No release check is set up, so no result can show a passing check. Set one for the project.", link: "projects" };
+  if (!releaseCheck && quickCheck && level === "quick") return { ...base, state: "Quick check set · no release check", ok: true, next: null, link: null };
+  if (!releaseCheck) return { ...base, state: `${CHECK_LEVEL_WORDS[level]} · no release check`, ok: false, next: "Open the project and choose Setup → Checks to approve a command.", link: "projects" };
   // Batch checks are changed in Settings → Projects → Checks (or `project checks --batch on|off`), never from chat.
   const batched = level === "full" && projectBatchChecks(store, repo).on ? " · batched with results that finish together" : "";
   return { ...base, state: level === "quick" && !quickCheck ? "Quick · runs the release check" : `${CHECK_LEVEL_WORDS[level]} · release check set${batched}`, ok: true, next: null, link: null };

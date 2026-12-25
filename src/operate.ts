@@ -31,7 +31,9 @@ import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
-import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
+import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel } from "./check-levels.js";
+import { suggestQuickChecks } from "./quick-checks.js";
+import { quickCheckLines } from "./quick-checks-cli.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
@@ -6624,19 +6626,23 @@ async function verifyCommand(
     const live = store.liveVerifyCommand(repo);
     const quick = liveQuickCommand(store, repo);
     const level = projectCheckLevel(store, repo);
-    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const quickSuggestions = quick === null && (activeRemote() === null || store.listProjects().some(one => one.path === repo)) ? await suggestQuickChecks(repo) : [];
+    const suggestion = quickSuggestions[0]?.command;
     if (json) {
-      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === null ? {} : { suggestedQuick: suggestion }) }));
+      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
       return EXIT.ok;
     }
     write(
       live === null
-        ? `No verification command for ${repo}. A build's proof lands "attested" at best — nothing re-runs it.`
+        ? `No full check for ${repo}.`
         : `${repo} re-runs after every commit:\n  ${live.command}\n  timeout ${Math.round(live.timeoutMs / 1000)}s · digest ${live.digest} · approved by ${live.approvedBy} at ${live.approvedAt}${live.recoverySetupDigest === null ? "" : `\n  self-healing on · approved setup ${live.recoverySetupDigest}`}`,
     );
     write(`Check level: ${CHECK_LEVEL_WORDS[level.level]}${level.setBy === null ? " (not set; projects from before levels keep the full check)" : ` · set by ${level.setBy}`}`);
     if (quick !== null) write(`Quick check:\n  ${quick.command}\n  timeout ${Math.round(quick.timeoutMs / 1000)}s · digest ${quick.digest} · approved by ${quick.approvedBy}`);
-    else if (level.level === "quick") write(`No quick command yet, so Quick runs the full check.${suggestion === null ? "" : ` Suggested from the project's scripts:\n  toolroll verify set --repo ${repo} --quick "${suggestion}"`}`);
+    else {
+      if (level.level === "quick" && live !== null) write("Quick runs the full check until you approve a quick command.");
+      quickCheckLines(repo, quickSuggestions, write);
+    }
     return EXIT.ok;
   }
 
