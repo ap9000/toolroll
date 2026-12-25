@@ -33,7 +33,7 @@ import { type ParsedDecision, type Problem } from "./decision.js";
 import { parseAsked } from "./asked-question.js";
 import { scoutHandbackSchema } from "./contracts/scout-report.js";
 import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportProblem } from "./scout-report.js";
-import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
+import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import {
   evidenceRoot,
   mailboxName,

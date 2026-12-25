@@ -6,7 +6,7 @@ import { accountAccessOf, type TaskFamily } from "../store.js";
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { tokenLive,tokenProjects } from "../api-tokens.js";
-import { oauthProjects,oauthTokenAllowed } from "../mcp-oauth.js";
+import { oauthProjects,oauthTokenAllowed } from "../oauth-grant.js";
 import { REMOTE_MESSAGES,reproveRemote,type Principal } from "../operate-remote.js";
 import {
 rowVisible

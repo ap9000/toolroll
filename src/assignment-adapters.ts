@@ -10,7 +10,7 @@ import { syncAssignmentStatuses } from "./assignment-status.js";
 import { envelopeJson } from "./envelope.js";
 import type { Store } from "./store.js";
 import { parseContract } from "./contracts/contract.js";
-import { ASSIGNMENT_INPUTS, type AssignmentInput, type AssignmentOperation } from "./contracts/gateway-tools.js";
+import { ASSIGNMENT_INPUTS, type AssignmentInput, type AssignmentOperation } from "./contracts/task-fields.js";
 
 const ASSIGNMENT_ACTIONS = Object.keys(ASSIGNMENT_INPUTS) as AssignmentOperation[];
 export type { AssignmentOperation };
@@ -19,7 +19,7 @@ type Failure = { ok: false; reason: string; message: string };
 const failure = (reason: string, message: string): Failure => ({ ok: false, reason, message });
 
 /** The gateway's assignment tools: names and words. Each one's input is ASSIGNMENT_INPUTS[operation]
- * (src/contracts/gateway-tools.ts), which `toolroll assignment` reads its flags with too. */
+ * (src/contracts/task-fields.ts), which `toolroll assignment` reads its flags with too. */
 export const ASSIGNMENT_TOOLS = [
   { name: "get_assignment", operation: "show", description: "Read one assignment's root, current execution, owner, exact result and handoff receipt. Approval, proof and deployment remain separate facts." },
   { name: "list_assignment_updates", operation: "updates", description: "Read the history of assignment handoffs sent to people in your projects, after a cursor. History only: it delivers and acknowledges nothing. To receive your updates, use get_assignment_inbox." },

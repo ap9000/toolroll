@@ -17,12 +17,33 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - &xcode
+        name: Toolchain
+        id: xcode
+        run: |
+          version="$(xcodebuild -version)"
+          echo "$version"
+          echo "version=$(tr -d '[:space:]' <<< "$version")" >> "$GITHUB_OUTPUT"
+          swift --version
+      - &packages
+        name: Restore SwiftPM downloads
+        id: packages
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: &downloads
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: ios-swiftpm-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Debug Simulator app and UI tests
         run: bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
       - name: Release Simulator app and privacy checks
         run: bash ios/scripts/build-ci.sh release "$RUNNER_TEMP/dd"
       - name: Debug device app and launch hook checks
         run: bash ios/scripts/build-ci.sh device "$RUNNER_TEMP/dd"
+      - name: Save SwiftPM downloads for pull requests
+        if: ${{ github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with: *downloads
 
   screenshots:
     name: iOS Simulator screenshots
@@ -32,6 +53,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - *xcode
+      - *packages
       - name: Build app and UI tests while the Simulator boots
         run: |
           udid="$(bash ios/scripts/capture-ci-screenshots.sh --boot)"

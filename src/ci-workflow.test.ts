@@ -45,8 +45,12 @@ const workflows: Workflow[] = readdirSync(folder).filter(file => /\.ya?ml$/.test
 const workflow = (file: string) => workflows.find(one => one.file === file)!;
 const CI = ".github/workflows/ci.yml", RC = ".github/workflows/release-candidate.yml", JOURNEYS = ".github/workflows/journeys.yml", JOURNEYS_APP = ".github/workflows/journeys-app.yml";
 
-/** GitHub's filter globs as these files use them: `*` within a name. */
-const matches = (patterns: unknown, value: string) => Array.isArray(patterns) && patterns.some(pattern => new RegExp(`^${String(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(value));
+// GitHub applies inclusions and exclusions in order. The last match wins.
+function matches(patterns: unknown, value: string): boolean {
+  if (!Array.isArray(patterns)) return false;
+  const last = [...patterns].reverse().find(pattern => new RegExp(`^${String(pattern).replace(/^!/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(value));
+  return typeof last === "string" && !last.startsWith("!");
+}
 
 function triggered(one: Workflow, event: Event): boolean {
   if (!(event.kind in one.on)) return false;
@@ -1272,7 +1276,11 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
   });
 
   test("only this repository's release pull requests skip the iPhone app build, and no pull request reports screenshots", () => {
-    for (const path of ["ios/App.swift", "swift/Shared.swift", "test/fixtures/companion-a/x.json", ".github/workflows/ios.yml"]) {
+    const excluded = ["docs/review.md", "ios/README.md", "swift/README.md", "ios/scripts/capture-ci-screenshots.sh"];
+    expect(triggered(workflow("ios.yml"), pr(excluded))).toBe(false);
+    for (const path of ["ios/App.swift", "ios/Assets.xcassets/Icon.png", "ios/scripts/check-release-hooks.sh", "swift/Shared.swift",
+      "test/fixtures/companion-wire.json", "test/fixtures/companion-a/x.json", ".github/workflows/ios.yml"]) {
+      expect(triggered(workflow("ios.yml"), pr([...excluded, path])), path).toBe(true);
       const fork: Event = { kind: "pull_request", paths: [path], branch: "release-x", fork: true };
       for (const [event, build] of [[pr([path]), true], [release([path]), false], [fork, true]] as const) {
         const jobs = reported(event);
@@ -1283,20 +1291,55 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     }
   });
 
-  test("iOS builds all three products from clean nightly and by hand, with independent screenshots", () => {
+  test("only main's nightly app job saves SwiftPM downloads under the exact Xcode and iPhone lock file key", () => {
+    const ios = workflow("ios.yml").jobs, nightly = workflow("ios-nightly.yml").jobs;
+    const writer = nightly["app-build"]!;
+    const inputs = {
+      path: "~/Library/Caches/org.swift.swiftpm/repositories\n~/Library/Caches/org.swift.swiftpm/artifacts\n",
+      key: "ios-swiftpm-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}",
+    };
+    for (const job of [ios["core-tests"]!, ios["app-build"]!, writer, nightly["screenshots"]!]) {
+      const steps = job.steps!, caches = steps.filter(step => step.uses?.startsWith("actions/cache"));
+      expect(caches.map(step => step.uses?.split("@")[0])).toEqual(job === writer ? ["actions/cache/restore", "actions/cache/save"] : ["actions/cache/restore"]);
+      for (const cache of caches) expect(cache.with).toEqual(inputs);
+      const xcode = steps.findIndex(step => step.id === "xcode");
+      expect(steps[xcode]?.run).toContain("xcodebuild -version");
+      expect(steps[xcode]?.run).toContain("GITHUB_OUTPUT");
+      expect(xcode).toBeLessThan(steps.indexOf(caches[0]!));
+      expect(steps.indexOf(caches[0]!)).toBeLessThan(steps.findIndex(step => step.run?.includes("build-ci.sh")));
+    }
+    expect(writer.steps?.find(step => step.uses?.startsWith("actions/cache/restore@"))?.id).toBe("packages");
+    expect(writer.steps?.at(-1)?.if).toBe("${{ github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' }}");
+  });
+
+  test("the two iPhone Macs split clean builds, keeping every architecture and device check on PRs and dispatch", () => {
     const ios = workflow("ios.yml").jobs;
     const nightly = workflow("ios-nightly.yml");
     expect(Object.keys(workflow("ios.yml").on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
     expect(Object.keys(nightly.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
     expect(Object.keys(nightly.jobs).sort()).toEqual(["app-build", "screenshots"]);
-    const app = ios["app-build"]!, shots = nightly.jobs["screenshots"]!;
-    expect(nightly.jobs["app-build"]).toEqual({ ...app, needs: undefined, if: undefined });
+    const core = ios["core-tests"]!, app = ios["app-build"]!, full = nightly.jobs["app-build"]!, shots = nightly.jobs["screenshots"]!;
+    expect(Object.keys(ios).sort()).toEqual(["app-build", "core-tests", "priority"]);
+    for (const job of [core, app, full, shots]) {
+      expect(job["runs-on"]).toBe("macos-latest");
+      expect(job.strategy).toBeUndefined();
+      expect(JSON.stringify(job)).not.toContain("continue-on-error");
+    }
+    expect(full.needs).toBeUndefined();
+    expect(full.if).toBeUndefined();
     expect(shots.needs).toBeUndefined();
-    expect(JSON.stringify(nightly)).not.toMatch(/continue-on-error|actions\/cache/);
-    expect(runsOf(ios["core-tests"]!)).toContain("swift test");
-    expect(runsOf(app).filter(Boolean)).toEqual(["debug", "release", "device"].map(mode => `bash ios/scripts/build-ci.sh ${mode} "$RUNNER_TEMP/dd"`));
-    expect(app.steps?.every(step => !step.if && !step["continue-on-error"])).toBe(true);
-    expect(JSON.stringify(app)).not.toMatch(/screenshots|simctl/);
+    expect(core.steps?.find(step => step.run === "swift test")).toMatchObject({ "working-directory": "ios/Packages/ToolrollCompanionCore" });
+    const toolchain = core.steps!.find(step => step.id === "xcode")!.run;
+    const command = (mode: string) => `bash ios/scripts/build-ci.sh ${mode} "$RUNNER_TEMP/dd"`;
+    expect(runsOf(core).filter(Boolean)).toEqual([toolchain, "swift test", command("debug"), command("device")]);
+    expect(runsOf(app).filter(Boolean)).toEqual([toolchain, command("release")]);
+    expect(runsOf(full).filter(Boolean)).toEqual([toolchain, command("debug"), command("release"), command("device")]);
+    expect(full.steps?.[0]).toEqual(app.steps?.[0]);
+    // Without `!cancelled()`, so a step that fails still stops the ones after it.
+    for (const step of core.steps!) expect(step.if).toBe(step.run?.includes("build-ci.sh") || step.uses?.startsWith("actions/cache/") ? IOS_BUILD.replace("!cancelled() && ", "") : undefined);
+    expect(app.steps?.every(step => !step.if)).toBe(true);
+    expect(full.steps?.filter(step => step.if)).toEqual([expect.objectContaining({ uses: expect.stringMatching(/^actions\/cache\/save@/) })]);
+    expect(JSON.stringify(ios)).not.toMatch(/screenshots|simctl/);
     const build = readFileSync(join(folder, "../../ios/scripts/build-ci.sh"), "utf8");
     expect(build.match(/build-for-testing/g)).toHaveLength(1);
     expect(build).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=YES|-jobs 1/);
@@ -1305,6 +1348,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(build).toContain("build Debug iOS");
     expect(build).toContain('check-release-hooks.sh "$app"');
     expect(build).toContain("check-release-hooks.sh --device-debug");
+    expect(build).toContain("-onlyUsePackageVersionsFromResolvedFile");
     expect(build).toContain("PrivacyInfo.xcprivacy");
     for (const kind of ["schedule", "workflow_dispatch"] as const) expect(executed({ kind })).toContain("iOS Simulator screenshots");
     expect(JSON.stringify(shots)).not.toContain("continue-on-error");
@@ -2071,6 +2115,13 @@ describe("the terminal workbench's Rust checks (.github/workflows/rust.yml)", ()
     expect(mac.steps).toEqual(linux.steps);
     expect(mac.env).toEqual(linux.env);
     for (const paths of [["src/release.ts"], ["docs/a.md"], ["package.json"]]) expect(names(pr(paths)).filter(name => RUST.includes(name)), paths[0]).toEqual([]);
+    const targets = linux.steps!.filter(step => step.with?.["path"] === "tui/target");
+    expect(targets.map(step => step.uses?.split("@")[0])).toEqual(["actions/cache/restore", "actions/cache/save"]);
+    expect(targets[0]?.id).toBe("target");
+    expect(targets[0]?.if).toBeUndefined();
+    expect(targets[0]?.with?.["restore-keys"]).toContain("cargo-target-checks-");
+    expect(targets[1]?.if).toBe("${{ github.ref == 'refs/heads/main' && steps.target.outputs.cache-hit != 'true' }}");
+    expect(targets[1]?.with?.["key"]).toBe("${{ steps.target.outputs.cache-primary-key }}");
     const runs = runsOf(rust.jobs["rust"]!).join("\n");
     for (const command of ["cargo fmt --all --check", "cargo clippy --locked --workspace --all-targets -- -D warnings", "cargo test --locked --workspace"]) expect(runs).toContain(command);
     expect(RUST.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);

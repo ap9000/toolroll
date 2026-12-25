@@ -25,7 +25,6 @@ import { runAcpChecks, settleAcpChecksForRunner, settleStrandedAcpCheck, settleS
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
-import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
 import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
@@ -77,8 +76,6 @@ import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
 import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
-import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
-import { startLiveBackups } from "./live-backup.js";
 import { pushLimitSink } from "./provider-limits.js";
 import { filingSizing, installFilingSizer, ownerSizer, refineFiledSizing, setTaskSizing, settleSizings, taskSizingSetting, type Sizer } from "./task-sizing.js";
 import { tierLines, tierReport } from "./tier-report.js";
@@ -104,7 +101,7 @@ import { refreshCodeMaps } from "./code-map-build.js";
 import { sweepDeliveries } from "./code-map-admission.js";
 import { CANVAS_HELP, localCanvasReader, runCanvasCommand } from "./canvas-cli.js";
 import { canvasEnrollment } from "./canvas-agent.js";
-import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./mcp-oauth.js";
+import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./oauth-grant.js";
 import { runMapCommand } from "./code-map-cli.js";
 import { githubNightlyRepos, readGithubNightlies, type GhRead } from "./nightly-github.js";
 import { exec as releaseExec, githubReads } from "./release-adapters.js";
@@ -112,9 +109,6 @@ import { releaseTools } from "./release-git.js";
 import type { ReleaseCheckPurpose, ReleaseTerms } from "./contracts/release-terms.js";
 import { SECRETS_FIRST, startToolSecrets, toolSecretStorage } from "./project-tools.js";
 import type { StepIo } from "./flow-steps.js";
-import {followDiscord} from "./discord.js";
-import { followTeams } from "./teams.js";
-import { followSlack } from "./slack.js";
 import { validateScopeText } from "./task-text.js";
 import { runMemoryCommand } from "./memory-cli.js";
 import { runFlakyCommand } from "./flaky-cli.js";
@@ -264,8 +258,7 @@ import {
 } from "./dispatch.js";
 import { clearDetachedProject, dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDetachedProject, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
-import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
-import { warmWorkspaceRenderer } from "./workspace-ssr.js";
+import { SIGN_IN_LINK_MS, type DecisionServer } from "./server/session.js";
 import { readTailnetNames } from "./tailnet.js";
 import {
   daemonLaunchCommand,
@@ -278,10 +271,9 @@ import {
   awaitFreshHeartbeat,
 } from "./daemon.js";
 import {
-  bridgePass,
+  UNSENT_REPLY_MS,
   clearBotToken,
   createTransport,
-  followBridge,
   hashPairingCode,
   loadBotToken,
   mintPairingCode,
@@ -293,19 +285,17 @@ import {
   TOKEN_ENV,
   telegramHookSecret,
   telegramPushUrl,
-  type FollowReport,
-  type TelegramConversationOptions,
   type TelegramTransport,
-} from "./telegram.js";
+} from "./telegram-api.js";
+import type { FollowReport, TelegramConversationOptions } from "./telegram.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
 import { lookIdentities, lookSavedRepo, type FolderLookOptions, type SavedRepoProbe } from "./folder-look.js";
 import { clearDeferredProjectBlocked, consumeDeferredProjectRetry, DEFERRED_PERMISSION_RETRY_MS, isPermissionRefusal, listDeferredProjectBlocks, recordDeferredProjectBlocked } from "./deferred-project-access.js";
 import { scanRepo } from "./capscan.js";
 import { computeGaps, describeCapability, type Gap } from "./gaps.js";
 import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, interactive as promptInteractive, underAgent } from "./prompt.js";
-import { runLeadCli, answerContextLines, type LeadCliSeams } from "./lead-cli.js";
+import type { LeadCliSeams } from "./lead-cli.js";
 import { liveTerminalWanted, processTerminal } from "./lead-cli-live.js";
-import { confirmCoordinatorProposal, dismissCoordinatorProposal } from "./lead-doors.js";
 import { verifyApproverByPassword as approverByPassword, verifyApproverStanding } from "./principal.js";
 import { activeRemote, REMOTE_MESSAGES, REMOTE_REFUSED_FLAGS, REMOTE_SCOPES, RemoteRefusal, remoteAllows, remoteLensOf, remoteProjectOf, remoteRowOf, remoteSecret, reproveRemote, withRemote, type Principal, type RemoteRun, type RemoteSource } from "./operate-remote.js";
 import { projectAuthority } from "./project-access.js";
@@ -369,7 +359,6 @@ import { openAddress } from "./browser-open.js";
 import { credentialDigest, proveRunnerHolderGone, processGone, processStart, readRunnerProcessRecord, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord, type RunnerProcessRecord, type RunnerProcessRole } from "./runner-process.js";
 import { stopProcessTree } from "./process-tree.js";
 import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordinator.js";
-import { serveMcp } from "./mcp.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
 import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
@@ -1309,6 +1298,12 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
   return { positional, flags, repoList };
 }
 
+/** Commands that answer and exit. Every other one may still be running when an update replaces dist, so it loads all it
+ * may need before it starts (operate-services.ts). A new command is loaded in full until it is listed here. */
+const QUICK_COMMANDS: ReadonlySet<string> = new Set(["approver", "config", "mode", "project", "ready", "runner", "status", "task", "verify"]);
+const staysOpen = (command: string, argv: readonly string[]): boolean =>
+  !QUICK_COMMANDS.has(command) || (command === "task" && argv.some(one => ["wait", "attach", "--follow", "-f"].includes(one)));
+
 /** Route a native command and return its exit code. Its password source cannot be selected by an HTTP request. */
 export async function runOperate(
   command: string,
@@ -1316,6 +1311,7 @@ export async function runOperate(
   write: Write,
   options: OperateOptions = {},
 ): Promise<number> {
+  if (staysOpen(command, argv)) await import("./operate-services.js");
   // People's names for task commands (task-aliases.ts) are the commands they name, before any rule reads the command.
   if (command === "task") argv = withTaskAlias(["task", ...argv]).slice(1);
   // Each command gets its own remembered-login holder (Passwordless: "cli-login" is this command's, never the next one's).
@@ -2423,6 +2419,7 @@ async function mcpCommand(
   write: Write,
   json: boolean,
 ): Promise<number> {
+  const { serveMcp } = await import("./mcp.js");
   const said = (message: string): number => {
     // Refusals precede protocol traffic. Machine callers (--json) get the
     // standard envelope on stdout — no protocol bytes have flowed yet;
@@ -4928,7 +4925,8 @@ export async function startConsole(options: {
   /** The deploy check's rehearsal (docs/plans/release-from-main.md, part C): the console answers pages and nothing
    * else starts — no loop beside it, no background check, no project folder looked at, no queue, no lead upkeep. */
   rehearsal?: boolean;
-}): Promise<{ server: ReturnType<typeof createDecisionServer>; port: number; url: string }> {
+}): Promise<{ server: DecisionServer; port: number; url: string }> {
+  const { startBackups, createDecisionServer, warmWorkspaceRenderer } = await import("./operate-services.js");
   const { context } = options;
   const rehearsal = options.rehearsal === true;
   // A git incident (teardown-git.ts) raises an attention notification in this console's outbox.
@@ -7540,7 +7538,7 @@ type WatchLoopResult =
  * bot token is saved, or when this process's network is fenced (it says so
  * once instead of failing every send).
  */
-function startTelegramFollower(args: {
+function startTelegramFollower(followBridge: typeof import("./telegram.js").followBridge, args: {
   context: Context;
   publicUrl: string | undefined;
   signal: AbortSignal;
@@ -7636,6 +7634,7 @@ async function heartbeatRunnerWithRetry(
 }
 
 async function runWatchLoop(args: {
+  services: typeof import("./operate-services.js");
   flags: Map<string, string | true>;
   context: Context;
   runner: string;
@@ -7667,6 +7666,7 @@ async function runWatchLoop(args: {
   /** Hands the caller a reader of this loop's state, for `up`'s watchdog (self-healing, item 6). */
   health?: (read: () => WorkerLoopHealth) => void;
 }): Promise<WatchLoopResult> {
+  const { followBridge, followDiscord, followSlack, followTeams } = args.services;
   const { context, flags, runner, token, repo, progress } = args;
   const { store } = context;
   // A git incident in this worker's builds raises an attention notification in its outbox (once per store).
@@ -7972,7 +7972,7 @@ async function runWatchLoop(args: {
     // Telegram to it.
     follower = serviceBridge
       ? null
-      : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
+      : startTelegramFollower(followBridge, { context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
 
     slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
       readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
@@ -9073,6 +9073,7 @@ async function watchCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
+  const services = await import("./operate-services.js");
   const { store, write, json } = context;
   delete store.workerShutdown;
   const demoFence = refuseDemo(context, "watch");
@@ -9131,6 +9132,7 @@ async function watchCommand(
       return fail(write, json, "watch", "failed", `the engine couldn't start: ${describe(error)}`, EXIT.failed);
     }
     result = await runWatchLoop({
+      services,
       flags,
       context,
       runner,
@@ -10260,6 +10262,7 @@ async function bridgeCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
+  const { bridgePass, followBridge } = await import("./telegram.js");
   const { store, write, json, clock } = context;
   const demoFence = refuseDemo(context, "bridge");
   if (demoFence !== null) return demoFence;
@@ -13370,6 +13373,8 @@ export const PROPOSALS_ACTIONS = ["list", "confirm", "dismiss"] as const;
  * is the `--repo` list or the enrolled registry.
  */
 async function proposalsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { answerContextLines } = await import("./lead-cli.js");
+  const { confirmCoordinatorProposal, dismissCoordinatorProposal } = await import("./lead-doors.js");
   const { store, write, json, now } = context;
   const [action = "list", idGiven] = positional;
   if (!(PROPOSALS_ACTIONS as readonly string[]).includes(action)) return fail(write, json, "proposals", "usage", `unknown \`proposals ${action}\` — try ${PROPOSALS_ACTIONS.join(", ")}`, EXIT.usage);
@@ -13442,6 +13447,7 @@ async function proposalsCommand(positional: readonly string[], flags: Map<string
  * confirms cards through the same doors the console uses.
  */
 async function chatCommand(flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { runLeadCli } = await import("./lead-cli.js");
   const { store, write, json } = context;
   if (flags.has("follow") && flags.has("no-follow")) return fail(write, json, "chat", "usage", "Choose --follow or --no-follow.", EXIT.usage);
   const credentials = await askCredentials(flags, context);
@@ -14173,6 +14179,7 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
 
 /** `backup now | list` (sprint 8): back the database up now, or list backups and how the latest ones went. */
 async function backupCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { backupFiles, backupFolderOf, backupOwner, backupNow } = await import("./backup.js");
   const [action, ...extra] = positional;
   const command = `backup ${action ?? ""}`.trim();
   for (const name of flags.keys()) if (!["db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a backup option.`, EXIT.usage);
@@ -14201,6 +14208,7 @@ async function backupCommand(positional: readonly string[], flags: Map<string, s
 /** `restore <file> [--dry-run]` (sprint 8): put a backup back. Refuses while Toolroll is running; checks the
  * backup's schema version and ledger chain; keeps the current database as a copy first. */
 async function restoreCommand(file: string, positional: readonly string[], flags: Map<string, string | true>, write: Write, json: boolean, now: Date): Promise<number> {
+  const { restoreDatabase } = await import("./backup.js");
   const command = "restore";
   for (const name of flags.keys()) if (!["db", "json", "dry-run"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a restore option.`, EXIT.usage);
   const [backupFile, ...extra] = positional;
@@ -15541,6 +15549,8 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
  * storage sweep and checkout sizing), the project registry, and the service's one Telegram follower. It opens no
  * port and mints no console secret. */
 async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: RolePort, build: string): Promise<number> {
+  const services = await import("./operate-services.js");
+  const { followBridge, startLiveBackups } = services;
   const { store, clock } = context;
   delete store.workerShutdown;
   // The control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write lock (store.ts shortWriterWait):
@@ -15839,6 +15849,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     let markReady: () => void = () => {};
     const ready = new Promise<void>(resolveReady => (markReady = resolveReady));
     const loop = runWatchLoop({
+      services,
       flags: loopFlagsFor(repo),
       ...(!drain && !activeRepos.has(repo) ? { waitingForFolder: () => !activeRepos.has(repo) } : {}),
       ...(exactRepo ? { exactRepo: true } : {}),
@@ -15967,7 +15978,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         else telegramController.signal.addEventListener("abort", done, { once: true });
       });
       while (!stopping && !telegramController.signal.aborted) {
-        const follower = startTelegramFollower({
+        const follower = startTelegramFollower(followBridge, {
           context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
           died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
         });
@@ -19653,7 +19664,10 @@ async function attachTaskCommand(
  * keeps its own road, unchanged.
  */
 function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
-  if (machineActing() || currentActor() !== null || shellRunsUnderAgent(options)) return false;
+  if (machineActing() || currentActor() !== null) return false;
+  // A pipe cannot be the local owner. Don't walk its process tree looking for an agent.
+  if (options.underAgent === undefined && (process.env["VITEST"] !== undefined || process.stdin.isTTY !== true)) return false;
+  if (shellRunsUnderAgent(options)) return false;
   if (grokRequestedFromFlags(flags, process.env).requested) return false;
   if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
   // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
