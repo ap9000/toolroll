@@ -6,7 +6,7 @@
  * dispatch a task. */
 import { automaticTitle } from './lead-display.js';
 import { createHash } from 'node:crypto';
-import { LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
+import { backgroundWrites, lastingWrites, LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
 import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, followStatusCurrent, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
@@ -365,7 +365,9 @@ function settle(store: Store, grant: Grant, now: Date): void {
 
 /** A follow pass that failed outright says so where each enabled conversation reads its follow status. */
 export function recordLeadFollowFailure(store: Store, error: unknown, now: Date): void {
-  for (const grant of enabledGrants(store)) noteDeliveryStatus(store, grant, failureStatus(error), now);
+  backgroundWrites(store, () => {
+    for (const grant of enabledGrants(store)) noteDeliveryStatus(store, grant, failureStatus(error), now);
+  });
 }
 
 export type LeadFollowInput = {
@@ -386,7 +388,11 @@ export type LeadFollowInput = {
   leadReadsRoutine?: boolean;
 };
 
-export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
+export function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
+  return backgroundWrites(input.store, () => followPass(input));
+}
+
+async function followPass(input: LeadFollowInput): Promise<void> {
   const { store } = input, clock = input.clock ?? (() => new Date());
   // Turns past their deadline are settled first, even while an update drains (it waits on them) and in the demo: no
   // page visit does it any more (docs/plans/get-side-effects.md). Nothing new starts below while either holds.
@@ -588,14 +594,14 @@ async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date,
     started = true;
     let progress: LeadTurnInput["onProgress"], result: LeadTurnOutcome | undefined;
     try {
-      result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
+      result = await lastingWrites(() => (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
       requestId: request, message: LEAD_FOLLOW_MESSAGE, automatic: true, ...(updateTasks ? { updateTasks } : {}), ...(stuckTasks.length ? { stuckTasks } : {}),
       ...(input.live ? {
         onAdmitted: turn => { progress = input.live!.begin(grant.thread, turn); },
         onProgress: event => progress?.(event),
       } : {}),
       context: context(), effort: "low", revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const },
-      ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
+      ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) }));
     } finally {
       if (progress) input.live?.end(grant.thread, result?.ok === true, progress);
     }

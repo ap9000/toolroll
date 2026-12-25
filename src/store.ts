@@ -130,6 +130,7 @@ import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRul
 import { WalCheckpointer, type WalCheckpointOptions } from "./wal-checkpointer.js";
 export * from "./wal-checkpointer.js";
 import { RequestWriter, insertAction, MERGE_FIRING_ADMITTED, TOKEN_DUE } from "./request-writer.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -1542,6 +1543,19 @@ export const CONCURRENT_WRITER_WAIT_MS = 15_000;
 export const BRIEF_WRITER_WAIT_MS = 500;
 /** Each connection's wait while briefly() runs on it (read by Store.transact); absent: the connection's own wait. */
 const briefBudgets = new WeakMap<object, number>();
+
+// Carry only the identity of the background job's connection across awaits. Each synchronous write
+// borrows the short wait separately, so requests sharing the connection keep their normal budget.
+const backgroundWriter = new AsyncLocalStorage<Database>();
+const BACKGROUND_WRITE_MS = 25;
+export function backgroundWrites<T>(store: Store, body: () => T): T {
+  return backgroundWriter.run(store.raw(), body);
+}
+/** Work a background job starts that must be saved, such as a paid answer: it keeps the normal wait. */
+export function lastingWrites<T>(body: () => T): T {
+  return backgroundWriter.exit(body);
+}
+
 /** A connection's own wait at the lock when not CONCURRENT_WRITER_WAIT_MS (shortWriterWait). */
 const ownWaits = new WeakMap<object, number>();
 const ownWait = (db: object): number => ownWaits.get(db) ?? CONCURRENT_WRITER_WAIT_MS;
@@ -2324,7 +2338,10 @@ export class Store {
       assertWriteAllowed: () => this.assertWriteAllowed(),
     });
     this.walDatabase = walTracked;
-    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, { cacheStatements: true });
+    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, {
+      cacheStatements: true,
+      standaloneWrite: body => backgroundWriter.getStore() === this.db ? briefly(this, body, BACKGROUND_WRITE_MS) : body(),
+    });
     if (checkpointer !== null) {
       const toggle = (disabled: boolean) => {
         if (this.requestWriter?.running) this.requestWriter.setDisabled(disabled);
@@ -2945,7 +2962,7 @@ export class Store {
     this.assertWriteAllowed();
     // briefly(): a timer-driven write gives up after its short budget, and the connection keeps that wait inside.
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
-    beginWriteWithin(this.db, budget, budget);
+    beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
     this.transacting = true;
     let result: T;
     try {

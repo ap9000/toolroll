@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { setImmediate } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { serverRequest } from "../../test/server-request.js";
-import { createDecisionServer } from "../serve.js";
-import { openStore, shortWriterWait } from "../store.js";
+import { serverRequest } from "../test/server-request.js";
+import { raceWrite } from "../test/writer-race.js";
+import { resetFlexibleSignInsForRestore } from "./agent-thread/sign-in.js";
+import { createDecisionServer } from "./serve.js";
+import { openStore, shortWriterWait } from "./store.js";
 
 const start = new Date("2026-12-01T00:00:00Z");
 
@@ -26,15 +28,32 @@ function consoleProbe(onBackgroundPass: () => void) {
 }
 
 test("/healthz answers while console upkeep contends with a worker writing to SQLite", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   onTestFinished(() => { vi.useRealTimers(); });
-  const first = Promise.withResolvers<void>();
-  const { file, store, server, probe } = consoleProbe(first.resolve);
+  let pass = Promise.withResolvers<void>();
+  const { file, store, server, probe } = consoleProbe(() => pass.resolve());
   shortWriterWait(store, 400); // Bound a regression well below the normal 15 s wait per write.
   server.emit("listening");
-  await first.promise;
+  await pass.promise;
+  pass = Promise.withResolvers<void>();
   vi.advanceTimersByTime(29_999);
   await setImmediate();
+  resetFlexibleSignInsForRestore(store, { now: start, carried: ["one", "two"].map(person =>
+    ({ person, generation: "a".repeat(32), accountGeneration: 1 })) });
+  const remaining = () => store.handle.prepare("SELECT COUNT(*) AS n FROM flexible_sign_in").get()!["n"];
+  // Start a probe at the actual write, excluding the time the worker takes to load and read.
+  const exec = store.handle.exec.bind(store.handle);
+  let libraryProbe: Promise<number> | undefined;
+  const spy = vi.spyOn(store.handle, "exec").mockImplementation(sql => {
+    if (sql.startsWith("DELETE FROM library_item")) {
+      const sent = performance.now();
+      libraryProbe = setImmediate().then(probe).then(response => {
+        expect(response.status).toBe(200);
+        return performance.now() - sent;
+      });
+    }
+    exec(sql);
+  });
   const release = new Int32Array(new SharedArrayBuffer(4));
   const writer = new Worker(`
     const { parentPort, workerData } = require("node:worker_threads");
@@ -52,9 +71,27 @@ test("/healthz answers while console upkeep contends with a worker writing to SQ
     vi.advanceTimersByTime(1);
     expect((await setImmediate().then(probe)).status).toBe(200);
     expect(performance.now() - sent).toBeLessThan(250);
+    await pass.promise;
+    expect(remaining()).toBe(2);
+    expect(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]).toBe(400);
+    const elapsed = await libraryProbe;
+    expect.soft(elapsed).toBeLessThan(250);
   } finally {
+    spy.mockRestore();
     Atomics.store(release, 0, 1);
     Atomics.notify(release, 0);
     await exited;
   }
+  await setImmediate();
+  // The next tick catches up. Race the second person's cleanup, which runs after an await.
+  const blocked = await raceWrite(store, async () => {
+    vi.advanceTimersByTime(5_000);
+    await setImmediate();
+  }, () => remaining() === 1);
+  expect(remaining()).toBe(1);
+  expect.soft(blocked).toBeLessThan(250);
+  expect(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]).toBe(400);
+  vi.advanceTimersByTime(5_000);
+  await setImmediate();
+  expect(remaining()).toBe(0);
 });

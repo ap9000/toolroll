@@ -278,6 +278,7 @@ import { readSsoSettings } from "./sso-settings.js";
 import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
+backgroundWrites,
 briefly,
 isDatabaseBusy,
 latestLeadTurnOfThread,
@@ -946,7 +947,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const flushBudget = () => {
       try { requestBudget.flush(); } catch (error) { console.error("Could not save request limits", error); }
       // Like the queue timers, let busy upkeep retry next tick without holding up HTTP.
-      if (!leadClosing && options.rehearsal !== true) briefly(store, () => engineHandlers.upkeep(), 25);
+      if (!leadClosing && options.rehearsal !== true) backgroundWrites(store, () => engineHandlers.upkeep());
     };
     const timer = setInterval(flushBudget, REQUEST_BUDGET_FLUSH_MS);
     timer.unref?.();
@@ -2776,8 +2777,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   let libraryFirstAt = Number.POSITIVE_INFINITY;
   let libraryFirst: ReturnType<typeof setTimeout> | null = null;
   const LIBRARY_FIRST_DELAY_MS = 15_000;
+  // The first timer and the recurring pass must not interleave projections from different snapshots.
+  let indexing = false;
   async function syncLibrary() {
-    if (leadClosing || store.isDemo()) return;
+    if (leadClosing || indexing || store.isDemo()) return;
+    indexing = true;
     try {
       const file = store.databaseFile();
       const shown = visibleNow();
@@ -2788,7 +2792,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } catch {
       // The next maintenance pass retries. Reads still recheck the native source.
       libraryState = "delayed";
-    }
+    } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
