@@ -973,6 +973,19 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
       await search.fill("Old");
       if (!(await screen.locator("[data-work-select-toggle]").count())) await screen.getByLabel("More task tools").click();
       await screen.getByRole("button", { name: "Select", exact: true }).first().click();
+      if (stale) {
+        // A ticked task that a change takes out of the search is dropped: no act reaches a task that isn't on screen.
+        const title = (id, words) => { sql(`UPDATE task SET title = '${words}' WHERE id = '${id}'`); return screen.evaluate(() => window.dispatchEvent(new CustomEvent("so:workspace-nudge"))); };
+        await title("tidy-old-copy", "Notice one");
+        await title("tidy-old-banner", "Notice two");
+        await search.fill("notice");
+        for (const id of ["tidy-old-copy", "tidy-old-banner"]) await screen.locator(`[data-work-pick="${id}"]`).check();
+        await title("tidy-old-copy", "Old onboarding copy");
+        await screen.locator('[data-row="tidy-old-copy"]').waitFor({ state: "detached" });
+        await screen.locator("[data-work-select-bar]").getByText("1 selected", { exact: true }).waitFor();
+        await title("tidy-old-banner", "Old launch banner");
+        await search.fill("Old");
+      }
       await screen.locator('[data-work-pick="tidy-old-copy"]').check();
       // The page takes in a change between the two ticks: the first tick stays.
       sql(`UPDATE task SET title = 'Old launch banner, renamed' WHERE id = 'tidy-old-banner'`);

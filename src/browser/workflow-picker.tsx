@@ -73,6 +73,7 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
         fail(data.said || "Sign in fully to use workflows.");
       }
     } catch {
+      await ensureStyles();
       if (id === request.current) fail(fields?.step === "confirm" ? "The reply was lost. Check Workflows before trying again." : "Couldn’t reach Toolroll. Check your connection and try again.");
     }
     finally {
