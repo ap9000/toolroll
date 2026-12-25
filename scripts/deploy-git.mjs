@@ -94,7 +94,7 @@ function gitDirsOf(repo) {
  * of it), HEAD a copy, and links to the repository's real `objects`, `refs`, `packed-refs` and `reftable`. Returns its
  * path, object format and a disposer; throws when it can't be made.
  */
-export function repositoryView(repo, git) {
+export function repositoryView(repo, git, deadline = Infinity) {
   const { gitdir, common } = gitDirsOf(repo);
   let objects;
   try { objects = realpathSync(join(common, "objects")); if (!lstatSync(objects).isDirectory()) throw Error(); } catch { throw Error("The repository has no object store."); }
@@ -115,7 +115,9 @@ export function repositoryView(repo, git) {
     const copy = join(view, "repository-config");
     writeFileSync(copy, config, { mode: 0o600 });
     const get = key => {
-      const got = spawnSync(git, ["config", "--file", copy, "--no-includes", "--get", key], { cwd: "/", encoding: "utf8", timeout: 10_000,
+      const timeout = Math.min(10_000, deadline - Date.now());
+      if (timeout <= 0) throw Error("Git read timed out");
+      const got = spawnSync(git, ["config", "--file", copy, "--no-includes", "--get", key], { cwd: "/", encoding: "utf8", timeout,
         env: { PATH: "/usr/bin:/bin", HOME: view, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: ["ignore", "pipe", "pipe"] });
       if (got.status === 1) return "";
       if (got.status !== 0) throw Error("The repository's config couldn't be read.");
@@ -152,15 +154,49 @@ function viewRun(view, git, args, env, input) {
 }
 
 /** Run `fn(view, git)` on a fresh view of `repo`, disposed after. */
-function withView(repo, env, fn) {
+function withView(repo, env, fn, deadline) {
   const git = gitExecutable(env);
-  const view = repositoryView(repo, git);
+  const view = repositoryView(repo, git, deadline);
   try { return fn(view, git); } finally { view.dispose(); }
 }
 
 /** Plumbing reads for standalone trusted scripts, through the same isolated config and transport policy. */
 export function readGit(repo, args, env) {
   return withView(repo, env, (view, git) => viewRun(view, git, args, env).toString("utf8"));
+}
+
+/** One read of a lane's branch, commit and changes. Use its index without refreshing it.
+ * The private view has no filters, includes, hooks or monitor from the checkout. */
+export function worktreeStatus(checkout, deadline) {
+  const repo = ["-C", checkout];
+  const { gitdir, common } = gitDirsOf(repo);
+  if (gitdir !== join(checkout, ".git")) {
+    const back = regularFile(join(gitdir, "gitdir"))?.trim();
+    if (!back || realpathSync(resolve(gitdir, back)) !== join(checkout, ".git")) throw Error("Wrong worktree");
+  }
+  const index = join(gitdir, "index");
+  if (!lstatSync(index).isFile()) throw Error("Missing worktree index");
+  const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" };
+  return withView(repo, env, (view, git) => {
+    const exclude = regularFile(join(common, "info", "exclude"));
+    if (exclude !== null) {
+      mkdirSync(join(view.dir, "info"));
+      writeFileSync(join(view.dir, "info", "exclude"), exclude);
+    }
+    const timeout = deadline - Date.now();
+    if (timeout <= 0) throw Error("Git read timed out");
+    const ran = spawnSync(git, ["--git-dir", view.dir, "--work-tree", checkout, "--no-optional-locks", ...SAFE_GIT_BASE,
+      "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal", "--ignore-submodules=all", "-z"], {
+      cwd: view.dir, env: { ...env, HOME: view.dir, GIT_INDEX_FILE: index }, encoding: "utf8",
+      timeout, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Apple's Git launcher can warn about its temp folder in a sandbox.
+    const warnings = ran.stderr?.split("\n").filter(line => line && !/^git: warning: confstr\(\) failed with code \d+: couldn't get path of DARWIN_USER_TEMP_DIR; using \/tmp instead$/.test(line));
+    if (ran.status !== 0 || warnings?.length || ran.error) throw Error("Cannot read worktree status");
+    const [oid, head, ...changes] = ran.stdout.split("\0");
+    if (!/^# branch\.oid (?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid) || !head?.startsWith("# branch.head ")) throw Error("No branch commit");
+    return { commit: oid.slice("# branch.oid ".length), branch: head.slice("# branch.head ".length), clean: changes.every(line => !line) };
+  }, deadline);
 }
 
 /** The commit `repo`'s HEAD names, read through a view (nothing of the repository's config applies). */
