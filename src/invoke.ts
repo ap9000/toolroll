@@ -938,9 +938,9 @@ export async function invokeAgent(
   const checkoutResources = workspace === null || invocation.phase === "review" ? null : readVerifiedCheckoutResources(workspace);
   const checkoutDbDir = readOnlyWorkspace || checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
   const extraWritable = [...new Set([...(launchExtraWritable ?? []).map(p => realpathSync(p)), ...(checkoutDbDir === null ? [] : [checkoutDbDir])])];
-  const fenceOf = invocation.phase === "review"
+  const fenceOf: Awaited<ReturnType<typeof runFence>> = invocation.phase === "review"
     ? (launchReview === undefined
-      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
+      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [] }
       : await reviewFence(store, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchReview, options.evidenceRoot ?? null))
     : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable, !!tools?.computerUse);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
@@ -1288,7 +1288,8 @@ export async function invokeAgent(
         const root = databaseFileForHost === null ? null : runHostsRoot(dirname(databaseFileForHost));
         if (root !== null) await pruneGeminiHomes(store, root, clock());
         geminiHome = prepareGeminiHome(store, root, runId, ownTools, requestedResumeSessionId ?? startSessionId ?? null, requestedResumeSessionId !== null);
-        seedGeminiSignIn(ownTools, keyHome ?? homedir(), managedKey === null, [...fence, ...(grants.readDenyOnly ?? []), ...(grants.protectedStorage ?? [])]);
+        const denied = fenceOf.geminiSeedDenies ?? fence;
+        seedGeminiSignIn(ownTools, keyHome ?? homedir(), authMode === "subscription", [...denied, ...(grants.readDenyOnly ?? [])]);
         Object.assign(childEnv, { GEMINI_CLI_HOME: ownTools, GEMINI_DIR: join(ownTools, ".gemini") });
       } catch {
         return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't prepare its private folder. Check access to your Gemini sign-in and settings, then retry." };
@@ -2080,7 +2081,7 @@ async function reviewFence(
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string; geminiSeedDenies?: string[] }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
@@ -2136,14 +2137,25 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
     // Every plane checkout pool is denied around this one: the plane's own beside the database, and the one this
     // checkout was recorded in (a --pool elsewhere), so another project's worktree, present at launch, is out of reach. Native wrappers also cover later creations.
+    const readDeny = [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, cacheHome));
     const launch = fenceFor(provider === "command" ? "command" : "build", { databaseFile, worktree, ...home, boundary, binding, runFolders: folders, poolRoots, storage,
       evidenceRoot: evidenceDeny,
       extra: [...allowed?.deny ?? [], ...granted.deny], linked: linkedFor(store, worktree), writes: allowed === null ? null : { writes: allowed.writes, readOnly: allowed.readOnly }, policy: sandbox.policy, provider,
       // This launch's code map file: exactly that file, read-only, inside the denied state folder. Commands don't get it.
       ...(provider === "command" ? {} : { exactFile: deliveredFile(store, runId), exactFiles: granted.files, exactDigests: granted.digests, exactFolders: granted.folders }),
       // The sealed read denies, and whatever the project lists now too (adding a deny only narrows).
-      readDeny: [...new Set([...sandbox.readDeny, ...(row === null ? [] : store.projectSandbox(row.repo).readDeny)])].map(one => readDenyPath(one, keyHome ?? homedir())), machLookup: sandbox.machLookup });
+      readDeny, machLookup: sandbox.machLookup });
+    // Only Toolroll seeds the private copy. Preserve explicit denies even when they coincide with the
+    // automatic home deny, including an alias of that folder. The child's fence stays intact.
+    let geminiSeedDenies: string[] | undefined;
+    if (provider === "gemini") {
+      const source = join(realpathSync(cacheHome), ".gemini");
+      const explicit = [...readDeny, ...granted.deny, ...(evidenceDeny === null ? [] : [evidenceDeny])];
+      geminiSeedDenies = [...launch.fence.filter(path => path !== source), ...storage.denies, ...explicit,
+        ...explicit.filter(path => existsSync(path)).map(path => realpathSync(path))];
+    }
     return {
+      ...(geminiSeedDenies === undefined ? {} : { geminiSeedDenies }),
       fence: launch.fence,
       fileTools: boundary?.fileTools ?? [],
       grants: launch.fenceGrants,

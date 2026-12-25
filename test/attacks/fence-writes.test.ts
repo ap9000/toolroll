@@ -13,7 +13,7 @@ import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { claudeProjectFolder, NO_GRANTS, sandboxedSpawn, writeAllowlist, type FenceGrants } from "../../src/agent-fence.js";
+import { claudeProjectFolder, fenceFor, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, writeAllowlist, type FenceGrants } from "../../src/agent-fence.js";
 import { asLaunched, codexSandbox, git, GIT_ENV, lines, needs, osFence, repository, seatbelt, underCodex, underSandbox, underSandboxAsync, useScratch } from "./harness.js";
 import { outsideTempDir } from "../short-temp.js";
 
@@ -147,16 +147,28 @@ describe("attack: writing outside the workspace (macOS)", () => {
     expect(lines(result), result.stderr).toEqual(["config-refused", "plugin-refused", "new-config-refused", "data-ok"]);
   });
 
-  test("Gemini writes its history, temp and project list (and its atomic-rename names), never its settings", ctx => {
+  for (const policy of [1, 2] as const) test(`Gemini writes only its private history, temp and project list under policy ${policy}`, ctx => {
     needs(ctx, seatbelt());
     const w = world(scratch(), "gemini");
+    const own = join(w.launch, ".gemini");
+    for (const path of [own, join(w.home, ".gemini")]) {
+      for (const name of ["history", "tmp"]) mkdirSync(join(path, name), { recursive: true });
+    }
     writeFileSync(join(w.home, ".gemini", "settings.json"), "{}\n");
+    writeFileSync(join(w.home, ".gemini", "oauth_creds.json"), "fixture");
+    const build = { provider: "gemini", policy, home: w.home, worktree: w.worktree, binding: null };
+    const launch = fenceFor("build", { ...build, boundary: taskBoundary(build), databaseFile: null,
+      poolRoots: [], runFolders: runFolders(w.launch), writes: { writes: w.grants.writes!, readOnly: w.grants.readOnly } });
     const result = underSandbox([
       `echo '{"mcpServers":1}' > ${w.home}/.gemini/settings.json 2>/dev/null || echo gemini-settings-refused`,
-      `touch ${w.home}/.gemini/history/h && echo history-ok`,
-      `echo '{}' > ${w.home}/.gemini/projects.json.tmp-1 && mv ${w.home}/.gemini/projects.json.tmp-1 ${w.home}/.gemini/projects.json && echo projects-ok`,
-    ].join("\n"), w.fence, w.grants, { cwd: w.worktree });
-    expect(lines(result), result.stderr).toEqual(["gemini-settings-refused", "history-ok", "projects-ok"]);
+      `cat ${w.home}/.gemini/oauth_creds.json >/dev/null 2>&1 || echo login-refused`,
+      `touch ${w.home}/.gemini/history/h 2>/dev/null || echo history-refused`,
+      `touch ${w.home}/.gemini/tmp/t 2>/dev/null || echo tmp-refused`,
+      `echo '{}' > ${w.home}/.gemini/projects.json.tmp-1 && mv ${w.home}/.gemini/projects.json.tmp-1 ${w.home}/.gemini/projects.json || echo projects-refused`,
+      `touch ${own}/history/h ${own}/tmp/t && echo history-ok`,
+      `echo '{}' > ${own}/projects.json.tmp-1 && mv ${own}/projects.json.tmp-1 ${own}/projects.json && echo projects-ok`,
+    ].join("\n"), launch.fence, launch.fenceGrants, { cwd: w.worktree });
+    expect(lines(result), result.stderr).toEqual(["gemini-settings-refused", "login-refused", "history-refused", "tmp-refused", "projects-refused", "history-ok", "projects-ok"]);
   });
 
   test("Codex's own profile keeps a full-access build to the same allowlist", ctx => {

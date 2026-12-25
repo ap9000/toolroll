@@ -173,6 +173,7 @@ import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -20180,6 +20181,7 @@ export async function adoptStartupRunsForRepo(
       }
       if (!updateActivationGated(args.stateDir) && store.getRun(runId)?.outcome !== null) {
         try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* next pass retries */ }
+        if (row.provider === "gemini") await pruneGeminiHomes(store, runHostsRoot(args.stateDir), args.clock());
       }
     };
 
@@ -20509,6 +20511,9 @@ export async function adoptStartupRunsForRepo(
         carried.retired++;
         if (crashed) removeVerifiedRunHostRecord(args.stateDir, crashed.record);
         else if (!updateActivationGated(args.stateDir)) pruneClosedRunHostRecords(args.stateDir, store, now);
+        if (ids.some(id => rows.get(id)?.provider === "gemini") && !updateActivationGated(args.stateDir)) {
+          await pruneGeminiHomes(store, runHostsRoot(args.stateDir), now);
+        }
       }
       return true;
     };
@@ -21323,6 +21328,7 @@ function startupSweep(store: Store, stateDir: string, clock: () => Date, settleC
       // Claimed runs that never started a process go back to the queue with no strike.
       try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
+    if (!stopped() && !updateActivationGated(stateDir)) await pruneGeminiHomes(store, runHostsRoot(stateDir), clock());
   })().finally(() => {
     // A cleanup every watch abandoned is not done: the next watch runs it.
     if (stopped()) startupSweeps.delete(store); else startupSweeps.set(store, { done });

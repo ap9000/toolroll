@@ -38,7 +38,7 @@ import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
 import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
-import { keepGeminiChat, pruneGeminiHomes, type GeminiHome } from "./gemini-home.js";
+import { keepGeminiChat, type GeminiHome } from "./gemini-home.js";
 import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
@@ -493,8 +493,6 @@ export function pruneClosedRunHostRecords(stateDir: string, store: Store, now: D
 /** Startup can wait for the native census without holding up other projects' lease timers. Check
  * the activation gate again after the wait, before the same synchronous identity checks and unlink. */
 export async function pruneStartupRunHosts(stateDir: string, store: Store, clock: () => Date, gated: () => boolean): Promise<void> {
-  if (gated()) return;
-  try { await pruneGeminiHomes(store, runHostsRoot(stateDir), clock()); } catch { /* retry at the next Gemini launch */ }
   if (gated()) return;
   const args = censusArgs(stateDir, store.databaseFile() ?? undefined);
   const census = parseCensus(await execEngineLivenessAsync<RawEngineCensus>(args));

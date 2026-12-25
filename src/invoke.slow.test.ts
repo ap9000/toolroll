@@ -17,7 +17,7 @@ import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { fenceBlocksGit, probeGrants, invokeAgent as invokeGateway, type InvokeResult } from "./invoke.js";
 import { register, retireRunnerIfCurrent } from "./runner.js";
-import { acquire } from "./claim.js";
+import { acquire, release } from "./claim.js";
 import * as command from "./exec.js";
 import * as fencing from "./agent-fence.js";
 import * as projectTools from "./project-tools.js";
@@ -78,6 +78,7 @@ function claimTask(store: Store, taskId: string, leaseId: string): number {
   return ref;
 }
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+const GEMINI_OK = { ...OK, stdout: '{"type":"init","session_id":"g-ok"}\n{"type":"result","status":"success"}' };
 const CLAUDE = { provider: "claude" as const, model: null };
 const ASK = {
   phase: "build" as const,
@@ -836,7 +837,7 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
         writeFileSync(auth, id);
         writeFileSync(join(path, "projects.json"), id, { flag: "wx" });
         if (id === "g-throw") throw new Error("runner crashed");
-        return { ...OK, stdout: '{"type":"init","session_id":"g-ok"}\n{"type":"result","status":"success"}' };
+        return GEMINI_OK;
       },
     });
     const results = await Promise.allSettled([launch("g-ok").finally(release), launch("g-throw").finally(release)]);
@@ -848,7 +849,9 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     expect(readFileSync(join(source, "projects.json"), "utf8")).toBe("original");
   });
 
-  test("Gemini leaves cached OAuth out of keyed runs and never copies it around a read denial", () => {
+  test("Gemini leaves cached OAuth out of keyed runs and never copies it around a read denial", async () => {
+    fakeGemini("0.57.0");
+    setAuthMode("gemini", "api-key", providerHome);
     const path = join(realpathSync(providerHome), ".gemini", "oauth_creds.json");
     mkdirSync(dirname(path));
     writeFileSync(path, "fixture");
@@ -856,9 +859,18 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     seedGeminiSignIn(dir, providerHome, false, []);
     expect(() => seedGeminiSignIn(dir, providerHome, true, [path])).toThrow();
     expect(existsSync(join(dir, ".gemini", "oauth_creds.json"))).toBe(false);
+    writeFileSync(join(dirname(path), "google_accounts.json"), "fixture");
+    await invokeRan(store, geminiRun("keyed"), GEMINI, ASK, {
+      runner: async (_file, _args, options) => {
+        const folder = command.resolveChildEnv(options!)!["GEMINI_DIR"]!;
+        expect(readdirSync(folder)).not.toContain("oauth_creds.json");
+        expect(readdirSync(folder)).not.toContain("google_accounts.json");
+        return GEMINI_OK;
+      },
+    });
   });
 
-  test("Gemini recovery removes only the interrupted launch and carries only the task's recorded chat", async () => {
+  test.each(["file", "malformed header"])("Gemini recovery carries only the task's recorded chat past a %s", async damage => {
     const root = join(realpathSync(dir), "run-hosts");
     const id = geminiRun("g-lost");
     const other = geminiRun("g-live");
@@ -866,8 +878,18 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     const chat = join(".gemini", "tmp", "project", "chats", "session-2026-01-01T00-00-22222222.jsonl");
     const launches = Array.from({ length: 3 }, () => geminiLaunch(projectTools.noToolsArgs("gemini")));
     const open = (run: number, index: number) => prepareGeminiHome(store, root, run, realpathSync(launches[index]!.privateDir!), session, index !== 0);
+    const damageEntry = (source: string) => {
+      const chats = join(source, "another", "chats");
+      mkdirSync(dirname(chats), { recursive: true });
+      if (damage === "file") writeFileSync(chats, "");
+      else {
+        mkdirSync(chats);
+        writeFileSync(join(chats, "session-2025-12-31T00-00-22222222.jsonl"), "{broken\n");
+      }
+    };
     try {
       const lost = open(id, 0);
+      damageEntry(join(lost.dir, ".gemini", "tmp"));
       mkdirSync(dirname(join(lost.dir, chat)), { recursive: true });
       writeFileSync(join(lost.dir, chat), JSON.stringify({ sessionId: session }) + "\n");
       writeFileSync(join(lost.dir, ".gemini", "oauth_creds.json"), "changed");
@@ -880,10 +902,31 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
       await pruneGeminiHomes(store, root, T0);
       expect(existsSync(lost.dir)).toBe(false);
       expect(existsSync(sibling.dir)).toBe(true);
+      damageEntry(lost.keepTo!);
       const next = open(id, 2);
       expect(readFileSync(join(next.dir, chat), "utf8")).toContain(session);
       expect(existsSync(join(next.dir, ".gemini", "oauth_creds.json"))).toBe(false);
     } finally { for (const launch of launches) launch.cleanup(); }
+  });
+
+  test("Gemini keeps an external task's chat through its live run and claim, then prunes it", async () => {
+    const root = join(realpathSync(dir), "run-hosts");
+    const id = geminiRun("external");
+    const run = store.getRun(id)!;
+    store.handle.prepare("UPDATE task_ref SET backend='external' WHERE id=?").run(run.taskRef);
+    const launch = geminiLaunch(projectTools.noToolsArgs("gemini"));
+    try {
+      const home = prepareGeminiHome(store, root, id, realpathSync(launch.privateDir!), "session", false);
+      mkdirSync(home.keepTo!);
+      await pruneGeminiHomes(store, root, T0);
+      expect(existsSync(home.keepTo!)).toBe(true);
+      store.finishRun(id, { outcome: "failed", now: T0 });
+      await pruneGeminiHomes(store, root, T0);
+      expect(existsSync(home.keepTo!)).toBe(true);
+      release(store, run.leaseId, T0);
+      await pruneGeminiHomes(store, root, T0);
+      expect(existsSync(home.keepTo!)).toBe(false);
+    } finally { launch.cleanup(); }
   });
 
   test("Gemini refuses a redirected sign-in before spawn", async () => {
@@ -1199,6 +1242,46 @@ describe("checkout Git preflight", () => {
     store.saveWorktree({ path: tree, repo, branch: "probe", runner: null, taskRef: null, createdAt: T0.toISOString(), leasedAt: null, releasedAt: null, verified: true });
     return repo;
   }
+
+  test.each([[], ["~/.gemini"], ["~/.gemini/oauth_creds.json"]].map(readDeny => ({ readDeny })))(
+    "Gemini launches past a stuck cleanup marker while respecting explicit denies $readDeny", async ({ readDeny }) => {
+      const store = openStore(join(providerHome, "orders.db"));
+      const tree = join(providerHome, "checkout");
+      const old = geminiLaunch(projectTools.noToolsArgs("gemini"));
+      const saved = process.env["PATH"];
+      try {
+        bindCheckout(store, tree);
+        registerBuilder(store);
+        store.createTask({ id: "probe", title: "probe" }, T0);
+        const taskRef = claimTask(store, "probe", "probe-lease");
+        const start = () => store.startRun({ taskRef, leaseId: "probe-lease", runner: RUNNER,
+          branch: "probe", worktree: tree, provider: "gemini", ...bareLegacy("build", "gemini"), now: T0 });
+        const prior = start();
+        const home = prepareGeminiHome(store, join(realpathSync(providerHome), "run-hosts"), prior, realpathSync(old.privateDir!), null, false);
+        store.finishRun(prior, { outcome: "interrupted", now: T0 });
+        if (!readDeny.length) {
+          rmSync(home.marker!);
+          mkdirSync(home.marker!); // A directory cannot be unlinked as a file.
+        }
+        setAuthMode("gemini", "subscription", providerHome);
+        mkdirSync(join(providerHome, ".gemini"));
+        writeFileSync(join(providerHome, ".gemini", "oauth_creds.json"), "fixture");
+        writeFileSync(join(providerHome, "gemini"), "#!/bin/sh\necho 0.57.0\n", { mode: 0o755 });
+        process.env["PATH"] = `${providerHome}:${saved}`;
+        const id = start();
+        const result = await invokeAgent(store, id, { provider: "gemini", model: null }, ASK, {
+          cwd: tree, sandbox: { policy: 1, readDeny, machLookup: [] }, network: { via: [] },
+          runner: async (_file, _args, options) => {
+            const folder = command.resolveChildEnv(options!)!["GEMINI_DIR"]!;
+            expect(readFileSync(join(folder, "oauth_creds.json"), "utf8")).toBe("fixture");
+            return GEMINI_OK;
+          },
+        });
+        expect(result, result.kind === "refused" ? result.diagnostic ?? result.reason : undefined)
+          .toMatchObject(readDeny.length ? { kind: "refused", reason: "containment" } : { kind: "ran" });
+        if (readDeny.length) expect(store.getRun(id)?.providerStartedAt).toBeNull();
+      } finally { process.env["PATH"] = saved; old.cleanup(); store.close(); }
+    });
 
   test("the attempt pins its fence: stamped on the run, and a tool server started late gets the launch's decisions, not a setting changed meanwhile (C11)", async () => {
     const store = openStore(join(providerHome, "orders.db"));

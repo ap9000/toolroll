@@ -28,18 +28,26 @@ function records(store: Store, root: string): string {
 // Only Toolroll can write these names, under the already fenced run-hosts root. No deletion target comes from
 // a launch's contents. Keep an unsettled run (including a live host adopted by another worker) indefinitely.
 export async function pruneGeminiHomes(store: Store, root: string, now: Date): Promise<void> {
+  // Cleanup is best effort. prepareGeminiHome independently verifies both roots before any new launch.
+  try { await pruneRecords(store, root, now); } catch { /* Retry an unavailable store or folder next time. */ }
+}
+
+async function pruneRecords(store: Store, root: string, now: Date): Promise<void> {
   const state = records(store, root);
   if (!lstatSync(root, { throwIfNoEntry: false })) return;
   ensurePrivateStateFolder(root, "run host");
   if (!lstatSync(state, { throwIfNoEntry: false })) return;
   ensurePrivateStateFolder(state, "Gemini");
-  const closedTask = store.handle.prepare(`SELECT 1 FROM task_ref r LEFT JOIN task t ON r.external_id=t.id
-    WHERE r.id=? AND r.backend='built-in' AND (t.id IS NULL OR t.state IN ('done','cancelled','expired'))
+  // External backends have no local task state. Keep their chat between turns of a live claim.
+  const closedTask = store.handle.prepare(`SELECT r.backend FROM task_ref r LEFT JOIN task t ON r.backend='built-in' AND r.external_id=t.id
+    WHERE r.id=? AND (t.id IS NULL OR t.state IN ('done','cancelled','expired'))
     AND NOT EXISTS (SELECT 1 FROM run WHERE task_ref=r.id AND finished_at IS NULL)`);
-  for (const name of await readdir(state)) {
+  for (const name of await readdir(state)) try {
     const chat = /^chat-(\d+)-[a-f0-9]{64}$/.exec(name);
     if (chat) {
-      if (closedTask.get(Number(chat[1]))) await rm(join(state, name), { recursive: true, force: true });
+      const ref = Number(chat[1]);
+      const task = closedTask.get(ref);
+      if (task && (task.backend === "built-in" || !store.hasLiveClaim(ref, now))) await rm(join(state, name), { recursive: true, force: true });
       continue;
     }
     const match = /^(\d+)-(so-tools-[a-zA-Z0-9]{6})-(\d+)-(\d+)$/.exec(name);
@@ -54,7 +62,7 @@ export async function pruneGeminiHomes(store: Store, root: string, now: Date): P
       await rm(path, { recursive: true, force: true });
     }
     rmSync(join(state, name), { force: true });
-  }
+  } catch { /* Keep the failed marker for retry and continue with the other folders. */ }
 }
 
 // 0.57 treats GEMINI_CLI_HOME as the parent of .gemini. Leave HOME, the workspace and the system MCP layer alone.
@@ -118,15 +126,19 @@ function transferChat(home: GeminiHome, restore: boolean): void {
   if (home.keepTo === null || home.session === null) return;
   const temp = join(home.dir, ".gemini", "tmp");
   const source = restore ? home.keepTo : temp;
-  if (!lstatSync(source, { throwIfNoEntry: false }) || realpathSync(source) !== source) return;
-  for (const slug of readdirSync(source)) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(slug) || slug === "bin") continue;
+  if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory() || realpathSync(source) !== source) return;
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const slug = entry.name;
+    if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]+$/.test(slug) || slug === "bin") continue;
     const chats = join(source, slug, "chats");
-    if (!lstatSync(chats, { throwIfNoEntry: false }) || realpathSync(chats) !== chats) continue;
+    if (!lstatSync(chats, { throwIfNoEntry: false })?.isDirectory() || realpathSync(chats) !== chats) continue;
     for (const name of readdirSync(chats)) {
       if (!/^session-[\dT-]+-[a-zA-Z0-9_-]+\.jsonl$/.test(name) || !name.endsWith("-" + home.session.slice(0, 8) + ".jsonl")) continue;
       const bytes = provenFile(chats, join(chats, name), 16 * 1024 * 1024);
-      if (!bytes || bytes.indexOf(10) < 0 || JSON.parse(bytes.subarray(0, bytes.indexOf(10)).toString("utf8")).sessionId !== home.session) continue;
+      if (!bytes || bytes.indexOf(10) < 0) continue;
+      try {
+        if (JSON.parse(bytes.subarray(0, bytes.indexOf(10)).toString("utf8"))?.sessionId !== home.session) continue;
+      } catch { continue; }
       const to = join(restore ? temp : home.keepTo, slug, "chats");
       mkdirSync(to, { recursive: true, mode: 0o700 });
       const staging = join(to, randomUUID());

@@ -1,6 +1,8 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { geminiLaunch, prepareGeminiHome } from "./gemini-home.js";
+import { noToolsArgs } from "./project-tools.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openStore } from "./store.js";
 import { acquire, currentClaim } from "./claim.js";
 import { register } from "./runner.js";
@@ -159,6 +161,26 @@ test("a live repair renews its finished parent's claim and earns the update rece
     const receipt = store.handle.prepare("SELECT value FROM housekeeping_cursor WHERE key='host-accepted:update:repair'").get();
     expect(JSON.parse(String(receipt?.value))).toMatchObject({ claimed: true, supervised: true });
   } finally { store.close(); }
+});
+
+test.each(["processless", "crashed"])("startup removes the private Gemini sign-in after settling a %s attempt", async kind => {
+  const { store, runId, evidence, repo } = makeFixture("turn");
+  const launch = geminiLaunch(noToolsArgs("gemini"));
+  try {
+    store.handle.prepare("UPDATE run SET provider='gemini' WHERE id=?").run(runId);
+    const stateDir = dirname(evidence);
+    const home = prepareGeminiHome(store, hosts.runHostsRoot(stateDir), runId, realpathSync(launch.privateDir!), null, false);
+    writeFileSync(join(home.dir, ".gemini", "oauth_creds.json"), "fixture");
+    const args = kind === "crashed" ? childHosts(store, runId, stateDir, T0).install(runId, "crashed").args : {
+      stateDir, repo, runner: "builder-1", token: "tok-b1",
+      incarnation: "next", pool: stateDir, evidenceRoot: evidence, clock: () => T0,
+      shouldStop: () => false, shouldHandoff: () => false, progress: () => {},
+    };
+    await Promise.all((await adoptStartupRunsForRepo(store, args)).tasks);
+    expect(store.getRun(runId)?.outcome).not.toBeNull();
+    expect(existsSync(home.dir)).toBe(false);
+    expect(existsSync(home.marker!)).toBe(false);
+  } finally { launch.cleanup(); store.close(); }
 });
 
 test.each(["folder", "activation"])("the third crash still fails after waiting for %s during replay", async kind => {
