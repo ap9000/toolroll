@@ -879,7 +879,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // whole keep-alive time, signed in or not.
       if (error instanceof BodyTooLarge && !response.headersSent) {
         response.setHeader("Connection", "close");
-        return respond(response, 413, "text/plain; charset=utf-8", "That's too long to send. Keep it under 64 KB.");
+        return respond(response, 413, "text/plain; charset=utf-8", "That's too long to send. Shorten it and try again.");
       }
       // Every unhandled error is logged (v99): the path and the message, never the request's body or query. The reference
       // is what a person's error page shows, so the log line can be found from it.
