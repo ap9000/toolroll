@@ -9785,6 +9785,7 @@ async function upCommand(
   let consoleRole: UpRoleHandle | null = null;
   let workerRole: UpRoleHandle | null = null;
   let allowWorkerStart: (allowed: boolean) => void = () => {};
+  let workerStartSent = false;
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
   // drain bound and a margin, both roles' process trees are stopped outright, the runner is retired, and `up` ends. A
   // service's launchd window (ExitTimeOut 60 s, controller-service's 55 s) is longer than this at the default grace.
@@ -9913,8 +9914,6 @@ async function upCommand(
     prewarm = split && !updateAdmissionPaused(store.raw()) && !updateActivationGated(stateDir) && readActiveUpdateJournal(stateDir) === null;
   } catch { /* If update state can't be read, start in order. */ }
   const waitingWorker = prewarm ? launchWorker(new Promise<boolean>(resolve => { allowWorkerStart = resolve; })) : null;
-  let waitingEnded = false;
-  void waitingWorker?.done.then(() => { waitingEnded = true; });
   const consoleReady = await Promise.race([
     consoleRole.ready,
     forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
@@ -9975,7 +9974,7 @@ async function upCommand(
             return own !== undefined && drainOf(store, own, clock()) !== null;
           }),
         },
-        start: generation => ({
+        start: generation => (workerStartSent = true, {
           type: "start", role: "worker", databaseFile: context.databaseFile, containment: containmentFlag, build,
           config: {
             runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
@@ -10044,13 +10043,18 @@ async function upCommand(
 
   try {
     if (!stopping) {
-      // One that ended while it waited had no start and owned nothing: start another, in order.
-      workerRole = waitingWorker !== null && !waitingEnded ? waitingWorker : launchWorker();
-      if (waitingWorker) allowWorkerStart(true);
-      const workerReady = await Promise.race([
-        workerRole.ready,
+      const readyOrForced = (role: UpRoleHandle) => Promise.race([
+        role.ready,
         forced.then(() => ({ ok: false as const, reason: "start" as const, detail: fatal ?? `stopping took longer than ${Math.round(stopDeadlineMs / 1000)} s` })),
       ]);
+      workerRole = waitingWorker ?? launchWorker();
+      if (waitingWorker) allowWorkerStart(true);
+      let workerReady = await readyOrForced(workerRole);
+      // One that ended while it waited was sent no start and owned nothing: start another, in order.
+      if (!workerReady.ok && waitingWorker && !workerStartSent && fatal === null && !stopping) {
+        await waitingWorker.done;
+        if (!stopping) workerReady = await readyOrForced(workerRole = launchWorker());
+      }
       if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();

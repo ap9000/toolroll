@@ -1698,10 +1698,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const claude = answers[0]?.state ?? "unverified", codex = answers[1]?.state ?? "unverified";
         // Claude Code's and Codex's own answers are published as soon as they are read, as before: the detection of every
         // other agent can take longer than a person's Check again waits (8 s), and the rows must not keep the last answer.
-        // A sign-in still held is shown as one everywhere, and is asked again at the regular time, not on every pass.
-        const shown = { claude: claudeSeen?.state ?? claude, codex: codexSeen?.state ?? codex };
-        localSignIn = { at: Date.now(), signedIn: Object.values(shown).some(state => SIGNED_IN_STATES.has(state)), states: shown };
-        filingRetry = !filing && ![claude, codex].some(state => SIGNED_IN_STATES.has(state)) && options.leadByDefault === true && !store.isDemo()
+        localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
+        filingRetry = !filing && !localSignIn.signedIn && options.leadByDefault === true && !store.isDemo()
           && answers.some(value => value?.timedOut && (observed.get(value) ?? 0) > before);
         leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
@@ -2817,10 +2815,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const now = Date.now();
         const waits: Promise<unknown>[] = [];
         // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
-        // it is asked again on every pass, not two minutes later: the welcome would say "couldn't check" all that time.
-        const regular = options.backgroundChecksMs ?? LOCAL_AGENTS_EVERY_MS;
+        // it is asked again on the next pass, not two minutes later: the welcome would say "couldn't check" all that time.
         const unread = localSignIn !== null && !localSignIn.signedIn && Object.values(localSignIn.states).includes("unverified");
-        if (unread || now - agentsCheckedAt >= regular) {
+        // A timer may fire a little early by the clock, so a pass's worth is nine tenths of one.
+        const every = options.backgroundChecksMs ?? (unread ? BACKGROUND_CHECKS_MS : LOCAL_AGENTS_EVERY_MS);
+        if (now - agentsCheckedAt >= every * 0.9) {
           agentsCheckedAt = now;
           // Asked again past the checks' short cache, which would only repeat the answer that couldn't be read.
           waits.push(checkLocalAgents(unread));
