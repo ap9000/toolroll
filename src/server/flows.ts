@@ -75,7 +75,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   function sendGalleryUse(response: ServerResponse, who: Who, template: NonNullable<ReturnType<typeof galleryTemplateOf>>, projects: readonly string[], repo: string, given: GalleryAnswers | null, name: string, notice: string | null, said: string | null = null): void {
     const answers = given ?? galleryDefaults(store, template, repo);
     let preview: GalleryPreview | null = null, problem = notice;
-    try { preview = previewGallery(store, template, repo, answers, who.name, clock()); }
+    try { preview = previewGallery(store, template, repo, answers, who.name); }
     catch (error) { problem = error instanceof Error ? error.message : "That can't be made here."; }
     const diagram = preview?.built.definition ?? galleryDiagram(template);
     const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo));
@@ -174,12 +174,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
     const picks = who.via === "cookie" && who.role === "approver", flows = picks ? [] : store.listFlows(projects);
+    // The list opens on the open project, once that project is one it can read (a folder just opened isn't yet).
+    const open = picks && project !== null && runtime.leadPrincipal(who)?.repos.includes(project) ? project : null;
     return sendScreen(response, 200, {
       title: "Workflows",
       body: html``,
       chrome: chromeFor(project, "flows"),
       workspace: {
-        view: flowsListViewData(store, flows, projects, picks, url.searchParams.get("problem"), url.searchParams.get("project") ?? (picks ? project : null), clock()),
+        view: flowsListViewData(store, flows, projects, picks, url.searchParams.get("problem"), url.searchParams.get("project") ?? open, clock()),
       },
     });
   }

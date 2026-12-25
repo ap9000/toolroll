@@ -655,7 +655,7 @@ export function galleryDiagram(template: GalleryTemplate): FlowDefinition {
 export type GalleryPreview = { built: GalleryBuilt; startsFrom: string[]; steps: string[]; tools: GalleryTool[]; digest: string };
 
 /** What using a template will do, in words, before anything is made: its triggers checked as the flow will have them. Throws. */
-export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, _now: Date): GalleryPreview {
+export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string): GalleryPreview {
   const { built, startsFrom, steps, digest } = resolveGallery(store, template, repo, given, actor);
   return { built, startsFrom, steps, digest, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo)) };
 }

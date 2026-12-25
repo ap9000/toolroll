@@ -44,7 +44,7 @@ test("from the gallery to a task waiting for a person, over HTTP; and no refusal
   if (!alex.ok) throw new Error("bootstrap");
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
   const template = GALLERY.find(one => one.id === "webhook-to-build")!;
-  const previewed = previewGallery(store, template, repo, {}, "alex", T0).digest;
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
   const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir: base });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;
@@ -126,7 +126,7 @@ test("Vercel over HTTP, set up and scoped through the console's routes: only the
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap");
   const template = GALLERY.find(one => one.id === "failed-deploy")!;
-  const previewed = previewGallery(store, template, repo, {}, "alex", T0).digest;
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
   const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir: base });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;

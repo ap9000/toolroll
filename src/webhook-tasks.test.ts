@@ -36,7 +36,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 /** "Webhook to build", made from the gallery as a person makes it, and its webhook trigger. */
 function fromGallery() {
   const template = GALLERY.find(one => one.id === "webhook-to-build")!;
-  const previewed = previewGallery(store, template, repo, {}, "alex", T0).digest;
+  const previewed = previewGallery(store, template, repo, {}, "alex").digest;
   const used = useGalleryTemplate(store, template, repo, {}, { previewed, by: "alex", now: T0, dir });
   if (!used.ok) throw new Error(used.said);
   const trigger = store.flowTriggers(used.flow).find(one => one.kind === "webhook")!;

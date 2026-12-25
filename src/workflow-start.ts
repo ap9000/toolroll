@@ -57,7 +57,7 @@ export function workflowList(store: Store, who: VerifiedApprover, project?: stri
   const repos = projectsFor(store, who);
   // With none chosen: the project whose workflow changed last, not the first by name.
   const latest = () => store.handle.prepare("SELECT repo FROM flow WHERE state='active' AND repo IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC, id DESC LIMIT 1")
-    .get(JSON.stringify(repos))?.["repo"];
+    .get(JSON.stringify(repos.slice(0, 100)))?.["repo"];
   const repo = project ? repos.find(r => hash(r) === project || r === project) : latest() as string | undefined ?? repos[0];
   if (project && !repo) throw Error("Choose an available project.");
   const projects = repos.slice(0, 100).map(r => ({ id: hash(r), name: projectName(r).slice(0, 200) }));
