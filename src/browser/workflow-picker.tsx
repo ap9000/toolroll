@@ -6,7 +6,10 @@ import { ReauthProof } from "./ui/step-up.js";
 import { KButton, KDisclose, KField, KFilter, KIcon, KLinkButton, KNote, KNotice, KOverlay, KSelect, KTextarea } from "./ui/kit/index.js";
 import { draftsEnded, pageRequest } from "./canvas/page-drafts.js";
 import { move } from "./canvas/pane.js";
+import { createLazyStyleLoader } from "./lazy-style.js";
 
+declare const __SO_WORKFLOW_PICKER_CSS__: string | undefined;
+export const ensureStyles = createLazyStyleLoader(() => typeof __SO_WORKFLOW_PICKER_CSS__ === "string" ? __SO_WORKFLOW_PICKER_CSS__ : "", 3000);
 export { move };
 type Props = { trigger?: HTMLElement; project?: string | null; proposal?: number; close?: () => void; changed?: () => void };
 function Review({ review }: { review: WorkflowReview }) {
@@ -56,8 +59,8 @@ export default function WorkflowPicker({ trigger, project, proposal, close, chan
     const id = ++request.current;
     wait(true); fail(""); highlight(undefined);
     try {
-      const response = await pageRequest("/engine/workflows" + path, { cache: "no-store", headers: keyed({ accept: "application/json" }),
-        ...(fields ? { method: "POST", body: new URLSearchParams({ csrf, ...fields }) } : {}) });
+      const [response] = await Promise.all([pageRequest("/engine/workflows" + path, { cache: "no-store", headers: keyed({ accept: "application/json" }),
+        ...(fields ? { method: "POST", body: new URLSearchParams({ csrf, ...fields }) } : {}) }), ensureStyles()]);
       if (response.status === 403 && !response.headers.get("content-type")?.includes("application/json")) {
         if (id === request.current) fail("Sign in fully to use workflows.");
         return;

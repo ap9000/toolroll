@@ -21124,6 +21124,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
             id,
             code: EXIT.failed,
             lines: [...lines, JSON.stringify({ dispatched: [{ id: String(taskRef), outcome: "failed", reason: "lane", detail: describe(error) }] })],
+            busy: isDatabaseBusy(error),
           });
         } finally {
           stoppingIds.delete(id);

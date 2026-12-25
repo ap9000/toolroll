@@ -27,6 +27,7 @@ Workflows from every screen, a Lead that shows its answers, and a console that d
 
 ### Fixed
 
+- **Starts after a busy moment.** An approved task that met a busy database is tried again in a second, not fifteen.
 - **No freeze while checking integrations.** Pages stay responsive when a check is saved while the database is busy.
 - **Selected tasks stay selected** on Home when the page updates while you're choosing.
 - **Unsaved edits.** Terminal and chat copies stay when Git may be hiding changes, or Toolroll can't tell.

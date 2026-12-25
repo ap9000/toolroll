@@ -4,7 +4,7 @@
  * token; the refreshed conversation carries the card's new state. */
 import { WorkflowButton } from "./workflow-button.js";
 import { PostForm } from "./ui/index.js";
-import { useId, useState } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
 import { CardBody } from "./ui/chat-card-view.js";
 import { Button, cn } from "./ui/index.js";
@@ -13,6 +13,15 @@ import { KButton, KChip, KIcon, KLinkButton } from "./ui/kit/index.js";
 import type { ChipTone, KitIcon } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
 import { usePagePath } from "./render-env.js";
+import { ReplyLabel } from "./reply-label.js";
+
+const PresentReview = createContext<((sheet: ReactNode) => void) | null>(null);
+
+// A confirmed card replaces the button. Keep the review mounted with its conversation.
+export function WorkflowReviews({ children }: { children: ReactNode }) {
+  const [sheet, present] = useState<ReactNode>();
+  return <PresentReview.Provider value={present}>{children}{sheet}</PresentReview.Provider>;
+}
 
 const sentence = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
@@ -183,8 +192,10 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
 
 export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
   const shown = (card: BrowserActionCard) => readOnly ? { ...card, primary: null, dismissable: false } : card;
+  const present = useContext(PresentReview);
   const workflow = (card: BrowserActionCard) => card.workflow && card.primary && !readOnly
-    ? <WorkflowButton key={card.id} proposal={card.id} label={card.label} changed={onChanged} /> : null;
+    ? <WorkflowButton key={card.id} proposal={card.id} changed={onChanged} present={present}
+      trigger={open => <ReplyLabel data-workflow={card.id} onClick={event => open(event.currentTarget)}><strong>{card.label}</strong><small>Review · Lead</small></ReplyLabel>} /> : null;
   if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => card.workflow && !readOnly ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
   return <div className="so-action-cards">{cards.map(card => workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
 }
