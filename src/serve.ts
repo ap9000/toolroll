@@ -3091,10 +3091,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       await sender?.syncLiveActivities(name => asActor(name, () => {
         if (leadClosing || !phoneAccessRef?.enabled()) return null;
         const access = workAccess();
-        const page = sharedIndexPage(access, { limit: 1, root: evidenceRoot });
-        const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
-          { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
-        return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + (asks.harnessProblems?.length ?? 0) };
+        // Read every few seconds while a phone shows it, so nothing is counted again until something changes.
+        return chromeReads.read(`activity:${name}:${JSON.stringify(access)}`, () => {
+          const page = sharedIndexPage(access, { limit: 1, root: evidenceRoot });
+          const asks = otherAsks(store, clock(), { access, project: null, asks: store.accountOf(name)?.role !== "approver" ? null :
+            { name, phone: true, managed: [], flows: managedRepos().filter(visible), steps: null, blocked: [] } });
+          const problems = (asks.harnessProblems ?? []).filter(one => one.repo === null || visible(one.repo));
+          return { page, other: asks.flows.length + asks.held.length + (asks.turbo?.length ?? 0) + problems.length };
+        });
       }));
     } catch { /* Best effort. The next upkeep retries without logging phone data. */ }
     finally { sendingActivities = false; }
