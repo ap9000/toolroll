@@ -2,11 +2,8 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
-<<<<<<< HEAD
 import { DIFF_CUT } from "../agent-thread/turn-patch.js";
-=======
 import { CLAUDE_INTERRUPTED, INTERRUPTED_QUEUE } from "../agent-thread/claude-recovery.js";
->>>>>>> 5f8b1dd5d (A Claude turn cut short continues in the same session)
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
@@ -464,12 +461,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const shownPrompt = phoneChatText(prompt, 16000);
       const patch = patches.get(String(r["id"]));
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
-<<<<<<< HEAD
         ...(patch ? { failedPatch: phonePatch(patch) } : {}),
-        retryable: !!problem && r["status"] !== "stopped" && shownPrompt === prompt,
-=======
         retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
->>>>>>> 5f8b1dd5d (A Claude turn cut short continues in the same session)
         status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }

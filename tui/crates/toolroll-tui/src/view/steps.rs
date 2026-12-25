@@ -420,6 +420,11 @@ pub(super) fn layout_steps(
     };
     let mut lines = vec![];
     let waiting_approval = app.approval_waiting();
+    if let Some(line) = &steps.file_overlap {
+        for piece in wrap(&clean(line), w) {
+            lines.push(Line::from(Span::styled(piece, dim())));
+        }
+    }
     let why = failure_lines(app, room);
     let stopped = plan_stopped_lines(app, room);
     if !why.is_empty() {

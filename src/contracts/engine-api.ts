@@ -251,6 +251,7 @@ export const WORK_WORD_TONES = ["", "needs", "ask", "live", "done", "failed"] as
  * row it is sent, whatever its group, tone or token (the token is open: dozens of status words each have their own),
  * by these closed enums and the rank. */
 const workRowSchema = z.object({
+  fileOverlap: z.string().optional(),
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
   status: z.object({ label: z.string(), tone: z.enum(WORK_STATUS_TONES), token: z.string() }),
   word: z.object({ word: z.string(), tone: z.enum(WORK_WORD_TONES) }),
@@ -356,6 +357,7 @@ export const stepCardSchema = z.object({
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
+  fileOverlap: z.string().optional(),
   version,
   task: z.object({ id: z.string(), root: z.string(), title: z.string(), state: z.string(), project: z.string().nullable() }),
   chain: z.enum(["plan-first", "just-code"]),

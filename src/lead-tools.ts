@@ -1,3 +1,4 @@
+import { fileOverlapOf } from "./file-overlap.js";
 import { defaults as defaultAppearance, savedAppearance } from "./appearance.js";
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
 import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
@@ -597,7 +598,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
       incidents: incidents.length,
       scopesAwaitingApproval: awaitingApproval.map(one => ({ repoIndex: one.repoIndex, task: one.id })),
     },
-    running: tasks.filter(one => one.state === "running").map(one => ({ repoIndex: one.repoIndex, task: one.id, title: one.title })),
+    running: tasks.filter(one => one.state === "running").map(one => ({ repoIndex: one.repoIndex, task: one.id, title: one.title, ...fileOverlapOf(store, one.id) })),
     truncated: snapshot.tasksSaturated || snapshot.decisionsSaturated || snapshot.incidentsSaturated,
   };
 }
@@ -2111,6 +2112,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         .map(match => match.one)).filter(one => !refArchived(ctx.store, one.current.refId));
       const tasks = families.slice(0, limit).map(one => ({
         repo: `r${ctx.who.repos.indexOf(one.current.repo!) + 1}`, task: one.root.id, execution: one.current.id,
+        ...fileOverlapOf(ctx.store, one.current.id),
         title: one.root.title, state: one.current.state, historyProblem: one.problem, otherActive: one.otherActive.map(version => version.id),
         ageHours: Math.max(0, Math.round((ctx.now.getTime() - Date.parse(one.current.updatedAt)) / 3_600_000)),
         strikes: ctx.store.lookupRef(one.current.id)?.strikes ?? 0, dispatch: diagnoseTaskDispatch(ctx.store, one.current.id, ctx.now),
@@ -2149,6 +2151,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           task: taskId,
           root: family?.root.id ?? taskId,
           currentExecution: family?.current.id ?? taskId,
+          ...fileOverlapOf(ctx.store, family?.current.id ?? taskId),
           historyProblem: family?.problem ?? null,
           versions: family?.versions.map(one => ({ task: one.id, state: one.state })) ?? [],
           title: task.title,

@@ -8,6 +8,7 @@
  * task's facts, never the whole Work projection or the task page); the diff reads the sealed patch and parses only the
  * file asked for, so the 2 MB result document is never built for a terminal.
  */
+import { fileOverlapOf } from "./file-overlap.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { agentSaidOf, movedToRoadmapOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
@@ -165,6 +166,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     chain: justCode ? "just-code" : "plan-first",
     // A moved or cancelled task keeps its own headline.
     headline: movedMeta !== null ? movedToRoadmapLabel(movedMeta.itemId) : current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
+    ...(live && !movedMeta ? fileOverlapOf(store, live.id) : {}),
     liveRun: movedMeta !== null ? null : live?.id ?? null,
     // The newest run of this task, live or finished: what a cancel names as the build it showed (store.cancelTask).
     latestRun: runs.reduce<number | null>((max, run) => max === null || run.id > max ? run.id : max, null),

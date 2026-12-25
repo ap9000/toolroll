@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ce68cc10b86933ad15ef5ebe137aa1aa6b6683086c529038dfb405a727591c78"
+    public static let engineContractDigest = "87e39331c388ff7aa083c7711b5562b099d5a119b286e55a854e3c97c8c3dc3d"
     public static let engineAPIVersion = 1
 }
 
@@ -959,6 +959,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public var threadAgent: String?
     public var threadRun: Int?
     public var familyStamp: String?
+    public let fileOverlap: String?
     public let id: String
     public let title: String
     public let href: String
@@ -979,7 +980,8 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+        self.fileOverlap = fileOverlap
         self.id = id
         self.title = title
         self.href = href
@@ -1510,6 +1512,7 @@ public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct StepCards: Codable, Equatable, Sendable {
+    public let fileOverlap: String?
     public let version: Int
     public let task: StepTask
     public let chain: StepChain
@@ -1545,7 +1548,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+        self.fileOverlap = fileOverlap
         self.version = version
         self.task = task
         self.chain = chain

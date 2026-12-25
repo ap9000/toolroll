@@ -304,6 +304,7 @@ function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
               <a href={`/chat?task=${encodeURIComponent(one.rootId)}`}>{one.title}</a>
               {one.chipWords !== null && <span className={`lead-brief-state lead-brief-state--${one.state}`}>{one.chipWords}</span>}
               {one.detail !== null && <span className="lead-brief-detail">{one.detail}</span>}
+              {one.fileOverlap && <span className="lead-brief-detail break-words">{one.fileOverlap}</span>}
               {one.nextAction !== null && <a className="lead-brief-act button-link" href={one.nextAction.href} data-catch-up-action="">{one.nextAction.label}</a>}
             </li>)}
           </ul>

@@ -541,10 +541,10 @@ export const LEAD_TOOL_OUTPUTS = {
   ask_owner: z.looseObject({ asked: str, options: z.array(str), shown: str }),
   search_project_memory: z.looseObject({ hits: list, notice: str }),
   get_models: z.looseObject({ roles: rows({ role: str }), tools: list, newModels: list, change: str }),
-  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
+  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, fileOverlap: str.optional(), ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
   tidy_preview: z.looseObject({ count: int, days: int, groups: rows({ label: str }), digest: str, apply: str }),
   get_task: z.looseObject({
-    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, deliverable: str, scope: str,
+    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, fileOverlap: str.optional(), deliverable: str, scope: str,
     queue: nullable(z.looseObject({ position: int, of: int, column: str })), holds: list, attempts: int, decisionsOpen: int, dependencies: list,
   }),
   get_agents: z.looseObject({ repo: str, task: str, standing: str, agents: list, choices: z.looseObject({}), approval: str, organisationPolicy: z.looseObject({}) }),

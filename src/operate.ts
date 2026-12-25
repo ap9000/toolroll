@@ -11984,7 +11984,7 @@ function listTasks(flags: Map<string, string | true>, context: Context): number 
       const said = [...('landed' in task ? [`${task.landed.charAt(0).toLowerCase()}${task.landed.slice(1)}`] : []), ...(task.check === undefined ? [] : [AFTER[task.check]!])];
       return said.length === 0 ? '' : ` · ${said.join(' · ')}`;
     };
-    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}`
+    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}${task.fileOverlap ? `\n    ${task.fileOverlap}` : ""}`
       : `  ${task.id.padEnd(width)}  ${'Archived'.padEnd(16)}  ${task.title} — by ${task.archived.byKind === 'tidy' ? 'tidy' : task.archived.by}: ${task.archived.reason}`);
     if (page.nextCursor !== null) write(`Next page: --cursor ${page.nextCursor}`);
     return EXIT.ok;
@@ -12126,6 +12126,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // One status word, the one every surface says (the raw lifecycle state stays in --json as `state`).
     `${task.id}  ${moved !== null ? movedToRoadmapLabel(moved.itemId) : shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
     `  ${task.title}`,
+    ...(listed?.fileOverlap ? [`  ${listed.fileOverlap}`] : []),
     ...(moved === null ? [] : [`  roadmap: ${movedToRoadmapWords({ roadmapItemId: moved.itemId, by: moved.by, reason: moved.reason })}`]),
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),

@@ -1,3 +1,4 @@
+import { fileOverlapOf } from "./file-overlap.js";
 import { phaseOf as runPhase } from "./activity-line.js";
 /** Cheap lead-facing status. Every fact comes from indexed SQLite records;
  * this module never opens a repository, retained evidence, or a live log. */
@@ -17,6 +18,7 @@ type CheckSummary = {
 };
 
 export type TaskWaitSnapshot = {
+  fileOverlap?: string;
   task: string;
   outcome: "Running" | "Queued" | "Ready" | "Complete" | "Failed" | "Cancelled" | "Needs a person";
   run: number | null;
@@ -35,7 +37,7 @@ export type InstallationStatus = {
   running: {
     count: number;
     phases: { phase: string; count: number }[];
-    tasks: { task: string; run: number; phase: string }[];
+    tasks: { task: string; run: number; phase: string; fileOverlap?: string }[];
   };
   queued: { count: number; reasons: { reason: string; count: number }[]; tasks: { task: string; reason: string }[] };
   waitingForReview: { count: number; results: { task: string; run: number | null; check: CheckSummary }[] };
@@ -124,7 +126,7 @@ export function taskWaitSnapshot(store: Store, taskId: string, now: Date, watche
   const check = checkOf(shown);
   const phase = shown === undefined ? null : phaseWords(phaseOf(shown));
   const answer = (outcome: TaskWaitSnapshot["outcome"], next: string, terminal: boolean, exitCode: 0 | 1 | null, reason: TaskWaitSnapshot["reason"]): TaskWaitSnapshot =>
-    ({ task: taskId, outcome, run, replacedRun, phase, check, next, terminal, exitCode, reason });
+    ({ task: taskId, outcome, run, replacedRun, phase, check, next, terminal, exitCode, reason, ...(run === null ? {} : fileOverlapOf(store, run)) });
 
   // The followed attempt's own failure is the answer, even if the task's state
   // has already moved on; a task-level success must not stand in for it.
@@ -237,7 +239,7 @@ export function installationStatus(store: Store, now: Date, viewer: string | nul
   const runningTasks = runningRows.map(row => {
     const phase = phaseWords(phaseOf(row));
     phases.set(phase, (phases.get(phase) ?? 0) + 1);
-    return { task: String(row["task"]), run: Number(row["id"]), phase };
+    return { task: String(row["task"]), run: Number(row["id"]), phase, ...fileOverlapOf(store, Number(row["id"])) };
   });
 
   const runningRefs = new Set(runningRows.map(row => Number(row["task_ref"])));
@@ -330,6 +332,7 @@ export function renderInstallationStatus(status: InstallationStatus, limited = f
     for (const one of status.tasks) lines.push(`  ${one.headline.padEnd(16)} ${one.title} (${one.task}) — ${one.sentence}`);
   }
   lines.push(status.running.count === 0 ? "Building: none" : `Building: ${status.running.count} — ${status.running.tasks.map(one => `${one.task} (#${one.run}, ${one.phase})`).join(", ")}${status.running.count > status.running.tasks.length ? ", …" : ""}`);
+  for (const one of status.running.tasks) if (one.fileOverlap) lines.push(`  ${one.task} · ${one.fileOverlap}`);
   lines.push(status.queued.count === 0 ? "Queued: none" : `Queued: ${status.queued.count} — ${status.queued.tasks.map(one => `${one.task} (${queueReasonWords(one.reason)})`).join(", ")}${status.queued.count > status.queued.tasks.length ? ", …" : ""}`);
   lines.push(status.waitingForReview.count === 0 ? "Ready: none" : `Ready: ${status.waitingForReview.count} — ${status.waitingForReview.results.map(one => one.run === null ? one.task : `${one.task} (#${one.run})`).join(", ")}${status.waitingForReview.count > status.waitingForReview.results.length ? ", …" : ""}`);
   // Neither the release check nor plan windows belong to a person's projects: a limited report leaves both out.
@@ -364,7 +367,7 @@ export function renderInstallationStatus(status: InstallationStatus, limited = f
 export function renderTaskWait(snapshot: TaskWaitSnapshot, outcome: string = snapshot.outcome): string {
   const check = snapshot.check.status === "unknown" ? "checks unknown" : snapshot.check.status === "not-run" ? "checks not run" : `checks ${snapshot.check.status}${snapshot.check.exitCode === null ? "" : ` (exit ${snapshot.check.exitCode})`}`;
   const run = snapshot.run === null ? "no run" : snapshot.replacedRun === null ? `run #${snapshot.run}` : `run #${snapshot.run}, a retry that replaced run #${snapshot.replacedRun}`;
-  return `${outcome} | ${run} | ${check} | next: ${snapshot.next === "Wait for a worker" ? "Wait for a builder" : snapshot.next}`;
+  return `${outcome} | ${run} | ${check} | next: ${snapshot.next === "Wait for a worker" ? "Wait for a builder" : snapshot.next}${snapshot.fileOverlap ? `\n  ${snapshot.fileOverlap}` : ""}`;
 }
 
 /** A queue reason as people read it (the JSON keeps its own words). */

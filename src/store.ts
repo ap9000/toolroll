@@ -9981,6 +9981,10 @@ export class Store {
     this.recordRunProcessExits(id, result.now);
     // An ended attempt's open questions close unanswered: a reply would reach no one.
     closeRunQuestions(this, id, result.now);
+    if (prior?.["role"] === "builder") {
+      try { this.runSql("DELETE FROM housekeeping_cursor WHERE key IN (?, ?)", `lane-files:${id}`, `lane-overlap:${id}`); }
+      catch { /* Display cache only. Reads already exclude ended runs. */ }
+    }
     // Use the existing reconciliation proof now, while exits are fresh. In
     // particular, a returned --candidate check need not await the next scan.
     this.settleUnspawnedWitnesses(result.now, id);

@@ -4,6 +4,7 @@
  * (four reads at most, one per file, a deadline each, backoff on failure, all stopped when the page goes), and hears
  * its own room. Tiles keep their order; nothing leaves while the grid is being looked at (pointer over it or focus in
  * it) — changes wait, and the header says so. */
+import { FileOverlap } from "./file-overlap.js";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Badge, cn } from "../ui/index.js";
@@ -372,6 +373,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
       </header>
       <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 select-text break-words" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
+      <FileOverlap line={tile.current?.fileOverlap} />
       <LivePlan now={tile.current} />
       <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
@@ -617,6 +619,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
                 <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
                 {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
               </p>
+              <FileOverlap line={tile.current?.fileOverlap} />
               <LivePlan now={tile.current} />
               <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
               <RunActionButtons tile={tile} actionState={actionState} onAction={onAction} />
@@ -726,7 +729,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
         {filed.length > 0 && <section aria-label="Tasks it filed" className="flex flex-col gap-2" data-live-full-filed>
             <h3 className="text-[13px] font-semibold">Tasks it filed <span className="font-normal tabular-nums text-muted-foreground">{filed.length}</span></h3>
             <ul className="flex flex-col gap-1.5">{filed.map(tile => <li key={tile.runId} className="flex items-center gap-2 text-[13px]">
-              <span className="min-w-0 flex-1 truncate" title={tile.title}>{tile.title}</span>
+              <span className="min-w-0 flex-1"><span className="block truncate" title={tile.title}>{tile.title}</span><FileOverlap line={tile.current?.fileOverlap} /></span>
               {tile.state === "working" ? <span className="min-w-0 flex-1 break-words text-muted-foreground">{fleetLine(tile, now)}</span>
                 : <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
               {tile.taskHref !== null && <a href={tile.taskHref} className={link}>Open task</a>}

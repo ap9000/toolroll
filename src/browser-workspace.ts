@@ -175,6 +175,7 @@ export type BrowserCatchUpBrief = {
         rootId: string;
         title: string;
         state: string;
+        fileOverlap?: string;
         chipWords: string | null;
         detail: string | null;
         nextAction: { label: string; href: string } | null;
@@ -300,6 +301,7 @@ export type BrowserTasksView = {
   states?: (BrowserLink & { active: boolean })[];
 };
 export type BrowserTaskRow = {
+  fileOverlap?: string;
   /** A live build whose latest checkpoint explicitly reports a blocked step. */
   blocked?: true;
   /** Verified totals from this result's saved diff, when it contains line changes. */
@@ -1572,6 +1574,7 @@ export type BrowserFlowView = {
 export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
+  fileOverlap?: string;
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
   group: AgentGroupKey; label: string; line: string | null;

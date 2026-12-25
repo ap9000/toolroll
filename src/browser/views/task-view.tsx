@@ -4,6 +4,7 @@
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
  * and ledgers stay the server's own HTML (same ids, same page scripts); this page only frames them. A task with no
  * road (cancelled) keeps its status block. */
+import { FileOverlap } from "./file-overlap.js";
 import { AttachedPages } from "../canvas/attached.js";
 import { isToolDenied } from "../tool-denied.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
@@ -1088,6 +1089,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton ref={detailsButton} variant="ghost" sm label="Details" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
+      <FileOverlap line={view.activity?.now?.fileOverlap} />
       {asked.length > 0 && <div className="k-sec">{leadCards(asked)}
         {answering && view.status !== null && <StatusBox view={view} card={view.status} csrf={csrf} approved={null} unsent={!activity} checksElsewhere asked />}</div>}
       <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />

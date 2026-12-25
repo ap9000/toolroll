@@ -984,6 +984,9 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     metadata(row).foregroundStyle(ToolrollPalette.muted)
+                    if let overlap = row.fileOverlap {
+                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 10)
                 if row.check != nil {

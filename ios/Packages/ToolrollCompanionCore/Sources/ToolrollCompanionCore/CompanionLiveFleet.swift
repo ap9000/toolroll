@@ -78,6 +78,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let model: String?
     public let state: String
     public let now: String?
+    public private(set) var fileOverlap: String?
     public let plan: LivePlan?
     public let subagentCount: Int
     public private(set) var usage: SessionUsage?
@@ -151,7 +152,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case signalAt, activity, stepStates
+        case signalAt, activity, stepStates, fileOverlap
         case runId, id, taskId, title, project, role, provider, agent, model, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
@@ -179,6 +180,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
         struct Current: Decodable { let text: String }
         now = try (try? c.decode(Current.self, forKey: .current))?.text ?? c.decodeIfPresent(String.self, forKey: .now)
@@ -212,6 +214,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(model, forKey: .model)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
+        try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
         try c.encodeIfPresent(plan, forKey: .plan)
         try c.encode(subagentCount, forKey: .subagentCount)
         try c.encode(changedFiles, forKey: .changedFiles)

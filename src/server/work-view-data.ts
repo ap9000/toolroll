@@ -149,6 +149,7 @@ export function buildTasksView(
       href: taskHref(row.rootId),
       project: projectOf(row),
       age: relativeAge(row.listedAt, data.now),
+      ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),
       ...(row.diff ? { diff: row.diff } : {}),
       ...(row.blocked ? { blocked: true } : {}),
       status: { label: row.status.label, tone: row.status.tone, token: row.status.token },

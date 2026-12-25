@@ -225,6 +225,9 @@ public struct TaskCockpitView: View {
                     HairlineDivider()
                 }
 
+                if let overlap = store.stepCards?.fileOverlap ?? row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let overview = store.taskOverview,
                    overview.taskId == row.id,
                    question(of: row) == nil,

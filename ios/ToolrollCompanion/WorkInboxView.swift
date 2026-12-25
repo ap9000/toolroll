@@ -1442,6 +1442,9 @@ struct WorkRowCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
                     .foregroundStyle(ToolrollTheme.muted)
+                if let overlap = liveTile?.fileOverlap ?? row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if isArchived {
                     EmptyView()
                 } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
@@ -1890,6 +1893,9 @@ struct PeekSummaryPreviewCard: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if let overlap = liveTile?.fileOverlap ?? row.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let now = summary.now, !now.isEmpty {
                 Text(now)
                     .font(.subheadline)

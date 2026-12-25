@@ -9,6 +9,7 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
+import { FileOverlap } from "./file-overlap.js";
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
@@ -747,7 +748,8 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
       ? <RestoreAct tidy={item.task.tidy} />
       : dismiss ?? (item.home ? undefined : navigate ? item.act
         : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />)}
-    message={error || quote ? <>
+    message={error || quote || item.task?.fileOverlap ? <>
+      <FileOverlap line={item.task?.fileOverlap} />
       {error && <KNotice>{error}</KNotice>}
       {quote && <AgentQuoteBlock quote={quote} inline />}
     </> : undefined} />
@@ -933,6 +935,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (f
   return <div className="so-work-task" data-work-task={view.id}>
     {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
     <CardTitle item={item} title={view.title} status={status} facts={facts} />
+    <FileOverlap line={view.activity?.now?.fileOverlap} />
     {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
     {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
     {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}

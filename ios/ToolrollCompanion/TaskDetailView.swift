@@ -147,6 +147,9 @@ struct TaskDetailView: View {
                             .accessibilityAddTraits(.isHeader)
                     }
 
+                    if let overlap = tile?.fileOverlap ?? steps.value?.fileOverlap {
+                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let failure = steps.failure, steps.value == nil {
                         loadFailure(failure)
                     } else if steps.value == nil {

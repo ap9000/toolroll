@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ce68cc10b86933ad15ef5ebe137aa1aa6b6683086c529038dfb405a727591c78";
+    "87e39331c388ff7aa083c7711b5562b099d5a119b286e55a854e3c97c8c3dc3d";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -492,6 +492,8 @@ pub struct WorkRowMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -847,6 +849,8 @@ pub struct StepMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub version: u32,
     pub task: StepTask,
     pub chain: String,

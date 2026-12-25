@@ -242,7 +242,7 @@ export async function runObservation(command: Command, args: readonly string[], 
     if (!snapshot) return missing;
     const { task, outcome, run, replacedRun, phase, check, next } = snapshot;
     if (watchedRun === undefined && outcome === "Running" && run !== null) watchedRun = run;
-    const data = { task, outcome, run, replacedRun, phase, check, next };
+    const data = { task, outcome, run, replacedRun, phase, check, next, ...(snapshot.fileOverlap ? { fileOverlap: snapshot.fileOverlap } : {}) };
     const line = renderTaskWait(snapshot);
     if (command === "task wait") {
       if (snapshot.terminal) return snapshot.exitCode === 0 ? { code: 0, line, data } : failure(snapshot.reason ?? "failed", line, 1, data);

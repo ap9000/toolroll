@@ -822,6 +822,9 @@ private struct SidebarHoverPeekTaskRow: View {
                     Spacer()
                 }
                 .padding(.leading, showsGlyph ? 23 : 0)
+                if let overlap = row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
@@ -835,6 +838,7 @@ private struct SidebarHoverPeekTaskRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
+        .accessibilityValue(row.fileOverlap ?? "")
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
         .onHover { hovering in

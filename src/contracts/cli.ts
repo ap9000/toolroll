@@ -89,7 +89,7 @@ const contractOutput = z.union([
 /** The installation report (`lead-status.ts` InstallationStatus) and what `status` adds to it. */
 const statusOutput = answers("status", {
   generatedAt: str,
-  running: z.looseObject({ count: int, phases: rows({ phase: str, count: int }), tasks: rows({ task: str, run: int, phase: str }) }),
+  running: z.looseObject({ count: int, phases: rows({ phase: str, count: int }), tasks: rows({ task: str, run: int, phase: str, fileOverlap: str.optional() }) }),
   queued: z.looseObject({ count: int, reasons: rows({ reason: str, count: int }), tasks: rows({ task: str, reason: str }) }),
   waitingForReview: z.looseObject({ count: int, results: rows({ task: str, run: nullable(int), check: checkSummary }) }),
   releaseCheck: nullable(z.looseObject({ task: str, run: int, finishedAt: nullable(str), check: checkSummary })),
@@ -142,7 +142,7 @@ const scanOutput = answers("scan", {
 
 const taskListOutput = answers("task list", {
   count: int,
-  tasks: rows({ id: str, rootId: str, activeTaskId: str, title: str, repo: nullable(str), state: str, status: z.looseObject({ token: str, label: str }) }),
+  tasks: rows({ id: str, rootId: str, activeTaskId: str, fileOverlap: str.optional(), title: str, repo: nullable(str), state: str, status: z.looseObject({ token: str, label: str }) }),
   totals: z.record(str, int),
   nextCursor: nullable(str),
   limit: int,
@@ -237,7 +237,7 @@ export const COMMAND_OUTPUTS = {
   "task unhold": answers("task unhold", { id: str }),
   read: answers("read", { kind: z.enum(["task", "run", "thread", "page"]), id: str, state: str }),
   wait: answers("wait", { kind: z.enum(["task", "run", "thread", "release"]), id: str, state: str }),
-  "task wait": answers("task wait", { task: str, outcome: str }),
+  "task wait": answers("task wait", { task: str, outcome: str, fileOverlap: str.optional() }),
   "flows list": answers("flows list", { flows: z.array(flowListed) }),
   "flows show": answers("flows show", { flow: z.looseObject({ id: int, name: str, repo: str, project: str, readable: z.boolean(), zones: list, triggers: list,
     // Whether the flow runs on its own, and until when (null: it doesn't).

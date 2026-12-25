@@ -217,6 +217,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let detail: String?
     public let problem: String?
     public let need: NeedRow?
+    public private(set) var fileOverlap: String?
     public let archived: WorkRowArchived?
     public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
@@ -271,7 +272,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, check, movedToRoadmap
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, fileOverlap, check, movedToRoadmap
     }
 
     public init(from decoder: Decoder) throws {
@@ -288,6 +289,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         need = try? c.decodeIfPresent(NeedRow.self, forKey: .need)
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         archived = try? c.decodeIfPresent(WorkRowArchived.self, forKey: .archived)
         check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
@@ -920,6 +922,7 @@ public struct PlanStopped: Codable, Sendable, Equatable {
 
 public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let version: Int
+    public private(set) var fileOverlap: String?
     public let task: StepTaskSummary
     public let headline: String?
     public let liveRun: Int?
@@ -941,7 +944,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, finish, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
+        case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -997,6 +1000,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         task = try c.decode(StepTaskSummary.self, forKey: .task)
         headline = try c.decodeIfPresent(String.self, forKey: .headline)
+        fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         liveRun = (try? c.decodeIfPresent(Int.self, forKey: .liveRun))
             ?? (try? alt.decodeIfPresent(Int.self, forKey: .liveRun))
         latestRun = (try? c.decodeIfPresent(Int.self, forKey: .latestRun))
@@ -2725,6 +2729,7 @@ public struct OverviewNextStep: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct TaskNow: Codable, Sendable, Equatable {
+    public var fileOverlap: String? = nil
     public let text: String
     public let tone: String?
     public let plan: OverviewChecklist?

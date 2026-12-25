@@ -55,6 +55,9 @@ public struct FleetPeekCard: View {
                 }
             }
 
+            if let overlap = tile?.current?.fileOverlap ?? row.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let line = tile?.activityText ?? (tile == nil ? row.detail : nil) {
                 Text(verbatim: line)
                     .textSelection(.enabled)
@@ -324,6 +327,9 @@ private struct LiveFleetCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if tile.isActive { SessionUsageLabel(run: tile.runId) }
+            if let overlap = tile.current?.fileOverlap ?? (tile.runId == nil ? store.runningRows.first(where: { $0.id == tile.taskId })?.fileOverlap : nil) {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let plan = tile.current?.plan, !plan.items.isEmpty {
                 LivePlanDisclosure(checklist: plan, provider: tile.provider, paused: isPaused, asking: tile.isNeedsYou)
             }
