@@ -19,6 +19,7 @@ import { logEvent } from "./computer-use/retention.js";
  */
 
 import { askLimits } from "./provider-limits.js";
+import { geminiLaunch, keepGeminiChat, prepareGeminiHome, pruneGeminiHomes, seedGeminiSignIn, type GeminiHome } from "./gemini-home.js";
 import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
@@ -44,7 +45,7 @@ import type { RunOptions } from "./exec.js";
 import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, isCredentialEnvName, RUN_HOST_PROTOCOL_VERSION,
+  createRunHostDir, hostExitToExecResult, isCredentialEnvName, runHostsRoot, RUN_HOST_PROTOCOL_VERSION,
   discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
@@ -862,7 +863,15 @@ export async function invokeAgent(
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: launchTools.refused };
   }
-  const tools = launchTools;
+  let tools = launchTools;
+  if (spec.provider === "gemini" && tools !== null) {
+    try { tools = geminiLaunch(tools); }
+    catch {
+      tools.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't create a private folder for this run." };
+    }
+  }
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
   // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
   // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
@@ -1228,6 +1237,7 @@ export async function invokeAgent(
   let hostMayRun = false;
   // A detached run host was given this launch's Codex and Pi folders and keeps their sessions itself.
   let hostOwnsFolders = false;
+  let geminiHome: GeminiHome | null = null;
   let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
@@ -1271,6 +1281,18 @@ export async function invokeAgent(
         envCode: env.code,
         envStderr: env.stderr.trim().slice(0, 500),
       };
+    }
+    if (spec.provider === "gemini") {
+      try {
+        if (!ownTools || childOmitEnv.includes("GEMINI_CLI_HOME") || childOmitEnv.includes("GEMINI_DIR")) throw Error("Missing private folder");
+        const root = databaseFileForHost === null ? null : runHostsRoot(dirname(databaseFileForHost));
+        if (root !== null) await pruneGeminiHomes(store, root, clock());
+        geminiHome = prepareGeminiHome(store, root, runId, ownTools, requestedResumeSessionId ?? startSessionId ?? null, requestedResumeSessionId !== null);
+        seedGeminiSignIn(ownTools, keyHome ?? homedir(), managedKey === null, [...fence, ...(grants.readDenyOnly ?? []), ...(grants.protectedStorage ?? [])]);
+        Object.assign(childEnv, { GEMINI_CLI_HOME: ownTools, GEMINI_DIR: join(ownTools, ".gemini") });
+      } catch {
+        return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "Gemini couldn't prepare its private folder. Check access to your Gemini sign-in and settings, then retry." };
+      }
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
     // that claims spend which never happened — the honest direction. A spawn
@@ -1456,6 +1478,7 @@ export async function invokeAgent(
           },
         }),
         ownedPaths,
+        ...(geminiHome === null ? {} : { geminiHome }),
         codexSessions: codexHome !== null && codexKeptSessions !== null ? { dir: codexHome.dir, keepTo: codexKeptSessions } : null,
         piRenewal: piRenewalHost === null ? null : { provider: piRenewalHost.provider, copiedEnv: PI_RENEWAL_ENV, dir: piRenewalHost.dir, personHome: keyHome ?? homedir() },
         piSessions: piHome !== null && piKeptSessions !== null ? { dir: piHome.dir, keepTo: piKeptSessions } : null,
@@ -1626,7 +1649,12 @@ export async function invokeAgent(
       removeAgentDatabase(isolatedDb.dir);
       // A run host handed over owns the launch folder (ownedPaths) and removes the settings file with it.
       removeLaunchSettings(settingsFile);
+      if (geminiHome?.keepTo && !hostOwnsFolders) {
+        try { if (store.openRunProcessCount(runId, clock()) === 0) keepGeminiChat(geminiHome); }
+        catch { /* No proof of exit. Discard the chat and still remove the private sign-in. */ }
+      }
       tools?.cleanup();
+      if (geminiHome?.marker) rmSync(geminiHome.marker, { force: true });
       // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
       // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
       // it can then rewrite the home while Toolroll copies its sessions out.

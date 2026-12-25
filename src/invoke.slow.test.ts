@@ -7,7 +7,9 @@
 import { spawnSync } from "node:child_process";
 import ts from "typescript-parser";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { setAuthMode } from "./keys.js";
+import { geminiLaunch, keepGeminiChat, prepareGeminiHome, pruneGeminiHomes, seedGeminiSignIn } from "./gemini-home.js";
 import { tmpdir } from "node:os";
 import { resetAttestationCache } from "./attest.js";
 import { dirname, join } from "node:path";
@@ -801,6 +803,98 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     rmSync(dir, { recursive: true, force: true });
     resetAttestationCache();
     store.close();
+  });
+
+  test("overlapping Gemini launches isolate sign-in and state, and clean up on exit and a thrown runner", async () => {
+    fakeGemini("0.57.0");
+    setAuthMode("gemini", "subscription", providerHome);
+    const source = join(providerHome, ".gemini");
+    mkdirSync(source);
+    writeFileSync(join(source, "oauth_creds.json"), "fixture", { mode: 0o600 });
+    writeFileSync(join(source, "settings.json"), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
+    mkdirSync(join(source, "policies"));
+    writeFileSync(join(source, "policies", "local.toml"), 'decision = "deny"');
+    writeFileSync(join(source, "projects.json"), "original");
+    const paths: string[] = [];
+    let release!: () => void;
+    const together = new Promise<void>(resolve => { release = resolve; });
+    const launch = (id: string) => invokeAgent(store, geminiRun(id), GEMINI, ASK, {
+      env: { GEMINI_CLI_HOME: dir, GEMINI_DIR: dir },
+      runner: async (_file, _args, options) => {
+        const env = command.resolveChildEnv(options!)!;
+        const path = env["GEMINI_DIR"]!;
+        paths.push(path);
+        if (paths.length === 2) release();
+        await together;
+        expect(path).toBe(join(env["GEMINI_CLI_HOME"]!, ".gemini"));
+        expect(statSync(path).mode & 0o777).toBe(0o700);
+        const auth = join(path, "oauth_creds.json");
+        expect(statSync(auth).mode & 0o777).toBe(0o600);
+        expect(readFileSync(auth, "utf8")).toBe("fixture");
+        expect(JSON.parse(readFileSync(join(path, "settings.json"), "utf8")).security.auth.selectedType).toBe("oauth-personal");
+        expect(readFileSync(join(path, "policies", "local.toml"), "utf8")).toBe('decision = "deny"');
+        writeFileSync(auth, id);
+        writeFileSync(join(path, "projects.json"), id, { flag: "wx" });
+        if (id === "g-throw") throw new Error("runner crashed");
+        return { ...OK, stdout: '{"type":"init","session_id":"g-ok"}\n{"type":"result","status":"success"}' };
+      },
+    });
+    const results = await Promise.allSettled([launch("g-ok").finally(release), launch("g-throw").finally(release)]);
+    expect(new Set(paths).size).toBe(2);
+    expect(results[0]).toMatchObject({ status: "fulfilled", value: { kind: "ran" } });
+    expect(results[1]).toMatchObject({ status: "rejected", reason: new Error("runner crashed") });
+    for (const path of paths) expect(existsSync(path)).toBe(false);
+    expect(readFileSync(join(source, "oauth_creds.json"), "utf8")).toBe("fixture");
+    expect(readFileSync(join(source, "projects.json"), "utf8")).toBe("original");
+  });
+
+  test("Gemini leaves cached OAuth out of keyed runs and never copies it around a read denial", () => {
+    const path = join(realpathSync(providerHome), ".gemini", "oauth_creds.json");
+    mkdirSync(dirname(path));
+    writeFileSync(path, "fixture");
+    mkdirSync(join(dir, ".gemini"));
+    seedGeminiSignIn(dir, providerHome, false, []);
+    expect(() => seedGeminiSignIn(dir, providerHome, true, [path])).toThrow();
+    expect(existsSync(join(dir, ".gemini", "oauth_creds.json"))).toBe(false);
+  });
+
+  test("Gemini recovery removes only the interrupted launch and carries only the task's recorded chat", async () => {
+    const root = join(realpathSync(dir), "run-hosts");
+    const id = geminiRun("g-lost");
+    const other = geminiRun("g-live");
+    const session = "22222222-1111-4444-8888-111111111111";
+    const chat = join(".gemini", "tmp", "project", "chats", "session-2026-01-01T00-00-22222222.jsonl");
+    const launches = Array.from({ length: 3 }, () => geminiLaunch(projectTools.noToolsArgs("gemini")));
+    const open = (run: number, index: number) => prepareGeminiHome(store, root, run, realpathSync(launches[index]!.privateDir!), session, index !== 0);
+    try {
+      const lost = open(id, 0);
+      mkdirSync(dirname(join(lost.dir, chat)), { recursive: true });
+      writeFileSync(join(lost.dir, chat), JSON.stringify({ sessionId: session }) + "\n");
+      writeFileSync(join(lost.dir, ".gemini", "oauth_creds.json"), "changed");
+      keepGeminiChat(lost);
+      const sibling = open(other, 1);
+      expect(existsSync(join(sibling.dir, chat))).toBe(false);
+      await pruneGeminiHomes(store, root, T0);
+      expect(existsSync(lost.dir)).toBe(true);
+      store.finishRun(id, { outcome: "interrupted", now: T0 });
+      await pruneGeminiHomes(store, root, T0);
+      expect(existsSync(lost.dir)).toBe(false);
+      expect(existsSync(sibling.dir)).toBe(true);
+      const next = open(id, 2);
+      expect(readFileSync(join(next.dir, chat), "utf8")).toContain(session);
+      expect(existsSync(join(next.dir, ".gemini", "oauth_creds.json"))).toBe(false);
+    } finally { for (const launch of launches) launch.cleanup(); }
+  });
+
+  test("Gemini refuses a redirected sign-in before spawn", async () => {
+    fakeGemini("0.57.0");
+    setAuthMode("gemini", "subscription", providerHome);
+    mkdirSync(join(providerHome, ".gemini"));
+    symlinkSync(join(dir, "gemini"), join(providerHome, ".gemini", "oauth_creds.json"));
+    const id = geminiRun("g-link");
+    const result = await invokeAgent(store, id, GEMINI, ASK, { runner: async () => OK });
+    expect(result).toMatchObject({ kind: "refused", reason: "containment" });
+    expect(store.getRun(id)?.providerStartedAt).toBeNull();
   });
 
   test("a tool Gemini's policy refused fails the run on exit 0, naming the tool; stderr's refusal line does too", async () => {
