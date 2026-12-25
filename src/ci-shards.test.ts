@@ -11,6 +11,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
 import { INCLUDE, inventory, laneFiles, LANES, linuxSkipsProblem, macPrFiles, NATIVE_PROBES, readReport, reportsIn, shardsProblem } from "../scripts/ci-shards.mjs";
 import { FILE_OVERHEAD_SECONDS, medianTimes, planShards } from "../scripts/ci-timings.mjs";
+import { assessBudget, measuredFiles, renderBudget, readBudget } from "../scripts/ci-budget.mjs";
 import { gitIn } from "../test/release-check-fixture.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "ci-shards-"));
@@ -386,6 +387,63 @@ describe("ci-speed item 1: timing-balanced shards", () => {
     const all = inventory(REPO);
     // New files plan as typical ones until the next refresh; most of the suite must be timed.
     expect(all.filter(file => committed.linux[file] !== undefined).length).toBeGreaterThan(all.length * 0.9);
+  });
+});
+
+describe("CI cost budget is read from the trusted base", () => {
+  const baseFiles = ["src/a.test.ts", "src/b.test.ts"];
+  const files = [...baseFiles, "src/new.slow.test.ts"];
+  const timings = { linux: { [baseFiles[0]!]: 10, [baseFiles[1]!]: 10 }, darwin: {} };
+  const policy = { version: 1, mode: "observe", growthPercent: 5, lanes: {
+    "linux:all": { maxProjectedShardSeconds: 50, maxProjectedWorkerSeconds: 30, maxMeasuredFileSeconds: 50 },
+  } };
+  const data = (list: string[], actual: number[]) => new Map([[1, { success: true, testResults: list.map((name, at) => ({
+    name: join(root, name), startTime: 1_000, endTime: 1_000 + actual[at]! * 1000,
+  })) }]]);
+  const assess = (list: string[], actual: number[], mode = "observe") => assessBudget({
+    baseFiles, files: list, timings, platform: "linux", lane: "all", shards: 1, policy: { ...policy, mode },
+    measured: measuredFiles(data(list, actual), list, root),
+  });
+
+  test("reports added cost in observe mode and refuses it after calibrated enforcement; no files are selected away", () => {
+    const observed = assess(files, [10, 10, 20]);
+    expect(observed).toMatchObject({ blocked: false, verdict: "over budget (observed)", added: [files[2]], untimed: [files[2]], measuredSeconds: 40 });
+    expect(observed.candidate.files).toBe(3);
+    expect(observed.growth).toBeGreaterThan(5);
+    expect(assess(files, [10, 10, 20], "enforce").blocked).toBe(true);
+    expect(renderBudget(observed, "linux", "all")).toContain("src/new.slow.test.ts");
+  });
+
+  test("an existing file's measured regression shows even when the inventory and projection did not grow", () => {
+    const result = assess(baseFiles, [60, 10], "enforce");
+    expect(result.growth).toBe(0);
+    expect(result.blocked).toBe(true);
+    expect(result.regressions).toEqual([{ file: baseFiles[0], actual: 60, baseline: 10, delta: 50 }]);
+    expect(assess(baseFiles, [10, 10], "enforce").blocked).toBe(false);
+  });
+
+  test("duplicate, absent, out-of-checkout or invalid times never count as a fast complete sample", () => {
+    const incomplete = measuredFiles(data([baseFiles[0]!, baseFiles[0]!, "../outside.test.ts"], [10, 10, 1]), baseFiles, root);
+    expect(incomplete.complete).toBe(false);
+    expect(incomplete.missing).toEqual(baseFiles);
+    const invalid = measuredFiles(data(baseFiles, [10, -1]), baseFiles, root);
+    const result = assessBudget({ baseFiles, files: baseFiles, timings, platform: "linux", lane: "all", shards: 1,
+      policy: { ...policy, mode: "enforce" }, measured: invalid });
+    expect(result).toMatchObject({ measuredSeconds: null, blocked: true });
+    expect(result.violations).toContain("measured file times are incomplete");
+    const noBaseline = assessBudget({ baseFiles, files: baseFiles, timings: { linux: {}, darwin: {} }, platform: "linux", lane: "all", shards: 1,
+      policy: { ...policy, mode: "enforce" }, measured: measuredFiles(data(baseFiles, [10, 10]), baseFiles, root) });
+    expect(noBaseline).toMatchObject({ timedBasePercent: 0, blocked: true });
+    expect(noBaseline.violations.join(" ")).toContain("trusted timing model");
+  });
+
+  test("reads the policy from the named base and refuses a malformed ceiling", () => {
+    const trusted = join(scratch, "budget-trusted"), candidate = join(scratch, "budget-candidate");
+    write(trusted, "scripts/ci-budgets.json", JSON.stringify(policy));
+    write(candidate, "scripts/ci-budgets.json", JSON.stringify({ ...policy, growthPercent: 100 }));
+    expect(readBudget(trusted).growthPercent).toBe(5);
+    write(trusted, "scripts/ci-budgets.json", JSON.stringify({ ...policy, lanes: { "linux:all": {} } }));
+    expect(() => readBudget(trusted)).toThrow(/invalid trusted budget/);
   });
 });
 

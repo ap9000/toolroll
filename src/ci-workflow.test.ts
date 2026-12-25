@@ -14,6 +14,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } from "../scripts/ci-scope.mjs";
 import { planWorkers } from "../scripts/ci-timings.mjs";
+import { runMetrics, renderMetrics } from "../scripts/ci-run-metrics.mjs";
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
 import { laneVerdict, NATIVE_JOBS, NATIVE_WORKFLOW, standingRun } from "../scripts/ci-native-wait.mjs";
@@ -72,6 +73,7 @@ const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.r
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const NOT_REUSE_OR_RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}";
 const RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true' }}";
+const REPORT_AFTER_FAILURE_STEP = "${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
 const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}";
 const UNPROVEN = "${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}";
@@ -82,6 +84,7 @@ const NOT_RELEASE_PR = "${{ !(github.event_name == 'pull_request' && startsWith(
  * touches a Rust/binary input (KIND_SPECS) so publish.yml reuses every binary on tag push. Fails closed to running. */
 const TUI_BINARIES_IF = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.build_binaries == 'false') }}";
 /** verify-install.yml: runs on manual dispatch or automatically after Publish succeeds on a v* tag push. */
+const CI_METRICS_IF = "${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.repository.full_name == github.repository }}";
 const VERIFY_INSTALL_IF = "${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}";
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
@@ -107,6 +110,7 @@ const CONDITIONS: Record<string, (event: Event) => boolean> = {
   [TUI_BINARIES_IF]: event => !(event.kind === "pull_request" && event.branch.toLowerCase().startsWith("release-") && !binaryInputsChanged(event.paths)),
   // verify-install.yml: runs on workflow_dispatch (and workflow_run after Publish succeeds).
   [VERIFY_INSTALL_IF]: event => event.kind === "workflow_dispatch",
+  [CI_METRICS_IF]: () => false, // only a completed CI workflow run, not a PR or release gate
 };
 
 type Check = { name: string; runner: string; runs: boolean; workflow: string };
@@ -530,6 +534,7 @@ describe("the CI workflows", () => {
     // accepts a skipped required check. The shards' joins always run; the area lanes and Node 22 skip only as described above.
     const conditional = workflows.flatMap(one => Object.entries(one.jobs).filter(([, job]) => job.if !== undefined).map(([id, job]) => `${one.file}: ${id} ${String(job.if)}`)).sort();
     expect(conditional).toEqual([
+      `ci-metrics.yml: measure ${CI_METRICS_IF}`,
       `ci.yml: engine-macos ${MACOS_CI}`, `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
       `ci.yml: macos ${LANE_CI}`, `ci.yml: macos-shard ${MACOS_CI}`, `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `journeys-app.yml: journeys ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-core ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-flows ${DOCS_ONLY_LANE}`, `journeys.yml: journeys-roadmap ${DOCS_ONLY_LANE}`,
@@ -947,7 +952,7 @@ describe("the CI workflows", () => {
         expect(suite?.run, `${file} ${shard}`).toContain(`--env CI=true --env TOOLROLL_REQUIRE_NATIVE=${platform}${platform === "darwin" ? ' --env TOOLROLL_TEST_LANE="$LANE"' : ""} --report`);
         expect(suite?.env, `${file} ${shard}`).toEqual(platform === "darwin" ? { LANE: file === "ci.yml" ? MAC_LANE : "${{ inputs.macos_lane || 'macos' }}" } : undefined);
         const shardsArg = file === "ci.yml" && platform === "darwin" ? '"\\$COUNT"' : String(SHARDS[platform]);
-        expect(runsOf(one.jobs[join]!).at(-1)?.trimEnd(), `${file} ${join}`).toMatch(new RegExp(`--shards ${shardsArg} --native ${platform}${platform === "darwin" ? ` --lane "\\$LANE" --linux-reports "\\$RUNNER_TEMP/linux-shards" --linux-shards ${SHARDS.linux}` : ""}$`));
+        expect(runsOf(one.jobs[join]!).at(-1)?.split("\n").find(line => line.startsWith('node "$verifier" verify'))?.trimEnd(), `${file} ${join}`).toMatch(new RegExp(`--shards ${shardsArg} --native ${platform}${platform === "darwin" ? ` --lane "\\$LANE" --linux-reports "\\$RUNNER_TEMP/linux-shards" --linux-shards ${SHARDS.linux}` : ""}$`));
       }
       expect(one.jobs["macos-shard"]?.["runs-on"]).toBe("macos-latest");
     }
@@ -1035,7 +1040,10 @@ describe("the CI workflows", () => {
           for (const step of job.steps ?? []) {
             // Typecheck is the one shard-1-only step (pipeline speed): types are the same on every shard and platform.
             const typecheckOnce = (step.run ?? "").endsWith("npm run typecheck'") || (step.run ?? "").endsWith("npm run typecheck");
-            if (file === "ci.yml") expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
+            if (file === "ci.yml") {
+              const report = step.uses?.startsWith("actions/upload-artifact@") && step.with?.["path"] === "${{ runner.temp }}/shard-report.json";
+              expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : report ? [REPORT_AFTER_FAILURE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
+            }
             else expect(step.if).toBe(typecheckOnce ? "${{ matrix.shard == 1 }}" : undefined);
             expect(step["continue-on-error"] ?? false).toBe(false);
           }
@@ -1061,11 +1069,22 @@ describe("the CI workflows", () => {
         expect(result).toBeGreaterThan(steps.findIndex(step => step.name === "Tested commit"));
         expect(steps[result]?.env?.["SHARDS"]).toBe(`\${{ needs.${shardId}.result }}`);
         expect(steps[result]?.run).toMatch(/^test "\$SHARDS" = success \|\|/);
+        if (file === "ci.yml" && os === "macos") {
+          expect(steps[result]?.env?.["LINUX_SHARDS"]).toBe("${{ needs.test-shard.result }}");
+          expect(steps[result]?.run).toContain("Mac execution passed, cross-platform coverage blocked");
+          expect(steps[result]?.run).toContain('if [ "$LINUX_SHARDS" != success ]; then');
+          expect(steps[result]?.run).toContain("exit 1");
+        }
         expect(runsOf(join).filter(run => /\bnpm\b|\bnpx\b|vitest/.test(run))).toEqual([]);
         expect(steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["cache"]).toBeUndefined();
         expect(steps.find(step => step.uses?.startsWith("actions/download-artifact@"))?.with?.["pattern"]).toBe(`${artifact}-${nodeRef}-*`);
         const verify = runsOf(join).at(-1)!;
         expect(verify).toContain("verifier=.trusted-base/scripts/ci-shards.mjs");
+        if (file === "ci.yml") {
+          expect(verify).toContain("budget=.trusted-base/scripts/ci-budget.mjs");
+          expect(verify.indexOf('node "$budget"')).toBeGreaterThan(verify.indexOf('node "$verifier" verify'));
+          expect(verify).not.toContain("budget=scripts/ci-budget.mjs");
+        }
         expect(verify).toContain(`node "$verifier" verify "$RUNNER_TEMP/shards" --root "$GITHUB_WORKSPACE" --base "$GITHUB_WORKSPACE/.trusted-base" --sha "$TESTED_SHA" --node ${nodeRef} --shards ${dynamic ? '"$COUNT"' : count} --native`);
       }
       // macOS runs the same suite command as Linux, on its own shard count (its lane picks the files).
@@ -1625,12 +1644,12 @@ describe("ci-scope.mjs: release_files identifies changes eligible for a Mac base
           { id: 8, run_id: 7, head_sha: BASE_SHA, status: "completed", conclusion: RESULT, name: "main · full CI / node 24 · macos-latest" }] });
         throw new Error("no PR proof");
       };`);
-      const run = (step: Step, result: string, from = base, tested = head) => {
+      const run = (step: Step, result: string, from = base, tested = head, linux = result) => {
         write("output", "");
         return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run!], { cwd: dir, encoding: "utf8",
           env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: dir, XDG_CONFIG_HOME: dir, GITHUB_WORKSPACE: dir, GITHUB_OUTPUT: "output",
             GITHUB_STEP_SUMMARY: "summary", EVENT: "pull_request", HEAD_REF: "release-1", BASE_REF: "main", BASE_SHA: from, TESTED_SHA: tested,
-            GITHUB_REPOSITORY: "ap9000/toolroll", GITHUB_TOKEN: "synthetic", NODE_OPTIONS: "--import=./fetch.mjs", RESULT: result, SHARDS: result } });
+            GITHUB_REPOSITORY: "ap9000/toolroll", GITHUB_TOKEN: "synthetic", NODE_OPTIONS: "--import=./fetch.mjs", RESULT: result, SHARDS: result, LINUX_SHARDS: linux } });
       };
       const scope = (result: string, from = base) => {
         const ran = run(mac, result, from);
@@ -1657,6 +1676,9 @@ describe("ci-scope.mjs: release_files identifies changes eligible for a Mac base
       }
       expect(run(shards, "skipped").status).toBe(1);
       expect(run(shards, "success").status).toBe(0);
+      const blocked = run(shards, "success", base, head, "failure");
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain("Mac execution passed, cross-platform coverage blocked");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -2219,5 +2241,42 @@ describe("binary reuse on a tag fetches enough main history", () => {
     expect(Number.isFinite(depth) && Number.isFinite(limit)).toBe(true);
     // The walk reads each commit's parent; at depth == limit it hit the shallow edge and every tag rebuilt cold.
     expect(depth).toBeGreaterThan(limit + 1);
+  });
+});
+
+
+describe("completed CI measurements never judge a PR", () => {
+  test("workflow is read-only and checks out the default workflow revision, not the completed PR head", () => {
+    const metrics = workflow("ci-metrics.yml");
+    expect(metrics.on).toMatchObject({ workflow_run: { workflows: ["CI"], types: ["completed"] } });
+    expect(metrics.on.pull_request).toBeUndefined();
+    expect(metrics.permissions).toEqual({ contents: "read", actions: "read" });
+    const job = metrics.jobs.measure!;
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({
+      ref: "${{ github.sha }}", "persist-credentials": false,
+    });
+    expect(runsOf(job).filter(Boolean)).toEqual(['node scripts/ci-run-metrics.mjs "$GITHUB_REPOSITORY" "$CI_RUN" "$CI_ATTEMPT" "$RUNNER_TEMP/ci-metrics.json"']);
+    expect(REQUIRED_PR_CHECKS).not.toContain(job.name);
+  });
+
+  const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 25) + seconds * 1000).toISOString();
+  const run = { id: 7, run_attempt: 1, path: ".github/workflows/ci.yml", repository: { full_name: "a/b" }, head_sha: "a".repeat(40),
+    event: "pull_request", status: "completed", conclusion: "success", created_at: iso(0), run_started_at: iso(3), updated_at: iso(70) };
+  const jobs = [
+    { run_id: 7, run_attempt: 1, name: "Mac shard", labels: ["macos-latest"], created_at: iso(10), started_at: iso(15), completed_at: iso(55), conclusion: "success",
+      steps: [{ name: "Tests", started_at: iso(20), completed_at: iso(50), conclusion: "success" }] },
+    { run_id: 7, run_attempt: 1, name: "macos-latest join", labels: ["ubuntu-24.04"], started_at: iso(55), completed_at: iso(60), conclusion: "success", steps: [] },
+  ];
+  test("reports job wait separately, counts Mac execution by label, and does not count reruns as first-pass green", () => {
+    const previous = { ...run, id: 6, run_attempt: 2 };
+    const metrics = runMetrics(run, jobs, [run, previous, { ...run, id: 5, conclusion: "cancelled" }], { repository: "a/b", runId: 7, attempt: 1 });
+    expect(metrics).toMatchObject({ observedRunSeconds: 70, attemptExecutionSeconds: 67, macExecutionSeconds: 40, jobExecutionSeconds: 45,
+      sample: { total: 2, greenWithoutRerun: 1, p50FirstPassSeconds: 70, p90FirstPassSeconds: 70 } });
+    expect(metrics.jobs[0]).toMatchObject({ startDelaySeconds: 15, jobWaitSeconds: 5, executionSeconds: 40 });
+    expect(metrics.jobs[1]?.jobWaitSeconds).toBeNull();
+    expect(renderMetrics(metrics)).toContain("Tests (30 s)");
+    expect(() => runMetrics(run, jobs, [], { repository: "a/b", runId: 7, attempt: 2 })).toThrow(/attempt changed/);
+    expect(() => runMetrics(run, [{ ...jobs[0], run_attempt: 2 }], [], { repository: "a/b", runId: 7, attempt: 1 })).toThrow(/another CI attempt/);
   });
 });
