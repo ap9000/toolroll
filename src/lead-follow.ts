@@ -7,6 +7,7 @@
 import { automaticTitle } from './lead-display.js';
 import { createHash } from 'node:crypto';
 import { backgroundWrites, lastingWrites, LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
+import { isDatabaseBusy } from './db-tuning.js';
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
 import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, followStatusCurrent, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
@@ -365,6 +366,8 @@ function settle(store: Store, grant: Grant, now: Date): void {
 
 /** A follow pass that failed outright says so where each enabled conversation reads its follow status. */
 export function recordLeadFollowFailure(store: Store, error: unknown, now: Date): void {
+  // A busy database is no failure: the next pass, seconds away, reads the same saved changes.
+  if (isDatabaseBusy(error)) return;
   backgroundWrites(store, () => {
     for (const grant of enabledGrants(store)) noteDeliveryStatus(store, grant, failureStatus(error), now);
   });
@@ -402,7 +405,7 @@ async function followPass(input: LeadFollowInput): Promise<void> {
   checkLeadCommitments(store, clock(), input.evidenceRoot);
   for (const grant of enabledGrants(store)) {
     // One conversation's fault never holds up another's updates, and it is said where follow status is read.
-    try { await followGrant(input, grant, clock); } catch (error) { noteDeliveryStatus(store, grant, failureStatus(error), clock()); }
+    try { await followGrant(input, grant, clock); } catch (error) { if (!isDatabaseBusy(error)) noteDeliveryStatus(store, grant, failureStatus(error), clock()); }
   }
 }
 
