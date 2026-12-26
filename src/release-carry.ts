@@ -30,13 +30,12 @@ import { touchesProtected } from "./approval-policy.js";
 import { extractCommit, readVerifiedCommit, verifiedBlobs, verifiedFirstParentWalk, verifiedTreeDiff, type TreeChange } from "./commit-extract.js";
 import { testImportProblem } from "./test-infra.js";
 import { projectGitDir } from "./check-report.js";
-import { checkAccessOf } from "./check-access.js";
 import { stampRefusal } from "./check-stamp.js";
 import { CARRY_RULES_VERSION, readReleasePolicy, releasePolicyDigest, type ReleaseCheckPurpose, type ReleasePolicy, type ReleaseTerms } from "./contracts/release-terms.js";
 import { run, type ExecResult } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { liveReleaseOf } from "./scope.js";
-import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed, checksReachWide } from "./release-authority.js";
+import { UNSANDBOXED_CARRY_ACTION, approvedReach, carriesUnsandboxed, checksReachWide } from "./release-authority.js";
 import {
   carryReleaseApproval, releaseAuthority, releaseCarryTo, sealAnchorArtifact, taskCheckStamp,
   type ReleaseAuthority, type ReleaseCarry, type Store,
@@ -247,7 +246,7 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
   }
   // A carry leans on the check the release already had: it must be shown to have stayed within what was approved (H2).
   const ran = taskCheckStamp(store, a.repo, a.tipTask);
-  const unshown = ran === null ? null : stampRefusal(ran.reading, checkAccessOf(a.accessDigest));
+  const unshown = ran === null ? null : stampRefusal(ran.reading, approvedReach(a.accessDigest));
   if (unshown !== null) return refuse("rules", `This release's approval can't carry: ${unshown}.`);
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(input.to)) return refuse("ancestry", `${input.to} isn't a full commit id.`);
   if (input.to === a.tipSha) return refuse("ancestry", `${input.to.slice(0, 7)} is already the release's commit.`);

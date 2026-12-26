@@ -72,7 +72,7 @@ async function planDirectChatFence(store: Store, evidenceRoot: string | null, in
     temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
     const skills = skillsGrant({ root: join(input.stateRoot, "direct-chat", "skills"), manifest: input.skills ?? null });
     const made = fenceFor("build", {
-      databaseFile, thread: true, primary: repo, worktree: clone, boundary: null, binding: null, runFolders: runFolders(temp), poolRoots: [], storage, policy: FENCE_POLICY_CURRENT, provider, evidenceRoot,
+      databaseFile, primary: repo, worktree: clone, boundary: null, binding: null, runFolders: runFolders(temp), poolRoots: [], storage, policy: FENCE_POLICY_CURRENT, provider, evidenceRoot,
       exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders,
     });
     if (made.fenceGrants.guard) {
@@ -351,7 +351,7 @@ export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "li
       const boundary = taskBoundary({ worktree: input.worktree, provider: "codex", binding, policy: FENCE_POLICY_CURRENT, storage });
       const skills = skillsGrant({ root: join(dirname(databaseFile), "coding-context"), manifest: input.skills ?? null });
       if (skills.problem !== null) return { problem: `${skills.problem}, so the session was not started.` };
-      const launch = fenceFor("build", { databaseFile, thread: true, worktree: input.worktree, provider: "codex", boundary, binding, runFolders: runFolders(null), poolRoots, evidenceRoot, extra: skills.deny, policy: FENCE_POLICY_CURRENT, storage, exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders });
+      const launch = fenceFor("build", { databaseFile, worktree: input.worktree, provider: "codex", boundary, binding, runFolders: runFolders(null), poolRoots, evidenceRoot, extra: skills.deny, policy: FENCE_POLICY_CURRENT, storage, exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders });
       return { config: process.platform !== "win32" ? { sandbox_mode: "danger-full-access" } : codexFenceConfig(launch.fence, false, launch.fenceGrants),
         ...(process.platform === "win32" ? {} : { // It signs in with the person's own Codex folder, not a copy.
           guard: { ...launch.fenceGrants.guard!, personal: true } }) };

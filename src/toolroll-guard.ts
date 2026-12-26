@@ -55,6 +55,12 @@ const parents = (path: string) => {
   return result;
 };
 
+/** A path under the home folder, by the folder's real name: some systems keep /home itself as a link. */
+function settled(path: string): string {
+  const named = resolve(homedir());
+  return within(path, named) ? resolve(realpathSync.native(named) + path.slice(named.length)) : path;
+}
+
 // An absent optional name still needs a rule. Only ENOENT is absence. Validate every
 // component, including a dangling symlink above an as-yet nonexistent leaf.
 function checked(path: string, kind: "directory" | "file" | "input" | "reserved" | "fixed"): string {
@@ -65,6 +71,7 @@ function checked(path: string, kind: "directory" | "file" | "input" | "reserved"
     if (realpathSync.native(prefix) !== "/private" + prefix || lstatSync(prefix).uid !== 0) fail();
     path = "/private" + path;
   }
+  path = settled(path);
   if (!isAbsolute(path) || path !== resolve(path) || path === dirname(path) || /[\x00-\x1f\x7f]/.test(path)) fail();
   for (const part of [...parents(path), path]) {
     let stat;
@@ -84,11 +91,20 @@ function checked(path: string, kind: "directory" | "file" | "input" | "reserved"
   return path;
 }
 
-/** The Git data a linked worktree's pointer leads to. Read only to hold more, never to give anything back. */
-function sharedGit(pointer: string): string {
+/** A linked worktree's own part of its project's Git data, from its pointer. */
+function worktreeEntry(pointer: string): string {
   const to = /^gitdir: (.+?)\n?$/.exec(readFileSync(pointer, "utf8"))?.[1];
   const entry = to === undefined ? fail() : realpathSync.native(resolve(dirname(pointer), to));
-  return basename(dirname(entry)) === "worktrees" ? dirname(dirname(entry)) : fail();
+  return basename(dirname(entry)) === "worktrees" ? entry : fail();
+}
+const sharedGit = (pointer: string) => dirname(dirname(worktreeEntry(pointer)));
+
+/** Where the project's Git data keeps each linked worktree's own part. */
+function worktreeFolders(paths: GuardPaths): string[] {
+  const own = paths.primary ? join(paths.primary, ".git") : null;
+  const stat = own === null ? null : lstatSync(own, { throwIfNoEntry: false });
+  const git = distinct([paths.git, own === null || !stat ? null : stat.isFile() ? sharedGit(own) : own].filter((p): p is string => !!p));
+  return git.map(dir => checked(join(dir, "worktrees"), "reserved")).filter(exists);
 }
 
 function persistence(home: string, config: string, paths: GuardPaths): string[] {
@@ -96,7 +112,7 @@ function persistence(home: string, config: string, paths: GuardPaths): string[] 
   const own = paths.primary ? join(paths.primary, ".git") : null;
   const pointer = own !== null && lstatSync(own, { throwIfNoEntry: false })?.isFile() ? own : null;
   const git = distinct([paths.git, pointer === null ? own : sharedGit(pointer), paths.cloneGit].filter((p): p is string => !!p));
-  const targets = distinct([home, ...(paths.home ? [paths.home] : [])]).flatMap(root => startupFiles(root, config, paths.agent ?? null, paths.personal));
+  const targets = distinct([home, ...(paths.home ? [settled(paths.home)] : [])]).flatMap(root => startupFiles(root, config, paths.agent ?? null, paths.personal));
   targets.push(...[...(paths.settings ?? []), ...(pointer === null ? [] : [pointer])].map(path => checked(path, "fixed")));
   // A person's dotfiles are often links, so these keep both names. Git's own data is never one.
   if (targets.some(path => !isAbsolute(path) || path !== resolve(path) || /[\x00-\x1f\x7f]/.test(path))) fail();
@@ -117,19 +133,22 @@ function loginFolder(): string[] {
 function commandNames(): string[] {
   const names = (process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
   // A Mac can also hold a name that isn't there, so nothing takes its place earlier on the PATH.
-  return process.platform === "darwin" ? [...names, "/Applications/Toolroll.app"] : names.filter(exists);
+  if (process.platform === "darwin") return [...names, "/Applications/Toolroll.app"];
+  // Linux can't hold a link, which is how npm installs the command, so it holds the folder the link is in.
+  return names.filter(exists).flatMap(name => lstatSync(name).isSymbolicLink() ? [name, realpathSync.native(dirname(name))] : [name]);
 }
 
 function locations(paths: GuardPaths) {
   const database = checked(paths.databaseFile, "file");
   const state = checked(dirname(database), "directory");
-  const home = checked(homedir(), "directory");
-  const config = configBase(process.env, home);
-  const homes = distinct([home, ...(paths.home ? [paths.home] : [])]);
+  const home = checked(resolve(homedir()), "directory");
+  const config = settled(configBase(process.env, home));
+  const homes = distinct([home, ...(paths.home ? [settled(paths.home)] : [])]);
   // People keep these folders as links. What a link leads to is hidden, and on a Mac the link itself is held. Linux
   // can't hold one, so a link on the way to Toolroll's own folders still stops the launch there.
-  const links: string[] = [];
-  const follow = (path: string) => {
+  const links: string[] = namesOf(resolve(homedir())).slice(0, -1);
+  const follow = (named: string) => {
+    const path = settled(named);
     const through = namesOf(path).slice(0, -1);
     if (through.length && process.platform === "linux" && within(path, home)) fail();
     links.push(...through);
@@ -144,8 +163,9 @@ function locations(paths: GuardPaths) {
   const services = process.platform === "darwin"
     ? [follow(join(home, "Library/LaunchAgents"))]
     : [...[join(home, ".config/systemd/user"), join(config, "systemd/user"), join(home, ".local/share/systemd/user")].map(follow), ...login];
+  const evidenceRoot = paths.evidenceRoot == null ? null : follow(paths.evidenceRoot);
   const profiles = follow(join(home, ".local/share/toolroll/browser-profiles"));
-  const reserved = [profiles, ...services, ...evalHidden(), ...(paths.hidden ?? []), ...(paths.evidenceRoot == null ? [] : [paths.evidenceRoot])];
+  const reserved = [profiles, ...services, ...evalHidden(), ...(paths.hidden ?? []), ...(evidenceRoot === null ? [] : [evidenceRoot])];
   const hidden = distinct([...roots, ...reserved].map(p => checked(p, "reserved")));
   const pkg = checked(toolrollPackageRoot() ?? fail(), "directory");
   // A source checkout can also host the database. In that layout, protect
@@ -163,7 +183,7 @@ function locations(paths: GuardPaths) {
   const exceptions = distinct([...work, ...inputs]).filter(p => hidden.some(root => within(p, root)));
   const privateRoots = ["backups", "run-hosts", "runner-processes", ".toolroll-run", "engine-ipc", "tokens", "bridge",
     ".toolroll-secrets", "staged-upgrades"].map(name => join(state, name));
-  const evidence = [join(state, "evidence"), ...(paths.evidenceRoot ? [checked(paths.evidenceRoot, "reserved")] : [])];
+  const evidence = [join(state, "evidence"), ...(evidenceRoot === null ? [] : [checked(evidenceRoot, "reserved")])];
   for (const path of exceptions) {
     const externalEvidence = inputs.includes(path) && evidence.some(root => path !== root && within(path, root))
       && !within(path, state) && lstatSync(path).isFile();
@@ -184,11 +204,11 @@ function locations(paths: GuardPaths) {
     ...(privateFolders ? [privateFolders.root, ...privateFolders.also ?? []] : [])].map(p => checked(p, "directory")));
   const own = distinct([...(privateFolders?.own ? [privateFolders.own] : []), ...privateFolders?.alsoOwn ?? []])
     .map(path => checked(path, "directory")).filter(path => runRoots.includes(dirname(path)) && RUN_FOLDER_PREFIXES.some(prefix => basename(path).startsWith(prefix)));
-  const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)]);
+  const through = (path: string) => { links.push(...namesOf(path).slice(0, -1)); return resolvedPath(path); };
   // An agent given a private copy never reaches the person's own sign-in or sessions.
   if (!paths.personal) for (const root of homes) {
-    if (paths.agent === "gemini") hidden.push(checked(resolvedPath(join(root, ".gemini")), "reserved"));
-    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(resolvedPath(join(root, ".codex")), "reserved"));
+    if (paths.agent === "gemini") hidden.push(checked(through(join(root, ".gemini")), "reserved"));
+    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(through(join(root, ".codex")), "reserved"));
   }
   // These masks have narrowly scoped exceptions of their own. Never let one
   // reopen another hidden root, including a database kept beside a project.
@@ -207,20 +227,26 @@ function locations(paths: GuardPaths) {
     immutable.push(objects);
   }
   // Compare the same names even when HOME or the launch cache uses /var on macOS.
-  const cache = paths.cache ? checked(paths.cache, "directory") : null;
+  const cache = paths.cache ? checked(resolvedPath(paths.cache), "directory") : null;
   for (const root of distinct(homes.map(dir => {
     const xdg = process.env["XDG_CACHE_HOME"];
     const base = process.platform === "darwin" ? join(dir, "Library/Caches") : xdg && isAbsolute(xdg) ? xdg : join(dir, ".cache");
-    return checked(join(base, "toolroll-builds"), "reserved");
+    return checked(follow(join(base, "toolroll-builds")), "reserved");
   }))) {
     const own = cache && within(cache, root) ? cache : undefined;
     if (own && !/^[a-f0-9]{16}\/checkouts\/[a-f0-9]{16}$/.test(own.slice(root.length + 1))) fail();
     mask(root, own);
   }
   if (work.some(path => within(path, program)) || within(state, program)) fail();
-  const metadata = (paths.lookup ?? []).filter(path => within(path, join(state, "worktrees")))
+  const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
-  return { program, pkg, hidden, exceptions, work, fixed, own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
+  const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)]);
+  return { program, pkg, hidden, exceptions, work, fixed, worktrees: worktreeFolders(paths),
+    // The parts this launch may change: its checkout's and its project's own. A clone's .git names a folder of its own.
+    entries: distinct([paths.checkout, paths.primary].flatMap(dir => {
+      const pointer = dir ? join(dir, ".git") : null;
+      try { return pointer !== null && lstatSync(pointer).isFile() ? [checked(worktreeEntry(pointer), "directory")] : []; } catch { return []; }
+    })), own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
 }
 
 type Locations = Omit<ReturnType<typeof locations>, "program" | "pkg">;
@@ -231,7 +257,11 @@ const bwrap = "/usr/bin/bwrap";
 // restrictions. Never emit an allow here that could undo an earlier denial.
 export const SEATBELT_NO_KEYCHAIN = '(deny mach-lookup (with no-report) (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))';
 
-function seatbelt({ hidden, exceptions, immutable, work, fixed, own, runRoots, metadata, keychain }: Locations): string {
+/** `text` in a Seatbelt pattern. Between #"…" a backslash is read as itself, and a bracketed character needs none. The few
+ * that can't be bracketed match any one character, so an odd name holds more, never less. */
+const plain = (text: string) => text.replace(/[\x00-\x1f\x7f"\\^\].*+?${}()|[]/g, one => /[.*+?${}()|[]/.test(one) ? "[" + one + "]" : ".");
+
+function seatbelt({ hidden, exceptions, immutable, work, fixed, worktrees, own, runRoots, metadata, keychain }: Locations): string {
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
   const rules = [
     // An app opened through LaunchServices starts outside this profile.
@@ -252,9 +282,8 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, own, runRoots, m
   }
   for (const root of runRoots) {
     const except = own.filter(p => dirname(p) === root).map(p => '(require-not ' + subpath(p) + ')');
-    // Between #"…" Seatbelt reads a backslash as itself. A bracketed character needs none.
     if (/["\\^\]]/.test(root)) fail();
-    const escaped = root.replace(/[.*+?${}()|[]/g, "[$&]");
+    const escaped = plain(root);
     for (const prefix of RUN_FOLDER_PREFIXES) {
       const regex = '(regex #"^' + escaped + '/' + prefix + '")';
       const filter = except.length ? '(require-all ' + regex + ' ' + except.join(" ") + ')' : regex;
@@ -265,11 +294,18 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, own, runRoots, m
   for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
     rules.push('(deny file-write-unlink file-write-create (literal ' + JSON.stringify(path) + '))');
   }
+  // One rule for all of a project's worktrees: a rule for each made every start slower, by a third of a second at 200.
+  // An agent may add a worktree. It can't change or replace one, whose `commondir` says which settings and hooks Git runs.
+  for (const root of worktrees) {
+    const each = "^" + plain(root) + "/[^/]+";
+    rules.push('(deny file-write-data file-write-unlink (regex #"' + each + '/commondir$"))', '(deny file-write* (regex #"' + each + '/config[.]worktree$"))');
+    rules.push('(deny file-write-unlink (regex #"' + each + '$"))', '(deny file-write-unlink file-write-create (literal ' + JSON.stringify(root) + '))');
+  }
   if (!keychain) rules.push(SEATBELT_NO_KEYCHAIN);
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, freshRun }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, worktrees, entries, runRoots, own, work, freshRun }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
@@ -330,6 +366,16 @@ function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, fre
     if (masked(p) || immutable.some(root => within(p, root))) continue;
     if (exists(p)) args.push("--ro-bind", p, p);
     else args.push("--tmpfs", p, "--remount-ro", p);
+  }
+  // Every worktree's part of the project's Git data but the launch's own is read-only, in two mounts however many there are.
+  // One for each took fifteen seconds at 1,000.
+  for (const root of worktrees) {
+    if (masked(root) || immutable.some(p => within(root, p))) continue;
+    args.push("--ro-bind", root, root);
+    for (const p of entries.filter(entry => dirname(entry) === root)) {
+      args.push("--bind", p, p, "--ro-bind", join(p, "commondir"), join(p, "commondir"));
+      if (exists(join(p, "config.worktree"))) args.push("--ro-bind", join(p, "config.worktree"), join(p, "config.worktree"));
+    }
   }
   return args;
 }
@@ -407,7 +453,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], worktrees: [], entries: [], own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

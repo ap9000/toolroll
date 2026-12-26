@@ -735,14 +735,15 @@ export class TerminalHost {
         const databaseFile = process.platform === "win32" ? undefined : this.options.databaseFile;
         if (process.platform !== "win32" && !databaseFile && nativeSpawns.has(this.options.spawn)) throw new TerminalError(GUARD_REFUSAL);
         // A take-over is an independent repository. Only a linked checkout needs the parent's Git data.
-        const gitData = databaseFile && from === null
+        // A project that is itself a linked worktree names its Git data in a file, which the guard follows and holds.
+        const gitData = databaseFile && from === null && !lstatSync(join(repo, ".git"), { throwIfNoEntry: false })?.isFile()
           ? join(trustedWorktreeBinding(repo, worktree, [this.options.worktreeRoot]).main, ".git") : null;
         // Neither system nests a second sandbox in the guard. When Codex asks stays the person's own setting.
         const args = program === "codex" && process.platform !== "win32" && databaseFile
           ? ["-c", 'sandbox_mode="danger-full-access"', ...command.args]
           : command.args;
         const launch = databaseFile ? guardCommand(command.file, args, {
-          databaseFile, agent: program, personal: true, terminal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
+          databaseFile, agent: program, personal: true, keychain: true, terminal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
         }) : command;
         pty = this.options.spawn(launch.file, launch.args, { cwd: worktree, env: launchEnv, cols, rows });
       } catch (error) {

@@ -16855,7 +16855,7 @@ export {
   type ReleaseAuthority, type ReleaseCarry, type ReleaseOperation, type ReleaseState,
 } from "./release-authority.js";
 import {
-  LIVE_RELEASE_STATES, autoEvidenceOf, belongsToRelease, releaseApprovalSetting, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
+  LIVE_RELEASE_STATES, approvedReach, autoEvidenceOf, belongsToRelease, releaseApprovalSetting, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
   type ReleaseCarry, type ReleaseOperation,
 } from "./release-authority.js";
 import { verifyConsumedPasskeyApproval, type ConsumedPasskeyApproval } from "./companion/passkey-gate.js";
@@ -17056,7 +17056,7 @@ export function carryReleaseApproval(store: Store, w: CarryWrite, now: Date, rec
     if (problem !== null) return { ok: false as const, why: problem };
     // How the release's check ran, read again with the write: a launch since the preflight counts (H2).
     const ran = taskCheckStamp(store, a.repo, a.tipTask);
-    const unshown = ran === null ? null : stampRefusal(ran.reading, checkAccessOf(a.accessDigest));
+    const unshown = ran === null ? null : stampRefusal(ran.reading, approvedReach(a.accessDigest));
     if (unshown !== null) return { ok: false as const, why: `This release's approval can't carry: ${unshown}.` };
     if (store.getTask(w.taskId) !== null) return { ok: false as const, why: `A task ${w.taskId} already exists.` };
     const anchorRow = dbOne(store.handle, "SELECT * FROM task_scope WHERE task_id = ?", a.anchorTask);

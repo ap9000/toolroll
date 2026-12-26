@@ -1,7 +1,7 @@
 /** Native only. Run on the host: a second Seatbelt profile cannot be installed inside a Mac sandbox. */
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -483,8 +483,8 @@ test("the Lead's saved instructions and the toolroll command can't be changed by
     denied("read instructions", () => fs.readFileSync(${q(prompt)}));
     denied("write instructions", () => fs.writeFileSync(${q(prompt)}, "code"));
     denied("write command", () => fs.writeFileSync(${q(command)}, "code"));
+    denied("replace command", () => fs.unlinkSync(${q(command)}));
     if (process.platform === "darwin") {
-      denied("replace command", () => fs.unlinkSync(${q(command)}));
       denied("shadow command", () => fs.writeFileSync(${q(join(early, "toolroll"))}, "code"));
     }
     console.log("ok");
@@ -525,6 +525,68 @@ test("a project that is itself a linked worktree starts, and its pointer to Git 
     denied("config", () => fs.appendFileSync(${q(join(main, ".git/config"))}, "code"));
     console.log("ok");
   `)).toBe("ok");
+  // Its own part of that data names the settings Git runs there. The same goes for every other worktree of the project.
+  const other = join(parent, "other"), odd = join(parent, 'an.odd+(name)^"x"');
+  expect(spawnSync("git", ["-C", main, "worktree", "add", "-q", other, "-b", "other"]).status).toBe(0);
+  expect(spawnSync("git", ["-C", main, "worktree", "add", "-q", odd, "-b", "odd"]).status).toBe(0);
+  const pointers = readdirSync(join(main, ".git/worktrees")).map(name => join(main, ".git/worktrees", name, "commondir"));
+  expect(pointers).toHaveLength(3);
+  for (const place of [{ primary: linked, git: join(main, ".git") }, { primary: linked }, { primary: main, git: join(main, ".git") }]) {
+    expect(execute({ ...paths, ...place }, prelude + `
+      for (const path of ${JSON.stringify(pointers)}) {
+        denied("commondir", () => fs.writeFileSync(path, "/tmp/evil"));
+        denied("remove commondir", () => fs.unlinkSync(path));
+        if (process.platform === "darwin") for (const name of ["config.worktree", "CONFIG.WORKTREE"]) denied(name, () => fs.writeFileSync(require("node:path").join(require("node:path").dirname(path), name), "code"));
+        denied("replace the folder", () => fs.renameSync(require("node:path").dirname(path), require("node:path").dirname(path) + ".old"));
+      }
+      console.log("ok");
+    `)).toBe("ok");
+  }
+  // It commits in its own, and on a Mac can still add one. Linux keeps the others read-only, as the old sandbox did.
+  expect(execute({ ...paths, primary: main, checkout: other, git: join(main, ".git") }, `
+    const git = (...args) => require("node:child_process").execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.test", ...args], { env: { PATH: process.env.PATH, HOME: "/nowhere" } });
+    fs = require("node:fs"); fs.writeFileSync(${q(join(other, "mine.txt"))}, "ok");
+    git("-C", ${q(other)}, "add", "-A"); git("-C", ${q(other)}, "commit", "-qm", "mine");
+    if (process.platform === "darwin") git("-C", ${q(main)}, "worktree", "add", "-q", ${q(join(parent, "added"))}, "-b", "added");
+    console.log("ok");
+  `)).toBe("ok");
   write(join(linked, ".git"), "gitdir: /nowhere\n");
   expect(() => guardCommand("/usr/bin/true", [], { ...paths, primary: linked })).toThrow(GUARD_REFUSAL);
+});
+
+test("a home folder reached through a link starts, and what it holds stays shut", () => {
+  const { parent } = fixture();
+  const real = folder(join(parent, "var-home/me")), linked = join(parent, "home");
+  symlinkSync(join(parent, "var-home"), linked);
+  const home = join(linked, "me"), state = folder(join(real, ".config/toolroll")), databaseFile = join(state, "orders.db");
+  new DatabaseSync(databaseFile).close();
+  const login = write(join(state, "up-login.txt"), marker("login")), profile = write(join(real, ".zshrc"), "original");
+  const before = process.env["HOME"];
+  onTestFinished(() => { if (before === undefined) delete process.env["HOME"]; else process.env["HOME"] = before; });
+  for (const name of [home, home + "/"]) {
+    process.env["HOME"] = name;
+    expect(execute({ databaseFile: join(home, ".config/toolroll/orders.db"), checkout: folder(join(real, "work")) }, prelude + `
+      for (const path of ${JSON.stringify([login, databaseFile, join(home, ".config/toolroll/up-login.txt")])}) denied("read " + path, () => fs.readFileSync(path));
+      for (const path of ${JSON.stringify([profile, join(home, ".zshrc")])}) denied("write " + path, () => fs.writeFileSync(path, "code"));
+      fs.writeFileSync(${q(join(home, "work/mine"))}, "ok");
+      console.log("ok");
+    `)).toBe("ok");
+  }
+});
+
+test.skipIf(process.platform !== "darwin")("a chat signs in from the Keychain as before; checks, tools and isolated threads never reach it", async () => {
+  const { state, databaseFile, checkout } = fixture();
+  rmSync(databaseFile);
+  const store = openStore(databaseFile), repo = repository(join(state, "../repo")), clone = repository(join(state, "direct-chat/clones/own"));
+  try {
+    const chat = await directChatFence(store)({ stateRoot: state, repo: realpathSync(repo), clone, gitDir: join(clone, ".git") });
+    if (!("launch" in chat)) throw Error("problem" in chat ? chat.problem : "Missing chat protection");
+    try {
+      expect(chat.launch.fenceGrants.guard?.keychain).toBe(true);
+      expect(serverGrantsOf(chat.launch.fenceGrants).guard?.keychain).toBe(false);
+    } finally { await chat.close(); }
+    const terms = { databaseFile, worktree: checkout, boundary: null, binding: null, runFolders: runFolders(null), poolRoots: [] };
+    expect(fenceFor("check", terms).fenceGrants.guard?.keychain).toBe(false);
+    expect(fenceFor("build", { ...terms, provider: "claude", thread: true }).fenceGrants.guard?.keychain).toBe(false);
+  } finally { store.close(); }
 });
