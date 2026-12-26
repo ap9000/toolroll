@@ -104,6 +104,9 @@ public struct WorkflowEdit: Decodable, Sendable {
     public struct Owner: Decodable, Sendable {
         public let value, label: String
     }
+    public struct StartStep: Decodable, Sendable {
+        public let step, name: String
+    }
     public struct Group: Decodable, Sendable {
         public let id, label: String
     }
@@ -153,6 +156,12 @@ public struct WorkflowEdit: Decodable, Sendable {
     public let kinds: [Kind]
     public let groups: [Group]?
     public let stages: [WorkflowValue]
+    /// Missing from an older Toolroll, which refuses on Save instead.
+    public let startSteps: [StartStep]?
+
+    public func refusal(deleting id: String) -> String? {
+        startSteps?.first { $0.step == id }.map { $0.name + " starts here. Under Starts, remove it or choose another step first." }
+    }
 
     public func kind(of step: WorkflowValue) -> Kind? {
         kinds.first { $0.kind == step["kind"]?.text }
@@ -261,6 +270,19 @@ public struct WorkflowEdit: Decodable, Sendable {
                 start = id
                 stages.insert(value, at: 0)
             }
+        }
+
+        /// A sort or a choice keeps its own answers, so nothing leads to its copy until someone points an answer there.
+        public mutating func copy(_ original: String, id: String) {
+            guard !id.isEmpty, step(id) == nil, let index = stages.firstIndex(where: { $0.id == original }) else { return }
+            var value = stages[index], title = value.title
+            while title.utf16.count > 55 { title.removeLast() }
+            value["id"] = .string(id)
+            value["title"] = .string(title + " copy")
+            // The engine places a step that has no spot, as it does an added one, so the copy doesn't cover the original.
+            value["zone"] = value["zone.color"].map { .object(["color": $0]) }
+            if [value["options"], value["sort"]].allSatisfy({ $0 == nil || $0 == .null }) { stages[index]["next"] = .string(id) }
+            stages.insert(value, at: index + 1)
         }
 
         public mutating func delete(_ id: String) {

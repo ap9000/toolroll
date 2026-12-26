@@ -19,9 +19,11 @@ export function reachableWithout<S extends Links>(stages: readonly S[], start: s
   return seen;
 }
 
+/** What starts cards, as a sentence names it. */
+export const startName = ({ kind, name }: { kind: string; name: string }): string => kind === "button" ? `The “${name}” button` : `“${name}”`;
 /** Why a step can't be deleted while something starts cards in it: the Mac and iPhone apps say it in the same words. */
 export const startsThere = (from: { kind: string; name: string }, where: string): string =>
-  `${from.kind === "button" ? `The “${from.name}” button` : `“${from.name}”`} starts ${where}. Under Starts, remove it or choose another step first.`;
+  `${startName(from)} starts ${where}. Under Starts, remove it or choose another step first.`;
 
 /** The ways on that lead a step straight back to itself. Waiting again when no reply comes is the one that makes sense. */
 export const selfLinks = (stage: Pick<Links, "id" | "next" | "onFail"> & { kind: string }): ("next" | "onFail")[] =>

@@ -240,4 +240,69 @@ struct WorkflowEditTests {
         #expect(flow.start == "b")
         #expect(flow.step("b")?["next"] == .null && flow.step("b")?["options.0.to"] == .string("end"))
     }
+
+    @Test func aCopiedStepFollowsTheOneItCameFrom() throws {
+        var flow = try draft("""
+        {"id":"a","title":"Check stock","kind":"task","instructions":"Count it","zone":{"x":10,"y":20,"color":"violet"},"next":"b","onFail":"c"},
+        {"id":"b","title":"Tell the team","kind":"notify","next":null},{"id":"c","title":"Later","kind":"inbox","next":null}
+        """)
+        let original = try #require(flow.step("a"))
+        flow.copy("a", id: "a-2")
+        #expect(flow.stages.map(\.id) == ["a", "a-2", "b", "c"] && flow.start == "a")
+        #expect(flow.step("a")?.next == "a-2")
+        let copy = try #require(flow.step("a-2"))
+        #expect(copy.title == "Check stock copy" && copy.next == "b")
+        for path in ["kind", "instructions", "onFail", "zone.color"] { #expect(copy[path] == original[path]) }
+        #expect(copy["zone.x"] == nil, "Its place is the engine's to choose, never on top of the original")
+        flow.copy("b", id: "b-2")
+        #expect(flow.step("b")?.next == "b-2" && flow.step("b-2")?["next"] == .null)
+        let before = flow
+        flow.copy("a", id: "b")
+        flow.copy("gone", id: "new")
+        #expect(flow == before)
+    }
+
+    @Test func aCopiedChoiceKeepsItsOwnAnswersAndNothingLeadsToIt() throws {
+        let long = String(repeating: "A", count: 60)
+        for settings in [#""options":[{"label":"Ship","to":"b"}],"sort":null"#, #""options":null,"sort":{"answers":[{"answer":"Ship","to":"b"}]}"#] {
+            var flow = try draft(#"{"id":"a","title":"\#(long)","next":null,\#(settings)},{"id":"b","title":"B","next":null}"#)
+            let original = try #require(flow.step("a"))
+            flow.copy("a", id: "a-2")
+            #expect(flow.step("a") == original && flow.stages.map(\.id) == ["a", "a-2", "b"])
+            #expect(flow.step("a-2")?.branches.map(\.target) == ["b"] && flow.step("a-2")?["next"] == .null)
+            #expect(flow.step("a-2")?.title.utf16.count == 60)
+        }
+        var flow = try draft(#"{"id":"a","title":"\#(String(repeating: "📦", count: 30))","next":null}"#)
+        flow.copy("a", id: "a-2")
+        #expect(flow.step("a-2")?.title == String(repeating: "📦", count: 27) + " copy")
+    }
+
+    @Test func aNewStepNeverLeadsBackToTheStepBeforeIt() throws {
+        for edit in [try engineReply(), try WorkflowEdit.example("returns")] {
+            #expect(edit.kinds.contains { $0.kind == "wait" })
+            for kind in edit.kinds where kind.kind != "done" {
+                for spot in edit.spots(in: edit.draft) {
+                    var flow = edit.draft
+                    let led = spot.after.map { flow.step($0)?[spot.link]?.text ?? "" } ?? flow.start
+                    flow.add(kind, id: "new", after: spot.after, link: spot.link)
+                    let new = try #require(flow.step("new"))
+                    let ways = (["next", "onFail", "limit.to"] + new.branches.map(\.path)).compactMap { new[$0]?.text }
+                    #expect(Set(ways).isSubset(of: ["", "end", led]) && !ways.contains("new") && (spot.after == nil || !ways.contains(spot.after!)),
+                            "\(kind.label) \(spot.label) leads to \(ways)")
+                }
+            }
+        }
+    }
+
+    @Test func aStepSomethingStartsInCannotBeDeleted() throws {
+        #expect(try engineReply().startSteps?.isEmpty == true)
+        var reply = try JSONDecoder().decode(WorkflowValue.self, from: engineFixture("../workflow-edit"))
+        func edit() throws -> WorkflowEdit { try JSONDecoder().decode(WorkflowEdit.self, from: JSONEncoder().encode(reply)) }
+        reply["startSteps"] = .array([.object(["step": .string("triage"), "name": .string("The “Check orders” button")])])
+        #expect(try edit().refusal(deleting: "triage")
+            == "The “Check orders” button starts here. Under Starts, remove it or choose another step first.")
+        #expect(try edit().refusal(deleting: "build") == nil)
+        reply["startSteps"] = nil
+        #expect(try edit().refusal(deleting: "triage") == nil, "An older Toolroll still opens")
+    }
 }

@@ -13,6 +13,7 @@
     }
   ],
   "starts": "When you start it",
+ "startSteps": [],
   "button": "Create workflow",
   "readOnly": null,
   "start": "inbox",

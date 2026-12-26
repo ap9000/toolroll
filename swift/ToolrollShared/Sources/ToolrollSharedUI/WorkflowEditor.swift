@@ -48,6 +48,7 @@ struct WorkflowEditor: View {
         _selected = State(initialValue: source.draft.ordered.first?.id)
     }
 
+    private static let deleting = "delete"
     private var changed: Bool { draft != source.draft }
     private var editable: Bool { source.readOnly == nil }
     private var ordered: [WorkflowValue] { draft.ordered }
@@ -367,13 +368,14 @@ struct WorkflowEditor: View {
         let kind = source.kind(of: step)
         let blocks = kind.map { self.blocks($0, step) } ?? []
         let said = problem?.step == step.id ? problem : nil
+        let refused = said?.path == Self.deleting
         let failing = said?.path.flatMap { path in
             blocks.flatMap(\.fields).first { path == $0.field.path || path.hasPrefix($0.field.path + ".") || path.hasPrefix($0.field.path + "[") }?.id
         }
         return ScrollViewReader { proxy in
             settingsPage {
                 group {
-                    if let said, failing == nil { warning(said.said) }
+                    if let said, failing == nil, !refused { warning(said.said) }
                     WorkflowText(label: "Name", text: Binding(get: { binding.wrappedValue["title"]?.text ?? "" },
                         set: { binding.wrappedValue["title"] = .string($0) }), identifier: "workflow.field.title")
                     if let kind { kindButton(step, kind) }
@@ -388,11 +390,17 @@ struct WorkflowEditor: View {
                         }
                     }
                 }
-                if editable { group { actions(step) } }
+                if editable {
+                    group {
+                        actions(step)
+                        if refused, let said { warning(said.said).id(Self.deleting) }
+                    }
+                }
             }
             .disabled(!editable || busy)
-            .task(id: failing) {
+            .task(id: said?.said) {
                 if let failing { proxy.scrollTo(failing, anchor: .center) }
+                else if refused { proxy.scrollTo(Self.deleting) }
             }
         }
     }
@@ -461,6 +469,11 @@ struct WorkflowEditor: View {
     @ViewBuilder private func actions(_ step: WorkflowValue) -> some View {
         if editable {
             moves(step)
+            if step["kind"] != .string("done") {
+                Button("Copy step") { copy(step.id) }
+                    .workflowAction()
+                    .accessibilityIdentifier("workflow.copy")
+            }
             Button("Delete step", role: .destructive) { remove(step.id) }
                 .foregroundStyle(.red)
                 .workflowAction()
@@ -487,7 +500,7 @@ struct WorkflowEditor: View {
     private func library(after id: String?) -> some View {
         WorkflowStepLibrary(source: source, spots: source.spots(in: draft),
                             spot: source.spot(after: id, in: draft), close: { adding = false }) { kind, spot in
-            let id = "step-" + UUID().uuidString.lowercased().prefix(8)
+            let id = newID()
             draft.add(kind, id: id, after: spot?.after, link: spot?.link ?? "next")
             select(id)
         }
@@ -500,14 +513,30 @@ struct WorkflowEditor: View {
         #endif
     }
 
+    private func newID() -> String { "step-" + UUID().uuidString.lowercased().prefix(8) }
+
+    private func copy(_ id: String) {
+        let before = draft, new = newID()
+        draft.copy(id, id: new)
+        select(new)
+        undoable("Copy step", back: id, before)
+    }
+
     private func remove(_ id: String) {
-        #if os(macOS)
         let before = draft
-        #endif
+        if let said = source.refusal(deleting: id) {
+            problem = WorkflowEditError(step: id, path: Self.deleting, said: said)
+            if selected != id || path != [id] { select(id) }
+            return
+        }
         let successor = draft.step(id)?.next
         draft.delete(id)
         selected = successor.flatMap { draft.step($0)?.id } ?? ordered.first?.id
         path = []
+        undoable("Delete step", back: id, before)
+    }
+
+    private func undoable(_ name: String, back id: String, _ before: WorkflowEdit.Draft) {
         #if os(macOS)
         let after = draft
         undoManager?.registerUndo(withTarget: undoTarget) { _ in
@@ -515,7 +544,7 @@ struct WorkflowEditor: View {
                 if draft == after && !busy { draft = before; selected = id }
             }
         }
-        undoManager?.setActionName("Delete step")
+        undoManager?.setActionName(name)
         #endif
     }
 

@@ -5,7 +5,7 @@ import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { ZONE_ID } from "./contracts/flow.js";
 import { hasDisguisedText } from "./decision.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
-import { selfLinks, startsThere, unreached } from "./flow-reach.js";
+import { selfLinks, startName, startsThere, unreached } from "./flow-reach.js";
 import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
 import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
@@ -25,7 +25,7 @@ type Selection = z.infer<typeof editSelection>;
 type StepSummary = Pick<FlowDefinition["stages"][number], "id" | "title" | "kind">;
 export type WorkflowEdit = {
   project: string; projectName: string; id: string; revision: number; template: boolean; name: string; owner: string;
-  owners: { value: string; label: string }[]; starts: string; button: string; readOnly: string | null;
+  owners: { value: string; label: string }[]; starts: string; startSteps: { step: string; name: string }[]; button: string; readOnly: string | null;
   start: string; stages: (StepSummary & Partial<FlowDefinition["stages"][number]>)[]; groups: readonly { id: string; label: string }[]; kinds: StepKind[];
 };
 
@@ -96,11 +96,11 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   const owners = eligibleOwners(store, repo);
   const projects = phone ? [repo] : who.repos.filter(path => store.accountCanAccess(who.name, path));
   const edit: WorkflowEdit = { id, project, projectName: projectName(repo), revision, template: !flow, name, owner, owners,
-    starts: manualStart, button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
+    starts: manualStart, startSteps: [], button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, readOnly: onMac, starts: "See starts on your Mac", groups: [], kinds: [], owners: [],
+    return { ...edit, readOnly: onMac, starts: "See starts on your Mac", startSteps: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {
@@ -110,6 +110,8 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     if (phone) checkPhoneSource(drawing);
     const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
     edit.starts = starts.join("\n") || manualStart;
+    edit.startSteps = drawing.exact.starts.flatMap(({ config }) => config.zone
+      ? [{ step: config.zone, name: startName({ kind: config.kind, name: triggerHeadline(config, store).name }) }] : []);
     if (phone && (unsafeOnPhone(edit) ||
       Buffer.byteLength(JSON.stringify({ ok: true, result: edit })) > MAX_FRAME_PAYLOAD_BYTES ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();

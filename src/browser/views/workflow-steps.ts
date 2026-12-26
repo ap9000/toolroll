@@ -127,7 +127,7 @@ export function addStep(draft: Draft, kind: StepKind, id: string, after?: Step, 
 export function copyStep(draft: Draft, step: Step, id: string): Draft {
   const on = !step.sort && !step.options;
   const { zone, stages } = makeRoom(draft.stages, step.kind, step, draft.stages.find(s => on && s.id === step.next && s !== step));
-  const copy: Step = { ...structuredClone(step), id, title: step.title.slice(0, 55) + " copy", zone: { ...zone, color: step.zone.color } };
+  const copy: Step = { ...structuredClone(step), id, title: step.title.slice(0, 55).replace(/[\uD800-\uDBFF]$/, "") + " copy", zone: { ...zone, color: step.zone.color } };
   return { ...draft, stages: stages.flatMap(s => s.id !== step.id ? [s] : [on ? { ...s, next: id } : s, copy]) };
 }
 
