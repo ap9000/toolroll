@@ -7,12 +7,25 @@ the older format.
 
 ## 0.9.227 — 2026-12-26
 
-Private keys stay hidden in finished work, and small fixes to the newest features.
+The Mac approves only the plan in front of you, private keys stay hidden, and the newest features get steadier.
+
+### Changed
+
+- **Faster project memory.** Searches and memory files use the newest 200 decisions and lessons, and say when older
+  ones were left out.
 
 ### Fixed
 
+- **Approving on the Mac.** The Mac app approves only the plan it is showing. Switching tasks quickly, or pressing
+  Approve before the plan loaded, could approve one you hadn't seen.
 - **Private keys in finished results.** A file holding a key is hidden in changes, downloads and the Lead's previews,
   older results included. An automatic review that couldn't read part of a change now asks you to look.
+- **Needs you after a password.** The page updates again once you approve, and a plan approved elsewhere leaves the list.
+- **Missing screenshots are counted.** A result says how many of its screenshots can't be shown, on every app.
+- **Screenshots in Pages.** No duplicates, and one that failed to load can be tried again.
+- **Fairer chat costs.** Stopping background work in a Claude chat no longer repeats an earlier charge.
+- **Memory files save together.** If one file can't be saved, the others go back to how they were.
+- **Waiting on an empty chat.** `toolroll wait` returns at once when a chat has nothing running.
 
 ## 0.9.226 — 2026-12-25
 
