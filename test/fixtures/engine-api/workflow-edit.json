@@ -389,7 +389,7 @@
       "kind": "approval",
       "label": "Person decides",
       "about": "Someone approves, or sends it back with a note.",
-      "symbol": "person.badge.checkmark",
+      "symbol": "person.crop.circle.badge.checkmark",
       "group": "people",
       "defaults": {
         "toOwner": true

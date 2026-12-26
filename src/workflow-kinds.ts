@@ -76,7 +76,7 @@ export function stepKinds(store: Store, repo: string, { projects = [], owners = 
       ])] : []),
       choice("planning", "Plan first?", [option("Let Toolroll decide", { planning: "auto" }), option("Always plan first", { planning: "required" }), option("Build directly", { planning: "skip" })])],
     report: ["magnifyingglass", { instructions: "{{card.title}}\n\n{{card.description}}" }, instructions],
-    approval: ["person.badge.checkmark", { toOwner: true }, choice("approver", "Who decides", [
+    approval: ["person.crop.circle.badge.checkmark", { toOwner: true }, choice("approver", "Who decides", [
       ...mates.map(m => decider(labelOf(m) + " (subagent), handing hard ones to the workflow's owner", null, true, m.handle)),
       decider("The workflow's owner, in their chat app", null, true), decider("Anyone who can approve", null, false),
       ...owners.map(o => decider(o.label, o.value, false)),
