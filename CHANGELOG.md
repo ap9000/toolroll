@@ -41,6 +41,7 @@ Decide where you are: answer in Needs you, see the proof beside the result, and 
 ### Fixed
 
 - **Spending in Pages.** Only operators can read spending through a Page's data. Viewers could before.
+- **Library keeps its width.** A search that finds nothing no longer squeezes the page into a narrow column.
 - **One approval per version.** Two devices can no longer both approve the same plan.
 - **Gemini runs side by side.** Each works in a private folder and can't read your own Gemini sign-in files.
 - **Spending limits in Claude chats.** A reply cut short no longer counts as less than it may have used.

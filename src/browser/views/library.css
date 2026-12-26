@@ -1,6 +1,6 @@
 .so-main-column:has(.so-library) { background: var(--tr-surface-window); }
 .library-reader .k-doc { background: var(--tr-surface-content); border-radius: var(--tr-radius-card); }
-.so-library { max-width: 1024px; margin: auto; padding: 16px 24px 48px; overflow-wrap: anywhere; }
+.so-library { box-sizing: border-box; width: 100%; max-width: 1024px; margin: auto; padding: 16px 24px 48px; overflow-wrap: anywhere; }
 .so-library .k-tb { border: 0; padding-inline: 0; }
 .so-library .k-tb h1 { font: var(--tr-type-large-title); letter-spacing: -.025em; }
 .library-search { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 4px 8px; margin-block: 12px; }
