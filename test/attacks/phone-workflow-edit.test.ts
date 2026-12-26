@@ -117,6 +117,64 @@ test("a phone cannot borrow another project or hide restricted settings in the d
   expect(store.listFlows([repo]).every(f => f.revision === 1)).toBe(true);
 });
 
+const hidden = "sample-value";
+const login = JSON.stringify({ password: hidden });
+/** Text a step holds as one string. Encoding the whole workflow puts a backslash between each word and its quote. */
+const disguises: [string, string][] = [
+  ["an encoded object", login],
+  ["a sensitive key deep inside", JSON.stringify({ order: { login: [{ api_key: hidden }] } })],
+  ["header text", "Authorization: Bearer " + hidden],
+  ["header text on a later line", "Accept: text/plain\nCookie: " + hidden],
+  ["an object encoded twice", JSON.stringify({ payload: login })],
+  ["an object encoded three times", JSON.stringify({ payload: JSON.stringify({ payload: login }) })],
+  ["an escaped letter in the key", login.replace("p", "\\u0070")],
+];
+const holding = (text: string): Record<string, unknown>[] => [
+  { kind: "request", request: { method: "POST", url: "https://example.org/orders", headers: {}, body: text } },
+  { kind: "tool", tool: { server: "notes", name: "save", args: text.startsWith("{") ? text : JSON.stringify({ text }) } },
+];
+
+test.each(disguises)("a phone neither opens nor saves a step holding %s", (_name, text) => {
+  const refusal = (run: () => unknown) => {
+    try { run(); } catch (error) { return String(error instanceof Error ? error.message : error); }
+    return "allowed";
+  };
+  for (const patch of holding(text)) {
+    const saved = open();
+    const stages = structuredClone(saved.stages);
+    Object.assign(stages.find(step => step.id === "build")!, patch);
+    // Saved on a computer: the phone sees that it is there, and nothing it holds.
+    const id = store.createFlow({ repo, name: "Send orders", by: "sam", definitionJson: JSON.stringify({ version: 1, start: saved.start, stages }) }, now);
+    const shown = open(String(id));
+    expect(shown.readOnly).toMatch(/Mac/);
+    expect(JSON.stringify(shown)).not.toContain(hidden);
+    const input = selection(saved);
+    for (const workflow of [
+      { ...input, edit: { ...input.edit, stages } }, // written on the phone
+      { ...input, id: String(id) }, // written over a workflow that holds it
+    ]) {
+      const said = refusal(() => actions.workflowPreview(phone, { workflow }));
+      expect(said).toMatch(/Mac/);
+      expect(said).not.toContain(hidden);
+    }
+  }
+});
+
+test("a phone can't save a sensitive key inside a setting, or a workflow too deep to read", () => {
+  const input = selection(open());
+  let deep: unknown = hidden;
+  for (let i = 0; i < 200; i++) deep = [deep];
+  for (const extra of [{ login: { password: hidden } }, { login: { "\u202epassword": hidden } }, deep]) {
+    const workflow = structuredClone(input);
+    Object.assign(workflow.edit.stages.find(step => step.id === "build")!, { extra });
+    expect(() => actions.workflowPreview(phone, { workflow })).toThrow(/Mac/);
+  }
+  // Ordinary words about signing in are still work a phone can ask for.
+  const plain = structuredClone(input);
+  plain.edit.stages.find(step => step.id === "build")!.instructions = "Fix the \"Forgot password\" page.\nKeep the cookie banner.\nCheck C:\\new\\users too.";
+  expect((actions.workflowPreview(phone, { workflow: plain }) as WorkflowReview).lines[0]).toBe("Changed · Build");
+});
+
 // Use the real route and console handler without opening a socket.
 async function consoleCall(caller: string, path: string, workflow?: unknown, authority = "full") {
   const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");

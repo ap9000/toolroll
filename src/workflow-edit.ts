@@ -152,8 +152,34 @@ export class EditProblem extends Error {
 }
 
 export const workflowProject = (repo: string) => sha256(canonicalJson(repo)).toString("hex");
-export const unsafeWorkflowText = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 ||
-  /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*["']?\s*[:=]/i.test(words);
+const unsafeWords = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 ||
+  /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*(?:["']\s*)?[:=]/i.test(words);
+/** The words as written, and as they read with any layers of JSON escapes undone. Text still changing after a few is refused. */
+export function unsafeWorkflowText(words: string): boolean {
+  for (let i = 0; i < 6; i++) {
+    if (unsafeWords(words)) return true;
+    const plain = words.replace(/(?<!\\)\\+(?:u([0-9a-f]{4})|([nrt])|(["'/]))/gi, (_, code: string | undefined, space: string | undefined, mark: string) =>
+      code ? String.fromCharCode(parseInt(code, 16)) : space ? "\n" : mark);
+    if (plain === words) return false;
+    words = plain;
+  }
+  return true;
+}
+/** Whether anything in a value is unsafe on a phone. Encoding a whole value escapes the text inside it, which hides that text
+ * from a scan, so every key, every string and every key with its value is read by itself, then the whole as before.
+ * A value too deep or too large to read is refused. */
+export function unsafeWorkflowValue(value: unknown): boolean {
+  let left = 50_000;
+  const unsafe = (item: unknown, depth: number): boolean => {
+    if (--left < 0 || depth > 40) return true;
+    if (typeof item === "string") return (left -= item.length >> 6) < 0 || unsafeWorkflowText(item);
+    if (item === null || typeof item !== "object") return false;
+    if (Array.isArray(item)) return item.some(one => unsafe(one, depth + 1));
+    return Object.entries(item).some(([key, one]) => unsafeWorkflowText(key)
+      || unsafeWorkflowText(key + ": " + (one !== null && typeof one === "object" ? "" : String(one))) || unsafe(one, depth + 1));
+  };
+  return unsafe(value, 0) || unsafeWords(JSON.stringify(value) ?? "");
+}
 
 function sourceOf(store: Store, who: VerifiedApprover, project: string, id: string) {
   if (!reproveApprover(store, who).ok) throw Error("Sign in again.");
@@ -200,7 +226,7 @@ function checkPhoneSteps(stages: unknown[], repo: string) {
 
 function checkPhoneSource(drawing: ReturnType<typeof workflowDrawing>) {
   if (drawing.exact.starts.some(({ config }) => config.kind === "schedule" && config.secrets?.length)
-    || unsafeWorkflowText(JSON.stringify(drawing.exact))) throw Error(onMac);
+    || unsafeWorkflowValue(drawing.exact)) throw Error(onMac);
 }
 
 function eligibleOwners(store: Store, repo: string) {
@@ -217,7 +243,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     starts: manualStart, button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), kinds: kindsFor(store, repo, projects, owners, phone) };
   const restricted = () => {
-    if (unsafeWorkflowText(JSON.stringify([name, owner, edit.projectName]))) throw Error(onMac);
+    if (unsafeWorkflowValue([name, owner, edit.projectName])) throw Error(onMac);
     return { ...edit, readOnly: onMac, starts: "See starts on your Mac", kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeWorkflowText(title) ? "Step" : title })) };
   };
@@ -228,7 +254,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     if (phone) checkPhoneSource(drawing);
     const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
     edit.starts = starts.join("\n") || manualStart;
-    if (phone && (unsafeWorkflowText(JSON.stringify(edit)) ||
+    if (phone && (unsafeWorkflowValue(edit) ||
       Buffer.byteLength(JSON.stringify({ ok: true, result: edit })) > MAX_FRAME_PAYLOAD_BYTES ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();
   } catch (error) {
@@ -311,12 +337,8 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
     checkPhoneSteps(edit.stages, repo);
     const original = workflowDrawing(store, who, repo, before, true, { flow, trigger: templateTrigger(store, who, source, before) });
     checkPhoneSource(original);
-    // Inspect the original strings before JSON escaping or the drawing reader can strip controls.
-    const raw = JSON.stringify(edit, (key, value: unknown) => {
-      if (hasDisguisedText(key) || typeof value === "string" && hasDisguisedText(value)) throw Error(onMac);
-      return value;
-    });
-    if (unsafeWorkflowText(raw) || unsafeWorkflowText(JSON.stringify([source.name, source.owner]))) throw Error(onMac);
+    // Read what was sent before the drawing reader can strip controls.
+    if (unsafeWorkflowValue([edit, source.name, source.owner])) throw Error(onMac);
   }
   const title = edit.name.trim(), owner = edit.owner.trim();
   if (!title || title.length > limits.flowName || /[\r\n\t]/.test(edit.name)) throw new EditProblem("name", "Give the workflow a name of up to 80 characters.");
