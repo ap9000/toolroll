@@ -88,7 +88,14 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
   await receipt();
 
   await on.goto(install.base + "/settings/integrations");
-  await waitFor(on.locator("#integrations-1password").getByText("Each use asks for approval"), "the service account setting");
+  const setting = on.locator("#integrations-1password");
+  await waitFor(setting.getByText("Each use asks for approval"), "the service account setting");
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await on.setViewportSize({ width, height });
+    await setting.scrollIntoViewIfNeeded();
+    if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw Error("The 1Password setting overflows");
+    await on.screenshot({ path: join(folder, "5-settings-" + width + ".png"), animations: "disabled" });
+  }
   const page = await on.content(), private_ = [value, half, ...names, "Live key"];
   if (private_.some(one => page.includes(one))) throw Error("The page still holds a value or an item's name");
   for (const file of readdirSync(install.root, { recursive: true, encoding: "utf8" })) {
