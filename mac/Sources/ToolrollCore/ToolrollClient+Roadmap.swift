@@ -419,7 +419,8 @@ extension ToolrollClient {
     public func executeDecideChoice(
         card: DecideCard,
         choice: DecideChoice,
-        note: String? = nil
+        note: String? = nil,
+        requireConfirmation: Bool = true
     ) async throws -> DecideExecutionResult {
         if choice.destructive || choice.tone == "danger" {
             return DecideExecutionResult(ok: false, message: "Destructive actions require opening the card.", needsCardOpen: true)
@@ -446,6 +447,9 @@ extension ToolrollClient {
             return DecideExecutionResult(ok: true, message: words)
 
         case "accept-result":
+            if requireConfirmation {
+                return DecideExecutionResult(ok: false, message: "Open the task to review the result.", needsCardOpen: true)
+            }
             guard let taskId = choice.taskId, let runId = choice.runId, let receipt = choice.digest else {
                 return DecideExecutionResult(ok: false, message: "Missing result receipt. Open the card.", needsCardOpen: true)
             }

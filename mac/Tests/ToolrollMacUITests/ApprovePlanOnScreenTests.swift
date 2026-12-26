@@ -6,7 +6,8 @@ import Testing
 private final class PlanConsole: URLProtocol, @unchecked Sendable {
     struct State {
         var digest = "one", stale = false, passwordRequired = false, emptyTerms = false
-        var run = 7, receipt = "first"
+        var run = 7, receipt = "first", read = "ready"
+        var notes: [String] = [], refuseNote = false, holdReview = false
         var approved: [String] = [], attempts: [String] = [], completions: [String] = []
         var remote: [String] = []
         var late: (() -> Void)?
@@ -41,20 +42,35 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
         let (status, reply): (Int, [String: Any]) = Self.with { state in
             if parts == ["api", "cli"], let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let argv = json["argv"] as? [String] {
-                if argv.starts(with: ["task", "steer", "plan"]) { state.digest = "edited" }
+                if argv.starts(with: ["task", "steer"]) { return (403, ["error": "Token required."]) }
                 if argv.starts(with: ["task", "complete"]) { state.remote = argv }
                 return (200, ["exitCode": 0, "stdout": "Saved.", "stderr": ""])
             }
             guard parts.count == 3, parts[0] == "t" else { return (404, ["outcome": "refused", "words": "Not found."]) }
-            if ["slow", "plan"].contains(parts[1]), parts[2] == "steps" { return (200, Self.waitingPlan(parts[1])) }
+            if ["slow", "plan", "root"].contains(parts[1]), parts[2] == "steps" { return (200, Self.waitingPlan(parts[1])) }
+            if parts[2] == "steer" {
+                guard !state.refuseNote, parts[1] != "root" else { return (400, ["outcome": "refused", "words": "Note refused."]) }
+                state.notes.append(parts[1] + ":" + body)
+                if parts[1] == "plan" { state.digest = "edited" }
+                return (303, [:])
+            }
             if parts == ["t", "result", "steps"] {
                 return (200, ["version": 1, "task": ["id": "result", "title": "Total"], "cards": [],
                               "review": ["run": state.run, "receipt": state.receipt, "source": "none",
                                          "accept": ["blockers": []]]])
             }
             if parts == ["t", "result", "result"] {
-                return (200, ["version": 1, "task": "result", "deliverable": "code", "run": state.run,
-                              "summary": "Totals now include shipping.", "screenshots": []])
+                if state.read == "failed" { return (503, [:]) }
+                if state.read == "report" {
+                    return (200, ["version": 1, "task": "result", "deliverable": "report", "run": state.run,
+                                  "report": ["ok": true, "summary": "Shipping is included."], "screenshots": []])
+                }
+                return (200, ["version": 1, "task": "result", "deliverable": "code", "run": state.read == "old" ? 6 : state.run,
+                              "summary": state.read == "empty" ? " " : "Totals now include shipping.", "screenshots": []])
+            }
+            if parts == ["t", "result", "diff"] {
+                if ["no diff", "report"].contains(state.read) { return (503, [:]) }
+                return (200, ["version": 1, "task": "result", "run": state.read == "old diff" ? 6 : state.run, "files": []])
             }
             if parts == ["t", "result", "complete"] {
                 state.completions.append(body)
@@ -62,7 +78,10 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
             }
             if parts[2] == "approval" {
                 let terms = state.emptyTerms ? [] : [["label": "Goal", "words": "Include shipping in totals."]]
-                return (200, ["version": 1, "task": parts[1], "digest": state.digest, "nonce": "n", "terms": terms])
+                var card: [String: Any] = ["version": 1, "task": parts[1] == "root" ? "revision" : parts[1],
+                                           "digest": state.digest, "nonce": "n", "terms": terms]
+                if parts[1] == "root" { card["problem"] = "Enter your password to approve." }
+                return (200, card)
             }
             guard parts[2] == "approve" else { return (404, ["outcome": "refused", "words": "Not found."]) }
             state.attempts.append(body)
@@ -78,7 +97,8 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
             state.approved.append(parts[1] + ":" + state.digest)
             return (200, ["outcome": "approved", "words": "Approved."])
         }
-        guard parts != ["t", "slow", "approval"] else {
+        let paused = parts == ["agents", "live", "run", "7"] && request.url?.query == "file=main" && Self.with { $0.holdReview }
+        guard parts != ["t", "slow", "approval"], !paused else {
             let finish = FinishLate(owner: self)
             Self.with { $0.late = { finish.owner.send(status, reply) } }
             Self.slow.continuation.yield(())
@@ -90,15 +110,16 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
     private struct FinishLate: @unchecked Sendable { let owner: PlanConsole }
 
     private static func waitingPlan(_ task: String) -> [String: Any] {
-        ["version": 1, "task": ["id": task, "root": task, "title": "Total", "state": "queued"],
+        ["version": 1, "task": ["id": task == "root" ? "revision" : task, "root": task, "title": "Total", "state": "queued"],
          "cards": [["key": "approve", "label": "Approve", "state": "now", "mark": "hand", "sentence": "Waiting for you",
                     "needsYou": true, "inChain": true, "runs": [], "terms": ["digest": "one", "rows": []]]]]
     }
 
     private func send(_ status: Int, _ reply: [String: Any]) {
-        let answer = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let headers = status == 303 ? ["Location": "/t/" + request.url!.deletingLastPathComponent().lastPathComponent] : ["Content-Type": "application/json"]
+        let answer = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: answer, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: reply))
+        if status != 303 { client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: reply)) }
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -154,6 +175,7 @@ func approvesOnlyThePlanOnScreen() async throws {
     #expect(store.approvalCard == nil)
 
     try await macCardDecisionJourney(store)
+    try await savedConfirmation(root.resolvingSymlinksInPath())
 }
 
 @MainActor
@@ -218,25 +240,67 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     await store.approveSelectedTask(retry, password: "typed")
     #expect(PlanConsole.with { $0.approved } == ["b:two"])
 
+    PlanConsole.with { $0.emptyTerms = false }
+    await store.reviewFromCard("root")
+    let revision = ShownPlan(root: "root", card: try #require(store.approvalCard), client: client)
+    let note = "Include postage."
+    let before = PlanConsole.with { $0.notes }
+    #expect(before == ["plan:csrf=csrf&note=Include%20tax%20too."])
+    for confirmation in [false, true] {
+        store.approvalSecuritySettings = .init(requireConfirmation: confirmation)
+        let cancelled = await store.requestApprovalFromCard(revision, note: note)
+        #expect(!cancelled.noteSent && cancelled.prompt != nil)
+        #expect(PlanConsole.with { $0.notes } == before)
+    }
+    PlanConsole.with { $0.refuseNote = true }
+    let failed = await store.requestApprovalFromCard(revision, note: note, password: "typed")
+    #expect(!failed.noteSent && PlanConsole.with { $0.approved } == ["b:two"])
+    PlanConsole.with { $0.refuseNote = false; $0.passwordRequired = true }
+    let sent = await store.requestApprovalFromCard(revision, note: note, password: "typed")
+    try #require(sent.noteSent && sent.prompt != nil)
+    #expect(PlanConsole.with { $0.approved } == ["b:two"])
+    _ = await store.requestApprovalFromCard(revision, password: "typed")
+    #expect(PlanConsole.with { $0.notes } == before + ["revision:csrf=csrf&note=Include%20postage."])
+    #expect(PlanConsole.with { $0.approved } == ["b:two", "revision:latest"])
+
     let result = WorkRow(id: "result", title: "Total", status: .needs, word: "Result ready", group: "review")
     #expect(store.overlayAction(for: result) == .reviewResult)
-    await store.reviewFromCard(result.id)
-    try #require(store.needsResultConfirmation)
-    guard case .accept(let overlay, _) = store.overlayAction(for: result) else {
+    PlanConsole.with { $0.holdReview = true }
+    let loading = Task { await store.reviewFromCard(result.id) }
+    var events = PlanConsole.slow.stream.makeAsyncIterator()
+    _ = await events.next()
+    #expect(store.stepCards?.review?.run == 7 && store.loadingResult)
+    #expect(store.shownResult(for: result.id) == nil)
+    PlanConsole.with { $0.holdReview = false; return $0.late }?()
+    await loading.value
+    try #require(store.requireApprovalConfirmation)
+    guard case .accept(let overlay) = store.overlayAction(for: result) else {
         Issue.record("The reviewed result was unavailable.")
         return
     }
     let cockpit = try #require(store.shownResult(for: result.id))
     #expect(overlay == cockpit)
-    await store.acceptSelectedResultFromCard(cockpit)
+    let confirmation = await store.acceptSelectedResultFromCard(cockpit)
+    #expect(confirmation == .confirm)
     #expect(PlanConsole.with { $0.completions.isEmpty })
+
+    for read in ["failed", "empty", "old", "no diff", "old diff"] {
+        PlanConsole.with { $0.read = read }
+        await store.loadSelectedTaskDetails(taskId: result.id)
+        #expect(!store.loadingResult && store.shownResult(for: result.id) == nil)
+        #expect(store.overlayAction(for: result) == .reviewResult)
+        if read != "empty" { #expect(store.diffResponse == nil) }
+        await store.acceptSelectedResultFromCard(cockpit, confirmed: true)
+        #expect(PlanConsole.with { $0.completions.isEmpty })
+    }
+    PlanConsole.with { $0.read = "ready" }
 
     for (run, receipt) in [(8, "first"), (7, "second")] {
         PlanConsole.with { $0.run = run; $0.receipt = receipt }
         await store.loadSelectedTaskDetails(taskId: result.id)
         for shown in [overlay, cockpit] {
             let error = await store.acceptSelectedResultFromCard(shown, confirmed: true)
-            #expect(error == "The result changed. Review it, then accept.")
+            #expect(error == .finished("The result changed. Review it, then accept."))
             #expect(PlanConsole.with { $0.completions.isEmpty })
         }
     }
@@ -244,8 +308,67 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     await store.acceptSelectedResultFromCard(current, confirmed: true)
     #expect(PlanConsole.with { $0.completions } == ["csrf=csrf&receipt=second&run=7"])
 
+    PlanConsole.with { $0.read = "report"; $0.run = 9; $0.receipt = "report" }
+    await store.loadSelectedTaskDetails(taskId: result.id)
+    let report = try #require(store.shownResult(for: result.id))
+    #expect(report.summary == "Shipping is included." && store.diffResponse == nil)
+    await store.acceptSelectedResultFromCard(report, confirmed: true)
+    #expect(PlanConsole.with { $0.completions.last } == "csrf=csrf&receipt=report&run=9")
+
+    let accept = DecideChoice(id: "accept", label: "Accept", tone: "primary", destructive: false, swipeAllowed: true,
+                              requiresAuth: "none", opensPrompt: "none", actKind: "accept-result", taskId: result.id,
+                              runId: current.run, digest: current.receipt, withAcceptance: false)
+    let review = DecideCard(id: "task:result", kind: "result", source: "task", title: result.title, age: "2m",
+                            href: "/t/result", chip: "Ready", chipTone: "needs", swipeAllowed: true, requiresAuth: "none",
+                            mainChoice: accept, taskId: result.id, isPaid: false, hasSecurityFinding: false,
+                            alreadyAnswered: false, hasUnansweredRequiredQuestion: false)
+    deck.cards = [review]
+    deck.currentIndex = 0
+    opened = nil
+    deck.triggerSwipe(.right, autoFlush: false)
+    #expect(opened == result.id && deck.pendingCommits.isEmpty)
+    let blocked = try await client.executeDecideChoice(card: review, choice: accept)
+    #expect(!blocked.ok && blocked.needsCardOpen)
+    store.approvalSecuritySettings = .init(requireConfirmation: false)
+    opened = nil
+    deck.triggerSwipe(.right, autoFlush: false)
+    #expect(opened == nil && deck.pendingCommit?.card == review)
+    store.approvalSecuritySettings = .init(requireConfirmation: true)
+    await deck.flushDue(at: .distantFuture)
+    #expect(opened == result.id && PlanConsole.with { $0.completions.count } == 2)
+    store.approvalSecuritySettings = .init(requireConfirmation: false)
+    deck.triggerSwipe(.right, autoFlush: false)
+    await deck.flushDue(at: .distantFuture)
+    #expect(PlanConsole.with { $0.completions.count } == 3)
+    #expect(PlanConsole.with { $0.completions.last } == "csrf=csrf&receipt=second&run=7")
+
     let remote = ToolrollClient(profile: .init(name: "remote", origin: "http://127.0.0.1:\(PlanConsole.port)",
                                                account: "fixture", token: "fixture"))
     _ = try await remote.acceptResult(taskId: current.task, runId: current.run, receipt: current.receipt)
     #expect(PlanConsole.with { $0.remote } == ["task", "complete", "result", "--digest", "second"])
+}
+
+@MainActor
+private func savedConfirmation(_ root: URL) async throws {
+    let target = LocalConsoleDescriptor(origin: "http://127.0.0.1:\(PlanConsole.port)",
+                                        databasePath: root.appendingPathComponent("orders.db").path, account: "fixture")
+    let folder = root.appendingPathComponent(".toolroll-secrets")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let file = folder.appendingPathComponent("up-login.txt")
+    try "fixture \(UUID().uuidString)".write(to: file, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    let secret = UUID().uuidString
+    let login = SavedLogin(authenticate: { _ in }, record: { local in
+        LoginConsole(target: local, secret: secret, pid: 1, port: PlanConsole.port,
+                     socket: "fixture", build: "test", epoch: "epoch")
+    }, post: { _, request in
+        let body = Data(#"{"outcome":"refused","words":"That approval is stale."}"#.utf8)
+        return (body, HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+    })
+    let client = ToolrollClient(localSession: .init(origin: target.origin, account: target.account, cookieHeader: "session=one",
+        csrf: "csrf", key: "key", epoch: "epoch", databasePath: target.databasePath), savedLogin: login)
+    let ticket = try await login.authorize(target, reason: "Approve plan")
+    await #expect(throws: ToolrollClientError.passwordRequired("Confirm again to approve this plan.")) {
+        _ = try await client.approveTask(taskId: "plan", digest: "one", nonce: "n", password: ticket)
+    }
 }

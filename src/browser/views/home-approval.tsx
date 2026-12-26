@@ -67,6 +67,11 @@ export function HomeApproval({ row, secure, header, preview, facts, onDone, onCh
     if (workspace === null) { pinned.current = { snapshot: null, sensitive: true }; setShown({ phase: "unread" }); return; }
     const snapshot = snapshotOf(workspace);
     const before = pinned.current.snapshot;
+    const task = taskViewOf(workspace);
+    if (secure && task?.id === (before?.taskId ?? row.id) && task.approve == null) {
+      onDone(row.id, task.approved != null ? "This plan was already approved." : "It no longer waits for an approval here.");
+      return;
+    }
     if (forceChanged || (secure && expected && snapshot && expected !== snapshot.digest) || (before !== null && snapshot !== null && before.taskId === snapshot.taskId && before.digest !== snapshot.digest)) setChanged(true);
     pinned.current = { snapshot, sensitive: workspace.sensitive };
     setShown({ phase: "shown", snapshot, sensitive: workspace.sensitive });
@@ -120,11 +125,9 @@ export function HomeApproval({ row, secure, header, preview, facts, onDone, onCh
     if (mine !== generation.current) return;
     const latest = snapshotOf(minted);
     const nonce = mintedNonce(minted);
-    // The in-place route uses "refused" for several conflicts. Only this exact reply settles the plan.
-    const alreadyApproved = "This plan was already approved.";
     if (minted === null) { finish(); setSaid({ tone: "refused", text: "Couldn’t read the plan just now. Nothing changed." }); void readAgain(); return; }
-    if (latest === null && taskViewOf(minted)?.id === snapshot.taskId && taskViewOf(minted)?.approved != null) {
-      onDone(row.id, alreadyApproved);
+    if (!secure && latest === null && taskViewOf(minted)?.id === snapshot.taskId && taskViewOf(minted)?.approved != null) {
+      onDone(row.id, "This plan was already approved.");
       return;
     }
     if (latest === null || nonce === null || latest.taskId !== snapshot.taskId || latest.action !== snapshot.action || latest.digest !== snapshot.digest
@@ -137,23 +140,22 @@ export function HomeApproval({ row, secure, header, preview, facts, onDone, onCh
     }
     const answer = token === null ? await postInPlace(snapshot, csrf, nonce) : await postConfirmedPlan(snapshot, csrf, nonce, token);
     const refused = answer.kind === "answer" && answer.outcome === "refused";
-    if (secure && refused && answer.words === alreadyApproved) { onDone(row.id, alreadyApproved); return; }
     // Live Home can refresh its list after a move. The password document must still settle the original press.
-    if (mine !== generation.current && (!secure || refused)) {
+    if (mine !== generation.current && !secure) {
       onSettled?.(row, answer.kind === "answer" ? (refused ? `${sentence(answer.words)} Nothing changed.` : sentence(answer.words))
         : answer.kind === "lost" ? "No answer came back. Open the task to see where it stands." : "Open the task to see where it stands.");
       onChanged(); return;
     }
     if (answer.kind === "elsewhere" && !secure) { window.location.assign(href); return; }
     if (answer.kind === "answer" && answer.outcome === "approved") { onDone(row.id, "Approved.", snapshot.digest); return; }
-    if (refused) {
+    if (refused && !secure) {
       setSaid({ tone: "refused", text: `${sentence(answer.words)} Nothing changed.` });
       setBusy("checking");
       // The button takes a press again only once the task was read again (a dropped read means a new selection).
       if (await readAgain() !== undefined) finish();
       return;
     }
-    if (answer.kind === "answer") {
+    if (answer.kind === "answer" && !refused) {
       if (secure) { onDone(row.id, sentence(answer.words)); return; }
       setSaid({ tone: "words", text: sentence(answer.words) });
       finish();
@@ -161,7 +163,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onDone, onCh
       void readAgain();
       return;
     }
-    // A lost reply can still settle this press even if its card unmounts during the read.
+    // A lost reply or a refused confirmation can still settle this press after the card unmounts.
     if (mine === generation.current) {
       setBusy("checking");
       setSaid({ tone: "checking", text: "Checking…" });
@@ -173,11 +175,12 @@ export function HomeApproval({ row, secure, header, preview, facts, onDone, onCh
     const checked = task?.id === snapshot.taskId;
     const words = !checked ? "Couldn’t check yet. Open the task to see where it stands."
       : task.approve != null ? "Not approved yet: it still waits for your approval."
-      : task.approved != null ? "Approved." : "It no longer waits for an approval here.";
+      : task.approved != null ? (refused ? "This plan was already approved." : "Approved.") : "It no longer waits for an approval here.";
     if (checked && task.approve == null && (secure || task.approved != null)) { onDone(row.id, words); return; }
     if (moved) { onSettled?.(row, words); return; }
     accept(checked ? after : null);
     finish();
+    if (refused) { setSaid({ tone: "refused", text: `${sentence(answer.words)} Nothing changed.` }); return; }
     setSaid({ tone: checked ? "words" : "checking", text: words });
     if (checked) onChanged();
   };

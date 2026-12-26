@@ -608,7 +608,7 @@ struct CardOverlayView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if case .accept(let shown, _) = action {
+            if case .accept(let shown) = action {
                 let shots = store.taskResult?.screenshots ?? []
                 TaskBeforeAfterProofLoader(
                     store: store,
@@ -661,12 +661,16 @@ struct CardOverlayView: View {
     private func waitingActionButtons(row: WorkRow, action: OverlayTaskAction) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                if case .accept(let shown, _) = action {
+                if case .accept(let shown) = action {
                     ResultAcceptanceButton(store: store, shown: shown, label: "Accept result") { error in
                         actionStatus = error
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(actionBusy)
+                } else if action == .reviewResult, store.selectedTaskId == row.id {
+                    ReloadResultButton(store: store, task: row.id)
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .disabled(actionBusy)
                 } else {
                     Button(action == .reviewPlan ? "Review plan" : "Review result") {
                         controller.openMainWindow()

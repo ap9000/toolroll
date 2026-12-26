@@ -12,16 +12,32 @@ struct ShownResult: Equatable {
     let task: String
     let run: Int
     let receipt: String
+    let summary: String
     let session: UInt64
+}
+
+extension TaskResultResponse {
+    var reviewSummary: String? {
+        if let report {
+            guard report.ok else { return nil }
+            return (report.summary ?? summary)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (handoff?.conclusion ?? summary).map(ApprovalPlanDigest.cleanFaceText)
+    }
+}
+
+enum ResultAcceptance: Equatable {
+    case confirm
+    case finished(String?)
 }
 
 enum OverlayTaskAction: Equatable {
     case reviewPlan
     case reviewResult
-    case accept(ShownResult, String)
+    case accept(ShownResult)
 
     var summary: String? {
-        if case .accept(_, let text) = self { return text }
+        if case .accept(let result) = self { return result.summary }
         return nil
     }
 }
@@ -32,11 +48,8 @@ extension WorkbenchStore {
               row.group == "review" || row.need?.ask == "review" || row.need?.state == "review"
                 || row.word.localizedCaseInsensitiveContains("ready")
                 || row.word.localizedCaseInsensitiveContains("review") else { return .reviewPlan }
-        guard let shown = shownResult(for: row.id),
-              let summary = taskResult?.handoff?.conclusion ?? taskResult?.report?.summary ?? taskResult?.summary,
-              !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !requireApprovalConfirmation || !isTouchIDEnabled || canPrompt else { return .reviewResult }
-        return .accept(shown, summary)
+        guard let shown = shownResult(for: row.id) else { return .reviewResult }
+        return .accept(shown)
     }
 
     func reviewFromCard(_ task: String) async {
@@ -48,34 +61,33 @@ extension WorkbenchStore {
     }
 
     func shownResult(for root: String) -> ShownResult? {
-        guard selectedTaskId == root, client != nil, let steps = stepCards,
+        guard !loadingResult, selectedTaskId == root, client != nil, let steps = stepCards,
               steps.task.id == root || steps.task.root == root,
-              let review = steps.review, !review.receipt.isEmpty else { return nil }
-        if let result = taskResult {
-            guard result.task == root || result.task == steps.task.id, result.run == review.run else { return nil }
-        }
-        if let run = diffResponse?.run, run != review.run { return nil }
+              let review = steps.review, !review.receipt.isEmpty,
+              let result = taskResult, result.task == root || result.task == steps.task.id,
+              result.run == review.run, let summary = result.reviewSummary, !summary.isEmpty,
+              !isShowingLiveRunDiff, selectedDiffRunId == nil || selectedDiffRunId == review.run else { return nil }
+        if let diff = diffResponse {
+            guard diff.task == root || diff.task == steps.task.id, diff.run == review.run else { return nil }
+        } else if result.deliverable != "report" { return nil }
         return ShownResult(root: root, task: steps.task.id, run: review.run,
-                           receipt: review.receipt, session: terminalStore.sessionGeneration)
+                           receipt: review.receipt, summary: summary, session: terminalStore.sessionGeneration)
     }
 
     static let resultChangedWords = "The result changed. Review it, then accept."
 
-    var needsResultConfirmation: Bool { requireApprovalConfirmation && !isTouchIDEnabled }
-
     @discardableResult
-    func acceptSelectedResultFromCard(_ shown: ShownResult, confirmed: Bool = false) async -> String? {
-        func refuse(_ words: String) -> String {
+    func acceptSelectedResultFromCard(_ shown: ShownResult, confirmed: Bool = false) async -> ResultAcceptance {
+        func refuse(_ words: String) -> ResultAcceptance {
             notice = WorkbenchNotice(kind: .refusal, message: words)
-            return words
+            return .finished(words)
         }
         guard shownResult(for: shown.root) == shown else { return refuse(Self.resultChangedWords) }
-        guard !needsResultConfirmation || confirmed else { return refuse("Confirm before accepting this result.") }
-        if requireApprovalConfirmation && isTouchIDEnabled {
+        if requireApprovalConfirmation && !confirmed {
             let title = selectedRow?.title ?? shown.root
             let unlocked = await unlockPasswordWithTouchID(reason: "Accept changes for \(title)")
             guard shownResult(for: shown.root) == shown else { return refuse(Self.resultChangedWords) }
-            guard unlocked != nil else { return nil }
+            guard unlocked?.isEmpty == false else { return .confirm }
         }
         guard let client, terminalStore.isCurrent(generation: shown.session, client: client) else {
             return refuse(Self.reconnectedWords)
@@ -86,7 +98,7 @@ extension WorkbenchStore {
             let reply = try await client.acceptResult(taskId: shown.task, runId: shown.run, receipt: shown.receipt)
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
-            return nil
+            return .finished(nil)
         } catch {
             let words = error.localizedDescription
             if words.localizedCaseInsensitiveContains("result changed") {
@@ -95,6 +107,18 @@ extension WorkbenchStore {
             }
             return refuse(words)
         }
+    }
+}
+
+struct ReloadResultButton: View {
+    let store: WorkbenchStore
+    let task: String
+
+    var body: some View {
+        Button(store.loadingResult ? "Loading result…" : "Reload result") {
+            Task { await store.loadSelectedTaskDetails(taskId: task) }
+        }
+        .disabled(store.loadingResult)
     }
 }
 
@@ -107,13 +131,7 @@ struct ResultAcceptanceButton: View {
     @State private var submitting = false
 
     var body: some View {
-        Button(label) {
-            if store.needsResultConfirmation {
-                pending = shown
-            } else {
-                submit(shown)
-            }
-        }
+        Button(label) { submit(shown) }
         .disabled(submitting || store.busyLabel != nil)
         .alert("Accept result?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
@@ -128,9 +146,12 @@ struct ResultAcceptanceButton: View {
     private func submit(_ pressed: ShownResult, confirmed: Bool = false) {
         submitting = true
         Task {
-            let error = await store.acceptSelectedResultFromCard(pressed, confirmed: confirmed)
+            let outcome = await store.acceptSelectedResultFromCard(pressed, confirmed: confirmed)
             submitting = false
-            onFinish(error)
+            switch outcome {
+            case .confirm: pending = pressed
+            case .finished(let error): onFinish(error)
+            }
         }
     }
 }

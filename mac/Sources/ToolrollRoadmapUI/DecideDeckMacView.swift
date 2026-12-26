@@ -224,8 +224,14 @@ public struct DecideDeckMacView: View {
         .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
     }
 
+    private func reviewLabel(_ card: DecideCard) -> String? {
+        if card.mainChoice?.actKind == "approve-plan" { return "Review plan" }
+        if card.mainChoice?.actKind == "accept-result", controller.requiresResultConfirmation() { return "Review result" }
+        return nil
+    }
+
     private func primaryLabel(_ card: DecideCard) -> String {
-        card.mainChoice?.actKind == "approve-plan" ? "Review plan" : card.mainChoice?.label ?? "Open card"
+        reviewLabel(card) ?? card.mainChoice?.label ?? "Open card"
     }
 
     private func deckStage(_ card: DecideCard, presentation: DecideCardPresentation) -> some View {
@@ -393,7 +399,7 @@ public struct DecideDeckMacView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if rightVerdict.allowed, card.mainChoice?.actKind != "approve-plan" {
+                    if rightVerdict.allowed, reviewLabel(card) == nil {
                         Button("Open card") {
                             onOpenCard?(card)
                         }

@@ -2,7 +2,7 @@
 // Scripted only. Two isolated browser sessions read the same plan and the same decision.
 import assert from "node:assert/strict";
 import { assertNoHorizontalOverflow, option, saveShot, SCRIPTED, untilHydrated, watchHydration, world } from "./e2e-kit.mjs";
-import { openStore } from "../dist/store.js";
+import { archiveTaskFamily, openStore } from "../dist/store.js";
 import { setOwnerMode } from "../dist/owner-mode.js";
 import { setPasswordless } from "../dist/passwordless.js";
 
@@ -30,16 +30,47 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     await assertNoHorizontalOverflow(on, name);
     await saveShot(on, "synthetic-" + name + (on === phone ? "-phone" : "-desktop"), w.out, null);
   };
+  const forget = async on => {
+    // Signing in counts as a password typed just now. Clear it on both, so each approval asks again.
+    const { csrf } = await (await on.request.get(home + "&format=workspace", { headers: { accept: "application/json" } })).json();
+    const cleared = await on.request.post(base + "/session/forget-password", { headers: { origin: base }, form: { csrf }, maxRedirects: 0 });
+    assert.ok(cleared.status() < 400, "clearing the recent password returned " + cleared.status());
+  };
   for (const on of screens) {
     await watchHydration(on);
     await on.goto(home);
     await untilHydrated(on);
     assert.equal(await card(on).count(), 0);
     await shot(on, "empty");
-    // Signing in counts as a password typed just now. Clear it on both, so each approval asks again.
-    const { csrf } = await (await on.request.get(home + "&format=workspace", { headers: { accept: "application/json" } })).json();
-    const cleared = await on.request.post(base + "/session/forget-password", { headers: { origin: base }, form: { csrf }, maxRedirects: 0 });
-    assert.ok(cleared.status() < 400, "clearing the recent password returned " + cleared.status());
+    await forget(on);
+  }
+
+  const confirm = async (on, password = w.passwords[who]) => {
+    const field = on.getByLabel("Your password", { exact: true });
+    await field.fill(password);
+    await field.press("Enter");
+  };
+  for (const [on, task, before] of [[page, "export-dates", true], [phone, "export-times", false]]) {
+    const title = before ? "Export billing dates" : "Export billing times";
+    cli(["task", "add", title, "--id", task, "--repo", repo, ...auth]);
+    cli(["task", "scope", task, "--goal", title, "--acceptance", "Include the billing period|check", ...auth]);
+    await on.goto(home + "&task=" + task + "&confirm=plan");
+    await on.locator(`[data-card="${task}"] [data-home-ready] [data-approval-mode="password"]`).click();
+    const stop = () => {
+      const tasks = openStore(w.db);
+      try {
+        assert.ok((before ? archiveTaskFamily(tasks, task, { by: who, byKind: "person", rule: null, reason: "Already exported" }, new Date())
+          : tasks.cancelTask(task, new Date(), "No export needed")).ok);
+      } finally { tasks.close(); }
+    };
+    if (before) stop();
+    else await on.route(base + "/t/" + task + "/approve", async route => { stop(); await route.continue(); }, { times: 1 });
+    await confirm(on);
+    await on.locator("html[data-live] [data-work-said]", { hasText: title }).filter({ hasText: /no longer waits/i }).waitFor();
+    assert.ok(!new URL(on.url()).searchParams.has("confirm"));
+    assert.equal(await on.locator('input[type="password"]').count(), 0);
+    await shot(on, task);
+    await forget(on);
   }
 
   w.script(
@@ -93,11 +124,6 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     await on.getByLabel("Your password", { exact: true }).waitFor();
     await shot(on, "confirm");
   }
-  const confirm = async (on, password = w.passwords[who]) => {
-    const field = on.getByLabel("Your password", { exact: true });
-    await field.fill(password);
-    await field.press("Enter");
-  };
   await confirm(phone, "incorrect");
   await card(phone).locator('[data-home-said="refused"]', { hasText: /password/i }).waitFor();
   assert.equal(new URL(phone.url()).searchParams.get("confirm"), "plan");

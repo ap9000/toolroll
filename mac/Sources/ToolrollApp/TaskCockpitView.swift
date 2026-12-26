@@ -263,6 +263,9 @@ public struct TaskCockpitView: View {
                             resultReviewCard(row: row, review: review)
                                 .id("review-card")
                         }
+                        if store.stepCards == nil && (row.group == "review" || row.need?.ask == "review") {
+                            ReloadResultButton(store: store, task: row.id)
+                        }
 
                         if let card = store.approvalCard {
                             inAppApprovalCard(row: row, card: card)
@@ -278,7 +281,7 @@ public struct TaskCockpitView: View {
                         } else if movedInfo(for: row) == nil,
                                   row.status == .needs,
                                   question(of: row) == nil,
-                                  store.stepCards?.review == nil,
+                                  store.stepCards?.review == nil, row.group != "review", row.need?.ask != "review",
                                   store.taskResult?.report == nil,
                                   store.stepCards?.planStopped == nil {
                             fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
@@ -325,7 +328,7 @@ public struct TaskCockpitView: View {
     private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
         case .approvePlan(let pressed):
-            return await store.approveSelectedTask(pressed, password: password)
+            return await submitPlan(pressed, password: password)
         case .worktreeSetup(let repoPath, let command):
             let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
             return res.ok ? nil : res.message
@@ -955,19 +958,26 @@ public struct TaskCockpitView: View {
     }
 
     @ViewBuilder
-    private func acceptButton(_ row: WorkRow, label: String = "Accept result") -> some View {
+    private func acceptButton(_ row: WorkRow, label: String = "Accept result", blocked: Bool = false) -> some View {
         if let shown = store.shownResult(for: row.id) {
             ResultAcceptanceButton(store: store, shown: shown, label: label)
+                .disabled(blocked)
+        } else {
+            ReloadResultButton(store: store, task: row.id)
         }
     }
 
-    private func triggerApproveFromCard(_ pressed: ShownPlan) {
+    private func submitPlan(_ pressed: ShownPlan, password: String? = nil) async -> String? {
         let note = approvalAddNote
+        let reply = await store.requestApprovalFromCard(pressed, note: note, password: password)
+        guard store.selectedTaskId == pressed.root else { return nil }
+        if reply.noteSent && approvalAddNote == note { approvalAddNote = "" }
+        return reply.prompt
+    }
+
+    private func triggerApproveFromCard(_ pressed: ShownPlan) {
         Task {
-            let reply = await store.requestApprovalFromCard(pressed, note: note)
-            guard store.selectedTaskId == pressed.root else { return }
-            if reply.noteSent && approvalAddNote == note { approvalAddNote = "" }
-            if let prompt = reply.prompt, store.stillShowing(pressed) {
+            if let prompt = await submitPlan(pressed), store.stillShowing(pressed) {
                 stepUpPrompt = CockpitStepUpPrompt(kind: .approvePlan(pressed), title: "Confirm approval",
                                                    message: prompt, confirmLabel: "Approve and build")
             }
@@ -1174,6 +1184,7 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 TextField("Anything to add?", text: $approvalAddNote)
+                    .disabled(store.busyLabel != nil)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1185,7 +1196,7 @@ public struct TaskCockpitView: View {
                         guard !trimmed.isEmpty else { return }
                         let draft = approvalAddNote
                         Task {
-                            if await store.steerTask(taskId: row.id, note: trimmed),
+                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed),
                                store.selectedTaskId == row.id, approvalAddNote == draft { approvalAddNote = "" }
                         }
                     }
@@ -1343,10 +1354,9 @@ public struct TaskCockpitView: View {
                         sendBackOpen.toggle()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    acceptButton(row, label: "Accept report")
+                    acceptButton(row, label: "Accept report", blocked: !review.accept.blockers.isEmpty)
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
                         .keyboardShortcut(.return, modifiers: [.command])
-                        .disabled(!review.accept.blockers.isEmpty)
                 }
             }
 
@@ -1390,7 +1400,7 @@ public struct TaskCockpitView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let summary = report.summary, !summary.isEmpty {
+                if let summary = result.reviewSummary, !summary.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Summary")
                             .font(.headline)
@@ -1536,8 +1546,8 @@ public struct TaskCockpitView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let handoff = result.handoff {
-                    Text(ApprovalPlanDigest.cleanFaceText(handoff.conclusion))
+                if let summary = result.reviewSummary, !summary.isEmpty {
+                    Text(summary)
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
                         .lineSpacing(3.5)
@@ -1751,6 +1761,10 @@ public struct TaskCockpitView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let summary = store.taskResult?.reviewSummary, !summary.isEmpty {
+                Text(summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
 
             TaskBeforeAfterProofLoader(
                 store: store,
