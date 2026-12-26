@@ -171,7 +171,8 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
       const added = addFlowTriggerTo(store, store.getFlow(id)!, trigger, who.name, now, null);
       if (!added.ok) throw Error(added.message);
     }
-    return { said: flow ? "Saved." : "Workflow created.", href: "/flows/" + id };
+    // Read before the transaction ends: a read after it may be someone else's newer save.
+    return { said: flow ? "Saved." : "Workflow created.", href: "/flows/" + id, revision: store.getFlow(id)!.revision };
   };
   return { definition, trigger, run };
 }

@@ -7,7 +7,9 @@ import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
 
 const NAMES = "authorization|cookie|apikey|password|accesstoken";
-const NAMED = new RegExp(NAMES);
+/** What can follow a name when a key holds something about the secret, not the secret. Any other ending counts as the secret. */
+const ABOUT = "banner|changed|consent|count|enabled|expires|field|help|length|link|notice|page|policy|required|reset|rules|settings|status|strength|url";
+const NAMED = new RegExp(`(?:${NAMES})(?!(?:${ABOUT})+$)(?!(?<=cookie)s(?:${ABOUT})*$)`);
 const ASSIGNED = new RegExp(`(?:${NAMES})[:=]`);
 /** Letters and digits in one case and one form, with ":" and "=": quotes, spaces, punctuation, accents and invisible characters gone. */
 const letters = (text: string) => text.normalize("NFKD").toLowerCase().replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}:=]/gu, "");

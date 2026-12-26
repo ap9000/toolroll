@@ -214,6 +214,14 @@ test("no mix of quotes, escapes, nesting, spacing and invisible characters hides
   expect(missed.slice(0, 5)).toEqual([]);
 });
 
+test("a key is judged by what it holds: the secret itself, or something about it", () => {
+  const holds = (key: string) => holding(JSON.stringify({ order: { [key]: "x" } })).map(unsafeOnPhone);
+  for (const key of ["passwordValue", "password2", "passwords", "db_password", "password_reset_token", "password_reset_cookie", "x-api-key", "api_key_value",
+    "apiKeys", "Set-Cookie", "session_cookie", "cookie_value", "cookies_password", "proxy-authorization", "authorization_header", "access_token_secret", "accessToken1"]) expect(holds(key), key).toEqual([true, true]);
+  for (const key of ["cookies", "cookie_banner", "cookiePolicy", "cookies_enabled", "password_reset", "passwordResetUrl", "password_required", "password-length", "authorization_url",
+    "authorization_status", "api_key_url", "access_token_expires", "author", "tokens"]) expect(holds(key), key).toEqual([false, false]);
+});
+
 test("ordinary step text still opens on a phone", () => {
   for (const text of [
     "Fix the \"Forgot password\" page.\nKeep the cookie banner.\nCheck C:\\new\\users and C:\\build\\feed too.",
@@ -274,7 +282,7 @@ test("the canvas can't file work in a project outside the caller's own limit", (
   };
   expect(() => save([repo])).toThrow(/Step Check: you can't file work in that project/);
   expect(store.getFlow(id)!.revision).toBe(1);
-  expect(save([repo, other]).said).toBe("Saved.");
+  expect(save([repo, other])).toMatchObject({ said: "Saved.", revision: 2 });
 });
 
 // Use the real route and console handler without opening a socket.
@@ -315,7 +323,7 @@ test("only a full session can save and a changed drawing ends both kinds of appr
   expect(store.getFlow(id)).toEqual(flow);
   expect(browserStanding(store, id, "check").allowed).toBe(true);
   expect(end()).toBeNull();
-  expect(await consoleCall("cookie", path, input)).toMatchObject({ status: 200, data: { href: "/flows/" + id } });
+  expect(await consoleCall("cookie", path, input)).toMatchObject({ status: 200, data: { href: "/flows/" + id, revision: 2 } });
   expect(store.getFlow(id)).toMatchObject({ revision: 2, name: "Check refunds" });
   expect(browserStanding(store, id, "check").allowed).toBe(false);
   expect(end()).toBe("flow changed");

@@ -546,6 +546,27 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
     await page.getByRole("button", { name: "Save workflow" }).click();
     await page.getByLabel("Workflow name").waitFor({ state: "detached" });
     await until("the newer name to be saved too", async () => (await flowView(id)).flow.name === "Replies, checked");
+    // Someone else saves right after this save commits, so its reply already shows theirs. What was typed since can't replace it.
+    await edit();
+    let answered;
+    const replying = new Promise(done => { answered = done; });
+    await page.route("**/flows/*/save", async route => {
+      const response = await route.fetch(), reply = await response.json(), { flow, start, stages } = reply.view;
+      const theirs = await page.request.post(`${base}/flows/${id}/save`, { form: { csrf, name: "Theirs", owner: flow.owner, revision: String(flow.revision), definition: JSON.stringify({ version: 1, start, stages }) },
+        headers: await keyedHeaders(page, { accept: "application/json", origin: base }) });
+      if (!theirs.ok()) throw Error("The other save didn't go through");
+      await page.getByLabel("Workflow name").fill("Mine, later");
+      await route.fulfill({ response, json: { ...reply, view: (await theirs.json()).view } });
+      answered();
+    }, { times: 1 });
+    await page.getByLabel("Workflow name").fill("Mine");
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await replying;
+    await page.getByText("Changes made since then aren’t saved yet.").waitFor();
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await page.getByText("Someone else changed this workflow.").waitFor();
+    if ((await flowView(id)).flow.name !== "Theirs") throw Error("A later save replaced someone else's");
+    if (await page.getByLabel("Workflow name").inputValue() !== "Mine, later") throw Error("A refused save lost what was typed");
     await until("deleting on desktop to relink the preceding step", async () => (await flowView(id)).stages.find(s => s.id === "check")?.next === "done");
   } finally {
     await page.emulateMedia({ colorScheme: null, reducedMotion: null });

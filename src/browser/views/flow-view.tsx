@@ -59,7 +59,7 @@ const TRIGGER_ICONS: Record<string, ReactNode> = {
 };
 
 type Reveal = { path: string; address: string | null; secret: string | null };
-type Said = { step?: string; href?: string; ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
+type Said = { step?: string; href?: string; revision?: number; ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
 
 /** The page was opened to allow browser use (`?browser=1`, the link a waiting card and chat give). */
 const browserAsked = () => { try { return new URLSearchParams(window.location.search).get("browser") === "1"; } catch { return false; } };
@@ -70,7 +70,7 @@ async function send(path: string, fields: Record<string, string>, csrf: string):
     const response = await fetch(path, { method: "POST", body, credentials: "same-origin", headers: keyed({ accept: "application/json" }), signal: AbortSignal.timeout(20_000) });
     const data = await response.json() as Said;
     if (path === "/engine/workflows" && response.ok && data.href && /^\/flows\/[1-9]\d*$/.test(data.href)) return { ...data, ok: true };
-    return { ...(data.step ? { step: data.step } : {}), ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
+    return { ...(data.step ? { step: data.step } : {}), ...(data.revision ? { revision: data.revision } : {}), ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
   } catch {
     return { ok: false, said: "That didn't go through. Check your connection and try again." };
   }
@@ -2050,9 +2050,10 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(baseRevision.current), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
     if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
     setSaving(false);
-    // What was typed while it was on its way stays open, on top of what is now saved.
+    // What was typed while it was on its way stays open, on top of what this save made. The view may already show
+    // someone else's newer save: the next one is then refused, not laid over theirs.
     if (result.ok && JSON.stringify(typed.current) !== JSON.stringify(draft)) {
-      if (result.view) baseRevision.current = result.view.flow.revision;
+      if (result.revision) baseRevision.current = result.revision;
       apply({ ...result, said: "Saved. Changes made since then aren’t saved yet." });
       return;
     }

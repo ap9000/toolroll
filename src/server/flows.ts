@@ -814,12 +814,13 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     if (action === "save") {
       const person = who.via === "cookie" && runtime.leadPrincipal(who);
       if (!person || who.authority !== "full") return answer(403, { ok: false, said: "Sign in fully to save changes." });
-      try { saveCanvas(store, person, flow, body.sent, now); }
+      let revision: number;
+      try { ({ revision } = saveCanvas(store, person, flow, body.sent, now)); }
       catch (error) {
         if (error instanceof EditProblem) return answer(error.path === "revision" ? 409 : 400, { ok: false, ...error.feedback });
         return answer(400, { ok: false, said: "This workflow couldn’t be saved. Check the steps and try again." });
       }
-      return settle("Saved.");
+      return settle("Saved.", { revision });
     }
     if (action === "secrets") {
       // A web request's secret: written here, used only in its headers, never shown back.
