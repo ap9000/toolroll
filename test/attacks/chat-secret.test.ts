@@ -258,6 +258,36 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
         await continueSaved(recovery);
         expect(grants).toHaveLength(actor === owner ? 4 : 3);
       }
+      // Another chat of the same person: the agent's request alone hands over nothing. One click there does, until a decline.
+      const otherId = "e".repeat(32), before = grants.length;
+      store.handle.prepare(`INSERT INTO direct_chat_thread (id,owner,account_generation,title,repo,clone_path,is_legacy,branch,base_sha,provider,model_id,created_at,updated_at)
+        VALUES (?,?,?,'Elsewhere',?,?,0,'main','0','claude','opus',?,?)`).run(otherId, owner, generation, repo, repo, at, at);
+      const other = { ...recovery, thread: host.getThreadRecord(owner, otherId)! };
+      const ask = async (seqThere: number) => {
+        other.turn = randomBytes(16).toString("hex");
+        store.handle.prepare(`INSERT INTO direct_chat_turn (id,thread_id,seq,user_prompt,log_path,stderr_path,byte_offset,status,created_at)
+          VALUES (?,?,?,'Test','out','err',0,'running',?)`).run(other.turn, otherId, seqThere, at);
+        const next = { ...scope, threadId: otherId, turnId: other.turn };
+        recordDirectChatTools(store, next, '{"tools":[]}', now);
+        parkSecret(store, next, { name: variable, label: "Backup key" }, now, undefined, true);
+        store.handle.prepare("UPDATE direct_chat_turn SET status='completed',finished_at=? WHERE id=?").run(at, other.turn);
+        store.handle.prepare("INSERT INTO direct_chat_custody (turn_id,settled_at) VALUES (?,?)").run(other.turn, at);
+        const asked = secretView(store, other.thread, other.turn, now).secretCard!;
+        await continueSaved(other);
+        return asked;
+      };
+      const elsewhere = await ask(1);
+      expect([elsewhere.reuse, elsewhere.result]).toEqual([recovered.reuse, null]);
+      expect(grants).toHaveLength(before);
+      await answerSecret(other, new URLSearchParams({ secretCard: elsewhere.id, destination: "reuse-" + destination }));
+      expect(grants).toHaveLength(before + 1);
+      await ask(2);
+      expect(grants).toHaveLength(before + 2);
+      // A decline, once given, is the latest answer: the next request asks again.
+      store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret.outcome','Declined') WHERE turn_id=?").run(other.turn);
+      await ask(3);
+      expect(grants).toHaveLength(before + 2);
+      grants.length = before;
       // The saved copy is gone, or its .env is no longer ignored: the card offers every place that still works.
       if (destination === "local") {
         const kept = readdirSync(stateRoot, { recursive: true, encoding: "utf8" }).filter(file => file.includes("chat.") && file.includes(variable));

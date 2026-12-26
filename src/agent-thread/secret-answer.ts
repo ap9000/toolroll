@@ -97,11 +97,24 @@ export function secretView(store: Store, thread: DirectChatThreadRow, turn: stri
 type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
   thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean };
 
-// Only the person who saved a secret has it used without being asked. Anyone else gets the card.
+/** Whether this person's latest answer for this name in this chat was to use the saved copy that would be used now. */
+function answeredHere(store: Store, thread: DirectChatThreadRow, name: string, saved: string) {
+  const last = store.handle.prepare(`SELECT json_extract(d.tools_json,'$.secret.outcome') AS outcome
+    FROM direct_chat_tool_delivery d JOIN direct_chat_turn t ON t.id=d.turn_id AND t.thread_id=d.thread_id
+    WHERE d.thread_id=? AND d.person=? AND d.repo=? AND json_extract(d.tools_json,'$.secret.name')=?
+      AND json_extract(d.tools_json,'$.secret.outcome') IS NOT NULL ORDER BY t.seq DESC LIMIT 1`)
+    .get(thread.id, thread.owner, thread.repo, name);
+  return last?.["outcome"] === saved;
+}
+
+// A saved secret is used without a card only for the person who saved it, in a chat where they already answered for it.
+// An agent in any other chat can name it, but only a person's click hands it over.
 export async function continueSaved(input: Context) {
   const { store, thread, turn, clock } = input;
   const row = read(store, thread, turn, clock());
-  if (!row?.open || row.card.replace || row.card.held || row.card.outcome || !reusable(store, thread, row.card, true)) return;
+  if (!row?.open || row.card.replace || row.card.held || row.card.outcome) return;
+  const known = reusable(store, thread, row.card, true);
+  if (!known || !answeredHere(store, thread, row.card.name, known)) return;
   await answerSecret(input, new URLSearchParams({ secretCard: row.card.id, destination: "reuse" }));
 }
 

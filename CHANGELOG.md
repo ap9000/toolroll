@@ -12,7 +12,7 @@ Agents can ask for a secret without it ever landing in the chat, and one look ca
 ### New
 
 - **Secrets in Direct Chat.** A Claude or Codex chat can ask for a key on a small card. Save it to your Keychain, `.env`
-  or GitHub, or use it for one run. The value never enters the chat.
+  or GitHub, or use it for one run. The value never enters the chat, and a new chat asks before using a saved one.
 
 ### Changed
 
