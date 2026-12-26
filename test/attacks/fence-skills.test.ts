@@ -141,7 +141,7 @@ const REPLACEMENTS = {
 } as const;
 
 const fenced = (at: Plane, launch: LaunchFence, script: string): string => {
-  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, at.worktree);
+  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants);
   return spawnSync(wrapped.file, wrapped.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...wrapped.env }, timeout: 30_000 }).stdout;
 };
 const inCodexResult = (at: Plane, argv: string[], script: string) => {
@@ -201,7 +201,7 @@ describe.each(LAYOUTS.map(one => [one]))("a build's skills, %s", where => {
     test("attack: the sandbox runtime (a Claude build's launch)", ctx => {
       needs(ctx, osFence());
       const at = plane(where, workspace);
-      const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants, at.worktree);
+      const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants);
       plantLate(at);
       const ran = spawnSync(wrapped.file, wrapped.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...wrapped.env }, timeout: 30_000 });
       held(at, ran.stdout);

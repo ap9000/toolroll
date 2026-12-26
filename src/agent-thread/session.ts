@@ -181,7 +181,7 @@ export function flexibleStartCard(store: Store, input: { repo: string; by: { nam
   if (standing.state === "unreadable") return pre("terms-unreadable");
   if (standing.state === "lapsed") return { ok: false, reason: "terms-lapsed", message: `This project's Flexible terms no longer count. ${FLEXIBLE_LAPSE_WORDS[standing.reason]} Nothing was started.` };
   const terms = standing.terms; if (terms.starters === "signer" && input.by.name !== terms.signer) return pre("not-a-starter");
-  const network = flexibleThreadNetwork(store, input.repo); if ("ok" in network) return pre("not-available");
+  const network = flexibleThreadNetwork(); if ("ok" in network) return pre("not-available");
   const credential = flexibleSignInBilling(store, input.by); if (!credential.ok) return pre(credential.reason);
   const billing = credential.billing; if (runtime === "interactive" && billing !== "subscription") return pre("invalid-request");
   const signedIn = flexibleSignInStatus(store, input.by.name), savedOn = signedIn.state === "none" ? null : signedIn.savedAt.slice(0, 10);

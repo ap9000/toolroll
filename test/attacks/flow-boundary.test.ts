@@ -111,7 +111,7 @@ describe("attack: a flow reaching past the agents' fence", () => {
     const launch = fenceFor("build", { databaseFile: join(state, "orders.db"), worktree, home, binding, runFolders: runFolders(null), poolRoots: [pool], policy: 2,
       boundary: taskBoundary({ worktree, provider: "command", home, binding, policy: 2 }) });
     const script = [canary.pool.path, canary.scratch.path].map(path => `if cat ${JSON.stringify(path)} >/dev/null 2>&1; then echo read; else echo denied; fi`).join("\n");
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, worktree);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants);
     expect(execFileSync(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd: worktree, encoding: "utf8" }).trim().split("\n")).toEqual(["denied", "denied"]);
   });
 
@@ -136,7 +136,7 @@ describe("attack: a flow reaching past the agents' fence", () => {
     needs(ctx, osFence());
     const late = join(pool, "flow-checks", "flow-check-7-1", "output.txt");
     const script = `sleep 1; if cat ${JSON.stringify(late)} >/dev/null 2>&1; then echo read; else echo denied; fi`;
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, worktree);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants);
     const child = spawn(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd: worktree, stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     child.stdout.on("data", chunk => { out += chunk; });

@@ -83,7 +83,7 @@ describe.each([["a write allowlist", true], ["write anywhere", false]])("under %
   test("attack: the sandbox runtime (Claude's launch)", ctx => {
     needs(ctx, osFence());
     const at = plane(workspace);
-    const fenced = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants, at.worktree);
+    const fenced = sandboxedSpawn("/bin/sh", ["-c", probe(at)], at.launch.fence, at.launch.fenceGrants);
     const ran = spawnSync(fenced.file, fenced.args, { cwd: at.worktree, encoding: "utf8", env: { ...process.env, ...fenced.env }, timeout: 30_000 });
     heldOnDisk(at, ran.stdout.trim().split("\n"));
   }, 60_000);

@@ -43,7 +43,6 @@
     "types": 37
   },
   "tsc": {
-    "type errors in attack tests": 32,
     "unused locals and parameters in tests": 63
   }
 }

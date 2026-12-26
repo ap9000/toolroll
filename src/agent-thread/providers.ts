@@ -104,7 +104,7 @@ async function startLocked(store: Store, input: FlexibleTurnStartInput): Promise
     if ("reason" in stopped) return withdraw(stopped);
     if (!stopped.ok) return withdraw(refuse("level-pending", `This thread's earlier agent couldn't be stopped (${stopped.why}), so no new one started.`));
   }
-  const configHome = join(fenced.paths.cache, "provider", turn.id), platform = input.platform ?? process.platform, relayInside = relayUrlInside(input.relay.port, platform);
+  const configHome = join(fenced.paths.cache, "provider", turn.id), platform = input.platform ?? process.platform, relayInside = relayUrlInside(input.relay.port);
   const agent = flexibleAgentLaunch(turn.provider, turn.level, { model: turn.model, relay: { url: relayInside, token: "0".repeat(57) }, configHome });
   if (!agent.ok) return withdraw(agent);
   const begun = beginFlexibleTurn(store, { turn: turn.id, holder: input.holder, ...clocked }); if (!begun.ok) return begun;

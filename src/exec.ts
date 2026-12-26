@@ -336,7 +336,7 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
   }
   if ((fence.length > 0 || bag.fenceGrants?.guard) && bag.confinement !== "required") throw new ContainmentRefusal("This process was given a fence that isn't marked required, so it was not started.");
   if (fence.length > 0 && (macosFenceAvailable() || linuxFenceAvailable())) {
-    try { return sandboxedSpawn(file, args, fence, bag.fenceGrants, bag.cwd, bag.temp); }
+    try { return sandboxedSpawn(file, args, fence, bag.fenceGrants); }
     catch (error) {
       if (error instanceof Error && error.message === APPROVE_AGAIN) throw new ContainmentRefusal(APPROVE_AGAIN);
       if (bag.fenceGrants?.guard) throw new ContainmentRefusal(GUARD_REFUSAL);

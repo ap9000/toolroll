@@ -36,9 +36,10 @@ export function resolvedPath(path: string): string {
 /** Every name a write could change `path` through: each link on the way to it, one part at a time, and where it leads. */
 export function namesOf(path: string): string[] {
   const names: string[] = [];
-  let at = "/", rest = path.split("/").filter(Boolean);
+  let at = "/";
+  const rest = path.split("/").filter(Boolean).reverse();
   for (let links = 0; rest.length > 0;) {
-    const part = rest.shift()!;
+    const part = rest.pop()!;
     if (part === "..") { at = dirname(at); continue; }
     if (part === ".") continue;
     const next = join(at, part);
@@ -48,7 +49,7 @@ export function namesOf(path: string): string[] {
     if (++links > 40) throw new Error("Too many links in " + path);
     names.push(next);
     if (isAbsolute(to)) at = "/";
-    rest = [...to.split("/").filter(Boolean), ...rest];
+    rest.push(...to.split("/").filter(Boolean).reverse());
   }
   return [...names, at];
 }

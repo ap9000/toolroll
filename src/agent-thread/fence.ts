@@ -133,7 +133,7 @@ const refuseLauncher = (reason: FlexibleLauncherRefusal["reason"], message: stri
 export type FlexibleLauncher = { prepare: (thread: { id: string; repo: string }, expect?: { network: string }) => Promise<{ ok: true; network: FlexibleLaunchNetwork; storage: ProtectedStorage } | FlexibleLauncherRefusal>; platform?: NodeJS.Platform; open: () => number; close: () => Promise<void> };
 export type FlexibleLauncherSeams = { startProxy?: (options: { hosts: readonly string[]; open?: true }) => Promise<EgressProxy>; storage?: () => Promise<ProtectedStorage>; platform?: NodeJS.Platform };
 
-export function flexibleThreadNetwork(_store: Pick<Store, "projectNetwork">, _repo: string): NetworkProfile | FlexibleLauncherRefusal {
+export function flexibleThreadNetwork(): NetworkProfile | FlexibleLauncherRefusal {
   return { version: NETWORK_POLICY_VERSION, mode: "open", hosts: [], loopback: "any" };
 }
 export const flexibleNetworkDigest = (network: NetworkProfile): string =>
@@ -147,9 +147,9 @@ export function createFlexibleLauncher(store: Pick<Store, "projectNetwork" | "in
   return {
     ...(seams.platform === undefined ? {} : { platform: seams.platform }),
     open: () => 0,
-    async prepare(thread, expect) {
+    async prepare(_thread, expect) {
       if (closed) return refuseLauncher("no-network");
-      const network = flexibleThreadNetwork(store, thread.repo);
+      const network = flexibleThreadNetwork();
       if ("ok" in network) return network;
       if (expect !== undefined && flexibleNetworkDigest(network) !== expect.network) return refuseLauncher("network-changed");
       let storage: ProtectedStorage;

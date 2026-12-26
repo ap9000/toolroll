@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { fixture } from "../test/computer-use.js";
-import { computerNetwork, NO_GRANTS } from "./agent-fence.js";
+import { computerNetwork } from "./agent-fence.js";
 import { computerUseEligibility } from "./computer-use/eligibility.js";
 
 test("current computer access never opens a computer-use session", () => {

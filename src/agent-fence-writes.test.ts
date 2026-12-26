@@ -50,7 +50,7 @@ test.skipIf(!online)("on macOS a guarded build with an open network resolves a h
     const databaseFile = join(work, "state", "orders.db");
     openStore(databaseFile).close();
     const script = "require('node:dns').lookup('github.com', error => process.stdout.write(error ? 'error ' + error.code : 'found'))";
-    expect(lookup(sandboxedSpawn(process.execPath, ["-e", script], [databaseFile], { ...NO_GRANTS, guard: { databaseFile }, network: { mode: "open" } }, work))).toBe("found");
+    expect(lookup(sandboxedSpawn(process.execPath, ["-e", script], [databaseFile], { ...NO_GRANTS, guard: { databaseFile }, network: { mode: "open" } }))).toBe("found");
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
@@ -75,7 +75,7 @@ test("native: a build can't rewrite the code that fences it: Toolroll's install,
     for (const path of targets) if (statSync(path).uid === process.getuid?.()) expect(launch.fenceGrants.readOnly.some(one => path === one || path.startsWith(`${one}/`)), path).toBe(true);
     expect(toolrollInstall(null, join(dir, "home")).length).toBeGreaterThan(0);
     const probe = targets.map(path => `(: >> ${JSON.stringify(path)}) 2>/dev/null && echo written || echo denied`).join("\n");
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe], [join(dir, "fenced")], launch.fenceGrants, dir);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe], [join(dir, "fenced")], launch.fenceGrants);
     const result = spawnSync(wrapped.file, wrapped.args, { encoding: "utf8", cwd: dir, env: { ...process.env, ...wrapped.env } });
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual(targets.map(() => "denied"));
   } finally { rmSync(dir, { recursive: true, force: true }); }

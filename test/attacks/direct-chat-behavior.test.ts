@@ -8,7 +8,7 @@ import { testChatGuard } from "../claude-chat.js";
  * 5. Queued-after-stop can't skip an access check (host stillAllowed + HTTP session/solo revocation).
  */
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,6 +28,20 @@ import { openStore } from "../../src/store.js";
 
 const T0 = new Date("2026-12-20T12:00:00.000Z");
 const hex = (c: string) => c.repeat(32);
+
+/** The computer's own numbers for the agent and its child. On Linux the guard numbers a launch's processes itself, so what the agent wrote down may be someone else's outside. */
+function outsidePids(script: string, inside: { claudePid: number; bgPid: number }): { claudePid: number; bgPid: number } | null {
+  if (process.platform !== "linux") return inside;
+  const all = readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
+    try {
+      const status = readFileSync(`/proc/${name}/status`, "utf8");
+      return [{ pid: Number(name), parent: Number(/^PPid:\s+(\d+)/m.exec(status)![1]), inner: Number(/^NSpid:.*?(\d+)$/m.exec(status)![1]), command: readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0") }];
+    } catch { return []; }
+  });
+  const claude = all.find(one => one.inner === inside.claudePid && one.command[1] === script);
+  const child = all.find(one => one.inner === inside.bgPid && one.parent === claude?.pid);
+  return claude === undefined || child === undefined ? null : { claudePid: claude.pid, bgPid: child.pid };
+}
 
 function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
@@ -345,7 +359,8 @@ describe("Direct Chat behavior attack suite", () => {
         if (existsSync(pidsFile)) {
           try {
             const parsed = JSON.parse(readFileSync(pidsFile, "utf8")) as { claudePid: number; bgPid: number };
-            if (parsed.claudePid > 0 && parsed.bgPid > 0) { recorded = parsed; break; }
+            recorded = parsed.claudePid > 0 && parsed.bgPid > 0 ? outsidePids(scriptPath, parsed) : null;
+            if (recorded !== null) break;
           } catch {}
         }
         await new Promise(r => setTimeout(r, 40)); // guard: bound poll step waiting for fake claude to record background child pid

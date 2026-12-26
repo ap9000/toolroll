@@ -1483,8 +1483,7 @@ export class TerminalHost {
       }
       for (let round = 0; round < 20; round += 1) {
         let found = members();
-        // The terminal's own program still ends: it is this process's child, whatever the table says.
-        if (!readable) { signal(new Map(), "SIGKILL"); return; }
+        if (!readable) return;
         if (found.size === 0 && leaderGone()) { cleanup = "clean"; return; }
         // Stopped first, then read again until nothing new appears: a stopped process can't fork, so a child one started
         // just before it stopped is still its descendant here and is killed with it. Killed while running, a parent can
@@ -1501,6 +1500,8 @@ export class TerminalHost {
         await pause(100);
       }
     } finally {
+      // However the sweep ended, the terminal's own program ends: it is this process's child, whatever the table says.
+      if (process.platform !== "win32" && !leaderGone()) signal(new Map(), "SIGKILL");
       // The leader's exit is waited for, but never without bound.
       await Promise.race([session.exited, pause(1_000)]);
       // Proven members gone is not enough to free the worktree: nothing of this user may still be working in it.

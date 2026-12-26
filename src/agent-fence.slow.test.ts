@@ -13,8 +13,8 @@ import { fenceFor, agentFence, checkoutBuildCacheFolder, checkoutPool, codexPool
 
 /** The spawn a fenced launch makes (the sandbox runtime's, agent-fence.ts sandboxedSpawn), for the macOS-only checks
  * here: on a Mac it needs no environment of its own. */
-const macosFenced = (file: string, args: readonly string[], fence: readonly string[], grants: FenceGrants = NO_GRANTS, cwd?: string): { file: string; args: string[] } => {
-  const wrapped = sandboxedSpawn(file, args, fence, grants, cwd);
+const macosFenced = (file: string, args: readonly string[], fence: readonly string[], grants: FenceGrants = NO_GRANTS): { file: string; args: string[] } => {
+  const wrapped = sandboxedSpawn(file, args, fence, grants);
   return { file: wrapped.file, args: wrapped.args };
 };
 import { adapterFor } from "./provider.js";
@@ -724,7 +724,7 @@ describe("what the fence gives back", () => {
       for(const act of [()=>fs.writeFileSync(file,"changed"),()=>fs.chmodSync(file,0o600),()=>fs.readFileSync(other),()=>fs.readdirSync(evidence)]){
         try {act();out.push("escaped")}catch{out.push("denied")}}
       process.stdout.write(out.join(" "));`;
-    const wrapped = macosFenced(process.execPath, ["-e", script, file, other, join(state, "evidence")], launch.fence, launch.fenceGrants, worktree);
+    const wrapped = macosFenced(process.execPath, ["-e", script, file, other, join(state, "evidence")], launch.fence, launch.fenceGrants);
     const result = spawnSync(wrapped.file, wrapped.args, { cwd: worktree, encoding: "utf8" });
     expect(result.stdout, result.stderr).toBe("image denied denied denied denied");
     expect(readFileSync(file, "utf8")).toBe("image");
@@ -1218,7 +1218,7 @@ describe("another project's checkouts are out of reach", () => {
   test.skipIf(!macosFenceAvailable())("a resumed launch never adopts a sibling for an own checkout a build replaced", () => {
     const { fence, grants } = launch("claude");
     const attack = `cd / && rm -rf ${q(active)}; ln -s ${q(join(pool, "app", "sibling-4567cdef"))} ${q(active)}`;
-    const wrapped = macosFenced("/bin/sh", ["-c", attack], fence, grants, active);
+    const wrapped = macosFenced("/bin/sh", ["-c", attack], fence, grants);
     spawnSync(wrapped.file, wrapped.args, { cwd: active, encoding: "utf8" });
     // Whatever the build left (the runtime writes a build's own checkout whole), a resume refuses it rather than
     // adopt the sibling.
@@ -1256,7 +1256,7 @@ describe("another project's checkouts are out of reach", () => {
   test.skipIf(!linuxFenceAvailable())("on Linux another project's worktree, and one made after launch, are out of reach while the own checkout and tools work", () => {
     const { fence, grants } = launch("claude");
     const late = join(pool, "late", "task-fedcba98");
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(late, true)], fence, grants, active);
+    const wrapped = sandboxedSpawn("/bin/sh", ["-c", probe(late, true)], fence, grants);
     later();
     const result = spawnSync(wrapped.file, wrapped.args, { cwd: active, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, ...wrapped.env } });
     expect(result.status, result.stderr).toBe(0);

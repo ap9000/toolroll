@@ -19,7 +19,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, type TestContext } from "vitest";
-import { fenceFor, agentFence, codexFenceArgv, fenceGrants, HARDENED_GIT_ARGS, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, type FenceGrants } from "../../src/agent-fence.js";
+import { fenceFor, codexFenceArgv, HARDENED_GIT_ARGS, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, type FenceGrants } from "../../src/agent-fence.js";
 import { manifestDigest } from "../../src/shared-deps.js";
 import { GUARD_REFUSAL } from "../../src/toolroll-guard.js";
 import { poolRootOf } from "../../src/worktree.js";
@@ -163,14 +163,14 @@ export const asLaunched = (grants: FenceGrants, cwd: string | null, home: string
 /** `script` in /bin/sh inside the sandbox runtime's sandbox for `fence` and `grants`, exactly as a build spawns it. */
 export function underSandbox(script: string, fence: readonly string[], grants: FenceGrants = NO_GRANTS, options: { cwd: string; env?: NodeJS.ProcessEnv; timeout?: number }): SpawnSyncReturns<string> {
   const env = options.env ?? NATIVE_ENV();
-  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd), options.cwd, env["TMPDIR"]);
+  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd));
   return spawnSync(file, args, { cwd: options.cwd, encoding: "utf8", env: { ...env, ...added }, timeout: options.timeout ?? 60_000 });
 }
 
 /** The same, without blocking this process (a proxy or broker it talks to runs here). */
 export function underSandboxAsync(script: string, fence: readonly string[], grants: FenceGrants = NO_GRANTS, options: { cwd: string; env?: NodeJS.ProcessEnv }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const env = options.env ?? NATIVE_ENV();
-  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd), options.cwd, env["TMPDIR"]);
+  const { file, args, env: added } = sandboxedSpawn("/bin/sh", ["-c", script], fence, asLaunched(grants, options.cwd));
   return new Promise(done => {
     const child = spawn(file, args, { cwd: options.cwd, env: { ...env, ...added }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";

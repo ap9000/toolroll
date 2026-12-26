@@ -27,7 +27,7 @@ afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(d
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
 /** `script` in /bin/sh inside the sandbox runtime's sandbox, as a build spawns it (Toolroll's install write-denied). */
 const underSandbox = (script: string, fence: readonly string[], grants: FenceGrants, cwd: string, home: string) => {
-  const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", script], fence, installDenied(grants, cwd, home), cwd);
+  const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", script], fence, installDenied(grants, cwd, home));
   return spawnSync(file, args, { cwd, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, ...env }, timeout: 60_000 });
 };
 const ASK = { phase: "build" as const, brief: "Build the widget.", model: "anthropic/claude-sonnet-4-5" as string | null, permissionMode: "auto", skipPermissions: true, resumeSession: null };

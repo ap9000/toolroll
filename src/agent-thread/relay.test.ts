@@ -86,7 +86,7 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     script = (_q, s) => { s.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ input_tokens: 40 })); };
     expect((await call({ path: "/v1/messages/count_tokens", body: { model: "claude-sonnet-4-5", messages: [] } })).status).toBe(200);
     expect(calls()[1]).toMatchObject({ route: "count-tokens", status: "completed", cost_microusd: 0 });
-    expect(relayUrlInside(relay.port, "darwin")).toBe(relay.url); expect(relayUrlInside(relay.port, "linux")).toBe(relay.url);
+    expect(relayUrlInside(relay.port)).toBe(relay.url);
 
     const sse = [
       ["message_start", { type: "message_start", message: { id: "msg_2", type: "message", role: "assistant", content: [], model: "claude-sonnet-4-5", usage: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 10, output_tokens: 1 } } }],

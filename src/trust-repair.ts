@@ -151,7 +151,7 @@ function currentUmask(): number | null {
 }
 
 /** The fault, in words. */
-export function trustFaultWords(fault: TrustFault): string {
+function trustFaultWords(fault: TrustFault): string {
   const path = shownText(fault.path);
   return fault.kind === "owner" ? `${path} belongs to another user`
     : fault.kind === "world-write" ? `everyone can change ${path}`
@@ -199,15 +199,4 @@ export function protectTree(root: string): void {
     if (info.isDirectory()) for (const name of readdirSync(at)) walk(join(at, name));
   };
   walk(root);
-}
-
-/** Two repairs as one: faults, commands and notes each once, in order. */
-export function mergeRepairs(a: TrustRepair | null, b: TrustRepair | null): TrustRepair | null {
-  if (a === null || b === null) return a ?? b;
-  const once = <T>(list: T[], key: (one: T) => string): T[] => { const seen = new Set<string>(); return list.filter(one => { const k = key(one); if (seen.has(k)) return false; seen.add(k); return true; }); };
-  return {
-    faults: once([...a.faults, ...b.faults], one => `${one.kind}\0${one.path}`),
-    commands: once([...a.commands, ...b.commands], one => one),
-    notes: once([...a.notes, ...b.notes], one => one),
-  };
 }

@@ -447,12 +447,6 @@ export async function deepCheckAppFolders(home = homedir(), env: NodeJS.ProcessE
   return { status: complete ? "complete" : "partial", targets: [...targets].sort() };
 }
 
-/** Detect a competing check across consoles, even with a fixed clock or a damaged record. */
-export function appFolderRevision(store: Pick<Store, "installationFact">): string | null {
-  const raw = store.installationFact(APP_FOLDER_CHECK);
-  return raw === null ? null : createHash("sha256").update(raw).digest("hex");
-}
-
 /** The diagnostic file is best-effort and overwritten at launch. Only the installation's own record supplies denies. */
 export function appFolderCheck(store: Pick<Store, "installationFact">): AppFolderCheck | null {
   const value = store.installationFact(APP_FOLDER_CHECK);

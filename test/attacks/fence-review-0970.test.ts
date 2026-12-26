@@ -44,10 +44,10 @@ describe("the 0.9.70 review's findings", () => {
     const serverDenies = [...build.fence, realpathSync(worktree)];
     needs(ctx, osFence());
     const read = `cat ${JSON.stringify(secret)} 2>/dev/null || echo refused`;
-    const server = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, serverGrantsOf(build.fenceGrants), root);
+    const server = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, serverGrantsOf(build.fenceGrants));
     expect(spawnSync(server.file, server.args, { cwd: root, encoding: "utf8", env: { ...process.env, ...server.env } }).stdout.trim()).toBe("refused");
     // The build's own grants (its checkout read back) would have read it: the grant was the hole.
-    const leaky = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, build.fenceGrants, root);
+    const leaky = sandboxedSpawn("/bin/sh", ["-c", read], serverDenies, build.fenceGrants);
     expect(spawnSync(leaky.file, leaky.args, { cwd: root, encoding: "utf8", env: { ...process.env, ...leaky.env } }).stdout.trim()).toBe("build-written");
   });
 

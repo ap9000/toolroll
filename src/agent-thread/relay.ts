@@ -20,7 +20,7 @@ export type FlexibleRelayRefusal = { ok: false; reason: "not-available" | "inval
 
 const START_WORDS = Object.freeze({ "not-available": FLEXIBLE_UNAVAILABLE, "invalid-request": "That isn't a thread Toolroll can start a sign-in relay for. Nothing was started.", "thread-unknown": "There's no such thread, or it isn't ready.", "no-state-folder": "Toolroll's state folder can't be found, so its sign-in relay can't start." } as const);
 const refuse = (reason: keyof typeof START_WORDS): FlexibleRelayRefusal => ({ ok: false, reason, message: START_WORDS[reason] });
-export const relayUrlInside = (port: number, _platform: NodeJS.Platform = process.platform): string => `http://127.0.0.1:${port}`;
+export const relayUrlInside = (port: number): string => `http://127.0.0.1:${port}`;
 
 type CallReason = "threads-off" | "unsettled" | "check-failed" | "credential-header" | "header" | "beta" | "route" | "too-many" | "no-turn" | "billing-mismatch" | "no-sign-in" | "sign-in-refused" | "body-too-large" | "body" | "model" | "max-tokens" | "server-tool" | "server-fetch";
 export const RELAY_CALL_ANSWERS: Readonly<Record<CallReason, { status: number; type: string; message: string }>> = Object.freeze({

@@ -262,7 +262,7 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     const unproven = { ...FLEXIBLE_PROVEN, claude: { ...FLEXIBLE_PROVEN.claude, full: { offered: false as const, why: "not proven here" } } };
     expect(await s.beginFlexibleThreadTurn(world.store, opened.sessions, { turn: m1.turn, message: "Fix the README", launcher, clock: () => L_NOW, proven: unproven as typeof FLEXIBLE_PROVEN })).toMatchObject({ ok: false });
     expect(proxies).toHaveLength(0); expect(launcher.open()).toBe(0); expect(flexibleTurn(world.store, m1.turn)?.status).toBe("withdrawn");
-    const shown = fn.flexibleThreadNetwork(world.store, world.project); if ("ok" in shown) throw new Error("network");
+    const shown = fn.flexibleThreadNetwork(); if ("ok" in shown) throw new Error("network");
     world.store.setProjectNetwork(world.project, { mode: "allowlist", hosts: ["added.example.com"], loopback: "proxy-only" }, "pat", L_NOW);
     const m2 = admitFlexibleTurn(world.store, { thread: T1, starter: { name: "pat", generation: world.store.accountOf("pat")!.generation }, digest, level: "full", freshProof: false, provider: "claude", model: "claude-sonnet-4-5", billing: "subscription", requestKey: "m-2", holder: opened.sessions.holder, clock: () => L_NOW }); if (!m2.ok) throw new Error(m2.message);
     expect(await s.beginFlexibleThreadTurn(world.store, opened.sessions, { turn: m2.turn, message: "Fix the README", launcher, clock: () => L_NOW, expectNetwork: fn.flexibleNetworkDigest({ ...shown, loopback: "proxy-only" }) })).toMatchObject({ ok: false, reason: "network-changed" });

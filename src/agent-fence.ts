@@ -21,7 +21,7 @@ import { storagePath } from "./storage-path.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
 import { ensureSecretsDir, legacyLoginFileOf, SECRETS_DIR, secretsDirOf } from "./login-secrets.js";
 
-export const ENGINE_IPC_DIR = "engine-ipc";
+const ENGINE_IPC_DIR = "engine-ipc";
 export const engineIpcDirOf = (stateDir: string): string => join(stateDir, ENGINE_IPC_DIR);
 export const engineCliSocketOf = (stateDir: string): string => join(engineIpcDirOf(stateDir), "cli.sock");
 
@@ -40,14 +40,14 @@ const SECRETS_AND_ENGINE_IPC = new Set([RUNNER_PROCESS_DIR, "backups", SECRETS_D
 
 /** Beside the database: detached run hosts' folder (run-host.ts RUN_HOSTS_DIR), the update's staged runtimes and its
  * control files (toolroll-update.ts, update-primitives.ts). Named here so the fence needs neither module. */
-export const RUN_HOSTS_DIR = "run-hosts";
-export const UPDATE_STAGE_DIR = "staged-upgrades";
-export const UPDATE_CONTROL_FILES = Object.freeze(["toolroll-update.json", "toolroll-update.last.json", "worker-adoption.json"] as const);
+const RUN_HOSTS_DIR = "run-hosts";
+const UPDATE_STAGE_DIR = "staged-upgrades";
+const UPDATE_CONTROL_FILES = Object.freeze(["toolroll-update.json", "toolroll-update.last.json", "worker-adoption.json"] as const);
 
 /** Folders beside the database that hold files Toolroll writes for one launch, or runs' evidence: denied whatever the
  * state folder is called (agentFence), and made first. coding-context: coding sessions' skills (serve.ts);
  * code-map-delivery: builds' code maps (code-map-admission.ts deliveryRoot). An `evidence` folder there is denied too. */
-export const RESERVED_STATE_FOLDERS = ["coding-context", "code-map-delivery"] as const;
+const RESERVED_STATE_FOLDERS = ["coding-context", "code-map-delivery"] as const;
 
 /** The folder beside the database that holds Flexible threads' own folders (flexible-thread.ts). */
 export const FLEXIBLE_THREADS_DIR = "threads";
@@ -494,7 +494,7 @@ export type RunFolders = { root: string; own: string | null; also?: string[];
   alsoOwn?: string[] };
 /** The prefixes of every launch's private folders: its tools' config and a Codex build's own home (and a check's). */
 export { RUN_FOLDER_PREFIXES };
-export { HOME_PERSISTENCE, PROTECTED_DIRS, PROTECTED_FILES };
+export { PROTECTED_DIRS, PROTECTED_FILES };
 
 export function runFolders(own: string | null, root?: string): RunFolders {
   // The system's own roots (not one a caller names): on a Mac, checks' launch folders are under the short one too.
@@ -504,12 +504,12 @@ export function runFolders(own: string | null, root?: string): RunFolders {
 
 /** Where a check's launch folder is made on a Mac: a short shared folder, so its TMPDIR leaves room for a unix socket
  * path (about 104 bytes). */
-export const CHECK_LAUNCH_ROOT_MACOS = "/private/tmp";
+const CHECK_LAUNCH_ROOT_MACOS = "/private/tmp";
 /** The folder a check's launch folder is made in: on a Mac the short one, elsewhere the system temp folder. */
 export const checkLaunchRoot = (): string => process.platform === "darwin" && existsSync(CHECK_LAUNCH_ROOT_MACOS) ? CHECK_LAUNCH_ROOT_MACOS : tmpdir();
 
 /** Every root launch folders are made under (the system temp folder, and on a Mac the short shared one). */
-export const runRoots = (folders: RunFolders): string[] => [folders.root, ...(folders.also ?? [])];
+const runRoots = (folders: RunFolders): string[] => [folders.root, ...(folders.also ?? [])];
 
 /**
  * What a fence gives back beside its denied paths. `readOnly` is read, never written (other tasks' git metadata, the
@@ -565,7 +565,7 @@ export type FenceGrants = { guard?: GuardPaths; readOnly: string[]; readable: st
    * read-back of a folder that holds write paths would leave them read-only; naming the parts keeps them writable. */
   ownReadBack?: string[] };
 
-export { isWritesMode, WRITES_DEFAULT, type WritesMode } from "./writes-mode.js";
+export { WRITES_DEFAULT, type WritesMode } from "./writes-mode.js";
 
 /**
  * The only places a `workspace` build writes: `subpaths`, each a folder (or file) writable whole, and `prefixes`, a file
@@ -574,7 +574,7 @@ export { isWritesMode, WRITES_DEFAULT, type WritesMode } from "./writes-mode.js"
  */
 export type WriteAllowlist = { subpaths: string[]; prefixes: WritePrefix[] };
 /** A file or folder named by `path` followed by what `suffix` (a regular expression, anchored at its end) allows. */
-export type WritePrefix = { path: string; suffix: string };
+type WritePrefix = { path: string; suffix: string };
 
 /** Claude's transcript folder for a working folder: its path with every character but a letter or digit made `-`
  * (Claude Code's own naming; a name over 200 characters gets a suffix, so it is granted by prefix). */
@@ -902,7 +902,7 @@ function worktreeGitDir(worktree: string): string | null {
 
 /** Where the operator's own Codex keeps its state, as Toolroll's own process resolves it (its CODEX_HOME, else
  * ~/.codex), spelled and resolved: never the home folder or one above it, nor one holding the launch's checkout. */
-export function operatorCodexHomes(home: string, worktree: string | null = null, env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+function operatorCodexHomes(home: string, worktree: string | null = null, env: Readonly<Record<string, string | undefined>> = process.env): string[] {
   const named = env["CODEX_HOME"];
   const candidates = [join(home, ".codex"), ...(named !== undefined && isAbsolute(named) ? [named] : [])].flatMap(path => [path, resolvedPath(path)]);
   // On Linux a missing path would be stubbed into being for the launch: there, only one that is there.
@@ -912,7 +912,7 @@ export function operatorCodexHomes(home: string, worktree: string | null = null,
 
 /** Where each task's Codex sessions are kept between its launches, beside the database (agentFence denies the
  * folder to every launch). */
-export const CODEX_SESSIONS_DIR = "codex-sessions";
+const CODEX_SESSIONS_DIR = "codex-sessions";
 /** Where each task's Pi sessions are kept between its launches, beside the database (denied to every launch). */
 export const PI_SESSIONS_DIR = "pi-sessions";
 /** The kept-sessions folder's name for one task: its database's own workspace id (random, made with the database, so a
@@ -1066,7 +1066,7 @@ export function codexPool(pool: CheckoutPool, list: (path: string) => string[] =
  * path is left alone. Residual, where a caller grants the kept folders (codexPool): an entry made after launch in one
  * isn't denied until the next launch. containerReadBack grants only the `deny` entries, so it has no such residual.
  */
-export function splitAround(roots: readonly string[], needed: readonly string[], list: (path: string) => string[] = path => readdirSync(path)): { read: string[]; deny: string[] } {
+function splitAround(roots: readonly string[], needed: readonly string[], list: (path: string) => string[] = path => readdirSync(path)): { read: string[]; deny: string[] } {
   const deny = new Set<string>();
   const read = new Set<string>();
   const visited = new Set<string>();
@@ -1087,7 +1087,7 @@ export function splitAround(roots: readonly string[], needed: readonly string[],
 
 /** Secret-looking names denied by pattern inside a folder `flattened` makes read-only, so one written there after
  * launch is denied too (the database and its journals, tokens, login and other text files). */
-export const SPLIT_SECRET_PATTERNS = ["orders.db*", "*token*", "up-login*", "*.txt", "*secret*", "*password*", "*credential*", "*.pem", "*.key"] as const;
+const SPLIT_SECRET_PATTERNS = ["orders.db*", "*token*", "up-login*", "*.txt", "*secret*", "*password*", "*credential*", "*.pem", "*.key"] as const;
 
 /**
  * A fence as plain denied and read-only paths, for a sandbox that can't
@@ -1137,7 +1137,7 @@ export function flattened(fence: readonly string[], grants: FenceGrants = NO_GRA
  * `codex sandbox` on macOS, test/attacks/fence-skills.test.ts), so neither the folder's listing nor a sibling made
  * after launch is read. An exact folder (a direct chat's clone) is still split by `flattened`.
  */
-export function exactFileReads(grants: FenceGrants): string[] {
+function exactFileReads(grants: FenceGrants): string[] {
   return (grants.exactFiles ?? []).filter(path => grants.readable.includes(path) && !inStorage(path, grants.protectedStorage ?? []) && exactEntryValid(path, grants));
 }
 
@@ -1198,7 +1198,7 @@ export function linuxFenceAvailable(platform: NodeJS.Platform = process.platform
 }
 
 /** A launch must name the supervisor's database. Recheck pinned files before passing them to the guard. */
-export function sandboxedSpawn(file: string, args: readonly string[], _fence: readonly string[], grants: FenceGrants = NO_GRANTS, _cwd?: string, _temp?: string) {
+export function sandboxedSpawn(file: string, args: readonly string[], _fence: readonly string[], grants: FenceGrants = NO_GRANTS) {
   if (promisedLimit({ grants })) throw Error(APPROVE_AGAIN);
   if (!grants.guard) throw Error(GUARD_REFUSAL);
   const valid = exactFileReads(grants);

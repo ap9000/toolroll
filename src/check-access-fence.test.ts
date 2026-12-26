@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { claudeProjectFolder, NO_GRANTS, signInGrants } from "./agent-fence.js";
+import { claudeProjectFolder, signInGrants } from "./agent-fence.js";
 
 let dir: string, home: string, checkout: string;
 beforeEach(() => {
@@ -52,7 +52,7 @@ test("only a name that is itself is granted: never a link, a hard link to someth
 });
 
 test("the home configuration is denied by name under policy v1, there or not: a build started while ~/.codex is absent can't read or make it", async () => {
-  const { fenceGrants, taskBoundary } = await import("./agent-fence.js");
+  const { taskBoundary } = await import("./agent-fence.js");
   rmSync(join(home, ".codex"), { recursive: true });
   const boundary = taskBoundary({ worktree: checkout, provider: "command", home });
   expect(boundary.homeNames).toContain(join(home, ".codex"));

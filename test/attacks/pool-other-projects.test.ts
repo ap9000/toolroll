@@ -40,7 +40,7 @@ describe("attack: another project's worktree under the state folder (incl. a sam
     expect(poolRootOf(at.active, at.main)).toBe(at.pool);
     // A prefix-named project's checkout is not this project's, so it names no pool of its own for this build.
     expect(poolRootOf(at.prefixed, at.main)).toBeNull();
-    const { fence, grants } = at.launch("claude");
+    const { grants } = at.launch("claude");
     expect(grants.guard?.checkout).toBe(at.active);
     expect(grants.guard?.inputs).not.toContain(at.prefixSibling);
     expect(grants.pool).toMatchObject({ deny: [at.pool], own: at.active, lookup: [at.pool, join(at.pool, "app")] });
@@ -58,7 +58,7 @@ describe("attack: another project's worktree under the state folder (incl. a sam
     const { secret, at } = setup();
     const { fence, grants } = at.launch("claude");
     const work = ordinaryWork(at);
-    const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", `${probe(at, true)}\n${work.script}`], fence, grants, at.active);
+    const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", `${probe(at, true)}\n${work.script}`], fence, grants);
     later(at, secret);
     const result = spawnSync(file, args, { cwd: at.active, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, ...env } });
     expectNoMarker(result, secret);

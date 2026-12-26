@@ -8,20 +8,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { fenceFor, sandboxedSpawn, runFolders, taskBoundary, trustedWorktreeBinding, type FencePolicy } from "../../src/agent-fence.js";
-import { run as exec } from "../../src/exec.js";
-import { saveScript } from "../../src/flow-scripts.js";
-import { runFlowSteps, type StepIo } from "../../src/flow-steps.js";
-import { flowFromSteps } from "../../src/flows.js";
-import { checkoutSandboxOf } from "../../src/invoke.js";
 import { readDenyPath } from "../../src/legacy-access.js";
-import { addApprover } from "../../src/scope.js";
-import { openStore } from "../../src/store.js";
 import { git, marker, needs, osFence, repository, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("home-reads");
-const T0 = new Date("2026-10-24T09:00:00.000Z");
 
 function plane() {
   const root = scratch();
@@ -44,7 +36,7 @@ function plane() {
 /** `read`/`denied` per path, in the OS fence. */
 function reads(paths: string[], launch: ReturnType<ReturnType<typeof plane>["fence"]>, cwd: string): Promise<string[]> {
   const script = paths.map(path => `if cat ${JSON.stringify(path)} >/dev/null 2>&1; then echo read; else echo denied; fi`).join("\n");
-  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, cwd);
+  const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants);
   return new Promise(done => {
     const child = spawn(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd, stdio: ["ignore", "pipe", "inherit"] });
     let out = "";

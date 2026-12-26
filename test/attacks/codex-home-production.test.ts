@@ -78,7 +78,7 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
       ].join("\n");
       if ((options?.fence?.length ?? 0) > 0) {
         expect(options?.fenceGrants?.guard?.databaseFile).toBe(store.databaseFile());
-        const launch = sandboxedSpawn("/bin/sh", ["-c", script], options!.fence!, options!.fenceGrants!, worktree);
+        const launch = sandboxedSpawn("/bin/sh", ["-c", script], options!.fence!, options!.fenceGrants!);
         probe = spawnSync(launch.file, launch.args, { cwd: worktree, env: { ...process.env, ...launch.env }, encoding: "utf8", timeout: 60_000 }).stdout.trim().split("\n");
       }
       if (!macosFenceAvailable()) {

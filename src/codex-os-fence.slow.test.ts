@@ -49,7 +49,7 @@ describe.runIf(macosFenceAvailable())("a Codex build inside the macOS sandbox", 
     }).fenceGrants;
   };
   const inside = (script: string, given: FenceGrants, file = "/bin/sh", args = ["-c", script]) => {
-    const launch = sandboxedSpawn(file, args, [], given, dir);
+    const launch = sandboxedSpawn(file, args, [], given);
     return spawnSync(launch.file, launch.args, { cwd: dir, env: { ...process.env, ...launch.env }, encoding: "utf8", timeout: 30_000 });
   };
 

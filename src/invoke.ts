@@ -80,7 +80,7 @@ import { buildCacheEnv, buildCacheFolder, checkoutBuildCacheFolder, codexSession
 import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-deps.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
-import { providerOnlyNetwork, repositoryEcosystems, resolveNetwork, type startEgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
+import { providerOnlyNetwork, repositoryEcosystems, resolveNetwork, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { projectHelpers } from "./project-helpers.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, codexCertificates, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
@@ -1046,7 +1046,7 @@ export async function invokeAgent(
     const serverDenies = [...fence, ...serverUntrusted.filter(path => existsSync(path)).map(path => realpathSync(path))];
     // Pinned: the server fence this attempt launched with, a copy, whatever changes later (C11).
     const pinned = structuredClone(serverGrants());
-    if (macosFenceAvailable() || linuxFenceAvailable()) serverFence = (file, args, cwd) => sandboxedSpawn(file, args, serverDenies, pinned, cwd);
+    if (macosFenceAvailable() || linuxFenceAvailable()) serverFence = (file, args) => sandboxedSpawn(file, args, serverDenies, pinned);
     serverMustBeFenced = true;
   }
   // Windows retains the provider's own profile or the operator's explicit opt-in.
@@ -2222,9 +2222,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
  * database writable. A command without protection cannot run.
  */
 export function fencedCheckoutCommands(store: Store, repo: string, checkout: string, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void,
-  /** Tests only: where an approved host's request goes (egress.ts); the hosts allowed are still `network`'s alone. */
-  upstream: EgressUpstream = {}): Runner {
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, stampRuns: readonly number[] = [], customEvidenceRoot: string | null = null, beforeLaunch?: () => void): Runner {
   if (inner !== runCommand) return beforeLaunch === undefined ? inner : (file, args, options) => { beforeLaunch(); return inner(file, args, options); };
   return async (file, args, options) => {
     beforeLaunch?.();
@@ -2291,7 +2289,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.
       const signIns = access !== "sign-ins" ? null : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
-        : await signInsLaunch(temp, checkout, network, process.platform, undefined, upstream);
+        : await signInsLaunch(temp, checkout, network);
       if (signIns !== null && "problem" in signIns) return { code: 1, stdout: "", stderr: `${signIns.problem}\n`, timedOut: false, notFound: false };
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
@@ -2659,11 +2657,8 @@ export function keychainSignIns(platform: NodeJS.Platform = process.platform, re
   return env;
 }
 
-/** Tests only: how a check's proxy finds and reaches an approved host. It can't approve one. */
-type EgressUpstream = Pick<Parameters<typeof startEgressProxy>[0], "lookup" | "connect">;
-
 export async function signInsLaunch(_temp: string, checkout: string, policy: NetworkProfile, platform: NodeJS.Platform = process.platform,
-  keychain: () => Record<string, string> = () => keychainSignIns(platform), _upstream: EgressUpstream = {}): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
+  keychain: () => Record<string, string> = () => keychainSignIns(platform)): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
   if (!signInsAvailable(platform) || policy.mode !== "open") return { problem: "Sign-ins can't be shared with checks here, so nothing ran." };
   const home = homedir();
   const grants = signInGrants(home, checkout, platform);
@@ -2717,7 +2712,7 @@ export function checkoutRunner(store: Store, repo: string, checkout: string, inn
  * lists now; mach services only those all of them sealed and the project still lists. A result with
  * no readable approval counts as v1 with nothing listed.
  */
-export function checkoutSandboxOf(store: Store, repo: string, runIds: readonly number[]): LaunchSandbox {
+function checkoutSandboxOf(store: Store, repo: string, runIds: readonly number[]): LaunchSandbox {
   const sealed = runIds.map(id => {
     const taskRef = store.getRun(id)?.taskRef;
     const ref = taskRef === undefined ? null : store.refForId(taskRef);

@@ -13,8 +13,8 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { fenceFor, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
-import { git, needs, repository, seatbelt, underSandbox, useScratch, write } from "./harness.js";
+import { NO_GRANTS, sandboxedSpawn } from "../../src/agent-fence.js";
+import { needs, seatbelt, underSandbox, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("terminals");
 const PYTHON = spawnSync("python3", ["-c", "import pty, fcntl"], { stdio: "ignore", timeout: 30_000 }).status === 0;
@@ -121,7 +121,7 @@ for label, opener in (("stdin", lambda: 0), ("/dev/tty", lambda: os.open("/dev/t
     // Positive control: unsandboxed, on its controlling terminal, it types.
     const bare = await onTerminal("python3", ["-I", probe], {}, root);
     expect(bare.out).toContain("stdin TIOCSTI typed");
-    const { file, args, env } = sandboxedSpawn("python3", ["-I", probe], [], { ...NO_GRANTS, guard: { databaseFile: write(join(root, "state", "orders.db"), "db") } }, root);
+    const { file, args, env } = sandboxedSpawn("python3", ["-I", probe], [], { ...NO_GRANTS, guard: { databaseFile: write(join(root, "state", "orders.db"), "db") } });
     const fenced = await onTerminal(file, args, env, root);
     expect(fenced.out).toContain("stdin TIOCSTI refused 1");
     expect(fenced.out).toContain("/dev/tty TIOCSTI refused 1");
@@ -132,7 +132,7 @@ for label, opener in (("stdin", lambda: 0), ("/dev/tty", lambda: os.open("/dev/t
     needs(ctx, seatbelt());
     const root = scratch();
     const script = `(exec 3</dev/tty) 2>/dev/null && echo has-terminal || echo no-terminal`;
-    const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", script], [], { ...NO_GRANTS, guard: { databaseFile: write(join(root, "state", "orders.db"), "db") } }, root);
+    const { file, args, env } = sandboxedSpawn("/bin/sh", ["-c", script], [], { ...NO_GRANTS, guard: { databaseFile: write(join(root, "state", "orders.db"), "db") } });
     // Toolroll on a terminal (a console started from one): it spawns the launch the plain way, as exec.ts does.
     const parent = write(join(root, "parent.cjs"), `const { execFile } = require("node:child_process");
 execFile(${JSON.stringify(file)}, ${JSON.stringify(args)}, { env: { ...process.env, ...${JSON.stringify(env)} } }, (error, stdout, stderr) => { process.stdout.write("child:" + stdout + stderr); });`);

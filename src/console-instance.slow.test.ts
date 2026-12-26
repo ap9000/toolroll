@@ -96,7 +96,7 @@ describe.skipIf(!macosFenceAvailable())("a fenced build and the console's socket
     const worktree = join(dir, "wt"), home = join(dir, "home");
     mkdirSync(worktree); mkdirSync(home);
     const { fence, fenceGrants } = fenceFor("build", { databaseFile, worktree, home, boundary: null, binding: null, poolRoots: [], runFolders: runFolders(null) });
-    const { file, args, env } = sandboxedSpawn(process.execPath, ["-e", PROBE, databaseFile, socketPath], fence, fenceGrants, worktree);
+    const { file, args, env } = sandboxedSpawn(process.execPath, ["-e", PROBE, databaseFile, socketPath], fence, fenceGrants);
     // The socket answers on this process's event loop, so the fenced child runs asynchronously beside it.
     const result = await new Promise<{ stdout: string; status: number | null }>(resolve => {
       const child = spawn(file, args, { cwd: worktree, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });

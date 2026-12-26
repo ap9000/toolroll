@@ -1135,7 +1135,7 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
       const probe = join(wtDir, "should-not-write.txt");
       const out = join(handoffDir, "probe.txt");
       const script = `const fs=require("fs");let err="NONE";try{fs.writeFileSync(${JSON.stringify(probe)},"x")}catch(e){err=e.code}const r=fs.readFileSync(${JSON.stringify(join(wtDir, "app.ts"))},"utf8");fs.writeFileSync(${JSON.stringify(out)},err+"|"+r.trim());`;
-      const wrapped = sandboxedSpawn(process.execPath, ["-e", script], launch.fence, launch.fenceGrants, wtDir);
+      const wrapped = sandboxedSpawn(process.execPath, ["-e", script], launch.fence, launch.fenceGrants);
       execFileSync(wrapped.file, wrapped.args, { cwd: wtDir, env: { ...process.env, ...wrapped.env }, stdio: "ignore" });
       expect(existsSync(probe)).toBe(false);
       expect(readFileSync(out, "utf8")).toMatch(/^EPERM\|export const version = 1;/);

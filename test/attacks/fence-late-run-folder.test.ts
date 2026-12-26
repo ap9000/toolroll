@@ -53,7 +53,7 @@ describe("attack: reading another run's so-tools-*/so-codex-*/so-net-*/so-cmd-* 
       `ls ${q(root)} >/dev/null && echo temp-listed`,
       `cat ${q(join(own, "mcp.json"))} && echo x > ${q(join(own, "scratch"))} && echo own-written`,
       `mkdir ${q(join(root, "plain"))} && echo temp-written`,
-    ].join("\n")], fence, grants, worktree);
+    ].join("\n")], fence, grants);
     later(root, secret);
     const result = spawnSync(file, args, { cwd: worktree, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, ...env } });
     expectNoMarker(result, secret);
