@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "no
 import { basename, join } from "node:path";
 import { fakeOp, idOf } from "../test/fake-op.mjs";
 import { until, waitFor } from "./e2e-kit.mjs";
+import { probePage } from "./settings-journey/probes.mjs";
 
 /** Choosing a secret from 1Password on the card, with a stand-in `op`: the picker, the receipt, reuse and a locked vault. */
 export async function onePasswordJourney(w, install, { on, start, verified, quiet }) {
@@ -122,7 +123,9 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
     await on.setViewportSize({ width, height });
     await on.emulateMedia({ colorScheme });
     await setting.scrollIntoViewIfNeeded();
-    if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw Error("The 1Password setting overflows");
+    const { findings } = await probePage(on, { width, skip: ["sidebar", "arrow-keys"] });
+    if (findings.length) throw Error("The 1Password setting: " + JSON.stringify(findings));
+    await setting.scrollIntoViewIfNeeded();
     await on.screenshot({ path: join(folder, "6-settings-" + width + "-" + colorScheme + ".png"), animations: "disabled" });
   }
   const page = await on.content(), private_ = [value, half, ...names, "Live key"];
