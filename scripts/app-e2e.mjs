@@ -1102,10 +1102,16 @@ async function reviewFromHome(id) {
     if (streams.length > 0) throw new Error(`the password approval's page opened a live connection: ${streams.join(", ")}`);
   } finally { page.off("request", heard); }
 }
-async function approveOnPage(id, effort = null) {
+async function openPlan(id) {
   await watchHydration(page);
   await page.goto(`${base}/t/${id}`);
   await untilHydrated(page);
+}
+async function approveOnPage(id, effort = null) {
+  await openPlan(id);
+  return approveLoadedPlan(id, effort);
+}
+async function approveLoadedPlan(id, effort = null) {
   const form = page.locator("form[data-task-approval]");
   await form.waitFor({ timeout: 15_000 });
   if (effort) {
@@ -1143,14 +1149,22 @@ async function theCompletion(on, id, what = "the completion") {
 /** Wait for a task's build to finish with its checks passed; returns the run. */
 /** `after`: a build that ended before (a stopped one) is not the answer; wait for a later one. */
 async function builtAndChecked(id, timeoutMs = 600_000, after = 0) {
-  const run = await until(`${id} to be built`, async () => { const one = latestBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs, everyMs: 5000 });
+  const seen = () => JSON.stringify(rows(`SELECT t.state, s.approved_at, c.lease_generation, c.runner, c.released_by,
+    r.id AS run, r.outcome, r.finished_at, k.status AS check_status, k.exit_code, b.state AS review
+    FROM task t JOIN task_ref f ON f.external_id = t.id
+    LEFT JOIN task_scope s ON s.task_id = t.id
+    LEFT JOIN claim c ON c.task_ref = f.id
+    LEFT JOIN run r ON r.task_ref = f.id AND r.role = 'builder'
+    LEFT JOIN run_check k ON k.run = r.id LEFT JOIN build_review b ON b.run = r.id
+    WHERE t.id = '${id}' ORDER BY c.lease_generation DESC, r.id DESC LIMIT 1`)[0] ?? "task missing");
+  const run = await until(`${id} to be built`, async () => { const one = latestBuild(id); return one?.finished_at && one.id > after ? one : null; }, { timeoutMs, everyMs: 5000, seen });
   if (run.outcome !== "built") {
     const all = rows(`SELECT r.id, r.outcome, r.reason FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id`);
     throw new Error(`${id}'s build ended ${run.outcome}: ${all.map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${one.reason})` : ""}`).join(", ")}`);
   }
-  await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000 });
+  await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 180_000, everyMs: 3000, seen });
   // The automatic review settles after the task is done; a page opened before it carries no decision yet.
-  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
+  await until(`${id}'s review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500, seen });
   return run;
 }
 
@@ -1384,17 +1398,20 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
   return { revision: child, change: reason.replace(/\s+/g, " ").slice(0, 240), run: built.id };
 });
 
-/** Press a key with nothing focused (shortcuts sleep in text fields), counting the posts it makes. */
+/** Press a key with nothing focused (shortcuts sleep in text fields). */
 async function pressKey(key) {
   // WorkspaceApp installs shortcuts before its later effect queues workspace-rendered, even on a slow load.
   await untilHydrated(page);
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+  await page.keyboard.press(key);
+}
+
+/** Keep listening until the next page is ready, including requests made during navigation. */
+async function observePosts(action) {
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", counted);
-  await page.keyboard.press(key);
-  await page.waitForTimeout(400);
-  page.off("request", counted);
+  try { await action(); } finally { page.off("request", counted); }
   return posts;
 }
 
@@ -1411,10 +1428,11 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   if (!/Approve or Accept/.test(list) || !/Send back/.test(list) || !/Retry/.test(list)) throw new Error(`the shortcuts list says: ${list.slice(0, 300)}`);
   await page.keyboard.press("Escape");
   // A press key with no such button on the page presses nothing.
-  const nothing = [...await pressKey("a"), ...await pressKey("r"), ...await pressKey("b")];
+  const nothing = await observePosts(async () => {
+    for (const key of ["a", "r", "b"]) await pressKey(key);
+    await Promise.all([page.waitForURL(/\/tasks\/new/), pressKey("n")]);
+  });
   if (nothing.length > 0) throw new Error(`a key with no button posted: ${nothing.join(", ")}`);
-  // n: New task.
-  await Promise.all([page.waitForURL(/\/tasks\/new/), pressKey("n")]);
   await page.fill('form[action="/tasks/add"] textarea[name="title"]', "Add a greet function to src/greet.js, with a test");
   await Promise.all([page.waitForNavigation(), page.click('form[action="/tasks/add"] button.k-send')]);
   const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
@@ -1424,9 +1442,12 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   await gotoSettled(page, `${base}/t/${id}`);
   await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
   // Wait for the approval workspace too. A shortcut must never submit the password form.
-  const first = await pressKey("a");
+  const first = await observePosts(async () => {
+    await pressKey("a");
+    await openPlan(id);
+  });
   if (first.length > 0) throw new Error(`a posted on a password page: ${first.join(", ")}`);
-  await approveOnPage(id);
+  await approveLoadedPlan(id);
   await builtAndChecked(id);
   await watchHydration(page);
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
@@ -1435,11 +1456,11 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
   // a: presses the one completion (Finish task or Accept result), one request.
   await theCompletion(page, id, "before pressing a");
-  const accepted = page.waitForNavigation({ timeout: 30_000 });
-  const posts = await pressKey("a");
-  await accepted;
+  const posts = await observePosts(async () => {
+    await Promise.all([page.waitForNavigation({ timeout: 30_000 }), pressKey("a")]);
+    await until("the task to read complete", async () => (await page.locator('[data-task-status][data-work-status="assignment-complete"]').count()) > 0, { timeoutMs: 15_000, everyMs: 500 });
+  });
   if (posts.length !== 1 || posts[0] !== `/t/${id}/complete`) throw new Error(`a on the result posted: ${posts.join(", ") || "nothing"}`);
-  await until("the task to read complete", async () => (await page.locator('[data-task-status][data-work-status="assignment-complete"]').count()) > 0, { timeoutMs: 15_000, everyMs: 500 });
   return { task: id };
 });
 
