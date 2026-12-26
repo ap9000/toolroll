@@ -3529,9 +3529,7 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
 
 // ------------------------------------------------------------------ old routine links, settings, search, signing out
 
-// Every named theme (design/themes/*.json) in light and dark repaints the window, the cards, the text and the borders,
-// not just the accent: each role's element on a real page, and its token in both the --tr and the --so layer, must read
-// differently from System in the same scheme. 0.9.183's themes changed little more than the accent on the web unnoticed.
+// Compare the painted elements and their tokens against the source palette in both schemes.
 await journey("console", SCRIPTED, "Themes: each theme repaints the window, cards, text and borders in light and dark, not just the accent", [], async () => {
   // The themes and the colors each must paint come from the generator itself (scripts/design-tokens.mjs), not a copy.
   const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
@@ -3550,17 +3548,25 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     ]);
     if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
   };
-  // Each role: the derived color it must show, the element a person sees it on, and the tokens that paint it in both layers.
+  const { colors } = JSON.parse(readFileSync(new URL("../design/tokens.json", import.meta.url), "utf8"));
   const ROLES = {
-    window: { color: "surface.window", element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
-    card: { color: "surface.cell", element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
-    text: { color: "text.primary", element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
-    border: { color: "separator", element: [".k-tb", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+    window: { color: "surface.window", element: [".so-rail", "background-color"] },
+    card: { color: "surface.cell", element: [".so-main-column", "background-color"] },
+    text: { color: "text.primary", element: [".so-workspace", "color"] },
+    border: { color: "separator", element: [".k-tb", "border-bottom-color"] },
   };
-  const rgb = hex => { const n = parseInt(hex.slice(1, 7), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; };
+  const phoneRoles = {
+    window: { color: "surface.window", element: [".so-workspace", "background-color"] },
+    card: ROLES.card, text: ROLES.text, header: { color: "surface.raised", element: [".so-ph", "background-color"] },
+  };
+  const rgb = value => {
+    if (value.startsWith("rgba(")) return `rgba(${value.slice(5, -1).split(",").map(Number).join(", ")})`;
+    const n = parseInt(value.slice(1, 7), 16);
+    return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
+  };
   // Settings is the same page whatever the world holds (Work and Chat change frame once there is work), freshly loaded. Every token is resolved to the
   // color it paints (a probe element resolves light-dark() for the page's scheme); an unset token resolves to nothing.
-  const sample = async () => {
+  const sample = async (targets = ROLES) => {
     await gotoSettled(page, `${base}/settings/general`);
     return page.evaluate(roles => {
       // The probe's parent has a colour no theme uses: a token that isn't a colour makes the probe inherit it, never a
@@ -3582,17 +3588,33 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
         if (prop.startsWith("border-bottom") && (parseFloat(style.borderBottomWidth) === 0 || style.borderBottomStyle === "none")) return "no border drawn";
         return null;
       };
-      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
+      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], color }]) => {
         const el = document.querySelector(selector);
         const why = el && unseen(el, prop);
         return [role, {
           element: !el ? `no ${selector}` : why ? `${why}: ${selector}` : getComputedStyle(el).getPropertyValue(prop),
-          ...Object.fromEntries(tokens.map(name => [name, resolve(name)])),
+          token: resolve("--tr-" + color.replace(".", "-")),
         }];
       }));
+      if (document.documentElement.dataset.theme === "system") {
+        for (const [role, native] of Object.entries({
+          "surface-input": "surface-field", "code-bg": "surface-field", "composer-control": "surface-raised",
+          "text-muted": "text-secondary", "text-placeholder": "text-secondary", "nav-text": "text-secondary", "nav-hover": "surface-raised",
+        })) {
+          const color = resolve("--tr-" + role);
+          if (!color.startsWith("rgb") || color !== resolve("--tr-" + native)) throw new Error(`System ${role} is ${color}, expected ${native}`);
+        }
+      }
       holder.remove();
       return { look: [document.documentElement.dataset.theme, document.documentElement.dataset.scheme], read };
-    }, ROLES);
+    }, targets);
+  };
+  const checkSystem = (mode, roles, sample) => {
+    if (sample.look.join("/") !== `system/${mode}`) throw new Error(`Settings shows ${sample.look.join("/")} after choosing System in ${mode}`);
+    for (const [role, values] of Object.entries(sample.read)) for (const [probe, value] of Object.entries(values)) {
+      const expected = rgb(colors[roles[role].color].web[mode]);
+      if (value !== expected) throw new Error(`System (${mode}): ${role} ${probe} reads ${value}, expected ${expected}`);
+    }
   };
   const failed = [], seen = {};
   for (const scheme of ["Light", "Dark"]) {
@@ -3603,9 +3625,14 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     await choose(theme("System"));
     const system = await sample();
     await shot(`theme-system-${mode}`);
-    if (system.look.join("/") !== `system/${mode}`) throw new Error(`Work shows ${system.look.join("/")} after choosing System in ${scheme}`);
-    for (const [role, values] of Object.entries(system.read)) for (const [probe, value] of Object.entries(values)) {
-      if (!value.startsWith("rgb")) throw new Error(`System (${scheme}): ${role} ${probe} reads ${value}`);
+    checkSystem(mode, ROLES, system);
+    const desktop = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      checkSystem(mode, phoneRoles, await sample(phoneRoles));
+      await shot(`theme-system-phone-${mode}`);
+    } finally {
+      if (desktop) await page.setViewportSize(desktop);
     }
     for (const one of themes) {
       await page.goto(`${base}/settings/general#appearance`);

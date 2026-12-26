@@ -1,5 +1,5 @@
 // Run from the repo root with node scripts/design-tokens.mjs.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -86,17 +86,6 @@ export function derivedChrome(colors, mode) {
     "separator": mixHex(surfaces["surface.cell"], text, mode === "dark" ? 0.2 : 0.24),
   };
 }
-// Where each derived role lands in the web's two layers (--tr, and the older --so names most pages still read).
-const webChrome = {
-  "surface.window": ["--tr-surface-window", "--so-ground"],
-  "surface.cell": ["--tr-surface-cell", "--so-paper", "--so-nav-current"],
-  "surface.raised": ["--tr-surface-raised", "--so-raised"],
-  "surface.field": ["--tr-surface-field", "--so-soft"],
-  "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"],
-  "text.muted": ["--so-muted"],
-  "text.placeholder": ["--so-placeholder"],
-  "separator": ["--tr-separator", "--so-line"],
-};
 
 export function checkContrast(source) {
   for (const mode of variants) {
@@ -104,9 +93,14 @@ export function checkContrast(source) {
     for (const surface of ["window","cell","raised","field","content"]) {
       const bg = get("surface." + surface);
       for (const key of ["text.primary","text.secondary","tint.action"]) requireAA(mode + " " + key, get(key), bg);
+      if (contrast(composite(get("separator"), bg), bg) < 1.3) throw new Error(mode + " separator vanishes on " + surface);
       requireAA(mode + " selection", get("text.primary"), composite(get("selection"), bg));
-      for (const diff of ["diff.added","diff.removed"]) requireAA(mode + " " + diff, get(diff), composite(get(diff+"Fill"),bg));
+      for (const diff of ["diff.added","diff.removed"]) {
+        requireAA(mode + " " + diff, get(diff), bg);
+        requireAA(mode + " " + diff, get(diff), composite(get(diff+"Fill"),bg));
+      }
     }
+    requireAA(mode + " focused placeholder", get("text.secondary"), mixHex(get("surface.field"), get("text.primary"), 0.03));
     requireAA(mode + " button", get("tint.onAction"), get("tint.action"));
   }
 }
@@ -131,10 +125,9 @@ function checkTheme(name, mode, colors) {
       requireAA(`${name} ${mode} themed text on ${key}`, chrome["text.primary"], bg);
       requireAA(`${name} ${mode} muted text on ${key}`, chrome["text.muted"], bg);
     }
-    // Placeholders sit in fields and the composer, whose fill is translucent (webCompatibility.composer, the same as
-    // field) and is stacked twice in Lead chat; focus lifts it a further 3% toward the text (kit.css
-    // .k-composer:focus-within). AA on every one of those.
-    const fill = tokens.webCompatibility.composer[mode === "dark" ? 1 : 0];
+    // Named themes stack the translucent input fill twice in Lead chat. Focus lifts it a further
+    // 3% toward the text (kit.css .k-composer:focus-within). Check AA at every step.
+    const fill = tokens.namedWebRoles["surface-input"][mode === "dark" ? 1 : 0];
     for (const key of [...derivedSurfaceKeys, "surface.content"]) {
       const once = composite(fill, key === "surface.content" ? colors[key] : surfaces[key]), twice = composite(fill, once);
       for (const [where, bg] of [["composer", once], ["stacked composer", twice], ["focused composer", mixHex(twice, chrome["text.primary"], 0.03)]]) {
@@ -190,7 +183,7 @@ export function loadThemes(sources = themeSources()) {
   });
 }
 
-const ref = key => `var(--so-${key})`;
+const ref = key => `var(--tr-${key})`;
 function block(selector, vars) {
   return [selector + " {", ...Object.entries(vars).map(([key,v]) => `  ${key}: ${v};`), "}"].join("\n");
 }
@@ -205,20 +198,17 @@ function web(themes) {
   }
   light["--tr-shadow-float"] = tokens.floatingShadow.light;
   dark["--tr-shadow-float"] = tokens.floatingShadow.dark;
-  for (const [key, value] of Object.entries(tokens.webCompatibility)) {
-    const [day, night] = Array.isArray(value) ? value : [value];
-    if (day !== null) light["--so-"+key] = day;
-    if (night !== undefined) dark["--so-"+key] = night;
+  for (const [key, value] of Object.entries(tokens.webRoles)) {
+    // A fixed System color (e.g. Working text) must stay independent of a chosen accent.
+    const [day, night] = value.system ? variants.map(mode => tokens.colors[value.system].web[mode])
+      : Array.isArray(value) ? value : [value];
+    light["--tr-"+key] = day;
+    if (night !== undefined) dark["--tr-"+key] = night;
   }
   for (const [key, stack] of Object.entries(tokens.fonts)) light["--tr-font-"+key] = stack;
   for (const [key, size] of Object.entries(tokens.sizes)) light["--tr-"+key] = size + "px";
   for (const [key, ms] of Object.entries(tokens.motion)) light["--tr-motion-"+key] = ms + "ms";
-  for (const name of Object.keys(light).filter(k => /^--tr-(?:font|space|radius|phone|target|motion)-/.test(k))) {
-    light[name.replace("--tr-", "--so-")] = "var(" + name + ")";
-  }
-  // Keep existing kit geometry and type stable while clients adopt the shared scale.
-  light["--so-radius-card"] = "var(--tr-radius-group)";
-  const phone = {};
+  const phone = Object.fromEntries(Object.entries(tokens.webPhone).map(([key, value]) => ["--tr-"+key, value]));
   for (const [key, style] of Object.entries(tokens.typography)) {
     const name = "--tr-type-" + kebab(key);
     const font = "var(--tr-font-" + (style.mono ? "mono" : "sans") + ")";
@@ -226,34 +216,34 @@ function web(themes) {
     light[name] = type(style.weight, style.desktop, style.line);
     phone[name] = type(style.phoneWeight ?? style.weight, style.phone, style.phoneLine ?? style.line);
   }
-  for (const [key, alias] of Object.entries(tokens.webAliases)) {
-    if (!light["--so-"+alias]) throw new Error("Unknown alias " + alias);
-    light["--so-"+key] = ref(alias);
-  }
-  for (const [key, {size, weight, line, tracking}] of Object.entries(tokens.webCompatibilityType)) {
+  for (const [key, {size, weight, line, tracking}] of Object.entries(tokens.webTypography)) {
     const name = "typography-" + key;
-    light["--so-"+name] = `${ref(name+"-font-weight")} ${ref(name+"-font-size")}/${ref(name+"-line-height")} ${ref(name+"-font-family")}`;
-    light["--so-"+name+"-font-family"] = ref(key.startsWith("mono") ? "font-mono" : "font-sans");
+    light["--tr-"+name] = `${ref(name+"-font-weight")} ${ref(name+"-font-size")}/${ref(name+"-line-height")} ${ref(name+"-font-family")}`;
+    light["--tr-"+name+"-font-family"] = ref(key.startsWith("mono") ? "font-mono" : "font-sans");
     const parts = {"font-size":size+"px","font-weight":weight,"line-height":line};
     if (tracking !== undefined) parts["letter-spacing"] = tracking+"px";
     for (const [part, value] of Object.entries(parts)) {
-      light["--so-"+name+"-"+part] = value;
+      light["--tr-"+name+"-"+part] = value;
       utilities["text-"+key+(part === "font-size" ? "" : "--"+part)] = name+"-"+part;
     }
   }
   const tailwind = {"--font-sans": "var(--tr-font-sans)", "--font-mono": "var(--tr-font-mono)"};
   for (const [key, token] of Object.entries(utilities)) {
-    if (!light["--so-"+token]) throw new Error("Unknown utility token " + token);
+    if (!light["--tr-"+token]) throw new Error("Unknown utility token " + token);
     tailwind["--"+key] = ref(token);
   }
   const classic = {"--tr-surface-float":"var(--tr-surface-cell)", "--tr-backdrop":"none"};
   const comment = "/* " + header + " */";
+  // These controls stay the same across named palettes. Emit them once, outside the per-theme inline CSS.
+  const named = Object.fromEntries(Object.entries(tokens.namedWebRoles).map(([key, [day, night]]) =>
+    ["--tr-"+key, `light-dark(${day}, ${night})`]));
   const base = [
     comment, block("[data-scheme], :root", {"color-scheme":"light", ...light, "--tr-backdrop":"saturate(180%) blur(20px)"}),
     "@media (max-width: 760px) {", block("[data-scheme], :root", phone), "}",
     "@media (prefers-color-scheme: dark) {",
     block(':root:where(:not([data-theme="light"], [data-scheme="light"])), [data-scheme="auto"]', {"color-scheme":"dark", ...dark}), "}",
     block(':root[data-theme="dark"], [data-scheme="dark"]', {"color-scheme":"dark", ...dark}),
+    block(themes.slice(1).map(t => `[data-theme="${t.id}"]`).join(", "), named),
     block(':root[data-interface="classic"], [data-interface="classic"]', classic),
     "@media (prefers-reduced-transparency: reduce) {", block(":root, :root[data-theme], [data-scheme]", classic), "}",
     block(':root[data-accent="ink"]', {
@@ -274,7 +264,7 @@ function web(themes) {
       else if (key !== "tint") put(kebab(key),day[key],night[key]);
     }
     const lightChrome = derivedChrome(day, "light"), darkChrome = derivedChrome(night, "dark");
-    for (const [role, names] of Object.entries(webChrome)) for (const name of names) vars[name] = `light-dark(${lightChrome[role]}, ${darkChrome[role]})`;
+    for (const [role, color] of Object.entries(lightChrome)) vars["--tr-"+kebab(role)] = `light-dark(${color}, ${darkChrome[role]})`;
     const selector = `[data-theme="${id}"]`;
     palettes.push(block(selector, vars), block(selector+':not([data-accent="system"])', {
       "--tr-tint": `light-dark(${day.tint}, ${night.tint})`, "--tr-tint-action":"var(--tr-tint)",
@@ -284,10 +274,21 @@ function web(themes) {
     tables[id] = palettes.slice(-2).join("\n");
   }
   const css = blocks => blocks.join("\n") + "\n";
+  // Standalone documents have no stylesheet. Keep their small palette server-only.
+  const standalone = ["surface.window", "surface.cell", "surface.field", "text.primary", "text.secondary",
+    "separator", "tint.action", "tint.onAction", "diff.added", "diff.removed"];
+  const paint = Object.fromEntries(standalone.map(key => {
+    const { light, dark } = tokens.colors[key].web;
+    return [camel(key), `light-dark(${light},${dark})`];
+  }));
   return {
     "src/design/tokens.css": css(base),
     "src/design/palettes.ts": [
       "// " + header,
+      "export const systemPaint = " + JSON.stringify(paint, null, 2) + " as const;",
+      "export const systemWindow = " + JSON.stringify(tokens.colors["surface.window"].web) + " as const;",
+      "export const systemCell = " + JSON.stringify(tokens.colors["surface.cell"].web) + " as const;",
+      "export const onAction = " + JSON.stringify(tokens.colors["tint.onAction"].web) + " as const;",
       "export const paletteCSS: Readonly<Record<string, string>> = " + JSON.stringify(tables, null, 2) + ";",
       "export const previews = " + JSON.stringify(themes.map(({id,name,light,dark}) => {
         const colors = p => [p.tint,p["terminal.background"],p["terminal.foreground"],p["terminal.selection"],p["terminal.cursor"],...p["terminal.ansi"]];
@@ -495,6 +496,7 @@ export function verifyDesignFiles(files = designFiles()) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   for (const [path, content] of Object.entries(designFiles())) {
     const file = fileURLToPath(new URL(path, root));
+    if (existsSync(file) && readFileSync(file, "utf8") === content) continue;
     mkdirSync(dirname(file), {recursive:true});
     writeFileSync(file, content);
   }

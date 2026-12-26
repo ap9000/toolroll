@@ -42,7 +42,7 @@
   gap: 8px;
   margin: 0;
   padding: 16px;
-  background: var(--so-paper);
+  background: var(--tr-surface-cell);
 }
 .fl-page [data-workflow-picker] footer { position: sticky; bottom: 0; }
 [data-workflow-picker] .busy .k-face { visibility: hidden; }
@@ -93,7 +93,7 @@
 }
 [data-workflow-picker] .wf-row + .wf-row { border-top: 1px solid var(--tr-separator); }
 [data-workflow-picker] .wf-row:hover { background: var(--tr-selection); }
-[data-workflow-picker] .wf-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
+[data-workflow-picker] .wf-row:focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
 .wf-row > span { min-width: 0; overflow-wrap: anywhere; }
 .wf-row .wf-secondary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wf-row .k-i { transform: rotate(-90deg); color: var(--tr-text-secondary); flex: none; }

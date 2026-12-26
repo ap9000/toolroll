@@ -234,7 +234,7 @@ test("an empty project keeps an unsaved task draft and offers the task form when
 test("Work's stylesheets name no warning or attention colour and no hand-written colour: tokens only", () => {
   for (const file of ["home.css", "work.css"]) {
     const css = readFileSync(join(process.cwd(), "src/browser/views", file), "utf8");
-    expect(css, file).not.toMatch(/--so-warning|--so-attention|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+    expect(css, file).not.toMatch(/--tr-warning|--tr-needs|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   }
 });
 

@@ -1,3 +1,4 @@
+import { systemPaint as paint } from "./design/palettes.js";
 import { displayRuns, type RunModelChange } from "./run-model.js";
 import { structuredHandoffView, type AgentReport } from "./result-evidence-readers.js";
 import { sanitizeTranscriptLine } from "./live.js";
@@ -240,14 +241,13 @@ const link = (url: string): Html => /^https:\/\/[^\s"'<>]+$/.test(url) ? html`<a
 const filer = (who: Filer | null): Html => who === null || who.name === null ? html`automation` : who.kind === "person" ? html`${who.name}` : html`${who.name} (${who.kind})`;
 
 const EVIDENCE_PACK_CSS = `.evidence-pack{max-width:960px;min-width:0}.evidence-pack h1{margin:0}.evidence-pack h2{font-size:.9375rem;margin:24px 0 8px}.evidence-pack h3{font-size:.875rem;margin:16px 0 6px}` +
-  `.evidence-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline}.evidence-pack dl{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,1fr);gap:4px 16px;margin:0}` +
-  `.evidence-pack dt{color:var(--muted-foreground);font-size:.8125rem}.evidence-pack dd{margin:0;min-width:0;overflow-wrap:anywhere}.evidence-pack table{width:100%;border-collapse:collapse;font-size:.8125rem}` +
-  `.evidence-pack th,.evidence-pack td{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}.evidence-pack th{font-weight:500;color:var(--muted-foreground)}` +
+  `.evidence-pack dl{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,1fr);gap:4px 16px;margin:0}` +
+  `.evidence-pack dt{color:${paint.textSecondary};font-size:.8125rem}.evidence-pack dd{margin:0;min-width:0;overflow-wrap:anywhere}.evidence-pack table{width:100%;border-collapse:collapse;font-size:.8125rem}` +
+  `.evidence-pack th,.evidence-pack td{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid ${paint.separator};vertical-align:top;overflow-wrap:anywhere}.evidence-pack th{font-weight:500;color:${paint.textSecondary}}` +
   `.evidence-pack code{font-family:var(--font-mono);font-size:.75rem}.evidence-pack .files{margin:4px 0 0;padding-left:18px;font-family:var(--font-mono);font-size:.75rem}.evidence-pack .criteria{margin:0;padding-left:18px}.evidence-chain{font-size:.8125rem;margin:8px 0 0}` +
-  `.evidence-chain.ok strong{color:var(--success)}.evidence-table{overflow-x:auto}.evidence-foot{margin-top:24px;font-size:.75rem;color:var(--muted-foreground);overflow-wrap:anywhere}` +
+  `.evidence-chain.ok strong{color:${paint.diffAdded}}.evidence-table{overflow-x:auto}.evidence-foot{margin-top:24px;font-size:.75rem;color:${paint.textSecondary};overflow-wrap:anywhere}` +
   `@media(max-width:600px){.evidence-pack dl{grid-template-columns:minmax(0,1fr)}.evidence-pack dd{margin-bottom:6px}}` +
-  `@media print{.side,.tabbar,.mobile-top,.scope-bar,.banner,.evidence-actions{display:none!important}body,.app,.content,.detail,main{background:#fff!important;color:#000!important;margin:0!important;padding:0!important;box-shadow:none!important;border:0!important}` +
-  `.evidence-pack{max-width:none}.evidence-pack section{break-inside:avoid-page}.evidence-pack a{color:#000;text-decoration:none}}`;
+  `@media print{:root{color-scheme:light}body{margin:0;padding:0;max-width:none}.evidence-pack{max-width:none}.evidence-pack section{break-inside:avoid-page}.evidence-pack a{color:inherit;text-decoration:none}}`;
 
 /** The pack as a page: the same facts, in the order an auditor reads them. No script. */
 function evidencePackHtml(pack: EvidencePack): Html {
@@ -313,8 +313,8 @@ function evidencePackHtml(pack: EvidencePack): Html {
 
 /** The page as a file on its own (the CLI's --html): the same facts with just enough style to print. */
 export function standaloneEvidenceHtml(pack: EvidencePack): string {
-  const css = `:root{--muted-foreground:#5c5c5c;--border:#dedede;--success:#1a7f37;--font-mono:ui-monospace,SFMono-Regular,Menlo,monospace}` +
-    `body{font:14px/1.5 system-ui,-apple-system,sans-serif;margin:32px auto;padding:0 16px;max-width:960px;color:#171717;background:#fff}.meta{color:var(--muted-foreground);font-size:.8125rem}.evidence-actions{display:none}` +
+  const css = `:root{color-scheme:light dark;--font-mono:ui-monospace,SFMono-Regular,Menlo,monospace}` +
+    `body{font:14px/1.5 system-ui,-apple-system,sans-serif;margin:32px auto;padding:0 16px;max-width:960px;color:${paint.textPrimary};background:${paint.surfaceCell}}.meta{color:${paint.textSecondary};font-size:.8125rem}.evidence-actions{display:none}` +
     EVIDENCE_PACK_CSS;
   // The file is the sink: its bytes.
   return htmlString(html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Evidence pack · ${pack.task.id}</title>${styleElement(css)}</head><body>${evidencePackHtml(pack)}</body></html>

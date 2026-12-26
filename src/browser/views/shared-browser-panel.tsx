@@ -1,7 +1,7 @@
 /**
  * Shared Browser Drawer & Panel (`browser.v1`, ADR 0007).
  *
- * Dark-mode Signal-token UI (no warning colour, DESIGN.md):
+ * Dark-mode design token UI (no warning colour, DESIGN.md):
  * - Live viewport screenshot with normalized click-to-interact & wheel coordinate forwarding.
  * - URL navigation bar (Open / Go / Back / Forward / Reload / Close).
  * - Explicit `Take over` / `Hand back to agent` toggle using `!important` Tailwind border utilities so
@@ -65,16 +65,16 @@ type SharedBrowserCredentialsResponse = {
 };
 
 const BTN_BASE =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-3 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--so-field-line)] hover:!bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--tr-input-line)] !bg-[var(--tr-surface-raised)] px-3 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--tr-field-line)] hover:!bg-[var(--tr-surface-field)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50";
 
 const BTN_SIGNAL =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--so-signal)] !bg-[var(--so-signal)] px-3 text-[12px] font-medium !text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--tr-tint-action)] !bg-[var(--tr-tint-action)] px-3 text-[12px] font-medium !text-[var(--tr-tint-on-action)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-tint-action)] disabled:opacity-50";
 
 const BTN_DANGER =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--so-danger)]/40 !bg-[var(--so-danger-soft)] px-3 text-[12px] font-medium !text-[var(--so-danger)] transition-colors hover:!border-[var(--so-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-md !border !border-[var(--tr-danger)]/40 !bg-[var(--tr-danger-soft)] px-3 text-[12px] font-medium !text-[var(--tr-danger)] transition-colors hover:!border-[var(--tr-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tr-danger)] disabled:opacity-50";
 
 const INPUT_CLS =
-  "h-8 min-w-0 flex-1 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-paper)] px-2.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:!border-[var(--so-signal)]";
+  "h-8 min-w-0 flex-1 rounded-md !border !border-[var(--tr-input-line)] !bg-[var(--tr-surface-cell)] px-2.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:!border-[var(--tr-tint-action)]";
 
 const POLL_MS = 2_500;
 
@@ -368,7 +368,7 @@ export function SharedBrowserPanel({
       data-shared-browser-panel=""
     >
       {/* Header bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--so-line)] pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tr-separator)] pb-3">
         <div className="flex items-center gap-2.5">
           <h2 className="text-[15px] font-semibold tracking-tight text-foreground">Shared Browser</h2>
           {activeSession ? (
@@ -377,20 +377,20 @@ export function SharedBrowserPanel({
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
                 activeSession.takeover
-                  ? "bg-[var(--so-signal-soft)] text-[var(--so-signal)]"
-                  : "bg-[var(--so-raised)] text-muted-foreground",
+                  ? "bg-[var(--tr-tint-soft)] text-[var(--tr-tint-action)]"
+                  : "bg-[var(--tr-surface-raised)] text-muted-foreground",
               )}
             >
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  activeSession.takeover ? "bg-[var(--so-signal)]" : "bg-[var(--so-done)]",
+                  activeSession.takeover ? "bg-[var(--tr-tint-action)]" : "bg-[var(--tr-status-done)]",
                 )}
               />
               {activeSession.takeover ? "Human control" : "Agent control"}
             </span>
           ) : (
-            <span className="inline-flex items-center rounded-full bg-[var(--so-raised)] px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+            <span className="inline-flex items-center rounded-full bg-[var(--tr-surface-raised)] px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
               Idle
             </span>
           )}
@@ -430,7 +430,7 @@ export function SharedBrowserPanel({
                     role="dialog"
                     aria-label="1Password fill"
                     data-shared-browser-1p-popover=""
-                    className="absolute right-0 top-10 z-30 w-80 rounded-lg !border !border-[var(--so-line)] !bg-[var(--so-paper)] p-3 shadow-xl"
+                    className="absolute right-0 top-10 z-30 w-80 rounded-lg !border !border-[var(--tr-separator)] !bg-[var(--tr-surface-cell)] p-3 shadow-xl"
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <span className="text-[12px] font-semibold text-foreground">1Password · Zero-leak fill</span>
@@ -462,7 +462,7 @@ export function SharedBrowserPanel({
                             <li
                               key={item.id}
                               data-1p-item-id={item.id}
-                              className="rounded-md !border !border-[var(--so-line)] !bg-[var(--so-raised)] p-2"
+                              className="rounded-md !border !border-[var(--tr-separator)] !bg-[var(--tr-surface-raised)] p-2"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="truncate text-[12.5px] font-medium text-foreground">{item.title}</span>
@@ -535,7 +535,7 @@ export function SharedBrowserPanel({
           value={profile}
           onChange={e => setProfile(e.target.value)}
           disabled={busy !== null}
-          className="h-8 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-2 text-[12px] text-foreground"
+          className="h-8 rounded-md !border !border-[var(--tr-input-line)] !bg-[var(--tr-surface-raised)] px-2 text-[12px] text-foreground"
         >
           {(state?.profiles ?? [{ id: "default", label: "Default" }, { id: "work", label: "Work" }, { id: "personal", label: "Personal" }]).map(p => (
             <option key={p.id} value={p.id}>
@@ -597,22 +597,22 @@ export function SharedBrowserPanel({
         </button>
       </form>
 
-      {/* Status / Reason banners (Signal or danger only — never the warning colour) */}
+      {/* Status / Reason banners (Tint or danger only — never the warning colour) */}
       {activeSession?.takeoverReason && activeSession.takeover && (
         <div
-          className="rounded-md !border !border-[var(--so-signal)]/30 !bg-[var(--so-signal-soft)] px-3 py-2 text-[12px] text-foreground"
+          className="rounded-md !border !border-[var(--tr-tint-action)]/30 !bg-[var(--tr-tint-soft)] px-3 py-2 text-[12px] text-foreground"
           role="status"
         >
           Takeover active: {activeSession.takeoverReason}
         </div>
       )}
       {statusMessage && (
-        <div className="rounded-md !border !border-[var(--so-line)] !bg-[var(--so-raised)] px-3 py-1.5 text-[12px] text-foreground" role="status">
+        <div className="rounded-md !border !border-[var(--tr-separator)] !bg-[var(--tr-surface-raised)] px-3 py-1.5 text-[12px] text-foreground" role="status">
           {statusMessage}
         </div>
       )}
       {error && (
-        <div className="rounded-md !border !border-[var(--so-danger)]/40 !bg-[var(--so-danger-soft)] px-3 py-1.5 text-[12px] text-[var(--so-danger)]" role="alert">
+        <div className="rounded-md !border !border-[var(--tr-danger)]/40 !bg-[var(--tr-danger-soft)] px-3 py-1.5 text-[12px] text-[var(--tr-danger)]" role="alert">
           {error}
         </div>
       )}
@@ -650,7 +650,7 @@ export function SharedBrowserPanel({
 
       {/* Direct typing controls when human has takeover */}
       {activeSession?.takeover && (
-        <form onSubmit={e => { void handleSendText(e); }} className="flex flex-wrap items-center gap-2 border-t border-[var(--so-line)] pt-2">
+        <form onSubmit={e => { void handleSendText(e); }} className="flex flex-wrap items-center gap-2 border-t border-[var(--tr-separator)] pt-2">
           <input
             type={secureInput ? "password" : "text"}
             aria-label="Type into focused field"
@@ -711,7 +711,7 @@ export function SharedBrowserDrawer({
         <DialogPrimitive.Content
           data-shared-browser-drawer=""
           aria-describedby={undefined}
-          className="fixed inset-y-0 right-0 z-50 flex w-full max-w-4xl flex-col !border-l !border-[var(--so-line)] !bg-[var(--so-paper)] p-5 shadow-2xl focus:outline-none"
+          className="fixed inset-y-0 right-0 z-50 flex w-full max-w-4xl flex-col !border-l !border-[var(--tr-separator)] !bg-[var(--tr-surface-cell)] p-5 shadow-2xl focus:outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Shared Browser</DialogPrimitive.Title>
           <SharedBrowserPanel onClose={() => onOpenChange(false)} />

@@ -12,7 +12,7 @@
 .kit-gallery > h2 { font: var(--tr-type-title2); margin-block: var(--tr-space-xl) var(--tr-space-sm); }
 .gallery-themes { display: grid; gap: var(--tr-space-md); grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 .gallery-themes figure { margin: 0; min-width: 0; }
-.gallery-themes figcaption { font: var(--so-typography-label); margin-top: var(--tr-space-sm); }
+.gallery-themes figcaption { font: var(--tr-typography-label); margin-top: var(--tr-space-sm); }
 .gallery-terminal, .gallery-example > div {
   background: var(--tr-surface-cell);
   border-radius: var(--tr-radius-card);
@@ -21,11 +21,11 @@
 .gallery-terminal { color: var(--tr-terminal-foreground); background: var(--tr-terminal-background); }
 .gallery-terminal > div { display: flex; gap: var(--tr-space-md); align-items: center; font: var(--tr-type-large-title); }
 .gallery-terminal b { color: var(--tr-tint-action); }
-.gallery-terminal code { background: var(--tr-terminal-selection); padding: var(--tr-space-xs); border-radius: var(--tr-radius-sm); font: var(--so-typography-mono); }
+.gallery-terminal code { background: var(--tr-terminal-selection); padding: var(--tr-space-xs); border-radius: var(--tr-radius-sm); font: var(--tr-typography-mono); }
 .gallery-terminal i { width: 0.55em; height: 1em; background: var(--tr-terminal-cursor); }
 .gallery-swatches { display: grid; grid-template-columns: repeat(16, 1fr); margin-top: var(--tr-space-lg); }
-.gallery-swatches > span { aspect-ratio: 1; border-radius: var(--so-radius-full); }
-.gallery-example > h3 { margin-block: var(--tr-space-lg) var(--tr-space-sm); font: var(--so-typography-label); }
-.gallery-example > div { overflow: auto; color: var(--so-ink); }
+.gallery-swatches > span { aspect-ratio: 1; border-radius: var(--tr-radius-full); }
+.gallery-example > h3 { margin-block: var(--tr-space-lg) var(--tr-space-sm); font: var(--tr-typography-label); }
+.gallery-example > div { overflow: auto; color: var(--tr-text-primary); }
 .gallery-example .k-dock, .kit-gallery .gallery-example .k-ph, .gallery-example .k-tb { position: static; display: flex; }
 .gallery-example .k-board { --k-cols: 1; }

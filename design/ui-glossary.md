@@ -35,7 +35,7 @@ the words people read; this file holds the words builders and reviewers use. Add
 | Status glyph | SF Symbol inside a small filled circle (Working blue dots, Needs you amber question mark, Error red triangle, Done green check; idle shows none) | One definition in `ToolrollSharedUI.StatusGlyph` and web `RowStatusGlyph` |
 | Thread pane | Rounded card with 1px separator hairline, 6pt gap between panes, SF Symbol + semibold name + secondary folder, tertiary when unfocused, trailing split/zoom/close on focus or hover | Mac thread, terminal, CLI session, and document panes |
 | Card (raised fill) | Grouped content on the raised fill, no outline | Mac task page cards, web approval card |
-| Field (contrast fill) | Text input defined by its fill, never an outline (DESIGN.md rule 2) | Mac `ToolrollPalette.field`, web `--so-field`, iPhone tertiarySystemFill |
+| Field (contrast fill) | Text input defined by its fill, never an outline (DESIGN.md rule 2) | Mac `ToolrollPalette.field`, web `--tr-surface-input`, iPhone tertiarySystemFill |
 | Composer | Rounded field + attach + model/project + send arrow | Lead chat, For you, direct threads, task steer |
 | Done toast | Glass capsule with a drawn checkmark, ~1 s, then advances | Approve / Accept / workflow decisions |
 

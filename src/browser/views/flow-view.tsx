@@ -32,7 +32,7 @@ function Face({ name, size = "sm" }: { name: string; size?: "sm" | "md" }) {
 }
 
 // Keep saved colour ids compatible; the displayed palette follows the approved light/dark tokens.
-const COLORS: Record<string, string> = { slate: "var(--so-muted)", blue: "var(--so-info)", violet: "var(--so-ink)", amber: "var(--so-neutral-ink)", green: "var(--so-success)", rose: "var(--so-danger)" };
+const COLORS: Record<string, string> = { slate: "var(--tr-text-muted)", blue: "var(--tr-live)", violet: "var(--tr-text-primary)", amber: "var(--tr-neutral-ink)", green: "var(--tr-success)", rose: "var(--tr-danger)" };
 const COLOR_NAMES: Record<string, string> = { slate: "Muted", blue: "Blue", violet: "Ink", amber: "Neutral", green: "Green", rose: "Red" };
 const KIND_ICONS: Record<BrowserFlowStage["kind"], ReactNode> = {
   inbox: <Inbox className="size-3.5" aria-hidden="true" />, task: <Hammer className="size-3.5" aria-hidden="true" />, report: <Search className="size-3.5" aria-hidden="true" />,
@@ -855,7 +855,7 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
     {stage.kind !== "wait" && stage.kind !== "done" && <TimeLimit stage={stage} others={others} update={update} />}
     <div className="grid gap-1.5"><span className="text-body font-medium">Color</span>
       <div className="flex gap-2">{view.colors.map(color => <KButton key={color} type="button" variant="ghost" sm iconOnly="check" label={COLOR_NAMES[color] ?? color} aria-pressed={stage.zone.color === color}
-        className="rounded-full [&_svg]:invisible aria-pressed:[&_svg]:visible" style={{ background: COLORS[color], color: "var(--so-paper)" }}
+        className="rounded-full [&_svg]:invisible aria-pressed:[&_svg]:visible" style={{ background: COLORS[color], color: "var(--tr-surface-cell)" }}
         onClick={() => update({ zone: { ...stage.zone, color } })} />)}</div>
     </div>
     <div className="flex flex-wrap gap-2 pt-1">
@@ -1741,8 +1741,8 @@ function FlowCanvas(props: CanvasProps) {
       if (horizontal) return dx >= 0 ? { source: "s-Right", target: "t-Left" } : { source: "s-Left", target: "t-Right" };
       return dy >= 0 ? { source: "s-Bottom", target: "t-Top" } : { source: "s-Top", target: "t-Bottom" };
     };
-    const label = { labelStyle: { fontSize: 11, fontWeight: 600, fill: "var(--so-ink)" }, labelBgStyle: { fill: "var(--so-paper)" } };
-    const quiet = { labelStyle: { fontSize: 11, fill: "var(--so-muted)" }, labelBgStyle: { fill: "var(--so-paper)" } };
+    const label = { labelStyle: { fontSize: 11, fontWeight: 600, fill: "var(--tr-text-primary)" }, labelBgStyle: { fill: "var(--tr-surface-cell)" } };
+    const quiet = { labelStyle: { fontSize: 11, fill: "var(--tr-text-muted)" }, labelBgStyle: { fill: "var(--tr-surface-cell)" } };
     const fromTriggers: Edge[] = triggerNodes.map(node => ({ id: `${node.id}->zone`, source: node.id, sourceHandle: "out", target: node.id.slice("trigger-".length), targetHandle: "t-Left",
       type: "smoothstep", deletable: false, markerEnd: { type: MarkerType.ArrowClosed }, style: { strokeWidth: 1.5 } }));
     return spreadLabels([...fromTriggers, ...stages.flatMap(stage => {
@@ -1767,11 +1767,11 @@ function FlowCanvas(props: CanvasProps) {
         // Outside editing, a failure that lands where one of its answers already goes is that arrow, not a second one crossing the canvas.
         ...(fail === undefined || (!editing && answers.some(one => one.target === fail.id)) ? [] : [{ id: `${stage.id}->fail`, source: stage.id, target: fail.id, sourceHandle: sides(stage, fail, true).source, targetHandle: sides(stage, fail, true).target,
           type: "smoothstep", pathOptions: { offset: 28, borderRadius: 10 }, label: stage.kind === "approval" ? "sent back" : stage.kind === "sort" ? "not sure" : stage.kind === "wait" ? "no reply" : stage.kind === "choose" ? "reply" : "fails", ...quiet,
-          markerEnd: { type: MarkerType.ArrowClosed, color: "var(--so-muted)" }, style: { strokeWidth: 1.5, strokeDasharray: "6 4", stroke: "var(--so-muted)" }, deletable: editing }]),
+          markerEnd: { type: MarkerType.ArrowClosed, color: "var(--tr-text-muted)" }, style: { strokeWidth: 1.5, strokeDasharray: "6 4", stroke: "var(--tr-text-muted)" }, deletable: editing }]),
         // A time limit that moves the card on (v91): a dashed arrow named by the time.
         ...(limitTo === undefined || stage.limit === undefined ? [] : [{ id: `${stage.id}->limit`, source: stage.id, target: limitTo.id, sourceHandle: sides(stage, limitTo, true).source, targetHandle: sides(stage, limitTo, true).target,
           type: "smoothstep", pathOptions: { offset: 36, borderRadius: 10 }, label: `after ${minutesWords(stage.limit.minutes)}`, ...quiet,
-          markerEnd: { type: MarkerType.ArrowClosed, color: "var(--so-muted)" }, style: { strokeWidth: 1.5, strokeDasharray: "2 4", stroke: "var(--so-muted)" }, deletable: editing }]),
+          markerEnd: { type: MarkerType.ArrowClosed, color: "var(--tr-text-muted)" }, style: { strokeWidth: 1.5, strokeDasharray: "2 4", stroke: "var(--tr-text-muted)" }, deletable: editing }]),
       ];
     })], stages);
   }, [stages, editing, triggerNodes]);
@@ -1895,7 +1895,7 @@ function FlowCanvas(props: CanvasProps) {
         nodesDraggable={editing} nodesConnectable={editing} elementsSelectable={editing} minZoom={ZOOM.min} maxZoom={ZOOM.max}
         zoomOnScroll={false} zoomActivationKeyCode={["Meta", "Control"]} zoomOnPinch zoomOnDoubleClick={!editing} panOnDrag preventScrolling={false}
         proOptions={{ hideAttribution: true }} deleteKeyCode={editing ? ["Backspace", "Delete"] : null}>
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--so-line)" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--tr-separator)" />
       </ReactFlow>
       <ZoomBar {...(vertical && !expanded && props.onExpand !== undefined ? { onExpand: props.onExpand } : {})} />
     </div>

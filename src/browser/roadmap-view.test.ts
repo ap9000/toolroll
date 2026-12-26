@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 /**
- * Roadmap web views (`/roadmap`, `/roadmap/:id`) — behavioral, security, and Signal-token invariants:
+ * Roadmap web views (`/roadmap`, `/roadmap/:id`) — behavioral, security, and design token invariants:
  * - Zero raw colors or warning tokens in `roadmap.css`; zero `dangerouslySetInnerHTML` in `roadmap-view.tsx`.
- * - `--so-needs` class (`rm-needs`) applied strictly when `card.needsYou === true`.
+ * - `--tr-needs` class (`rm-needs`) applied strictly when `card.needsYou === true`.
  * - Untrusted item/comment Markdown renders safely via AST blocks without raw HTML injection.
  * - Read-only viewers see no mutation controls.
  * - Linear keyboard events toggle Board/List, surface the floating Bulk bar, and open Peek.
@@ -188,7 +188,7 @@ function fireKey(action: RoadmapShortcutAction) {
 
 test("roadmap stylesheet uses tokens only and views use zero dangerouslySetInnerHTML", () => {
   const css = readFileSync(join(process.cwd(), "src/browser/views/roadmap.css"), "utf8");
-  expect(css).not.toMatch(/--so-warning|--so-attention|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  expect(css).not.toMatch(/--tr-warning|--tr-needs|#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   const tsx = readFileSync(join(process.cwd(), "src/browser/views/roadmap-view.tsx"), "utf8");
   expect(tsx).not.toMatch(/dangerouslySetInnerHTML\s*=/);
   const overlays = readFileSync(join(process.cwd(), "src/browser/views/roadmap-overlays.tsx"), "utf8");
