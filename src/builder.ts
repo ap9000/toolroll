@@ -542,7 +542,9 @@ function redactSecretText(text: string): string {
 // Read from a word's start only, so one very long word costs no more than its length.
 const CREDENTIAL_NAME = "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:token|secret|password|passwd|apikey|api_key|authorization|bearer|credential)[A-Za-z0-9_-]*(?:\\\\*[\"'])?\\s*[=:]";
 // A scheme goes with its credential. A credential can look like the next name, so then that name's value goes too.
-const CREDENTIAL_VALUE = new RegExp(`(${CREDENTIAL_NAME}\\s*)(?:\\\\*["']?(?:bearer|basic|token|digest)[ \\t]+(?:${CREDENTIAL_NAME}\\s*)?)*(?:"[^"\\n]*"\\S*|'[^'\\n]*'\\S*|\\S+)`, "gi");
+// A quoted value runs to the quote that closes it, escaped the same way, or to the end of the line when none does.
+const QUOTED_VALUE = String.raw`(?<escape>\\*)(?<quote>["'])(?:(?!(?<!\\)\k<escape>\k<quote>)[^\n])*(?:\k<escape>\k<quote>\S*)?`;
+const CREDENTIAL_VALUE = new RegExp(`(${CREDENTIAL_NAME}\\s*)(?:(?:bearer|basic|token|digest)[ \\t]+(?:${CREDENTIAL_NAME}\\s*)?)*(?:${QUOTED_VALUE}|\\S+)`, "gi");
 
 /** The same blanking with no length cap, for a log that keeps its length (a flow script's output). */
 export function redactSecretAssignments(text: string): string {
