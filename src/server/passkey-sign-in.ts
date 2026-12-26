@@ -90,7 +90,7 @@ export function createPasskeySignInHandlers(runtime: ServerRuntime) {
     const key = browserKeys.issue(keys, request);
     const opened = browser === null || payload === null ? null : finishSignIn(store, {
       browser, address, payload, passwordAllowed, now: clock(),
-      session: { ...arrival(request), ...keys, idHash: PersistentSessions.hash(id), csrf: randomBytes(32).toString("hex"), createdAt: at, lastSeen: at, project: runtime.defaultProject, projectRevision: 1 },
+      session: { ...arrival(request), ...keys, idHash: PersistentSessions.hash(id), csrf: randomBytes(32).toString("hex"), createdAt: clock().getTime(), lastSeen: clock().getTime(), project: runtime.defaultProject, projectRevision: 1 },
     });
     if (opened === null) {
       signInBudget.failed(source, at);

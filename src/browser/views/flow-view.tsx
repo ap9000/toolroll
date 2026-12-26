@@ -6,7 +6,7 @@
  * back or fails. Every change is the server's: it answers with the flow as
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
-import { addStep, lastStep, withKind, withoutStep, type Draft } from "./workflow-steps.js";
+import { addStep, lastStep, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
@@ -2040,6 +2040,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     window.addEventListener("beforeunload", leave);
     return () => window.removeEventListener("beforeunload", leave);
   }, [dirty]);
+  const typed = useRef(draft);
+  typed.current = draft;
   const save = async () => {
     if (draft === null || saving) return;
     setSaving(true);
@@ -2048,6 +2050,12 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(baseRevision.current), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
     if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
     setSaving(false);
+    // What was typed while it was on its way stays open, on top of what is now saved.
+    if (result.ok && JSON.stringify(typed.current) !== JSON.stringify(draft)) {
+      if (result.view) baseRevision.current = result.view.flow.revision;
+      apply({ ...result, said: "Saved. Changes made since then aren’t saved yet." });
+      return;
+    }
     apply(result);
     if (result.ok) stopEditing();
     else if (result.step && draft.stages.some(s => s.id === result.step)) setZone(result.step);
@@ -2182,7 +2190,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   if ((phone || view.template) && editing && draft) return <Suspense fallback={<p role="status">Opening steps…</p>}>
     <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={flowOrder(stages, start)}
       setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} add={add} change={change}
-      changing={library?.change === true} setChanging={open => { if (!open) setLibrary(null); }} dirty={dirty} busy={saving}
+      changing={library?.change ? library.from : null} setChanging={from => setLibrary(from && { from, change: true })} dirty={dirty} busy={saving}
       error={outcome && !outcome.ok ? outcome.said : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
   </Suspense>;
 
@@ -2198,8 +2206,9 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       {panel && <aside className="fl-aside" data-flow-drawer>{panel}</aside>}
       {editing && library && <Suspense fallback={null}><StepLibraryPopover title={library.change ? "What happens here" : "Add step"} trigger={library.from} view={view} icons={KIND_ICONS}
         current={library.change ? selected?.kind : undefined} onClose={() => setLibrary(null)}
-        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : lastStep(flowOrder(stages, start))); }} /></Suspense>}
+        pick={kind => { setLibrary(null); if (library.change) change(kind); else add(kind, selected && selected.kind !== "done" ? selected : draft ? lastStep(draft, flowOrder(stages, start)) : undefined); }} /></Suspense>}
     </div>
+    {editing && draft && <p role="status" className="fl-hint k-note">{unreachedWords(draft, view.triggers)}</p>}
     {!editing && recentRuns}
   </>;
   const runs = <div className="fl-runs">

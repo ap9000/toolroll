@@ -4,9 +4,9 @@ import { MAX_FRAME_PAYLOAD_BYTES } from "./companion/framing.js";
 import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { ZONE_ID } from "./contracts/flow.js";
 import { hasDisguisedText } from "./decision.js";
-import { scanForSecrets } from "./evidence.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
-import { addFlowTriggerTo, describeTrigger, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
+import { unreached } from "./flow-reach.js";
+import { addFlowTriggerTo, describeTrigger, triggerConfigOf, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
 import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
@@ -14,6 +14,7 @@ import { projectName } from "./project.js";
 import type { FlowRow, Store } from "./store.js";
 import { TEXT_LIMITS as limits } from "./text-limits.js";
 import { STEP_GROUPS, stepKinds, type StepKind, type StepSetup } from "./workflow-kinds.js";
+import { unsafeOnPhone } from "./workflow-secrets.js";
 import { changed, manualStart, onMac, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 
 export const editSelection = z.strictObject({
@@ -35,34 +36,6 @@ export class EditProblem extends Error {
 }
 
 export const workflowProject = (repo: string) => sha256(canonicalJson(repo)).toString("hex");
-const unsafeWords = (words: string) => hasDisguisedText(words) || scanForSecrets(words).length > 0 ||
-  /\{\{\s*secret\s*\.|\b(?:authorization|cookie|api[-_]key|password|access_token)\b\s*(?:["']\s*)?[:=]/i.test(words);
-/** The words as written, and as they read with any layers of JSON escapes undone. Text still changing after a few is refused. */
-export function unsafeWorkflowText(words: string): boolean {
-  for (let i = 0; i < 6; i++) {
-    if (unsafeWords(words)) return true;
-    const plain = words.replace(/(?<!\\)\\+(?:u([0-9a-f]{4})|([nrt])|(["'/]))/gi, (_, code: string | undefined, space: string | undefined, mark: string) =>
-      code ? String.fromCharCode(parseInt(code, 16)) : space ? "\n" : mark);
-    if (plain === words) return false;
-    words = plain;
-  }
-  return true;
-}
-/** Whether anything in a value is unsafe on a phone. Encoding a whole value escapes the text inside it, which hides that text
- * from a scan, so every key, every string and every key with its value is read by itself, then the whole as before.
- * A value too deep or too large to read is refused. */
-export function unsafeWorkflowValue(value: unknown): boolean {
-  let left = 50_000;
-  const unsafe = (item: unknown, depth: number): boolean => {
-    if (--left < 0 || depth > 40) return true;
-    if (typeof item === "string") return (left -= item.length >> 6) < 0 || unsafeWorkflowText(item);
-    if (item === null || typeof item !== "object") return false;
-    if (Array.isArray(item)) return item.some(one => unsafe(one, depth + 1));
-    return Object.entries(item).some(([key, one]) => unsafeWorkflowText(key)
-      || unsafeWorkflowText(key + ": " + (one !== null && typeof one === "object" ? "" : String(one))) || unsafe(one, depth + 1));
-  };
-  return unsafe(value, 0) || unsafeWords(JSON.stringify(value) ?? "");
-}
 
 function sourceOf(store: Store, who: VerifiedApprover, project: string, id: string) {
   if (!reproveApprover(store, who).ok) throw Error("Sign in again.");
@@ -109,7 +82,7 @@ function checkPhoneSteps(stages: unknown[], repo: string) {
 
 function checkPhoneSource(drawing: ReturnType<typeof workflowDrawing>) {
   if (drawing.exact.starts.some(({ config }) => config.kind === "schedule" && config.secrets?.length)
-    || unsafeWorkflowValue(drawing.exact)) throw Error(onMac);
+    || unsafeOnPhone(drawing.exact)) throw Error(onMac);
 }
 
 function eligibleOwners(store: Store, repo: string) {
@@ -126,9 +99,9 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     starts: manualStart, button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
   const restricted = () => {
-    if (unsafeWorkflowValue([name, owner, edit.projectName])) throw Error(onMac);
+    if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
     return { ...edit, readOnly: onMac, starts: "See starts on your Mac", groups: [], kinds: [], owners: [],
-      stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeWorkflowText(title) ? "Step" : title })) };
+      stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {
     if (phone) checkPhoneSteps(definition.stages, repo);
@@ -137,7 +110,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
     if (phone) checkPhoneSource(drawing);
     const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
     edit.starts = starts.join("\n") || manualStart;
-    if (phone && (unsafeWorkflowValue(edit) ||
+    if (phone && (unsafeOnPhone(edit) ||
       Buffer.byteLength(JSON.stringify({ ok: true, result: edit })) > MAX_FRAME_PAYLOAD_BYTES ||
       !phoneReviewFits({ title: flowReviewLabel(name), project: edit.projectName, lines: drawing.lines, button: edit.button }))) return restricted();
   } catch (error) {
@@ -176,10 +149,17 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
   const [problem] = stageReferenceProblems(definition, flow ? source.definition : null);
   if (problem) invalid(store, repo, drawn, problem);
   if (owner !== source.owner && !eligibleOwners(store, repo).some(one => one.value === owner)) throw new EditProblem("owner", "Choose someone who can approve on this project.");
+  // The caller's own limit holds too: an account may reach a project this sign-in, or this console, doesn't.
   const elsewhere = crossProjectProblem(store, definition, { repo, owner }, who.name);
-  if (elsewhere) {
-    const step = definition.stages.find(s => s.repo && s.repo !== repo && (!store.accountCanAccess(owner, s.repo) || !store.accountCanAccess(who.name, s.repo)));
-    throw new EditProblem("repo", stepWords(elsewhere), step?.id);
+  const beyond = (path: string) => !who.repos.includes(path) || !store.accountCanAccess(owner, path) || !store.accountCanAccess(who.name, path);
+  const away = definition.stages.find(s => s.repo && s.repo !== repo && beyond(s.repo));
+  if (elsewhere || away) throw new EditProblem("repo", stepWords(elsewhere ?? `Zone ${away!.title}: you can't file work in that project, so you can't point a build there.`), away?.id);
+  for (const row of flow ? store.flowTriggers(flow.id) : []) {
+    const config = triggerConfigOf(row), into = config?.zone;
+    // One already pointing nowhere is mended under Starts; it doesn't hold up every other change.
+    const was = source.definition?.stages.find(s => s.id === into);
+    if (config && into && !definition.stages.some(s => s.id === into) && (was || !source.definition))
+      throw new EditProblem("stages", `“${describeTrigger(config, store)}” starts in ${was ? flowReviewLabel(was.title) : "a step that is gone"}. Under Starts, remove it or have it start in another step, then delete this one.`);
   }
   const trigger = templateTrigger(store, who, source, definition);
   const run = () => {
@@ -221,7 +201,7 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
     const original = workflowDrawing(store, who, repo, before, true, { flow, trigger: templateTrigger(store, who, source, before) });
     checkPhoneSource(original);
     // Read what was sent before the drawing reader can strip controls.
-    if (unsafeWorkflowValue([edit, source.name, source.owner])) throw Error(onMac);
+    if (unsafeOnPhone([edit, source.name, source.owner])) throw Error(onMac);
   }
   const title = edit.name.trim(), owner = edit.owner.trim();
   if (!title || title.length > limits.flowName || /[\r\n\t]/.test(edit.name)) throw new EditProblem("name", "Give the workflow a name of up to 80 characters.");
@@ -242,6 +222,8 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
   }
   for (const old of before.stages) if (!definition.stages.some(s => s.id === old.id)) change("Removed", flowReviewLabel(old.title));
   const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger }, rows);
+  const starts = [definition.start, ...steps.exact.starts.map(s => s.config.zone)];
+  for (const step of unreached(definition.stages, starts)) change("Nothing leads to", flowReviewLabel(step.title));
   return { repo, revision, title, button: flow ? "Save" : "Create workflow", operation: flow ? "edit" : "template",
     lines: [...lines, ...steps.lines], exact: { owner, before, steps: steps.exact }, run };
 }

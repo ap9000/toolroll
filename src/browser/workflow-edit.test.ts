@@ -8,7 +8,9 @@ import { verifyApproverStanding } from "../principal.js";
 import { addApprover } from "../scope.js";
 import { openStore } from "../store.js";
 import { workflowEdit, workflowProject } from "../workflow-edit.js";
+import { unreached } from "../flow-reach.js";
 import { ZonePanel } from "./views/flow-view.js";
+import { addStep, lastStep, withoutStep, type Draft } from "./views/workflow-steps.js";
 
 // Observe data read by the controls, independent of their layout, text and styling.
 test("the web settings read every field described to native clients, and only those fields", () => {
@@ -56,4 +58,31 @@ test("the web settings read every field described to native clients, and only th
       expect(seen, kind).toEqual(expected);
     }
   } finally { store.close(); }
+});
+
+test("a new step is always led to, and deleting one keeps the only way on", () => {
+  const zone = { x: 0, y: 0, w: 260, h: 300, color: "slate" };
+  const step = (id: string, kind: BrowserFlowStage["kind"], next: string | null, more: Partial<BrowserFlowStage> = {}): BrowserFlowStage =>
+    ({ id, title: id, kind, zone, instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next, onFail: null, ...more });
+  const draft = (...stages: BrowserFlowStage[]): Draft => ({ name: "Orders", owner: "sam", start: stages[0]!.id, stages: [...stages, step("done", "done", null)] });
+  const names = (from: Draft) => unreached(from.stages, [from.start]).map(s => s.id);
+  const inbox = { kind: "inbox" as const, label: "Holding", about: "" };
+  const options = (...to: string[]) => ({ options: to.map((one, i) => ({ label: "Choice " + (i + 1), to: one })) });
+  for (const [to, led] of [[["end", "end"], [0, null]], [["end", "ship"], [1, "ship"]], [["ship", "ship"], [0, "ship"]]] as const) {
+    const asked = draft(step("ask", "choose", null, options(...to)), step("ship", "inbox", "done"));
+    const next = addStep(asked, inbox, "new", asked.stages[0]);
+    expect(next.stages[0]!.options!.map(one => one.to)).toEqual(to.map((one, i) => i === led[0] ? "new" : one));
+    expect(next.stages.find(s => s.id === "new")!.next).toBe(led[1]);
+    expect(names(next)).not.toContain("new");
+  }
+  // Nothing picked: never after a step no card reaches.
+  const island = draft(step("start", "inbox", "done"), step("alone", "inbox", null));
+  expect(names(island)).toEqual(["alone"]);
+  expect(lastStep(island, island.stages)?.id).toBe("start");
+  // A script's answers are ways on too.
+  const routed = draft(step("start", "inbox", "script"), step("script", "check", null, { routes: [{ answer: "Ready", to: "ship" }] }), step("ship", "inbox", "done"));
+  expect(names(withoutStep(routed, routed.stages[1]!))).toEqual([]);
+  // Two ways on can't both be kept: the steps left behind are the ones named.
+  const split = draft(step("ask", "choose", null, options("one", "two")), step("one", "inbox", "done"), step("two", "inbox", "done"));
+  expect(names(withoutStep(split, split.stages[0]!))).toEqual(["two"]);
 });

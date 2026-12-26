@@ -10,7 +10,8 @@ import { browserApprovalDigest, browserStanding, browserTermsOf, signFlowBrowser
 import { addFlowTriggerTo } from "../../src/flow-triggers.js";
 import { flowFromSteps } from "../../src/flows.js";
 import { verifyApproverStanding } from "../../src/principal.js";
-import { workflowProject } from "../../src/workflow-edit.js";
+import { saveCanvas, workflowProject } from "../../src/workflow-edit.js";
+import { unsafeOnPhone } from "../../src/workflow-secrets.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, type Store } from "../../src/store.js";
 import { createCompanionActions, type CompanionActionHandlers } from "../../src/companion/actions.js";
@@ -128,6 +129,10 @@ const disguises: [string, string][] = [
   ["an object encoded twice", JSON.stringify({ payload: login })],
   ["an object encoded three times", JSON.stringify({ payload: JSON.stringify({ payload: login }) })],
   ["an escaped letter in the key", login.replace("p", "\\u0070")],
+  ["a key in quotes of its own", JSON.stringify({ '"password"': hidden })],
+  ["a key with a stray quote", JSON.stringify({ "password'": hidden })],
+  ["a key ending in a form feed", JSON.stringify({ "password\f": hidden })],
+  ["a key broken by a backspace", JSON.stringify({ "pass\bword": hidden })],
 ];
 const holding = (text: string): Record<string, unknown>[] => [
   { kind: "request", request: { method: "POST", url: "https://example.org/orders", headers: {}, body: text } },
@@ -173,6 +178,103 @@ test("a phone can't save a sensitive key inside a setting, or a workflow too dee
   const plain = structuredClone(input);
   plain.edit.stages.find(step => step.id === "build")!.instructions = "Fix the \"Forgot password\" page.\nKeep the cookie banner.\nCheck C:\\new\\users too.";
   expect((actions.workflowPreview(phone, { workflow: plain }) as WorkflowReview).lines[0]).toBe("Changed · Build");
+});
+
+/** The same choices every run, so a failure can be repeated. */
+function choices(seed: number) {
+  const next = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  const one = <T>(from: readonly T[]) => from[Math.floor(next() * from.length)]!;
+  return { chance: (odds: number) => next() < odds, one, some: (from: readonly string[], most: number) => Array.from({ length: Math.floor(next() * (most + 1)) }, () => one(from)).join("") };
+}
+
+test("no mix of quotes, escapes, nesting, spacing and invisible characters hides a sensitive name", () => {
+  const { chance, one, some } = choices(20261226);
+  const quotes = ['"', "'", "`", "\u201c", "\u2019", "\\"], spaces = [" ", "\t", "\n", "\u00a0", "\u2003"];
+  const invisible = ["\b", "\f", "\v", "\u0000", "\u00ad", "\u200b", "\u200d", "\u2060", "\u3164", "\ufe0f", "\ufeff"];
+  const wide = (letter: string) => /[a-z]/i.test(letter) ? String.fromCharCode(letter.charCodeAt(0) + 0xfee0) : letter;
+  const missed: string[] = [];
+  for (let i = 0; i < 4000; i++) {
+    const words = one([["authorization"], ["cookie"], ["password"], ["api", "key"], ["access", "token"]]);
+    const name = words.join(one(["", "-", "_", ".", " ", "__", " - "])).split("").map(letter =>
+      (chance(0.1) ? wide(letter) : chance(0.3) ? letter.toUpperCase() : letter) + (chance(0.08) ? one(invisible) : "")).join("");
+    const edge = [...quotes, ...spaces, ...invisible, "-", "_", "."];
+    const key = some(edge, 3) + name + some(edge, 3);
+    let text: string;
+    if (chance(0.3)) text = "Send this with it.\n" + key + some([...quotes, ...spaces], 3) + one([":", "=", "\uff1a"]) + " " + hidden;
+    else {
+      const value = one<unknown>([hidden, 7, null, { value: hidden }, [hidden]]);
+      text = JSON.stringify(one<unknown>([{ [key]: value }, [{ first: 1, [key]: value }], { order: { [key]: value }, last: true }]));
+      // Any letter inside a string may be written as its code; escapes already there stay whole.
+      text = text.replace(/"(?:\\.|[^"\\])*"/g, string => string.replace(/\\u[0-9a-f]{4}|\\.|[a-z]/gi, part =>
+        part.length === 1 && chance(0.1) ? "\\u" + part.charCodeAt(0).toString(16).padStart(4, "0") : part));
+      for (let layers = Math.floor(i % 4); layers > 0; layers--) text = JSON.stringify(one<unknown>([text, { payload: text }, [text]]));
+    }
+    for (const patch of holding(text)) if (!unsafeOnPhone(patch)) missed.push(JSON.stringify(patch));
+  }
+  expect(missed.slice(0, 5)).toEqual([]);
+});
+
+test("ordinary step text still opens on a phone", () => {
+  for (const text of [
+    "Fix the \"Forgot password\" page.\nKeep the cookie banner.\nCheck C:\\new\\users and C:\\build\\feed too.",
+    "Ask for the API key in Settings, then test sign-in: it should take one try.",
+    "Explain how authorization works. Steps: read the docs = start there.",
+    "Passwords must be 12 characters. Note: don't change the reset email.",
+    "Bake cookies \u{1f36a} for the team: 12 of them", "Total: {{card.title}} = {{stage.triage}}",
+    JSON.stringify({ title: "Reset password", text: "{{card.title}}", tags: ["cookie banner", "api"], count: 3 }),
+    JSON.stringify({ text: "Line one\nLine two\tEnd", nested: JSON.stringify({ note: "Say \"hello\"" }) }),
+    '{"text": "{{card.title}}", "author": {{card.email}}}', "[ ] Check the totals\n[x] Tell the customer: done", "key: value", "",
+  ]) for (const patch of holding(text)) expect(unsafeOnPhone(patch), text).toBe(false);
+  for (const huge of [{ ["a".repeat(4_000_000)]: 1 }, ["\\".repeat(300_000)], ["password" + " ".repeat(300_000)], ["[".repeat(300_000)]]) unsafeOnPhone(huge);
+  expect(unsafeOnPhone({ ["a".repeat(4_000_000)]: 1 })).toBe(true);
+});
+
+test("no app can delete the step a trigger starts in, and every app is told which trigger", () => {
+  const steps = flowFromSteps([{ id: "inbox", title: "Inbox", kind: "inbox" }, { id: "triage", title: "Triage", kind: "report", instructions: "Look into it." }, { id: "park", title: "Parked", kind: "inbox" }]);
+  const id = store.createFlow({ repo, name: "Orders", by: "sam", definitionJson: JSON.stringify(steps) }, now);
+  expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "button", label: "Report a problem", zone: "triage" }, "sam", now, null).ok).toBe(true);
+  const input = selection(open(String(id)));
+  const without = (gone: string) => ({ ...input.edit, stages: input.edit.stages.filter(s => s.id !== gone).map(s => ({ ...s, next: s.next === gone ? "park" : s.next === "park" && gone === "park" ? "done" : s.next })) });
+  const said = /Report a problem.*starts in Triage/;
+  expect(() => actions.workflowPreview(phone, { workflow: { ...input, edit: without("triage") } })).toThrow(said);
+  const canvas = (edit: { start: string; stages: unknown[] }) => {
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    return saveCanvas(store, actor.who, store.getFlow(id)!, new URLSearchParams({ revision: String(store.getFlow(id)!.revision), definition: JSON.stringify({ version: 1, start: edit.start, stages: edit.stages }) }), now);
+  };
+  expect(() => canvas(without("triage"))).toThrow(said);
+  expect(store.getFlow(id)!.revision).toBe(1);
+  // Any other step can still go, and the workflow still opens.
+  canvas({ ...input.edit, stages: input.edit.stages.filter(s => s.id !== "park").map(s => s.next === "park" ? { ...s, next: "done" } : s) });
+  expect(open(String(id)).readOnly).toBeNull();
+});
+
+test("a review names a step nothing leads to, unless a trigger starts there", () => {
+  const steps = flowFromSteps([{ id: "inbox", title: "Inbox", kind: "inbox" }, { id: "triage", title: "Triage", kind: "report", instructions: "Look into it." }]);
+  const id = store.createFlow({ repo, name: "Orders", by: "sam", definitionJson: JSON.stringify(steps) }, now);
+  const input = selection(open(String(id)));
+  input.edit.stages.find(s => s.id === "inbox")!.next = "done";
+  const lines = () => (actions.workflowPreview(phone, { workflow: input }) as WorkflowReview).lines;
+  expect(lines()).toContain("Nothing leads to · Triage");
+  expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "button", label: "Report a problem", zone: "triage" }, "sam", now, null).ok).toBe(true);
+  expect(lines().join("\n")).not.toContain("Nothing leads to");
+});
+
+test("the canvas can't file work in a project outside the caller's own limit", () => {
+  const other = "/repos/returns";
+  store.upsertProject(other, "Returns", now);
+  expect(store.setAccountProjects("sam", [repo, other], "operator", now).ok).toBe(true);
+  const id = create(repo, { kind: "task", instructions: "Build it." });
+  const drawn = JSON.parse(store.getFlow(id)!.definitionJson) as { stages: Record<string, unknown>[] };
+  drawn.stages[0]!["repo"] = other;
+  const save = (repos: string[]) => {
+    const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, repos, "restricted");
+    if (!actor.ok) throw Error(actor.reason);
+    return saveCanvas(store, actor.who, store.getFlow(id)!, new URLSearchParams({ revision: "1", definition: JSON.stringify(drawn) }), now);
+  };
+  expect(() => save([repo])).toThrow(/Step Check: you can't file work in that project/);
+  expect(store.getFlow(id)!.revision).toBe(1);
+  expect(save([repo, other]).said).toBe("Saved.");
 });
 
 // Use the real route and console handler without opening a socket.

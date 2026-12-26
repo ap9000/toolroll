@@ -310,7 +310,8 @@ describe("c3: another project, and Send me the result", () => {
     const here = flowFromSteps([{ id: "build", title: "Build the docs", kind: "task" as const }], null);
     const flow = store.createFlow({ repo: ALPHA, name: "Docs", by: "alex", definitionJson: JSON.stringify(here) }, now);
     store.upsertProject(ALPHA, "alpha", now);
-    const server = createDecisionServer({ store, evidenceRoot: root, repo: ALPHA, configDir: dir });
+    const added: string[] = [];
+    const server = createDecisionServer({ store, evidenceRoot: root, repo: ALPHA, configDir: dir, currentRepos: () => added, additionalProjectRepos: () => added });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (address === null || typeof address !== "object") throw new Error("listen");
@@ -328,6 +329,9 @@ describe("c3: another project, and Send me the result", () => {
       // sam may edit this flow, but can't point its build at a project they can't file in, even though its owner can.
       expect(await save("sam", sam.token, elsewhere)).toEqual({ status: 400, body: { ok: false, step: "build", path: "repo", said: "Step Build the docs: you can't file work in that project, so you can't point a build there." } });
       expect(flowDefinitionOf(store.getFlow(flow)!)!.stages[0]).not.toHaveProperty("repo");
+      // Nor can alex, whose account reaches every project, until this console has that one.
+      expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 400, body: { ok: false, step: "build", path: "repo" } });
+      added.push(BETA);
       expect(await save("alex", alexToken, elsewhere)).toMatchObject({ status: 200, body: { ok: true } });
       expect(flowDefinitionOf(store.getFlow(flow)!)!.stages[0]).toMatchObject({ repo: BETA });
       // A {{stage.…}} a save adds must be one its zone hands on, named by its path; one the saved flow already had stays.
