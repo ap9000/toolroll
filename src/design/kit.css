@@ -333,7 +333,7 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 
 /* ---------- Approval: four fixed slots in every state ---------- */
 .k-slots { border: 1px solid var(--tr-separator); border-radius: var(--tr-radius-group); padding: 16px 18px; display: grid; gap: 10px; background: var(--tr-surface-cell); transition: border-color var(--m-slow) var(--m-ease); }
-.k-slots.wait { border-color: var(--tr-needs); }
+.k-slots.wait { border-color: transparent; background: var(--tr-surface-window); }
 .k-slot-status { display: flex; align-items: center; gap: 10px; min-height: 24px; flex-wrap: wrap; }
 .k-slot-status h2 { margin: 0; font: 600 15px/1.35 var(--tr-font-sans); }
 .k-slot-text { margin: 0; color: var(--tr-text-muted); font-size: 13px; line-height: 1.5; min-height: 1.5em; }

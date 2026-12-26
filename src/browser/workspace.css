@@ -392,7 +392,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-approval-step .k-slots .k-slot-text { color: var(--tr-text-primary); font-size: var(--tr-typography-body-font-size); }
 .so-approval-step .k-slot-body { min-width: 0; padding-top: var(--tr-space-lg); border-top: 1px solid var(--tr-separator); }
 @media (min-width: 901px) {
-  .so-approval-step .k-slots .k-slot-acts { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: var(--tr-space-md) 0; border-top: 1px solid var(--tr-separator); background: var(--tr-surface-cell); }
+  .so-approval-step .k-slots .k-slot-acts { position: sticky; bottom: 0; z-index: 2; margin: 0; padding: var(--tr-space-md) 0; border-top: 1px solid var(--tr-separator); background: inherit; }
 }
 @media (max-width: 900px) {
   /* Approve is docked: Request changes and Reject sit side by side at the sheet's foot, 44px each. */
