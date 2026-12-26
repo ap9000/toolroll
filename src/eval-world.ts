@@ -6,16 +6,18 @@
  * the plane's database: every command names the world's own (`--db`).
  *
  * Its builds run under the project's own fence, with the installed eval set (the hidden checks) and anything else the
- * runner names unreadable (`project sandbox --read-deny`), and every provider dispatch takes a slot of the runner's
+ * runner names out of reach (TOOLROLL_EVAL_HIDDEN; `project sandbox --read-deny` on Windows), and every provider dispatch takes a slot of the runner's
  * gate (eval-gate.ts) through TOOLROLL_EVAL_GATE, which the runner set and this process never changes.
  *
  * The last line on stdout says how far it got: `world-start` (the world failed before the agent could start: the
  * runner records an error only if the world's database agrees nothing reached a provider), or `done`.
  */
-import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, realpathSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./exec.js";
+import { EVAL_HIDDEN_ENV } from "./eval-gate.js";
+import { USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { EVALS_ROOT, worldSecret, type EvalCase } from "./evals.js";
 
 /** The installed CLI, as the world's commands run it (the sources under a test). */
@@ -41,6 +43,7 @@ export type WorldReport = { evalStage: "world-start" | "done"; why: string | nul
 export async function runEvalWorld(one: EvalCase, input: { worldDir: string; databaseFile: string; deny: readonly string[]; timeoutMs: number }): Promise<WorldReport> {
   const { worldDir, databaseFile } = input;
   const repo = join(worldDir, "repo"), pool = join(worldDir, "pool");
+  const hidden = [EVALS_ROOT.replace(/\/$/, ""), ...input.deny].map(path => existsSync(path) ? realpathSync(path) : path);
   const cli = evalCliEntry();
   const say = async (argv: string[], timeoutMs = 120_000): Promise<Record<string, unknown>> => {
     const result = await run(cli.file, [...cli.args, ...argv, "--db", databaseFile, "--json"], { cwd: worldDir, timeoutMs, maxBuffer: 4 * 1024 * 1024 });
@@ -67,8 +70,8 @@ export async function runEvalWorld(one: EvalCase, input: { worldDir: string; dat
     for (const phase of ["plan", "build", "repair"]) await say(["config", "set", phase, "--provider", one.pin.provider, "--model", one.pin.model, ...auth]);
     await say(["mode", "set", "--repo", repo, "--name", "standard", "--days", "1", ...auth]);
     await say(["task", "add", one.title, "--id", "work", "--repo", repo]);
-    // The hidden checks and the plane's own state stay out of the agent's reach (sealed into the scope filed next).
-    await say(["project", "sandbox", "--repo", repo, "--read-deny", [EVALS_ROOT.replace(/\/$/, ""), ...input.deny].join(","), ...auth]);
+    // The hidden checks and the plane's own state stay out of the agent's reach (on Windows, sealed into the scope).
+    if (!USE_TOOLROLL_GUARD) await say(["project", "sandbox", "--repo", repo, "--read-deny", hidden.join(","), ...auth]);
     await say(["verify", "set", "--repo", repo, "--command", "node --test", "--timeout-seconds", "120", "--yes", ...auth]);
     await say(["task", "scope", "work", "--goal", one.goal, "--touches", one.touches.join(","), "--acceptance", `${one.goal.replace(/[|;]/g, ",").slice(0, 600)}|check`,
       "--not", "Changing package or dependency files, or anything the goal doesn't ask for."]);
@@ -86,6 +89,6 @@ export async function runEvalWorld(one: EvalCase, input: { worldDir: string; dat
   // read from the world's records by the runner, never from here.
   await run(cli.file, [...cli.args, "watch", "--runner", "worker", "--token-file", join(dirname(databaseFile), "worker-token"), "--repo", repo, "--pool", pool,
     "--for", "1000", "--tick-every", "200", "--reconcile-every", "1000", "--bridge-every", "3600000", "--db", databaseFile, "--json"],
-  { cwd: worldDir, timeoutMs: input.timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+  { cwd: worldDir, env: { [EVAL_HIDDEN_ENV]: JSON.stringify(hidden) }, timeoutMs: input.timeoutMs, maxBuffer: 4 * 1024 * 1024 });
   return { evalStage: "done", why: null };
 }

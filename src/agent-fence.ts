@@ -1,4 +1,5 @@
 import { APPROVE_AGAIN, promisedLimit } from "./launch-access.js";
+import { evalHidden } from "./eval-gate.js";
 import { INSTANCE_DIR } from "./console-instance.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, PI_AGENT } from "./acp-agents.js";
 import { createHash } from "node:crypto";
@@ -1409,7 +1410,7 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
   const guard: GuardPaths | undefined = ctx.databaseFile ? {
     databaseFile: ctx.databaseFile, checkout: ctx.worktree, evidenceRoot: ctx.evidenceRoot ?? null,
     git: readOnly ? null : git, primary: ctx.binding?.main ?? ctx.primary ?? null,
-    keychain, runFolders: ctx.runFolders, agent: kind === "check" ? null : ctx.provider ?? null, ...home,
+    hidden: evalHidden(), keychain, runFolders: ctx.runFolders, agent: kind === "check" ? null : ctx.provider ?? null, ...home,
     // Only verified shared installs go up one level for bundlers. Exact inputs never grant parents.
     inputs: [...found.readable.map(path => dirname(path)), ...exact, ...(readOnly && git ? [git] : [])], readOnly: readOnly ? ctx.worktree : null,
   } : undefined;
@@ -1609,10 +1610,13 @@ export const ownToolsInFastMode = (grants: FenceGrants): FenceGrants => ({ ...gr
 export function serverGrantsOf(grants: FenceGrants): FenceGrants {
   if (promisedLimit({ grants })) throw Error(APPROVE_AGAIN);
   // Never the agent's own Codex home either (its sign-in copy and sessions: runFolders.alsoOwn).
+  // The server has no agent of its own, but the person's Codex folder stays out of its reach too.
+  const codex = ["codex", "openrouter"].includes(grants.guard?.agent ?? "")
+    ? [...new Set([homedir(), grants.guard?.home ?? homedir()])].map(home => join(real(home), ".codex")) : [];
   const { network: _agentOnly, writes: _agentWrites, keychain: _agentKeychain, browser: _checkOnly, localDatabase: _fastOnly, ...rest } = grants;
   return {
     ...rest,
-    ...(rest.guard ? { guard: { ...rest.guard, keychain: false, agent: null, checkout: null, git: null, cache: null, lookup: [], inputs: [], session: [], runFolders: runFolders(null) } } : {}),
+    ...(rest.guard ? { guard: { ...rest.guard, hidden: [...(rest.guard.hidden ?? []), ...codex], keychain: false, agent: null, checkout: null, git: null, cache: null, lookup: [], inputs: [], session: [], runFolders: runFolders(null) } } : {}),
     ...(rest.pool === undefined ? {} : { pool: { ...rest.pool, own: null } }),
     ...(rest.runFolders === undefined ? {} : { runFolders: { root: rest.runFolders.root, own: null, ...(rest.runFolders.also === undefined ? {} : { also: rest.runFolders.also }) } }),
   };

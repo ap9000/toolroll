@@ -57,7 +57,7 @@
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -156,7 +156,7 @@ function startupReplies(provider) {
   return replies;
 }
 
-/** A `claude` or `codex` on the PATH that runs this file with the given settings baked in: nothing depends on the
+/** A `claude` or `codex` on the PATH that runs a copy of this file (agents can't read Toolroll's own folder) with the given settings baked in: nothing depends on the
  * environment a caller passes on (a fresh install's own PATH and home, the agents' fence). */
 function shim(bin, provider, settings) {
   const file = join(bin, provider);
@@ -165,7 +165,9 @@ function shim(bin, provider, settings) {
 ${[...startupReplies(provider)].map(([arg, reply]) => `  ${shellWord(arg)}) printf '%s\\n' ${shellWord(reply)}; exit $? ;;`).join("\n")}
 esac
 `;
-  writeFileSync(file, `#!/bin/sh\n${probes}${env} exec ${shellWord(process.execPath)} ${shellWord(SELF)} ${provider} "$@"\n`);
+  const agent = join(realpathSync(bin), "scripted-provider.mjs");
+  if (agent !== SELF) copyFileSync(SELF, agent);
+  writeFileSync(file, `#!/bin/sh\n${probes}${env} exec ${shellWord(process.execPath)} ${shellWord(agent)} ${provider} "$@"\n`);
   chmodSync(file, 0o755);
   return file;
 }
