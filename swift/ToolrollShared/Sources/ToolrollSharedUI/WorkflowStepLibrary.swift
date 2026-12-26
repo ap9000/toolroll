@@ -170,9 +170,7 @@ public struct WorkflowStepLibrary: View {
     @ViewBuilder private var place: some View {
         if spots.count > 1 {
             WorkflowLine(label: "Where") {
-                Picker("Where", selection: $spot) {
-                    ForEach(spots) { Text(verbatim: $0.label).tag(Optional($0)) }
-                }.pickerStyle(.menu)
+                WorkflowMenu(label: "Where", selection: $spot, choices: spots.map { (Optional($0), $0.label) })
             }
         }
     }

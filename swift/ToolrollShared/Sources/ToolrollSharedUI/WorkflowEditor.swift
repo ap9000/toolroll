@@ -242,9 +242,8 @@ struct WorkflowEditor: View {
             WorkflowText(label: "Name", text: $draft.name, identifier: "workflow.name").disabled(!editable)
             if source.owners.count > 1 {
                 WorkflowLine(label: "Owner") {
-                    Picker("Owner", selection: $draft.owner) {
-                        ForEach(source.owners, id: \.value) { owner in Text(verbatim: owner.label).tag(owner.value) }
-                    }.pickerStyle(.menu).disabled(!editable)
+                    WorkflowMenu(label: "Owner", selection: $draft.owner, choices: source.owners.map { ($0.value, $0.label) })
+                        .disabled(!editable)
                 }
             }
         }

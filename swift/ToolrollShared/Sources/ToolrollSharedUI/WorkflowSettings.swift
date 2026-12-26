@@ -55,7 +55,41 @@ struct WorkflowLine<Control: View>: View {
             if !size.isAccessibilitySize { Spacer(minLength: 0) }
             control().labelsHidden().layoutPriority(1)
         }
+        .padding(.vertical, size.isAccessibilitySize ? 12 : 0)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+}
+
+struct WorkflowMenu<Value: Hashable>: View {
+    let label: String
+    @Binding var selection: Value
+    let choices: [(value: Value, label: String)]
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var picker: some View {
+        Picker(label, selection: $selection) {
+            ForEach(choices.indices, id: \.self) { i in Text(verbatim: choices[i].label).tag(choices[i].value) }
+        }
+    }
+
+    var body: some View {
+        #if os(iOS)
+        let chosen = choices.first { $0.value == selection }?.label ?? ""
+        Menu { picker.pickerStyle(.inline).labelsHidden() } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: chosen)
+                    .multilineTextAlignment(size.isAccessibilitySize ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityValue(Text(verbatim: chosen))
+        #else
+        picker.pickerStyle(.menu)
+        #endif
     }
 }
 
@@ -78,12 +112,8 @@ private struct WorkflowDuration: View {
     }
 
     private var units: some View {
-        Picker(label + ", unit", selection: $unit) {
-            Text("minutes").tag(1)
-            Text("hours").tag(60)
-            Text("days").tag(1_440)
-        }
-        .pickerStyle(.menu).labelsHidden().fixedSize()
+        WorkflowMenu(label: label + ", unit", selection: $unit, choices: [(1, "minutes"), (60, "hours"), (1_440, "days")])
+        .labelsHidden().fixedSize()
         .onChange(of: unit) { write() }
     }
 
@@ -284,15 +314,13 @@ struct WorkflowSetting: View {
         }
     }
 
-    private func menu<Choice: Hashable, Options: View>(_ label: String, selection: Binding<Choice>,
-                                                       @ViewBuilder options: () -> Options) -> some View {
-        let picker = Picker(label, selection: selection, content: options).pickerStyle(.menu)
-        return WorkflowLine(label: label) {
-            #if os(macOS)
-            picker.fixedSize()
-            #else
-            picker
-            #endif
+    private func menu<Choice: Hashable>(_ label: String, selection: Binding<Choice>,
+                                        _ choices: [(value: Choice, label: String)]) -> some View {
+        WorkflowLine(label: label) {
+            WorkflowMenu(label: label, selection: selection, choices: choices)
+                #if os(macOS)
+                .fixedSize()
+                #endif
         }
     }
 
@@ -300,36 +328,26 @@ struct WorkflowSetting: View {
         let item = item
         let index = options.firstIndex { $0.matches(item) } ??
             options.firstIndex { $0.set[field.path].map { $0 != .null && $0 == current } ?? false } ?? -1
+        let text = current?.text ?? ""
+        let unset = index < 0 ? [(-1, text.isEmpty ? field.empty ?? "Choose" : text)] : []
         return menu(field.label, selection: Binding(get: { index }, set: { choice in
             guard options.indices.contains(choice) else { return }
             var updated = item
             updated.patch(options[choice].set)
             value[String(prefix.dropLast())] = updated
-        })) {
-            if index < 0 {
-                let text = current?.text ?? ""
-                Text(verbatim: text.isEmpty ? field.empty ?? "Choose" : text).tag(-1)
-            }
-            ForEach(options.indices, id: \.self) { i in Text(verbatim: options[i].label).tag(i) }
-        }
+        }), unset + options.indices.map { ($0, options[$0].label) })
     }
 
     private func destination(_ key: String, label: String, empty: String?) -> some View {
         let selected = value[key]?.text ?? ""
         let end = key.hasPrefix("options.") ? "end" : ""
+        var choices: [(value: String, label: String)] = []
+        if empty != nil || selected.isEmpty || end == "end" { choices.append((end, empty ?? (end == "end" ? "End" : "Choose a step"))) }
+        if !selected.isEmpty && selected != end && !steps.contains(where: { $0.id == selected }) { choices.append((selected, selected)) }
+        choices += steps.filter { $0.id != stepID || $0.id == selected }.map { ($0.id, $0.title) }
         return menu(label, selection: Binding(get: { selected }, set: {
             value[key] = $0.isEmpty ? .null : .string($0)
-        })) {
-            if empty != nil || selected.isEmpty || end == "end" {
-                Text(verbatim: empty ?? (end == "end" ? "End" : "Choose a step")).tag(end)
-            }
-            if !selected.isEmpty && selected != end && !steps.contains(where: { $0.id == selected }) {
-                Text(verbatim: selected).tag(selected)
-            }
-            ForEach(steps, id: \.id) { step in
-                if step.id != stepID || step.id == selected { Text(verbatim: step.title).tag(step.id) }
-            }
-        }
+        }), choices)
     }
 
     @ViewBuilder private func entries(_ items: [WorkflowValue]) -> some View {
