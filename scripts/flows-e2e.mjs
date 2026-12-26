@@ -620,12 +620,14 @@ await journey("steps", SCRIPTED, "Steps are found by name, added in line, copied
   const zones = () => page.locator("[data-zone]").evaluateAll(all => all.map(el => { const { x, y, width, height } = el.getBoundingClientRect(); return { id: el.dataset.zone, x, y, right: x + width, bottom: y + height }; }));
   // Nothing in the drawing, the box that starts cards included, sits on a step; and the selected step is in sight.
   const tidy = async (what, selected) => {
-    await page.waitForTimeout(250);
-    const all = await zones(), starts = await page.locator("[data-trigger-group]").evaluate(el => { const { x, y, width, height } = el.getBoundingClientRect(); return { id: "Starts cards", x, y, right: x + width, bottom: y + height }; });
-    for (const a of [...all, starts]) for (const b of all) if (a.id !== b.id && a.x < b.right - 1 && b.x < a.right - 1 && a.y < b.bottom - 1 && b.y < a.bottom - 1) throw Error(`${what}: ${a.id} covers ${b.id}`);
-    if (!selected) return;
-    const room = await page.locator(".react-flow").boundingBox(), bar = await page.locator(".fl-zoom").boundingBox(), one = all.find(z => z.id === selected);
-    if (one.x < room.x || one.right > room.x + room.width || one.y < room.y || one.bottom > bar.y) throw Error(`${what}: ${selected} is hidden`);
+    let problem;
+    await until(`the canvas to settle once ${what}`, async () => {
+      const all = await zones(), starts = await page.locator("[data-trigger-group]").evaluate(el => { const { x, y, width, height } = el.getBoundingClientRect(); return { id: "Starts cards", x, y, right: x + width, bottom: y + height }; });
+      const on = [...all, starts].flatMap(a => all.filter(b => a.id !== b.id && a.x < b.right - 1 && b.x < a.right - 1 && a.y < b.bottom - 1 && b.y < a.bottom - 1).map(b => `${a.id} covers ${b.id}`));
+      const room = await page.locator(".react-flow").boundingBox(), bar = await page.locator(".fl-zoom").boundingBox(), one = all.find(z => z.id === selected);
+      problem = on[0] ?? (selected && (!one || one.x < room.x || one.right > room.x + room.width || one.y < room.y || one.bottom > bar.y) ? selected + " is hidden" : undefined);
+      return !problem;
+    }, { timeoutMs: 5_000, everyMs: 100, seen: () => problem });
   };
   const linked = async wanted => { const { stages, start } = await flowView(id), path = []; for (let s = stages.find(one => one.id === start); s; s = stages.find(one => one.id === s.next)) { if (path.includes(s.id)) throw Error("Cards go round: " + path.join(" → ") + " → " + s.id); path.push(s.id); } if (path.join() !== wanted) throw Error(`the steps lead ${path.join()}, not ${wanted}`); };
   try {
