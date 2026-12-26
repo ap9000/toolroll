@@ -45,9 +45,10 @@ export function reviewSuggestion(runtime: ServerRuntime, account: string, repo: 
   if ((explicit || on) && route.candidates.review.routine.provider !== builder.id) return;
 
   for (const { id: provider, name } of agents) {
-    if (provider === builder.id || (provider !== "claude" && provider !== "codex" && provider !== "openrouter")) continue;
+    // Only an agent with a reviewer we picked is offered: OpenRouter's list has no best one, only an alphabet.
+    if (provider === builder.id || (provider !== "claude" && provider !== "codex")) continue;
     const options = modelOptions(store, provider, now, providerHome);
-    const starter = provider === "openrouter" ? null : STARTER_ROUTES[provider].rows.review;
+    const starter = STARTER_ROUTES[provider].rows.review;
     const model = options.find(o => o.value === starter)?.value ?? options[0]?.value ?? starter;
     if (!model || rowProblem({ slot: { phase: "review", tier: "routine" }, to: { provider, model } }, true)) continue;
     const words = on ? `Have ${name} (${model}) review ${builder.name}’s work by default?`
