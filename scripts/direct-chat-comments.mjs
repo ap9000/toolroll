@@ -1,5 +1,42 @@
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { waitFor } from "./e2e-kit.mjs";
+
+/** Send a normal reply to an idle Direct Chat, using Return. A rendered answer can arrive before its
+ * turn finishes; while running the composer calls the queue endpoint, which intentionally does not
+ * navigate. Wait for the idle Send control, then require the actual native reply POST and its 303
+ * back to this chat rather than for every resource on the next page to finish loading. The new
+ * turn's exact prompt is the user-visible evidence that the send reached this thread, once. */
+export async function sendIdleDirectChatReply(page, prompt) {
+  const thread = new URL(page.url());
+  if (!/^\/direct-chats\/[0-9a-f]{32}$/.test(thread.pathname)) throw Error("Expected a Direct Chat thread");
+  const turns = page.locator("[data-turn]");
+  const draft = page.locator("#direct-chat-reply");
+  const send = page.locator('.dc-send-btn[aria-label="Send"]');
+  await waitFor(send, `the chat to finish before "${prompt}"`);
+  const before = await turns.count();
+  await draft.fill(prompt);
+  await waitFor(page.locator('.dc-send-btn[aria-label="Send"]:not(:disabled):not([aria-disabled="true"])'), `Send enabled for "${prompt}"`);
+  const sent = page.waitForResponse(response => {
+    const request = response.request(), url = new URL(response.url());
+    return request.method() === "POST" && request.isNavigationRequest() &&
+      url.origin === thread.origin && url.pathname === thread.pathname + "/reply";
+  }, { timeout: 30_000 }).then(response => {
+    const location = response.headers().location;
+    if (response.status() !== 303 || !location || new URL(location, thread).href !== thread.href ||
+        new URLSearchParams(response.request().postData() ?? "").get("prompt") !== prompt) {
+      throw Error(`Idle reply returned HTTP ${response.status()} or the wrong prompt/thread`);
+    }
+  });
+  const [navigation] = await Promise.all([
+    page.waitForNavigation({ waitUntil: "commit", timeout: 30_000 }),
+    sent,
+    draft.press("Enter", { timeout: 30_000 }),
+  ]).catch(error => { throw Error(`Sending "${prompt}" as an idle reply: ${error.message}`); });
+  if (navigation?.status() !== 200 || page.url() !== thread.href) throw Error(`Idle reply didn't return to the same chat: ${page.url()}`);
+  await waitFor(turns.nth(before).locator('[data-from="user"]').getByText(prompt, { exact: true }), `the sent turn "${prompt}"`);
+  if (await turns.count() !== before + 1) throw Error(`Expected exactly one new turn for "${prompt}"`);
+}
 
 // Scripted Direct Chat live turn. Each ordinary reply from the stand-in appends a line to README.md.
 export async function reviewThreadDiff(page, out, settle) {
@@ -40,8 +77,7 @@ export async function reviewThreadDiff(page, out, settle) {
     const first = "Explain how half cents round.";
     const firstLine = await add(first);
     await close.click();
-    await draft.fill("Verify the rounding example again.");
-    await Promise.all([page.waitForNavigation(), draft.press("Enter")]);
+    await sendIdleDirectChatReply(page, "Verify the rounding example again.");
     await turns.nth(before).getByRole("heading", { name: "Discount check" }).waitFor();
     await page.locator("[data-direct-chat-stop]").waitFor({ state: "detached" });
     const other = "Check the shipping example separately.";

@@ -8,6 +8,8 @@ import { setTimeout as pause } from "node:timers/promises";
 type CleanGatesModule = {
   DEFAULT_TIMEOUT_MS: number;
   resolveTimeoutMs: (env?: NodeJS.ProcessEnv) => number;
+  cleanGateWorkers: (memory?: number, cores?: number) => number;
+  runGateBatches: <T, R>(commands: readonly T[], run: (command: T) => Promise<R>, workers: number) => Promise<R[]>;
   runGateTool: (
     bin: string,
     args: readonly string[],
@@ -38,6 +40,29 @@ test("defaults to 15 min and honors env overrides (rejecting invalid values)", a
   expect(resolveTimeoutMs({ TOOLROLL_CLEAN_GATES_TIMEOUT_MIN: "3" })).toBe(180_000);
   expect(() => resolveTimeoutMs({ TOOLROLL_CLEAN_GATES_TIMEOUT_MS: "0" })).toThrow(/positive/);
   expect(() => resolveTimeoutMs({ TOOLROLL_CLEAN_GATES_TIMEOUT_MIN: "nope" })).toThrow(/positive/);
+});
+
+test("admits all five tools by available resources and does not start later batches after failure", async () => {
+  const { cleanGateWorkers, runGateBatches } = await loadCleanGates();
+  const gib = 1024 ** 3;
+  expect([cleanGateWorkers(7 * gib, 9), cleanGateWorkers(14 * gib, 4), cleanGateWorkers(16 * gib, 2), cleanGateWorkers(32 * gib, 12), cleanGateWorkers(0, 8)]).toEqual([1, 1, 1, 3, 1]);
+  let active = 0, peak = 0;
+  const commands = ["oxlint", "knip", "test types", "unused test types", "attack types"];
+  const results = await runGateBatches(commands, async command => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return command;
+  }, 2);
+  expect(results).toEqual(commands);
+  expect(peak).toBe(2);
+  const ran: string[] = [];
+  await expect(runGateBatches(commands, async command => {
+    ran.push(command);
+    if (command === "knip") throw Error("tool failed");
+    return command;
+  }, 2)).rejects.toThrow("tool failed");
+  expect(ran).toEqual(commands.slice(0, 2));
 });
 
 test("times out a hanging fake bin with a clear 'timed out after N min' error and kills its whole process group", async () => {
