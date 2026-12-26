@@ -28,6 +28,7 @@ export const PHONE_MAX = 600;
 export const SECRET_FIELDS = [
   { action: "^/settings/provider-key$", name: "value" },
   { action: "^/settings/telegram-token$", name: "token" },
+  { action: "^/settings/1password$", name: "token" },
   { action: "^/settings/email", name: "password" },
   { action: "^/settings/google$", name: "clientSecret" },
   { action: "^/chat/config$", name: "key" },

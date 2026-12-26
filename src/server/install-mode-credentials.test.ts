@@ -15,6 +15,7 @@ import { openStore, type Store } from "../store.js";
 import { soloNow } from "../install-mode.js";
 import { projectToolsOf } from "../project-tools.js";
 import { readAuthMode } from "../keys.js";
+import { serviceAccountToken } from "../agent-thread/secret-destinations.js";
 import { loadBotToken } from "../telegram.js";
 import { readEmailSettings } from "../flow-actions.js";
 import { readGoogleMail } from "../google-mail.js";
@@ -111,6 +112,18 @@ describe("on a solo install, credential acts still take a password typed now", (
     expect(loadBotToken({}, file)).toBeNull();
     expect(await said(await post("/settings/telegram-token", { token, password: PASSWORD }))).toMatch(/said=Bot token saved/);
     expect(loadBotToken({}, file)?.token).toBe(token);
+  });
+
+  test("a 1Password service account: refused without the password, saved and removed with it", async () => {
+    const config = join(dir, "config"), token = "ops_" + "a1".repeat(80);
+    expect(await said(await post("/settings/1password", { token, password: "" }))).toMatch(/problem=Enter your Toolroll password to change 1Password/);
+    expect(await serviceAccountToken(config)).toBeNull();
+    expect(await said(await post("/settings/1password", { token, password: PASSWORD }))).toMatch(/Service account saved/);
+    expect(await serviceAccountToken(config)).toBe(token);
+    expect(await said(await post("/settings/1password", { remove: "1", password: "" }))).toMatch(/Nothing changed/);
+    expect(await serviceAccountToken(config)).toBe(token);
+    expect(await said(await post("/settings/1password", { remove: "1", password: PASSWORD }))).toMatch(/said=Service account removed/);
+    expect(await serviceAccountToken(config)).toBeNull();
   });
 
   test("the mail account: refused without the password (the form's token), saved with it", async () => {

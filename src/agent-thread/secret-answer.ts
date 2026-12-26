@@ -2,12 +2,16 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "../store.js";
 import { secretStorage } from "../tool-secret-store.js";
 import type { DirectChatHost, DirectChatThreadRow } from "./direct-host.js";
-import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, savedEnv, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
+import type { DirectChatSecretChoices } from "../contracts/engine-api.js";
+import { fieldRef, onePasswordFields, onePasswordItems, onePasswordTool, onePasswordValue } from "./onepassword.js";
+import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, hasServiceAccount, savedEnv, projectReference, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { readSecretRequest, type SecretRequest } from "./secret-request.js";
 
 type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string };
 const stale = "This request is no longer open. Check the latest reply.";
 const saved = "Secret saved";
+const vault = "1Password";
+const unavailable = "The saved secret is unavailable. Check this computer’s secret store.";
 const lifetime = 7 * 24 * 60 * 60_000;
 
 // A crash may leave a claim between the external write and the ledger transaction.
@@ -58,6 +62,8 @@ function reusable(store: Store, thread: DirectChatThreadRow, card: Request, own 
     .get(thread.repo, saved, name);
   if (own && row?.["actor"] !== thread.owner) return null;
   const last = row?.["outcome"];
+  // A reference opens its owner's own vault, so nobody else is even offered it.
+  if (last === vault) return row?.["actor"] === thread.owner && onePasswordTool() ? last : null;
   if (last === "macOS Keychain" || last === "This computer") return last === computer() ? last : null;
   if (last === "Project .env" && card.ignored && envReplacement(thread.repo, name)) return last;
   if (typeof last === "string" && last.startsWith("GitHub repo secret · ") && last === "GitHub repo secret · " + githubTarget(store, thread.repo)) return last;
@@ -68,20 +74,21 @@ export async function localItemFor(store: Store, thread: DirectChatThreadRow, tu
   const row = turn && read(store, thread, turn, now);
   if (!row || !row.open || row.card.outcome || row.card.held) return { item: null };
   const { card } = row;
-  const [item, ignored] = await Promise.all([
+  const [item, ignored, onePassword] = await Promise.all([
     computer() ? hasProjectSecret(root, thread.repo, card.name).then(found => found ? card.id : null, () => undefined) : null,
     card.ignored && envIgnored(thread.repo),
+    onePasswordTool() ? hasServiceAccount(root).catch(() => false).then(own => own ? "Waiting for 1Password" : "Approve in 1Password on this computer") : undefined,
   ]);
-  return { item, ignored };
+  return { item, ignored, onePassword };
 }
 
-export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean } = {}) {
+export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean; onePassword?: string | undefined } = {}) {
   const row = read(store, thread, turn, now);
   if (!row) return {};
   const { request, open } = row, localItem = live.item;
   // .gitignore can change while a card waits, so the answer from when it was asked isn't enough.
   const card = { ...row.card, ignored: row.card.ignored && live.ignored !== false };
-  const result = card.outcome ?? (!open ? "Expired" : card.held ? "Saving…" : null);
+  const result = card.outcome ?? (!open ? "Expired" : card.held ? card.held.endsWith(vault) ? "Waiting for 1Password…" : "Saving…" : null);
   const replace = result || !card.ignored ? null : envReplacement(thread.repo, card.name);
   const local = result ? null : computer();
   const known = result ? null : reusable(store, thread, card);
@@ -91,11 +98,38 @@ export function secretView(store: Store, thread: DirectChatThreadRow, turn: stri
     ...request, id: card.id, result, chat: thread.title, href: "/direct-chats/" + thread.id,
     local, localSaved, github: result ? null : githubTarget(store, thread.repo),
     replace, reuse: card.replace ? null : savedAt, replaceAt: card.replace ? savedAt : null,
+    ...(result || !live.onePassword ? {} : { onePassword: live.onePassword }),
   } };
 }
 
 type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
-  thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean };
+  thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean;
+  /** Ends a wait for 1Password when the person's request goes away. */
+  signal?: AbortSignal };
+
+/** The open card this person may answer now. Checked again after every wait. */
+function openCard({ store, thread, turn, clock, allowed }: Omit<Context, "host">, id: string | null, held?: string) {
+  const row = read(store, thread, turn, clock());
+  const who = store.accountOf(thread.owner);
+  if (!allowed() || !who || who.revokedAt || who.role !== "approver" || who.generation !== thread.accountGeneration ||
+    !store.accountCanAccess(thread.owner, thread.repo)) throw new DestinationIssue("Your project access changed. Sign in again.");
+  if (!row?.open || row.card.id !== id || row.card.outcome || row.card.held !== held) throw new DestinationIssue(stale);
+  return row.card;
+}
+
+/** The names in 1Password this person can choose from, for their own open card. They go in this one reply and nowhere else. */
+export async function secretChoices(input: Omit<Context, "host"> & { root: string }, form: URLSearchParams): Promise<DirectChatSecretChoices> {
+  try {
+    if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","turn","secretCard","secretRef"].includes(k))) throw new DestinationIssue(stale);
+    const id = form.get("secretCard"), item = form.get("secretRef");
+    const { name, label } = openCard(input, id);
+    const choices = item === null ? await onePasswordItems(input, name + " " + label) : await onePasswordFields(input, item);
+    openCard(input, id);
+    return { ok: true, choices };
+  } catch (e) {
+    return { ok: false, error: e instanceof DestinationIssue ? e.message : "1Password couldn’t answer. Try again." };
+  }
+}
 
 /** Whether this person's latest answer for this name in this chat was to use the saved copy that would be used now. */
 function answeredHere(store: Store, thread: DirectChatThreadRow, name: string, saved: string) {
@@ -119,55 +153,63 @@ export async function continueSaved(input: Context) {
 }
 
 export async function answerSecret(input: Context, form: URLSearchParams) {
-  const { store, host, thread, turn, clock, allowed } = input;
-  const destination = form.get("destination"), id = form.get("secretCard"), value = form.get("secretValue") ?? "";
+  const { store, host, thread, turn, clock, allowed, signal } = input;
+  const destination = form.get("destination"), id = form.get("secretCard"), typed = form.get("secretValue") ?? "", ref = form.get("secretRef");
   const requestId = randomBytes(16).toString("hex");
   const claim = process.pid + ":" + requestId;
   const using = destination === "reuse" || destination === "reuse-local" || destination === "reuse-env";
   const refused = (error: string) => ({ ok: false as const, error });
-  const current = (held?: string) => {
-    const row = read(store, thread, turn, clock());
-    const who = store.accountOf(thread.owner);
-    if (!allowed() || !who || who.revokedAt || who.role !== "approver" || who.generation !== thread.accountGeneration ||
-      !store.accountCanAccess(thread.owner, thread.repo)) throw new DestinationIssue("Your project access changed. Sign in again.");
-    if (!row?.open || row.card.id !== id || row.card.outcome || row.card.held !== held) throw new DestinationIssue(stale);
-    return row.card;
-  };
+  let held: string | undefined;
+  const current = () => openCard(input, id, held);
   const update = (card: Request) => {
     store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret',json(?)) WHERE turn_id=?")
       .run(JSON.stringify(card), turn);
   };
   let recorded = false;
   try {
-    if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","secretCard","turn","secretValue","destination","githubRepo","replace"].includes(k))) return refused(stale);
-    const card = store.transact(() => {
-      const request = current();
+    if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","secretCard","turn","secretValue","secretRef","destination","githubRepo","replace"].includes(k))) return refused(stale);
+    if (ref === null ? destination === "1password" : !fieldRef(ref) || typed || using || destination === "decline") return refused(stale);
+    const { card, last } = store.transact(() => {
+      const card = current(), last = reusable(store, thread, card);
       // A one-turn answer commits inside admission. A restart before admission leaves its card open.
-      if (destination !== "run") update({ ...request, held: claim });
-      return request;
+      const next = ref !== null || (using && destination !== "reuse-env" && last === vault) ? claim + ":" + vault : destination === "run" ? undefined : claim;
+      if (next) update({ ...card, held: next });
+      held = next;
+      return { card, last };
     });
     const { name } = card;
-    const check = () => { store.transact(() => current(claim)); };
-    let known = reusable(store, thread, card);
+    const check = () => { store.transact(current); };
+    const fromVault = async (at: string) => {
+      const found = await onePasswordValue({ root: host.stateRoot, signal }, at);
+      check();
+      try { checkValue(found); }
+      catch { throw new DestinationIssue("That field can’t be used here. It needs one line of up to 4,000 bytes."); }
+      return found;
+    };
+    let known = last;
     // Someone may have removed it from the Keychain, or stopped ignoring .env, since.
     if (known === "Project .env" && !(await envIgnored(thread.repo))) known = null;
     if (known && known === computer() && !(await hasProjectSecret(host.stateRoot, thread.repo, name).catch(() => true))) known = null;
-    const reuse = destination === "reuse-local" ? computer() : destination === "reuse-env" ? (card.ignored ? "Project .env" : null) : known;
+    const reuse = destination === "reuse-local" && known !== vault ? computer() : destination === "reuse-env" ? (card.ignored ? "Project .env" : null) : known;
     const replace = form.get("replace") === "yes";
     let outcome: string;
     let grant: { name: string; value: string } | undefined;
     if (destination === "decline") outcome = "Declined";
     else if (using) {
-      if (card.replace || !reuse || value || replace) throw new DestinationIssue(stale);
+      if (card.replace || !reuse || typed || replace) throw new DestinationIssue(stale);
       outcome = reuse;
       if (!reuse.startsWith("GitHub")) {
-        const found = reuse === "Project .env" ? await savedEnv(thread.repo, name) : await projectSecret(host.stateRoot, thread.repo, name, check);
-        if (!found) throw new DestinationIssue("The saved secret is unavailable. Check this computer’s secret store.");
+        let found = reuse === "Project .env" ? await savedEnv(thread.repo, name)
+          : reuse === vault ? await projectReference(host.stateRoot, thread.repo, name, check) : await projectSecret(host.stateRoot, thread.repo, name, check);
+        if (!found) throw new DestinationIssue(unavailable);
+        if (reuse === vault) found = await fromVault(found);
         checkValue(found);
         grant = { name, value: found };
       }
     } else {
-      if (known && !card.replace && !replace && !(destination === "local" && known === computer())) throw new DestinationIssue("This secret is already saved. Refresh the chat.");
+      // Choosing in 1Password is a new source, and typing over a reference takes nothing away.
+      if (known && known !== vault && ref === null && !card.replace && !replace && !(destination === "local" && known === computer())) throw new DestinationIssue("This secret is already saved. Refresh the chat.");
+      const value = ref === null ? typed : await fromVault(ref);
       checkValue(value);
       if (destination === "github") {
         const target = form.get("githubRepo");
@@ -181,13 +223,16 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
         } else if (destination === "env" && card.ignored) {
           await writeProjectEnv(thread.repo, name, value, replace, check);
           outcome = "Project .env";
+        } else if (destination === "1password" && ref !== null) {
+          await projectReference(host.stateRoot, thread.repo, name, check, ref);
+          outcome = vault;
         } else if (destination === "run") outcome = "This run only";
         else throw new DestinationIssue("Choose an available destination.");
         grant = { name, value };
       }
     }
     const record = () => {
-      current(destination === "run" ? undefined : claim);
+      current();
       update({ ...card, outcome });
       store.recordAction({ at: clock().toISOString(), actor: thread.owner, repo: thread.repo, taskId: null, runId: null,
         action: destination === "decline" ? "Secret declined" : using ? "Secret used" : saved,
@@ -204,14 +249,14 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
       expectedPredecessor: turn, stillAllowed: () => {
         if (!allowed()) return false;
         const latest = read(store, thread, turn, clock());
-        return latest?.open === true && latest.card.id === id && (recorded ? latest.card.outcome === outcome : !latest.card.held && !latest.card.outcome);
+        return latest?.open === true && latest.card.id === id && (recorded ? latest.card.outcome === outcome : latest.card.held === held && !latest.card.outcome);
       }, secretReply: { grant, onAdmit: destination === "run" ? record : undefined } });
     if (!sent.ok) return refused(recorded ? "The answer was recorded, but the chat couldn’t continue. Send a follow-up." : "The chat couldn’t start. Check the latest reply and try again.");
     return { ok: true as const, turnId: sent.turn.id };
   } catch (e) {
     return refused(e instanceof DestinationIssue ? e.message : recorded ? "The answer was recorded. Check the latest reply." : "Couldn’t confirm the save. Check the destination and try again.");
   } finally {
-    store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_remove(tools_json,'$.secret.held') WHERE turn_id=? AND json_extract(tools_json,'$.secret.held')=?").run(turn, claim);
+    if (held) store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_remove(tools_json,'$.secret.held') WHERE turn_id=? AND json_extract(tools_json,'$.secret.held')=?").run(turn, held);
     host.notifyThreadChanged(thread.id);
   }
 }

@@ -62,6 +62,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("direct-chat-detail.json", "directChatDetail"),
     ("direct-chat-started.json", "directChatStarted"),
     ("direct-chat-start-refused.json", "directChatStarted"),
+    ("direct-chat-secret-choices.json", "directChatSecretChoices"),
     ("direct-chat-mutated.json", "directChatMutated"),
     ("direct-chat-mutate-refused.json", "directChatMutated"),
     ("direct-chat-ship-preview.json", "directChatShipPreview"),
@@ -113,7 +114,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 46);
+    assert_eq!(responses.len(), 47);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -151,6 +152,7 @@ fn every_fixture_round_trips_exactly() {
             "directChatSteps" => drop(round_trip::<DirectChatSteps>(name)),
             "directChatDetail" => drop(round_trip::<DirectChatDetail>(name)),
             "directChatStarted" => drop(round_trip::<DirectChatStarted>(name)),
+            "directChatSecretChoices" => drop(round_trip::<DirectChatSecretChoices>(name)),
             "directChatMutated" => drop(round_trip::<DirectChatMutated>(name)),
             "directChatShipPreview" => drop(round_trip::<DirectChatShipPreview>(name)),
             "directChatShipped" => drop(round_trip::<DirectChatShipped>(name)),
