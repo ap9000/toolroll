@@ -1483,7 +1483,8 @@ export class TerminalHost {
       }
       for (let round = 0; round < 20; round += 1) {
         let found = members();
-        if (!readable) return;
+        // The terminal's own program still ends: it is this process's child, whatever the table says.
+        if (!readable) { signal(new Map(), "SIGKILL"); return; }
         if (found.size === 0 && leaderGone()) { cleanup = "clean"; return; }
         // Stopped first, then read again until nothing new appears: a stopped process can't fork, so a child one started
         // just before it stopped is still its descendant here and is killed with it. Killed while running, a parent can

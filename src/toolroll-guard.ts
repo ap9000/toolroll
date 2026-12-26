@@ -1,7 +1,7 @@
 /** Paths supplied by the supervisor, before changing HOME or TOOLROLL_DB for a child.
  * Never take one from the command line, checkout metadata or child environment. */
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,11 +84,18 @@ function checked(path: string, kind: "directory" | "file" | "input" | "reserved"
   return path;
 }
 
+/** The Git data a linked worktree's pointer leads to. Read only to hold more, never to give anything back. */
+function sharedGit(pointer: string): string {
+  const to = /^gitdir: (.+?)\n?$/.exec(readFileSync(pointer, "utf8"))?.[1];
+  const entry = to === undefined ? fail() : realpathSync.native(resolve(dirname(pointer), to));
+  return basename(dirname(entry)) === "worktrees" ? dirname(dirname(entry)) : fail();
+}
+
 function persistence(home: string, config: string, paths: GuardPaths): string[] {
   // A project that is itself a linked worktree has a .git file. It is held, and paths.git names the data it leads to.
   const own = paths.primary ? join(paths.primary, ".git") : null;
   const pointer = own !== null && lstatSync(own, { throwIfNoEntry: false })?.isFile() ? own : null;
-  const git = [paths.git, pointer === null ? own : null, paths.cloneGit].filter((p): p is string => !!p);
+  const git = distinct([paths.git, pointer === null ? own : sharedGit(pointer), paths.cloneGit].filter((p): p is string => !!p));
   const targets = distinct([home, ...(paths.home ? [paths.home] : [])]).flatMap(root => startupFiles(root, config, paths.agent ?? null, paths.personal));
   targets.push(...[...(paths.settings ?? []), ...(pointer === null ? [] : [pointer])].map(path => checked(path, "fixed")));
   // A person's dotfiles are often links, so these keep both names. Git's own data is never one.
@@ -109,7 +116,8 @@ function loginFolder(): string[] {
 /** The `toolroll` command and app the person starts: another program under that name would run outside the guard. */
 function commandNames(): string[] {
   const names = (process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
-  return [...names, ...(process.platform === "darwin" ? ["/Applications/Toolroll.app"] : [])].filter(exists);
+  // A Mac can also hold a name that isn't there, so nothing takes its place earlier on the PATH.
+  return process.platform === "darwin" ? [...names, "/Applications/Toolroll.app"] : names.filter(exists);
 }
 
 function locations(paths: GuardPaths) {
@@ -342,6 +350,11 @@ function backend() {
 const detach = ["-t", "-X", "-e",
   'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
 
+const RESET_HANGUP = ["/usr/bin/env", "--default-signal=HUP"];
+let hangup: boolean | null = null;
+/** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
+const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+
 export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
   try {
     const binary = backend();
@@ -350,8 +363,12 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
       : [...(paths.terminal ? [] : ["--new-session"]), ...namespace, ...mounts(layout), "--"];
-    const command = binary === sandbox ? ["/usr/bin/perl", ...detach, binary] : [binary];
-    return { file: command[0]!, args: [...command.slice(1), ...prefix, file, ...args], env: {} as Record<string, string> };
+    // Closing a terminal hangs up its whole group. bwrap itself must not end first and take the program with it, before
+    // the program has had its moment to save. Inside, the program hears the signal as usual.
+    const patient = binary === bwrap && paths.terminal === true && resetsHangup();
+    const command = binary === sandbox ? ["/usr/bin/perl", ...detach, binary]
+      : patient ? ["/bin/sh", "-c", 'trap "" HUP; exec "$@"', "terminal", binary] : [binary];
+    return { file: command[0]!, args: [...command.slice(1), ...prefix, ...(patient ? RESET_HANGUP : []), file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }
 }
 

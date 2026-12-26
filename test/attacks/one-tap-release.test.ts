@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { mintReleasePasskeyAssertion, releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../release-fixture.js";
+import { letApprovalsCarry, mintReleasePasskeyAssertion, releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { addApprover, personApprovalOf, propose } from "../../src/scope.js";
 import { recordReleaseCi, releaseApprovalCard, releaseCardLines, releaseCardView } from "../../src/release-approval.js";
@@ -105,7 +105,7 @@ describe("the sheet and its one approval", () => {
     expect(sheet.body).toContain("Ready for your approval");
     expect(sheet.body).toContain("Approve on your iPhone");
     expect(sheet.body).toMatch(/hasn(?:&#39;|&#x27;)t been read yet/);
-    expect(sheet.body).toContain("full access to this computer");
+    expect(sheet.body).toContain(process.platform === "win32" ? "full access to this computer" : "access to this computer and the network");
     expect(sheet.body).toContain(f.approved);
     expect(sheet.body).not.toContain("<script>alert(1)</script>");
     expect(sheet.body).toContain("Fix &lt;script&gt;alert(1)&lt;/script&gt;");
@@ -294,6 +294,7 @@ describe("a laptop's local owner", () => {
       store.setVerifyCommand({ repo, command: "node scripts/release-check.mjs --full", timeoutMs: 60_000, approvedBy: "alex" }, NOW);
       // Local mode keeps checks in the sandbox, so this release seals terms.
       const head = (await import("node:child_process")).execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      letApprovalsCarry(store, repo);
       const terms = releaseTermsFor(store, { repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: head, now: NOW });
       if (!terms.ok) throw new Error(terms.why);
       store.createTask({ id: "release-local", title: `Release ${VERSION}` }, NOW);

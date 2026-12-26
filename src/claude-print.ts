@@ -5,7 +5,7 @@
  */
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { strictJsonParse } from "./converse.js";
@@ -56,14 +56,15 @@ export function ensureStaticPromptFile(content: string, subdir = "lead-prefix"):
   const digest = createHash("sha256").update(content, "utf8").digest("hex");
   const filePath = join(dir, `${digest}.txt`);
   // Named for what it should hold. A file that was changed since is written again, never followed.
-  try { if (lstatSync(filePath).isFile() && readFileSync(filePath, "utf8") === content) return filePath; } catch { /* absent or unreadable */ }
+  const holds = (): boolean => { try { return lstatSync(filePath).isFile() && readFileSync(filePath, "utf8") === content; } catch { return false; } };
+  if (holds()) return filePath;
   const tmpPath = join(dir, `.${digest}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
     writeFileSync(tmpPath, content, { mode: 0o600 });
     renameSync(tmpPath, filePath);
   } catch (error) {
     try { rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
-    if (!existsSync(filePath)) throw error;
+    if (!holds()) throw error;
   }
   return filePath;
 }

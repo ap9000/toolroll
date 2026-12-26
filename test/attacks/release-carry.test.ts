@@ -466,6 +466,7 @@ describe("option A: carry release approvals when checks aren't sandboxed", () =>
 
   test("an unsandboxed project without the setting has no carrying release, and a carry is refused", () => {
     const f = open();
+    setUnsandboxedCarry(f.store, f.repo, false, "alex", RELEASE_NOW);
     f.store.setProjectCheckAccess(f.repo, "unsandboxed", "alex", RELEASE_NOW, { may: "widen" });
     // The approval sheet's terms can't be made: the release asks for every commit, as before.
     expect(releaseTermsFor(f.store, { repo: f.repo, version: VERSION, branch: "b", pr: 240, candidate: f.approved, now: LATER })).toMatchObject({ ok: false, why: expect.stringContaining("outside the sandbox") });
@@ -491,8 +492,10 @@ describe("option A: carry release approvals when checks aren't sandboxed", () =>
 
   test("the setting turned on after the approval doesn't carry for that generation", () => {
     // Approved sandboxed with the setting off; then the checks leave the sandbox and the setting is turned on.
-    const f = open();
+    const f = open({ sealedOff: true });
     expect(f.authority().policy).toMatchObject({ unsandboxedCarry: false });
+    // Under the guard a check reaches the computer at any saved level, so the setting alone doesn't revive the approval.
+    if (process.platform !== "win32") expect(preflightCarry(f.store, { authority: f.authority().id, to: f.commit(testOnly), now: LATER })).toMatchObject({ ok: false, message: expect.stringContaining("outside the sandbox") });
     f.store.setProjectCheckAccess(f.repo, "unsandboxed", "alex", RELEASE_NOW, { may: "widen" });
     setUnsandboxedCarry(f.store, f.repo, true, "alex", LATER);
     expect(preflightCarry(f.store, { authority: f.authority().id, to: f.commit(testOnly), now: LATER })).toMatchObject({ ok: false });
@@ -509,6 +512,7 @@ describe("option A: carry release approvals when checks aren't sandboxed", () =>
 
   test("a machine can't turn it on: the lead's or a remote token, no password, a wrong one or a non-approver refuse; off needs nothing", async () => {
     const f = open();
+    setUnsandboxedCarry(f.store, f.repo, false, "alex", RELEASE_NOW);
     const lines: string[] = [];
     const run = (args: string[]) => runReleaseCommand(["unsandboxed-carry", ...args, "--repo", f.repo, "--json"], line => lines.push(line), { database: f.databaseFile, now: () => LATER });
     for (const variable of ["TOOLROLL_LEAD_TOKEN", "TOOLROLL_REMOTE_TOKEN"]) {

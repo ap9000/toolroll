@@ -477,12 +477,16 @@ test("the Lead's saved instructions and the toolroll command can't be changed by
   symlinkSync(real, command);
   const before = process.env["PATH"];
   onTestFinished(() => { if (before === undefined) delete process.env["PATH"]; else process.env["PATH"] = before; });
-  process.env["PATH"] = `${bin}:${before ?? ""}`;
+  const early = folder(join(parent, "early"));
+  process.env["PATH"] = `${early}:${bin}:${before ?? ""}`;
   expect(execute(paths, prelude + `
     denied("read instructions", () => fs.readFileSync(${q(prompt)}));
     denied("write instructions", () => fs.writeFileSync(${q(prompt)}, "code"));
     denied("write command", () => fs.writeFileSync(${q(command)}, "code"));
-    if (process.platform === "darwin") denied("replace command", () => fs.unlinkSync(${q(command)}));
+    if (process.platform === "darwin") {
+      denied("replace command", () => fs.unlinkSync(${q(command)}));
+      denied("shadow command", () => fs.writeFileSync(${q(join(early, "toolroll"))}, "code"));
+    }
     console.log("ok");
   `)).toBe("ok");
   expect(readFileSync(prompt, "utf8")).toBe("original");
@@ -515,4 +519,12 @@ test("a project that is itself a linked worktree starts, and its pointer to Git 
     denied("config", () => fs.appendFileSync(${q(join(main, ".git/config"))}, "code"));
     console.log("ok");
   `)).toBe("ok");
+  // The same when nothing says where its Git data is.
+  expect(execute({ ...paths, primary: linked }, prelude + `
+    denied("hook", () => fs.writeFileSync(${q(join(main, ".git/hooks/pre-commit"))}, "code"));
+    denied("config", () => fs.appendFileSync(${q(join(main, ".git/config"))}, "code"));
+    console.log("ok");
+  `)).toBe("ok");
+  write(join(linked, ".git"), "gitdir: /nowhere\n");
+  expect(() => guardCommand("/usr/bin/true", [], { ...paths, primary: linked })).toThrow(GUARD_REFUSAL);
 });

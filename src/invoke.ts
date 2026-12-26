@@ -2120,7 +2120,7 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
   stampLaunch(store, runs, unfencedStamp());
   return runCommand(file, args, {
     ...options, env: { ...buildCacheEnv(cache), ...options.env }, processGroup: true, confinement: "required",
-    guard: { databaseFile, checkout, evidenceRoot, git, primary: bound().main, cache, session: [...childDatabaseFolder(options.env), ...checkoutDb], runFolders: runFolders(own),
+    guard: { databaseFile, checkout, evidenceRoot, git, primary: bound().main, cache, session: childDatabaseFolder(options.env), runFolders: { ...runFolders(own), alsoOwn: checkoutDb },
       inputs: fenceGrants({ databaseFile, worktree: checkout, linked: linkedFor(store, checkout) }).readable.map(path => dirname(path)) },
     beforeSpawn: names => {
       try { bound(); } catch { return false; }
