@@ -41,6 +41,12 @@ export async function secretJourney(w, install, setup) {
       await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), on.locator("[data-direct-chat-new-composer] button[type=submit]").click()]);
     };
     const verified = () => waitFor(on.getByText("The payment check passed.", { exact: true }), "the resumed process to verify the value");
+    const useSaved = async () => {
+      const go = on.locator(".dc-secret").getByRole("button", { name: "Continue" });
+      await waitFor(go, "a new chat to ask before it uses the saved key");
+      if (await on.locator(".dc-secret input").count() || await on.locator(".dc-secret-line").count()) throw Error("Expected one click, not the value again");
+      await go.click();
+    };
     const quiet = async () => {
       if (await on.locator(".dc-turn:has(.dc-secret, .dc-secret-line) [data-direct-chat-turn-actions]").count()) throw Error("A secret turn offers history actions");
     };
@@ -93,6 +99,7 @@ export async function secretJourney(w, install, setup) {
       await pictures(line, "saved");
       if (width === 390) {
         await start("Check the payment connection after rotating the key");
+        await useSaved();
         await waitFor(field, "the agent to request a replacement");
         if (await field.inputValue() || !(await card.innerText()).includes("This replaces the saved PAYMENTS_KEY.")) throw Error("Missing replacement warning or empty field");
         await pictures(card, "replace");
@@ -107,6 +114,7 @@ export async function secretJourney(w, install, setup) {
       }
     }
     await start("Check the payment connection again after rotating the key");
+    await useSaved();
     await verified();
     await quiet();
     if (await on.locator(".dc-secret input").count()) throw Error("Asked again for a saved value");
