@@ -1052,6 +1052,40 @@ struct ToolrollCoreTests {
         #expect(AgentRequestStore.load(databasePath: dbPath).count == 1)
     }
 
+    @Test("Answering one request leaves the others whole, and a failed save isn't an answer")
+    func answeringKeepsOtherRequests() throws {
+        let dir = NSTemporaryDirectory() + "requests-\(UUID().uuidString)"
+        let dbPath = dir + "/orders.db"
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        for id in ["req_one1234567", "req_two1234567"] {
+            AgentRequestStore.appendForTesting(databasePath: dbPath, request: AgentRequest(
+                id: id, kind: .network, repo: "/tmp/site", projectName: "site", requester: "Claude Code",
+                summary: "Allow a host", why: "", params: AgentRequestParams(mode: "allowlist", hosts: [])))
+        }
+        let file = AgentRequestStore.requestsFilePath(databasePath: dbPath)
+        var root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file))) as? [String: Any])
+        var rows = try #require(root["requests"] as? [[String: Any]])
+        for index in rows.indices {
+            var params = try #require(rows[index]["params"] as? [String: Any])
+            params["change"] = ["add": ["api.stripe.com"], "remove": []]
+            rows[index]["params"] = params
+        }
+        root["requests"] = rows
+        try JSONSerialization.data(withJSONObject: root).write(to: URL(fileURLWithPath: file))
+
+        #expect(AgentRequestStore.resolve(databasePath: dbPath, id: "req_one1234567", status: .declined)?.status == .declined)
+        let after = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file))) as? [String: Any])
+        let waiting = try #require((after["requests"] as? [[String: Any]])?.first { $0["id"] as? String == "req_two1234567" })
+        #expect(((waiting["params"] as? [String: Any])?["change"] as? [String: Any])?["add"] as? [String] == ["api.stripe.com"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: (file as NSString).deletingLastPathComponent)
+        #expect(AgentRequestStore.resolve(databasePath: dbPath, id: "req_two1234567", status: .declined) == nil)
+        #expect(AgentRequestStore.loadPending(databasePath: dbPath).map(\.id) == ["req_two1234567"])
+    }
+
     @Test("Direct Chat server DTOs decode cleanly into AgentChatThread view models")
     func directChatDtoDecodingAndProjection() throws {
         let json = """

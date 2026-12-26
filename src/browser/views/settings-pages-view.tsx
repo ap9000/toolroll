@@ -895,6 +895,7 @@ function CheckAgentSection({
           <form
             className="k-form"
             data-check-agent-form=""
+            method="post"
             onSubmit={(event) => {
               event.preventDefault();
               void runCheck();

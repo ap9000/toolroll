@@ -718,8 +718,9 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
   if (spec.bearer !== null && values[spec.bearer]) headers["authorization"] = `Bearer ${values[spec.bearer]}`;
   for (const [header, secret] of Object.entries(spec.headerSecrets)) if (values[secret]) headers[header] = values[secret]!;
   const signal = AbortSignal.timeout(timeoutMs);
+  // Never followed: a redirect would carry the sign-in headers to wherever it points.
   const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: { message?: unknown } } | null }> => {
-    const response = await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
+    const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
     const text = (await response.text()).slice(0, 2_000_000);
     const json = (response.headers.get("content-type") ?? "").includes("text/event-stream")
       ? text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).find(line => line.startsWith("{")) ?? ""
@@ -733,7 +734,7 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
     if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
-    await fetch(spec.url!, { method: "POST", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
+    await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
     if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).` };
     if (answered.message.error !== undefined) return { ok: false, problem: `It refused ${request.doing}: ${safeLine(String(answered.message.error.message ?? "error"), values)}.` };

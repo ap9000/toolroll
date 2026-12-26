@@ -107,7 +107,12 @@ export function createDirectionHandlers(runtime: ServerRuntime) {
   async function remove(ctx: HandlerContext, prefix: string): Promise<void> {
     const { url, response } = ctx;
     const id = directionIdFromPath(url.pathname, prefix);
-    const removed = removeStandingDirection(store, id);
+    let removed: boolean;
+    try { removed = removeStandingDirection(store, id); }
+    catch (error) {
+      json(response, 400, { error: error instanceof Error ? error.message : "Could not remove standing direction." });
+      return;
+    }
     if (!removed) {
       json(response, 404, { error: "Standing direction not found." });
       return;

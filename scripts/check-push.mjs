@@ -8,6 +8,7 @@ import { checkoutGitSync } from "../src/teardown-git.ts";
 import { buildIsStale, hostEngineIsFresh } from "../test/ensure-build.ts";
 import { inventory } from "./ci-shards.mjs";
 import { lex } from "./guard-checks.mjs";
+import { typeArgs } from "./local-types.mjs";
 import { quickPlan } from "./quick-check.mjs";
 
 // Look for tree walkers and Git file listings, including scans in the attack suite.
@@ -115,9 +116,9 @@ async function main(args) {
   delete process.env.WIRE_WRITE_CEILINGS;
   const dir = mkdtempSync(join(tmpdir(), "check-push-"));
   const checks = [
-    ["types", "tsc", "--noEmit"],
-    ["browser", "tsc", "--noEmit", "-p", "tsconfig.browser.json"],
-    ["test-types", "tsc", "--noEmit", "-p", "tsconfig.test.json"],
+    ["types", "tsc", ...typeArgs("app")],
+    ["browser", "tsc", ...typeArgs("browser")],
+    ["test-types", "tsc", ...typeArgs("test")],
     ["clean", "npm", "run", "check:clean"],
   ];
   // Both Vitest configs share dist, and the Git reader needs the native engine.

@@ -1694,18 +1694,22 @@ describe("self-healing: up restarts a project loop that stopped", () => {
         try {
           observer ??= openStore(db);
           const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE heartbeat_at > started_at AND expires_at > ?").all(new Date().toISOString());
-          return rows.length >= repos.length;
+          return repos.every(project => rows.some(row => row["repo"] === project));
         } catch { return false; }
       });
       expect(done, lines.join("\n")).toBe(false);
       const runnerRow = observer!.handle.prepare("SELECT runner FROM watch_lease LIMIT 1").get() as { runner: string };
-      // Hold SQLite's write lock until all 7 project loops report busy on their lease heartbeat beat.
+      // Count each project once in each phase, even if one loop reports twice.
+      const allReported = (since: number, message: string) =>
+        repos.every(project => lines.slice(since).some(line => line.includes(` on ${project}: ${message}`)));
+      const beforeLock = lines.length;
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [runnerRow.runner]);
       await storm.locked;
-      await until(() => lines.filter(line => /the database is busy, so this worker can't prove it still holds the project yet/.test(line)).length >= repos.length);
+      await until(() => allReported(beforeLock, "the database is busy, so this worker can't prove it still holds the project yet"));
+      const beforeRelease = lines.length;
       await storm.release();
       storm = null;
-      await until(() => lines.filter(line => /proved it still holds the project/.test(line)).length >= repos.length);
+      await until(() => allReported(beforeRelease, "proved it still holds the project"));
       // Reconcile runs in this process only here (`up` gives it to its housekeeper), and its time is the machine's speed.
       const blocks = lines.filter(line => /event loop blocked for /.test(line) && !/reconcile:/.test(line));
       expect(blocks, lines.join("\n")).toEqual([]);
@@ -1719,7 +1723,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
 
   test("lease proof absorbs a transient SQLite write lock (>250 ms) off-loop without dropping custody", async () => {
     const runnerToken = registerRunner(db, "builder-1", repo, new Date());
-    let stop = false;
+    let stop = false, done = false;
+    let elapsed = 0, busyAt: number | undefined;
     const running = runOperate(
       "watch",
       [
@@ -1727,8 +1732,12 @@ describe("self-healing: up restarts a project loop that stopped", () => {
         "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
       ],
       line => lines.push(line),
-      { databaseFile: db, shouldStop: () => stop, watchHeartbeatMs: 1_200 },
-    );
+      { databaseFile: db, shouldStop: () => stop, watchHeartbeatMs: 1_200,
+        watchRenewalNow: phase => {
+          if (phase === "busy") busyAt = elapsed;
+          return elapsed;
+        } },
+    ).finally(() => { done = true; });
     let observer = null as ReturnType<typeof openStore> | null;
     let holder: ReturnType<typeof lockHolder> | null = null;
     const readHeartbeat = (store: ReturnType<typeof openStore>): string | null => {
@@ -1737,24 +1746,33 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     };
     try {
       await until(() => {
+        if (done) return true;
         try {
           observer ??= openStore(db);
           return readHeartbeat(observer) !== null;
         } catch { return false; }
       });
-      const initialBeat = readHeartbeat(observer!)!;
-      const acquiredMs = Date.parse(initialBeat);
-      // Hold an external write lock across the scheduled 1.2 s beat for ~350 ms past the beat time:
-      // longer than the old 250 ms single-shot wait, well within the new multi-slice off-loop retry budget (600 ms).
+      expect(done, lines.join("\n")).toBe(false);
       holder = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE repo = ?", [repo]);
       await holder.locked;
-      await until(() => Date.now() - acquiredMs >= 1_550);
+      const initialBeat = readHeartbeat(observer!)!;
+      const lease = watchLeaseRow(observer!, "builder-1", repo)!;
+      // Start at a real contended renewal. Keep the writer until another probe sees
+      // 350 ms of contention, past the old 250 ms budget but inside this beat's 600 ms.
+      busyAt = undefined;
+      await until(() => busyAt === 0 || done);
+      expect(done, lines.join("\n")).toBe(false);
+      elapsed = 350;
+      await until(() => busyAt === elapsed || done || said(/can't prove it still holds/));
+      expect(busyAt, lines.join("\n")).toBe(elapsed);
       await holder.release();
       holder = null;
       await until(() => {
         const beat = readHeartbeat(observer!);
-        return beat !== null && beat !== initialBeat;
+        return done || (beat !== null && beat > initialBeat);
       });
+      expect(done, lines.join("\n")).toBe(false);
+      expect(watchLeaseRow(observer!, "builder-1", repo)).toMatchObject({ owner: lease.owner, generation: lease.generation });
       expect(lines.filter(line => /can't prove it still holds the project/.test(line)), lines.join("\n")).toEqual([]);
       expect(lines.filter(line => /event loop blocked for /.test(line)), lines.join("\n")).toEqual([]);
     } finally {

@@ -20,6 +20,7 @@ import { instanceRunDir, proveLiveConsole } from "./console-instance.js";
 import { packageVersion } from "./monitoring.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { SOCKETS_TOO_DEEP } from "../test/inside-fence.js";
+import { repoSeed } from "../test/repo-seed.js";
 import { signInOpener } from "../test/up-harness.js";
 import { freePort, freePorts, listenedPort } from "../test/free-port.js";
 
@@ -69,16 +70,19 @@ describe("parser compatibility (finding 22)", () => {
 });
 
 describe("start authority (easy-start C4): a laptop start, local mode's link, and the full road unchanged", () => {
+  const copyRepo = repoSeed(seed => {
+    git(["init", "-q"], seed);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    git(["add", "."], seed);
+    git(["-c", "maintenance.auto=false", "commit", "-qm", "first"], seed);
+  });
+
   beforeEach(async () => {
     PORT = await freePort();
     base = mkdtempSync(join(tmpdir(), "so-up-"));
     repo = join(base, "project");
     db = join(base, "orders.db");
-    mkdirSync(repo);
-    git(["init", "-q"], repo);
-    writeFileSync(join(repo, "README.md"), "hello\n");
-    git(["add", "."], repo);
-    git(["commit", "-qm", "first"], repo);
+    copyRepo(repo);
     lines = [];
   });
   afterEach(() => {

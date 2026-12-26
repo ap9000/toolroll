@@ -535,6 +535,8 @@ export type OperateOptions = {
   reviewEveryMs?: number;
   /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
   watchHeartbeatMs?: number;
+  /** Monotonic test clock for the lease retry budget only. A busy read follows a failed proof. */
+  watchRenewalNow?: (phase: "start" | "busy") => number;
   /** Injected by tests: how long a stopping watch retries final writes on SQLITE_BUSY (default SHUTDOWN_WRITE_WAIT_MS). */
   watchShutdownWriteMs?: number;
   /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
@@ -1727,7 +1729,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "t
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
-  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
+  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchRenewalNow", "watchShutdownWriteMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "waitSignal", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
@@ -7786,6 +7788,7 @@ async function runWatchLoop(args: {
   // One monitor per process, shared by every project loop on it (they share its one event loop): a block is said once.
   const loopLag = joinLoopLag(projectName(repo), line => progress(`watch: ${line}`));
   const heartbeatEveryMs = context.watchHeartbeatMs ?? WATCH_HEARTBEAT_MS;
+  const renewalNow = context.watchRenewalNow ?? (() => performance.now());
   const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
   const stateDir = dirname(context.databaseFile);
@@ -7818,7 +7821,7 @@ async function runWatchLoop(args: {
       // (no synchronous lock wait, up to 3 s total) so transient startup or housekeeping writers never starve
       // custody proof or freeze the event loop. Admission pauses as soon as the first proof is busy.
       const leaseBudgetMs = Math.min(3_000, Math.max(CONTROL_WRITER_WAIT_MS, Math.floor(heartbeatEveryMs / 2)));
-      const leaseDeadline = performance.now() + leaseBudgetMs;
+      const leaseDeadline = renewalNow("start") + leaseBudgetMs;
       const attempt = await withPriorityWriter(store, async (): Promise<{ answer: WatchRenewal | null; problem: string | null; busy: boolean }> => {
         for (;;) {
           if (heartbeatStopped || leaseLost) return { answer: null, problem: null, busy: false };
@@ -7841,7 +7844,7 @@ async function runWatchLoop(args: {
             custodyUnknown = true;
             args.engineCoordinator?.syncAdmission(repo);
           }
-          if (performance.now() >= leaseDeadline) {
+          if (renewalNow("busy") >= leaseDeadline) {
             return { answer: null, problem: null, busy: true };
           }
           await new Promise<void>(done => {
@@ -15122,7 +15125,7 @@ function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
     options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
-    options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.watchShutdownWriteMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
+    options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.watchRenewalNow !== undefined || options.watchShutdownWriteMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||
     options.releaseIo !== undefined || options.installBin !== undefined || options.tempRoots !== undefined || options.filingSizer !== undefined ||
     options.now !== undefined || options.folderLook !== undefined;

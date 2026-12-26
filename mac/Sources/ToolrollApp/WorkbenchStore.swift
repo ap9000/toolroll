@@ -8129,29 +8129,33 @@ public final class WorkbenchStore {
             return outcome
         }
 
-        if request.kind != .network {
-            AgentRequestStore.resolve(
-                databasePath: dbPath,
-                id: request.id,
-                status: .approved,
-                note: outcome.message
-            )
-        }
+        let saved = request.kind == .network || AgentRequestStore.resolve(
+            databasePath: dbPath,
+            id: request.id,
+            status: .approved,
+            note: outcome.message
+        ) != nil
         refreshAgentRequests(notifyNew: false)
         await refreshAll()
-        notice = WorkbenchNotice(kind: .info, message: outcome.message)
+        notice = saved
+            ? WorkbenchNotice(kind: .info, message: outcome.message)
+            : WorkbenchNotice(kind: .refusal, message: "Approved, but the request couldn't be marked as answered. It may still show as waiting.")
         return (true, outcome.message)
     }
 
     public func declineAgentRequest(_ request: AgentRequest, note: String? = nil) {
         guard let dbPath = resolvedLocalDatabasePath else { return }
-        AgentRequestStore.resolve(
+        let saved = AgentRequestStore.resolve(
             databasePath: dbPath,
             id: request.id,
             status: .declined,
             note: note ?? "Declined in Toolroll.app"
         )
         refreshAgentRequests(notifyNew: false)
+        guard saved != nil else {
+            notice = WorkbenchNotice(kind: .refusal, message: "The request couldn't be declined. Try again.")
+            return
+        }
         notice = WorkbenchNotice(kind: .info, message: "Declined request from \(request.requester).")
     }
 

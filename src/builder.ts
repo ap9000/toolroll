@@ -539,12 +539,92 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
+// A value starts at the next thing written, on this line or a later one. When it was really empty, a word of the log goes.
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?\s*[=:]\s*/gi;
+/** A name where a value was expected, bare or in quotes of its own: secrets: { password: x } is about x. */
+const NAMED_HERE = new RegExp(`(?:\\\\*["'](?=[A-Za-z0-9_-]+\\\\*["']))?${NAMED.source.replace("(?<![A-Za-z0-9_-])", "")}`, "iy");
+const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
+const SCHEME = /(?:bearer|basic|token|digest)[^\S\n]+/iy;
+
+const lineEnd = (text: string, from: number): number => { const end = text.indexOf("\n", from); return end < 0 ? text.length : end; };
+
+/** The first quote from here like `quote` and escaped the same way, on this line; or -1. */
+function closingQuote(text: string, from: number, quote: string, escape: number): number {
+  for (let at = from; at < text.length && text[at] !== "\n"; at++) {
+    const start = at;
+    while (text[at] === "\\") at++;
+    // Pairs of backslashes before a plain quote are themselves escaped, so it still closes.
+    if (text[at] === quote && (escape === 0 ? (at - start) % 2 === 0 : at - start === escape)) return at;
+    if (text[at] === "\n") return -1;
+  }
+  return -1;
+}
+
+/** Whether the quote here ends a value, not only part of one: 'abc'"def". Between quoted fields a comma is enough, unless
+ * more of a word touches it; after a bare NAME='abc' it could be part of the value, so a space has to follow it. */
+function endsValue(text: string, quote: number, fields: boolean): boolean {
+  let after = quote + 1;
+  while (/[,;&}\])]/.test(text[after] ?? "")) after++;
+  return after >= text.length || /\s/.test(text[after]!) || (fields && after > quote + 1 && /["'\\{[]/.test(text[after]!));
+}
+
+/** Where a value ends. When its quotes don't say, the rest of the line goes with it. */
+function valueEnd(text: string, name: number, ownQuote: boolean, fields: boolean, from: number): number {
+  // A list or an object under a credential's name holds more of them.
+  if (text[from] === "{" || (text[from] === "[" && !text.startsWith("[redacted]", from))) return lineEnd(text, from);
+  // The name stands just inside a quote that was still open: "Authorization: Bearer x". The value ends where that does.
+  let before = name - 1;
+  const around = text[before];
+  if (!ownQuote && (around === '"' || around === "'")) {
+    while (text[before - 1] === "\\") before--;
+    const end = closingQuote(text, from, around, name - 1 - before);
+    // A value that opens with that same quote has its own.
+    if (end < 0 || !/^\\*$/.test(text.slice(from, Math.min(end, from + 20)))) return end < 0 || !endsValue(text, end, true) ? lineEnd(text, from) : end;
+  }
+  let at = from;
+  while (text[at] === "\\") at++;
+  const opened = text[at];
+  if (opened === '"' || opened === "'") {
+    const end = closingQuote(text, at + 1, opened, at - from);
+    return end >= 0 && endsValue(text, end, fields) ? end + 1 : lineEnd(text, from);
+  }
+  while (at < text.length && !/[\s"']/.test(text[at]!)) at++;
+  // A quote further on could close something around the value or open more of it.
+  return text[at] === '"' || text[at] === "'" ? lineEnd(text, at) : at;
+}
+
+/** Blanks what follows each credential's name. One pass over the text, however long or odd it is. */
+function blankCredentials(text: string): string {
+  let out = "", at = 0;
+  NAMED.lastIndex = 0;
+  for (let one = NAMED.exec(text); one !== null; one = NAMED.exec(text)) {
+    const value = NAMED.lastIndex;
+    // A name inside a value already blanked counts only when its own value is past the end of that one.
+    if (value < at || !CREDENTIAL.test(one[1]!)) continue;
+    out += text.slice(at, value);
+    at = value;
+    // A scheme goes with its credential, and a value can start with another name, or look like one: what follows goes too.
+    let fields = one[2] !== undefined, digest = false;
+    for (let more = true; more;) {
+      more = false;
+      SCHEME.lastIndex = NAMED_HERE.lastIndex = at;
+      if (SCHEME.test(text)) { digest ||= /^digest/i.test(text.slice(at, at + 6)); at = SCHEME.lastIndex; more = true; continue; }
+      const next = NAMED_HERE.exec(text);
+      if (next !== null) { at = NAMED_HERE.lastIndex; fields = next[2] !== undefined; more = true; }
+    }
+    // A digest sign-in is a list of fields to the end of its line.
+    at = digest ? lineEnd(text, at) : valueEnd(text, one.index, one[2] !== undefined, fields, at);
+    if (at > value) out += "[redacted]";
+    NAMED.lastIndex = value;
+  }
+  return out + text.slice(at);
+}
+
 /** The same blanking with no length cap, for a log that keeps its length (a flow script's output). */
 export function redactSecretAssignments(text: string): string {
-  return text
-    .replace(/([A-Za-z0-9_-]*(?:token|secret|password|passwd|apikey|api_key|authorization|bearer|credential)[A-Za-z0-9_-]*\s*[=:]\s*)\S+/gi, "$1[redacted]")
-    .replace(/\/\/[^\s/@]+:[^\s/@]+@/g, "//[redacted]@")
-    .replace(/([?&](?:token|key|secret|password|access_token|auth)[^=\s]*=)[^&\s]+/gi, "$1[redacted]");
+  return blankCredentials(text)
+    .replace(/\/\/[^\s/@:]*:[^\s/@]+@/g, "//[redacted]@")
+    .replace(/([?&](?:token|key|secret|password|access_token|auth)[^=?&\s]*=)[^&\s]+/gi, "$1[redacted]");
 }
 
 /**

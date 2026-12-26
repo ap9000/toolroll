@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, freemem, loadavg } from "node:os";
 import { join } from "node:path";
 import { planWorkers } from "./scripts/ci-timings.mjs";
 import { defineConfig } from "vitest/config";
@@ -9,6 +9,17 @@ import TimedSequencer from "./test/shard-sequencer.js";
 // The isolated CI runner has no base checkout. Its trusted harness supplies both trees' selection.
 const lane = process.env["TOOLROLL_TEST_LANE"];
 const macPr = lane === "macos-pr" && process.env["CI"] === "true";
+
+function defaultWorkers(): number {
+  if (macPr) return planWorkers(lane).darwin;
+  const cores = availableParallelism();
+  if (process.env["CI"] || process.env["GITHUB_ACTIONS"] || process.env["TOOLROLL_RELEASE_BUILD"] || lane) {
+    return Math.min(8, Math.max(2, cores - 1));
+  }
+  // Budget for six concurrent local checks, allowing a GiB per fork for imports and child processes.
+  const free = Math.min(cores - (loadavg()[0] ?? 0), freemem() / 2 ** 30);
+  return Math.max(2, Math.min(8, Math.floor(free / 6)));
+}
 
 export default defineConfig({
   test: {
@@ -21,8 +32,7 @@ export default defineConfig({
     setupFiles: ["./test/setup-state.ts", "./test/file-hang-guard.ts"],
     // The run's own temp root first (every worker inherits it; the teardown removes it), then the build.
     globalSetup: ["./test/temp-root.ts", "./test/ensure-build.ts"],
-    // Leave one core free outside the short hosted Mac lane, including on nightly's full suite.
-    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || (macPr ? planWorkers(lane).darwin : Math.min(8, Math.max(2, availableParallelism() - 1))),
+    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || defaultWorkers(),
     // Forks with per-file isolation stay: setup-state.ts points each file's
     // process.env at its own database, and modules keep per-process caches
     // (attestations, prepared statements) that must not leak between files.

@@ -81,7 +81,7 @@ export async function runGroups({ groups, limit, run, retry = true, signal = nul
   });
   return Promise.all(groups.map(async group => {
     const one = await timed(group, group, null);
-    if (!retry || one.code === 0) return { one, again: null };
+    if (!retry || one.code === 0 || one.cleanupError) return { one, again: null };
     return { one, again: await timed(group, `${group}-retry`, one) };
   }));
 }
@@ -186,6 +186,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       // retry starts (scripts/suite-lifecycle.mjs).
       const lines = [];
       lineOf.set(folder, lines);
+      let cleanupError;
       const one = await runSuite({
         signal: abort.signal,
         ...(resultsEnabled ? { onResult: line => lines.push(line) } : {}),
@@ -197,11 +198,22 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
         },
         command: process.execPath, args: [script, "--group", group, "--output", join(out, folder), ...(template === null ? [] : ["--seeded-world", template.root]), ...extra], prefix: "so-e", keep, onData: print,
         beforeRemove: async () => {
-          const left = await stopLeftovers(join(out, folder));
-          if (left > 0) console.log(`${tag} stopped ${left} process group${left === 1 ? "" : "s"} it left running`);
+          // runSuite always removes its temp root, even when this callback throws. Keep the failure here.
+          const dir = join(out, folder);
+          const unstopped = resultsEnabled ? lines.some(line => line.kind === "journey-end" && line.unstopped) : report(folder)?.unstopped;
+          try {
+            const left = await stopLeftovers(dir, Boolean(unstopped));
+            if (left > 0) console.log(`${tag} stopped ${left} process group${left === 1 ? "" : "s"} it left running`);
+            if (unstopped) cleanupError = `The journey could not stop its processes. See ${join(dir, "processes.json")}`;
+          } catch (error) { cleanupError = error.message || `Check ${join(dir, "processes.json")}`; }
         },
       });
       if (partial !== "") console.log(`${tag} ${partial}`);
+      if (cleanupError) {
+        console.error(`TOOLROLL_CHECK_FAILURE ${name}/${group}: Cleanup failed. ${cleanupError}`);
+        if (failFast) abort.abort();
+        return { code: one.code || 1, signal: one.signal, journeys, cleanupError };
+      }
       return { code: one.code, signal: one.signal, journeys };
     };
     if (abort.signal.aborted) return { code: 130, cancelled: true };
@@ -260,7 +272,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     checkResult({ kind: "journey-group", script: name, journeys, group: one.group,
       state: cancelled ? "not-run" : one.code === 0 ? "passed" : "failed",
       retried: first.again !== null && one.code === 0,
-      unattributed: !cancelled && (!ended || browserFailed),
+      unattributed: !cancelled && (!ended || browserFailed || Boolean(one.cleanupError)),
       results: [...states].map(([journey, state]) => ({ name: journey, state })) });
   }
   checkResult({ kind: "journey-end", script: name, journeys });

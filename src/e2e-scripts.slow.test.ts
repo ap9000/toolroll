@@ -3,9 +3,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fakePid } from "../test/fake-pid.js";
 import { journeyEnv } from "../scripts/release-check.mjs";
 import { runGroups } from "../scripts/e2e-parallel.mjs";
-import { catalogueProblems, GiveUp, groupAlive, processesIn, REAL_MODEL, SCRIPTED, selectJourneys, spawnOwned, stopGroups, until, waitFor } from "../scripts/e2e-kit.mjs";
+import { catalogueProblems, GiveUp, groupAlive, own, processesIn, REAL_MODEL, SCRIPTED, selectJourneys, spawnOwned, stopGroups, until, waitFor } from "../scripts/e2e-kit.mjs";
 import { countingProvider, readJournal, scriptedProvider, turnsOf } from "../scripts/fixtures/scripted-provider.mjs";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { claudeStreamReader } from "./lead-progress.js";
@@ -76,13 +77,16 @@ if (args.includes("--groups")) { console.log(JSON.stringify(Object.keys(GROUPS).
 const group = option("--group"), out = option("--output"), only = option("--only") === null ? null : new RegExp(option("--only"), "i");
 const dir = process.env.STAND_IN_DIR, mark = name => join(dir, name.replace(/\W+/g, "-"));
 mkdirSync(out, { recursive: true });
+if (process.env.STAND_IN_RECORD) writeFileSync(join(out, "processes.json"), process.env.STAND_IN_RECORD);
 // What a browser leaves in the temp folder (a profile).
 writeFileSync(join(process.env.TMPDIR, "playwright_chromiumdev_profile-stand-in"), "x");
 if (group === "gamma" && !existsSync(mark("gamma-crashed"))) {
   writeFileSync(mark("gamma-crashed"), "");
   if (process.env.STAND_IN_LEAVES === "1") {
     // Killed outright with a console it started still running (no finally, no exit handler): the console is listed.
-    const left = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", process.env.STAND_IN_BIN], { detached: true, stdio: "ignore" });
+    // A failed ownership check must not leak the stand-in past the test's own teardown.
+    const lifetime = "const fs = require('node:fs'), dir = process.env.STAND_IN_DIR; fs.watch(dir, () => { if (!fs.existsSync(dir)) process.exit(0); });";
+    const left = spawn(process.execPath, ["-e", lifetime, process.env.STAND_IN_BIN], { detached: true, stdio: "ignore" });
     writeFileSync(join(out, "processes.json"), JSON.stringify([{ group: left.pid, label: "serve" }]));
     writeFileSync(mark("leftover"), String(left.pid));
     process.kill(process.pid, "SIGKILL");
@@ -321,6 +325,20 @@ describe("e2e-parallel.mjs", () => {
     expect(bad.runs).toEqual([]);
   });
 
+  test.each(["damaged", "unrelated"])("failed cleanup keeps the %s record and fails the group without retrying", kind => {
+    const child = kind === "unrelated" ? spawn(process.execPath, ["-e", "process.stdin.resume()"], { detached: true }) : null;
+    try {
+      const record = child ? JSON.stringify([{ group: child.pid, label: "serve" }]) : '[{"group":';
+      const { code, stderr, runs } = runParallel({ STAND_IN_RECORD: record }, ["--journeys", "scripted", "--run-groups", "beta"]);
+      expect(code).toBe(1);
+      expect(stderr).toMatch(/cleanup.*processes\.json/i);
+      expect(runs).toHaveLength(1);
+      expect(readFileSync(join(dir!, "out/beta/processes.json"), "utf8")).toBe(record);
+      expect(JSON.parse(readFileSync(join(dir!, "out/lanes.json"), "utf8")).groups[0]).toMatchObject({ code: 1, cleanupError: expect.any(String) });
+      if (child) expect(groupAlive(child.pid!)).toBe(true);
+    } finally { child?.stdin.end(); }
+  });
+
   test("a run killed outright leaves no process behind: its listed process groups stop before the retry, and every temp folder goes", () => {
     const { code, stdout, runs } = runParallel({ STAND_IN_LEAVES: "1" });
     expect(stdout).toContain("[gamma");
@@ -335,6 +353,27 @@ describe("e2e-parallel.mjs", () => {
 });
 
 describe("a process a journey starts", () => {
+  test("a group that survives both signals stays listed until it is gone", async () => {
+    const out = mkdtempSync(join(tmpdir(), "so-e2e-owned-"));
+    const group = fakePid();
+    const kill = process.kill.bind(process);
+    const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => pid === -group || kill(pid, signal));
+    vi.useFakeTimers();
+    try {
+      processesIn(out);
+      own(group, "serve");
+      const stopped = expect(stopGroups([group])).rejects.toThrow(String(group));
+      await vi.runAllTimersAsync();
+      await stopped;
+      expect(JSON.parse(readFileSync(join(out, "processes.json"), "utf8"))).toEqual([{ group, label: "serve" }]);
+    } finally {
+      signals.mockRestore();
+      vi.useRealTimers();
+      await stopGroups([group]);
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
   test("runs in a process group of its own, listed while it runs, and stops whole: the program and what it started", async () => {
     const out = mkdtempSync(join(tmpdir(), "so-e2e-owned-"));
     try {

@@ -10,6 +10,7 @@ import { register } from "./runner.js";
 import { MARKER, WorktreePool, worktreePath, type Runner } from "./worktree.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX } from "./evidence.js";
 import { run } from "./exec.js";
+import { repoSeed } from "../test/repo-seed.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 
@@ -382,20 +383,22 @@ describe("the pool, against real git", () => {
   let repo: string;
   let store: Store;
 
-  beforeEach(async () => {
-    base = await mkdtemp(join(tmpdir(), "standing-orders-pool-"));
-    repo = join(base, "repo");
-    await mkdir(repo, { recursive: true });
-    store = openStore(":memory:");
-    register(store, { name: "builder-1", host: "test", now: T0 });
-
+  const copyRepo = repoSeed(async repo => {
     const git = (args: string[]) => run("git", args, { cwd: repo });
     await git(["init", "-q", "-b", "main"]);
     await git(["config", "user.email", "test@example.com"]);
     await git(["config", "user.name", "Test"]);
     await writeFile(join(repo, "README.md"), "hello\n");
     await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await git(["-c", "maintenance.auto=false", "commit", "-qm", "first"]);
+  });
+
+  beforeEach(async () => {
+    base = await mkdtemp(join(tmpdir(), "standing-orders-pool-"));
+    repo = join(base, "repo");
+    copyRepo(repo);
+    store = openStore(":memory:");
+    register(store, { name: "builder-1", host: "test", now: T0 });
   });
 
   afterEach(async () => {

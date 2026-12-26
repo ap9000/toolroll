@@ -78,7 +78,7 @@ export function oidcAuthorizeUrl(provider: OidcProvider, settings: OidcSettings,
 /** The code, traded for the ID token. */
 export async function exchangeOidcCode(provider: OidcProvider, settings: OidcSettings, code: string, visit: OidcVisit, redirectUri: string, fetcher: Fetch = fetch): Promise<{ ok: true; idToken: string } | { ok: false; said: string }> {
   try {
-    const answer = await fetcher(provider.token, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
+    const answer = await fetcher(provider.token, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
       body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: settings.clientId, code_verifier: visit.verifier, ...(settings.clientSecret === null ? {} : { client_secret: settings.clientSecret }) }) });
     const body = await answer.json() as Record<string, unknown>;
     if (!answer.ok || typeof body["id_token"] !== "string") return { ok: false, said: `The provider didn't finish the sign-in (${typeof body["error"] === "string" ? body["error"] : `HTTP ${answer.status}`}).` };

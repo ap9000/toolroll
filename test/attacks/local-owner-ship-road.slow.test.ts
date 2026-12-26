@@ -14,7 +14,9 @@ import { join } from "node:path";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../local-owner-world.js";
 import { tgit } from "../flexible-thread-world.js";
 import { prepareFlexibleThread } from "../../src/agent-thread/git-workspace.js";
-import { mergeArmedFlexible } from "../../src/agent-thread/ship.js";
+import { fullCheckGate } from "../../src/result-follow-ups.js";
+import { isVerificationReceipt, verificationEvidence } from "../../src/verification-evidence.js";
+import { flexibleShipsOf, mergeArmedFlexible } from "../../src/agent-thread/ship.js";
 import { enableFlexible, proposedFlexibleTerms } from "../../src/agent-thread/guards.js";
 import { setFlexibleSetting } from "../../src/agent-thread/guards.js";
 import { hashPassword } from "../../src/scope.js";
@@ -112,8 +114,25 @@ async function dispatchedAndChecked(taskId: string, head: string): Promise<void>
   const ref = world.store.lookupRef(taskId)!;
   const ran = world.store.handle.prepare("SELECT id, outcome, head_revision FROM run WHERE task_ref = ? ORDER BY id DESC LIMIT 1").get(ref.id);
   expect(ran, ticked.said).toMatchObject({ outcome: "built", head_revision: head });
-  // The project's own check command ran there, and its log is sealed with the run.
-  expect(world.store.artifactsFor(Number(ran!["id"])).map(one => one.kind), ticked.said).toContain("check-log");
+  // The worker seals synchronously before finishing. A log alone (including a legacy log) cannot prove this pass.
+  const runId = Number(ran!["id"]);
+  const artifacts = world.store.artifactsFor(runId);
+  expect(artifacts.map(one => one.kind), ticked.said).toContain("check-log");
+  const gate = fullCheckGate(world.store, runId, NOW);
+  const check = world.store.runCheckFor(runId);
+  const evidence = verificationEvidence(world.store, root, runId);
+  const receipts = artifacts.filter(isVerificationReceipt);
+  const detail = JSON.stringify({ runId, gate, check, receipts: receipts.length,
+    problem: evidence.ok ? null : evidence.problem });
+  expect(gate, detail).toEqual({ state: "clear" });
+  expect(check, detail).toMatchObject({ status: "passed", exitCode: 0 });
+  expect(receipts, detail).toHaveLength(1);
+  if (!evidence.ok || evidence.bytes === null) throw new Error(detail);
+  const armed = flexibleShipsOf(world.store, threadId);
+  if (!armed.ok) throw new Error(armed.message);
+  expect(armed.ships, detail).toMatchObject([{ state: "armed", taskId, candidate: head }]);
+  expect(JSON.parse(evidence.bytes), detail).toMatchObject({ run: runId, head, command: armed.ships[0]!.terms.check,
+    result: { configured: true, ran: true, exitCode: 0 } });
 }
 const step = (taskId: string, exec: PublishExec, runner?: Runner) => mergeArmedFlexible(world.store, { taskId, root, clock: () => NOW, exec, ...(runner === undefined ? {} : { runner }) });
 const anotherWithPassword = () => { world.store.saveApprover("bob", hashPassword("bob-password-333"), NOW); };
@@ -143,7 +162,8 @@ describe("the laptop road, from the workbench to the merge", () => {
       if (!changed && args.includes("merge-base")) { changed = true; anotherWithPassword(); }
       return run(file, args, options);
     };
-    expect(await step(taskId, gh.exec, runner)).toMatchObject({ ok: false, reason: "cancelled" });
+    const first = await step(taskId, gh.exec, runner);
+    expect(first, first.ok ? first.why : first.message).toMatchObject({ ok: false, reason: "cancelled" });
     expect(changed).toBe(true);
     // A fresh read: cancelled for good, with why, and a later pass can't complete or merge it.
     expect(world.store.handle.prepare("SELECT state, detail FROM flexible_ship").get()).toMatchObject({ state: "cancelled", detail: expect.stringMatching(/without a password/) });

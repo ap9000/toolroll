@@ -78,6 +78,16 @@ const INPUT_CLS =
 
 const POLL_MS = 2_500;
 
+/** Where the page's picture sits: it keeps its shape, so the panel can be wider or taller than it. */
+function pictureRect(viewport: HTMLElement): { left: number; top: number; width: number; height: number } {
+  const picture = viewport.querySelector<HTMLImageElement>("[data-shared-browser-frame]");
+  const box = viewport.getBoundingClientRect();
+  if (!picture?.naturalWidth || !picture.naturalHeight) return box;
+  const scale = Math.min(box.width / picture.naturalWidth, box.height / picture.naturalHeight);
+  const width = picture.naturalWidth * scale, height = picture.naturalHeight * scale;
+  return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height };
+}
+
 export function SharedBrowserPanel({
   onClose,
   initialState,
@@ -249,7 +259,7 @@ export function SharedBrowserPanel({
 
   const handleViewportClick = (event: React.MouseEvent<HTMLDivElement>): void => {
     if (!activeSession || !activeSession.takeover) return;
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = pictureRect(event.currentTarget);
     if (rect.width <= 0 || rect.height <= 0) return;
     const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
@@ -258,7 +268,7 @@ export function SharedBrowserPanel({
 
   const handleViewportWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
     if (!activeSession || !activeSession.takeover) return;
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = pictureRect(event.currentTarget);
     const x = rect.width > 0 ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) : 0.5;
     const y = rect.height > 0 ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) : 0.5;
     void sendInput({ kind: "scroll", x, y, deltaY: Math.round(event.deltaY) }, "scroll");
