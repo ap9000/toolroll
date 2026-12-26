@@ -130,7 +130,7 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     const codex = await start(cookie, "codex");
     await until(() => host.screenText(codex)?.replace(/\s/g, "").endsWith("end") === true);
     const args = host.screenText(codex)?.replace(/\n/g, "").trim();
-    expect(args).toBe(process.platform === "darwin"
+    expect(args).toBe(process.platform !== "win32"
       ? '-c sandbox_mode="danger-full-access" end'
       : "end");
   });

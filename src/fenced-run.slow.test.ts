@@ -13,7 +13,9 @@ import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const FENCED = !INSIDE_FENCE && (macosFenceAvailable() || linuxFenceAvailable());
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-fenced-run-test-")));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// On Linux each launch has a /tmp of its own, so what it writes elsewhere is looked for in the machine's other temp folder.
+const beyond = process.platform === "linux" ? realpathSync(mkdtempSync("/var/tmp/so-fenced-run-test-")) : dir;
+afterAll(() => { for (const one of new Set([dir, beyond])) rmSync(one, { recursive: true, force: true }); });
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "ignore" });
 
 describe.skipIf(!FENCED)("measuring", () => {
@@ -24,7 +26,7 @@ describe.skipIf(!FENCED)("measuring", () => {
     writeFileSync(join(repo, "a.txt"), "a\n");
     git(repo, "add", "a.txt");
     git(repo, "commit", "--quiet", "-m", "a");
-    const outside = join(dir, "outside.txt");
+    const outside = join(beyond, "outside.txt");
     const out = join(dir, "measurement.json");
     const command = `echo x >> ${outside} && echo outside-ok; test -f a.txt && echo checkout-ok; echo y > made.txt && echo write-ok`;
     const done = await measure({ level: "sandboxed", out, repo, command, minutes: 2 });
