@@ -333,7 +333,7 @@ struct DecideDeckView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(ToolrollTheme.hairline)
                     Capsule()
-                        .fill(appearance.signal)
+                        .fill(appearance.tint)
                         .frame(width: geo.size.width * fraction)
                 }
             }
@@ -384,10 +384,10 @@ struct DecideDeckView: View {
     private func bookmarkLabel(_ bookmark: DecideDragBookmark) -> some View {
         let fg: Color = bookmark.blocked
             ? ToolrollTheme.danger
-            : (bookmark.solid ? appearance.onSignal : ToolrollTheme.ink)
+            : (bookmark.solid ? appearance.onTint : ToolrollTheme.ink)
         let bg: Color = bookmark.blocked
             ? ToolrollTheme.dangerSoft
-            : (bookmark.solid ? appearance.signal : ToolrollTheme.surface)
+            : (bookmark.solid ? appearance.tint : ToolrollTheme.surface)
 
         return Text(bookmark.label)
             .font(.subheadline.weight(.semibold))

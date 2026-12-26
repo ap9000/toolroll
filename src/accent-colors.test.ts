@@ -11,5 +11,5 @@ test("only six hex digits ever reach the cookie or the page", () => {
   expect(pinnedAccent("so-accent=%22%3E%3Cstyle")).toBeNull();
   expect(pinnedAccent(undefined)).toBeNull();
   const css = accentStyle("#009473");
-  expect(css).toMatch(/^:root\{--so-signal:#[0-9a-f]{6};.*--so-accent:#[0-9a-f]{6};.*--so-on-accent:#[0-9a-f]{6};.*:root\[data-theme="dark"\]\{--so-signal:#[0-9a-f]{6};.*--so-accent:#[0-9a-f]{6};/);
+  expect(css).toMatch(/^:root\{--tr-tint:#[0-9a-f]{6};.*--tr-tint-action:#[0-9a-f]{6};.*--tr-tint-on-action:#[0-9a-f]{6};.*:root\[data-theme="dark"\]\{--tr-tint:#[0-9a-f]{6};.*--tr-tint-action:#[0-9a-f]{6};/);
 });

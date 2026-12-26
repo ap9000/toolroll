@@ -1,3 +1,4 @@
+import { secretFallback } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
@@ -452,7 +453,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     let size = bytes(result);
     let provider = host.switchedFrom(t.id) ?? t.provider;
     for (const r of rows) {
-      const prompt = String(r["prompt"]), reply = String(r["reply"]);
+      const prompt = String(r["prompt"]), reply = [String(r["reply"]), secretFallback(store, t, String(r["id"]), clock())].filter(Boolean).join("\n\n");
       const error = String(r["error"] ?? "");
       const agent = replyAgent(r, provider);
       const problem = failure(r["status"], error, agent);

@@ -58,7 +58,7 @@ and no need to watch a transcript.
 
 One MIT-licensed installation keeps the shared history in a local database.
 Build on the same actions across web, Mac, iPhone, terminal, CLI, Telegram,
-Slack, Discord and Teams. Use the [Signal design system](DESIGN.md) for
+Slack, Discord and Teams. Use the [Toolroll design language](DESIGN.md) for
 interaction, language and accessibility.
 
 ## Capabilities and Constraints

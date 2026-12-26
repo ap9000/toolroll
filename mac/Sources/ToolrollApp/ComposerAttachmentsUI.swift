@@ -475,7 +475,7 @@ public struct DroppedFolderProjectBar: View {
         HStack(spacing: 8) {
             Image(systemName: "folder.badge.plus")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.signal)
+                .foregroundStyle(ToolrollPalette.tint)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(existingProjectName != nil
@@ -517,10 +517,10 @@ public struct DroppedFolderProjectBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.signalSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(ToolrollPalette.tintSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(ToolrollPalette.signal.opacity(0.45), lineWidth: 1)
+                .strokeBorder(ToolrollPalette.tint.opacity(0.45), lineWidth: 1)
         )
     }
 }

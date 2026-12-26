@@ -5,6 +5,22 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.229 — 2026-12-26
+
+Agents can ask for a secret without it ever landing in the chat, and one look carries across every app.
+
+### New
+
+- **Secrets in Direct Chat.** A Claude or Codex chat can ask for a key on a small card. Save it to your Keychain, `.env`
+  or GitHub, or use it for one run. The value never enters the chat, and a new chat asks before using a saved one.
+
+### Changed
+
+- **One dark mode on the web.** Cards, fields and lines use the same native colors as the Mac and iPhone apps.
+- **Quieter plan approval.** The plan on a task page sits on a soft fill instead of a bright outline.
+- **Native colors in the terminal app.** “Needs you” is gold, or your own text color when the terminal doesn't share its
+  background.
+
 ## 0.9.228 — 2026-12-26
 
 Your files and saved passwords stay safe where a full read of the code found gaps.

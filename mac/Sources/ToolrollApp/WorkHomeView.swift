@@ -122,11 +122,11 @@ struct WorkHomeView: View {
                         } label: {
                             Text("Start Toolroll")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .foregroundStyle(ToolrollPalette.onTint)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.tint)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -513,8 +513,8 @@ struct WorkHomeView: View {
                 Button { submitQuickPrompt() } label: {
                     Image(systemName: "arrow.up").font(.body.bold())
                         .frame(width: 32, height: 32)
-                        .foregroundStyle(ToolrollPalette.onSignal)
-                        .background(ToolrollPalette.signal, in: Circle())
+                        .foregroundStyle(ToolrollPalette.onTint)
+                        .background(ToolrollPalette.tint, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(submitLabel)

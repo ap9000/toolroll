@@ -104,7 +104,7 @@ func renderWindowsForReview() async throws {
                 .appendingPathComponent("../../../test/fixtures/engine-api/whats-new.json").standardizedFileURL
             let notes = env["TOOLROLL_WINDOW_NOTES"].map { URL(fileURLWithPath: $0) } ?? sample
             return AnyView(WhatsNewView { _ in try JSONDecoder().decode(WhatsNew.self, from: Data(contentsOf: notes)) }
-                .foregroundStyle(ToolrollPalette.ink).tint(ToolrollPalette.signal).workspaceTheme())
+                .foregroundStyle(ToolrollPalette.ink).tint(ToolrollPalette.tint).workspaceTheme())
         }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),

@@ -38,7 +38,7 @@ public struct DecideDeckMacView: View {
 
         VStack(spacing: 0) {
             headerBar
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             if let reason = bannerText {
                 inlineReasonBanner(reason, dismissible: bannerDismissible)
@@ -85,7 +85,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 10) {
             Text("Swipe to decide")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
 
             if !controller.cards.isEmpty {
                 Menu("\(controller.currentIndex + 1) / \(controller.cards.count)") {
@@ -155,7 +155,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 8) {
             Text(reason)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Spacer()
             if dismissible {
                 Button {
@@ -171,7 +171,7 @@ public struct DecideDeckMacView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(colors.surfaceCell)
-        .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+        .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
     }
 
     private var inlineUndoQueueBar: some View {
@@ -183,7 +183,7 @@ public struct DecideDeckMacView: View {
                     HStack(spacing: 8) {
                         Text("\(item.choice.label) · \(item.card.title) · Sending in \(secs)s")
                             .font(.system(size: 12))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer()
@@ -195,7 +195,7 @@ public struct DecideDeckMacView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(colors.surfaceRaised)
-                    .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+                    .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
                 }
             }
         }
@@ -205,7 +205,7 @@ public struct DecideDeckMacView: View {
         HStack(spacing: 8) {
             Text(status)
                 .font(.system(size: 12))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Spacer()
             if dismissible {
                 Button {
@@ -221,7 +221,7 @@ public struct DecideDeckMacView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(colors.surfaceRaised)
-        .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
+        .overlay(alignment: .bottom) { Divider().overlay(RoadmapColors.line) }
     }
 
     private func reviewLabel(_ card: DecideCard) -> String? {
@@ -298,11 +298,11 @@ public struct DecideDeckMacView: View {
             if direction == .left { Spacer() }
             Text(label)
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(committed ? RoadmapSignal.inverseInk : RoadmapSignal.ink)
+                .foregroundStyle(committed ? RoadmapColors.inverseInk : RoadmapColors.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(committed ? RoadmapSignal.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapSignal.ink, lineWidth: 1.2))
+                .background(committed ? RoadmapColors.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapColors.ink, lineWidth: 1.2))
             if direction == .right { Spacer() }
         }
         .padding(.horizontal, 16)
@@ -332,13 +332,13 @@ public struct DecideDeckMacView: View {
 
             Text(verbatim: card.title)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let summary = card.summary, !summary.isEmpty {
                 Text(verbatim: summary)
                     .font(.system(size: 13))
-                    .foregroundStyle(RoadmapSignal.ink.opacity(0.88))
+                    .foregroundStyle(RoadmapColors.ink.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -348,7 +348,7 @@ public struct DecideDeckMacView: View {
                     : quote.attribution
                 HStack(alignment: .top, spacing: 8) {
                     Rectangle()
-                        .fill(RoadmapSignal.line)
+                        .fill(RoadmapColors.line)
                         .frame(width: 2)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: byLine)
@@ -356,7 +356,7 @@ public struct DecideDeckMacView: View {
                             .foregroundStyle(muted)
                         Text(verbatim: quote.text)
                             .font(.system(size: 12.5))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -382,13 +382,13 @@ public struct DecideDeckMacView: View {
                     ForEach(presentation.visibleCaveats, id: \.self) { caveat in
                         Text(caveat)
                             .font(.body.weight(.medium))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             if card.kind == "question" {
                 DeckAnswers(card: card, open: {
@@ -449,7 +449,7 @@ public struct DecideDeckMacView: View {
         .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(card.chipTone == "needs" ? RoadmapSignal.ink : RoadmapSignal.line, lineWidth: 1)
+                .strokeBorder(card.chipTone == "needs" ? RoadmapColors.ink : RoadmapColors.line, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.08), radius: 12, y: 3)
     }
@@ -458,7 +458,7 @@ public struct DecideDeckMacView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(prompt.choice.label)
                 .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(RoadmapSignal.ink)
+                .foregroundStyle(RoadmapColors.ink)
             Text("Tell the agent what should change on \(prompt.card.title).")
                 .font(.system(size: 12))
                 .foregroundStyle(muted)
@@ -498,7 +498,7 @@ public struct DecideDeckMacView: View {
             } else {
                 Text("Nothing waiting on you")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                 Text(!controller.pendingCommits.isEmpty || !controller.sendingLabels.isEmpty
                      ? "Waiting to finish your recent swipes."
                      : "You're caught up across approvals, results, and Roadmap Inbox.")

@@ -35,7 +35,7 @@ enum ToolrollAppGroup {
     }
 
     static func loadSharedAccent() -> String {
-        SignalAccent.normalHex(sharedDefaults?.string(forKey: accentStorageKey)) ?? SignalAccent.defaultHex
+        ToolrollAccent.normalHex(sharedDefaults?.string(forKey: accentStorageKey)) ?? ToolrollAccent.defaultHex
     }
 }
 

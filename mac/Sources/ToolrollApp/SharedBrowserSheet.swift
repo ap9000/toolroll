@@ -76,7 +76,7 @@ public struct SharedBrowserSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "globe")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.signal)
+                .foregroundStyle(ToolrollPalette.tint)
 
             Text("Shared Browser")
                 .font(.system(size: 14, weight: .semibold))
@@ -92,16 +92,16 @@ public struct SharedBrowserSheet: View {
                 } label: {
                     Text(session.takeover ? "Hand back" : "Take over")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(session.takeover ? ToolrollPalette.onSignal : ToolrollPalette.ink)
+                        .foregroundStyle(session.takeover ? ToolrollPalette.onTint : ToolrollPalette.ink)
                         .padding(.horizontal, 11)
                         .frame(height: 28)
                         .background(
-                            session.takeover ? ToolrollPalette.signal : ToolrollPalette.raised,
+                            session.takeover ? ToolrollPalette.tint : ToolrollPalette.raised,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(session.takeover ? ToolrollPalette.signal : ToolrollPalette.inputLine, lineWidth: 1)
+                                .strokeBorder(session.takeover ? ToolrollPalette.tint : ToolrollPalette.inputLine, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
@@ -148,16 +148,16 @@ public struct SharedBrowserSheet: View {
         if let session = activeSession {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(session.takeover ? ToolrollPalette.signal : ToolrollPalette.success)
+                    .fill(session.takeover ? ToolrollPalette.tint : ToolrollPalette.success)
                     .frame(width: 6, height: 6)
                 Text(session.takeover ? "Human control" : "Agent control")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(session.takeover ? ToolrollPalette.signal : ToolrollPalette.muted)
+                    .foregroundStyle(session.takeover ? ToolrollPalette.tint : ToolrollPalette.muted)
             }
             .padding(.horizontal, 8)
             .frame(height: 22)
             .background(
-                session.takeover ? ToolrollPalette.signalSoft : ToolrollPalette.raised,
+                session.takeover ? ToolrollPalette.tintSoft : ToolrollPalette.raised,
                 in: Capsule()
             )
             .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
@@ -283,10 +283,10 @@ public struct SharedBrowserSheet: View {
             } label: {
                 Text(activeSession == nil ? "Open" : "Go")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.onSignal)
+                    .foregroundStyle(ToolrollPalette.onTint)
                     .padding(.horizontal, 12)
                     .frame(height: 28)
-                    .background(ToolrollPalette.signal, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(ToolrollPalette.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(store.sharedBrowserBusy || urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -315,7 +315,7 @@ public struct SharedBrowserSheet: View {
             HStack(spacing: 8) {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.signal)
+                    .foregroundStyle(ToolrollPalette.tint)
                 Text("Takeover active: \(reason)")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -323,7 +323,7 @@ public struct SharedBrowserSheet: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(ToolrollPalette.signalSoft)
+            .background(ToolrollPalette.tintSoft)
         }
 
         if let status = store.sharedBrowserStatus {

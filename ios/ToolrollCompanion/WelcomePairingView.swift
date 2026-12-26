@@ -169,9 +169,9 @@ struct WelcomePairingView: View {
         HStack(alignment: .top, spacing: 10) {
             Text(number)
                 .font(.caption.weight(.bold))
-                .foregroundStyle(appearance.onSignal)
+                .foregroundStyle(appearance.onTint)
                 .frame(width: 20, height: 20)
-                .background(appearance.signal, in: Circle())
+                .background(appearance.tint, in: Circle())
             Text(text)
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.ink)

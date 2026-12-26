@@ -1,6 +1,7 @@
 /** HTTP answers every console route shares: server options, body limits, safe responses, redirects and return paths. */
+import { systemPaint as paint } from "../design/palettes.js";
 import type { TerminalHost } from "../live-terminal.js";
-import { html, htmlString, isHtml, type Html } from "../html.js";
+import { html, htmlString, isHtml, styleElement, type Html } from "../html.js";
 import { chatResultHref as sharedResultHref } from "../chat-controls.js";
 import { taskLinkOf } from "../task-link.js";
 import { type CliHttpOptions,type RunOperateAs } from "../cli-http.js";
@@ -355,7 +356,7 @@ export function page(response: ServerResponse, status: number, document: Html, n
  * can start a sign-in and have someone else finish it into their project.
  */
 /** A moment's page on the way to or back from another site's sign-in: no stylesheet may load there, so the palette rides inline. */
-export const HANDOFF_STYLE = html`<style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:2rem;background:#efefef;color:#171717}a{color:#171717;text-decoration-color:#8f8f8f;text-underline-offset:3px}@media(prefers-color-scheme:dark){body{background:#0b0b0b;color:#ededed}a{color:#ededed;text-decoration-color:#ff6fb5}}</style>`;
+export const HANDOFF_STYLE = styleElement(`:root{color-scheme:light dark}body{font:15px/1.5 -apple-system,system-ui,sans-serif;margin:2rem;background:${paint.surfaceWindow};color:${paint.textPrimary}}a{color:${paint.tintAction};text-underline-offset:3px}`);
 export const SIGN_IN_COOKIE = "so-sign-in";
 export function startedHere(request: IncomingMessage, state: string): boolean {
   const held = new RegExp(`(?:^|;\\s*)${SIGN_IN_COOKIE}=([A-Za-z0-9_-]{16,128})`).exec(request.headers.cookie ?? "")?.[1];

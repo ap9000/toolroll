@@ -184,7 +184,7 @@ struct TerminalsListView: View {
                 Button(action: action) {
                     Text(actionTitle)
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(appearance.signalText)
+                        .foregroundStyle(appearance.tintText)
                         .frame(minHeight: DesignTokens.targetTouch)
                         .padding(.horizontal, 16)
                         .contentShape(Rectangle())
@@ -257,7 +257,7 @@ struct TaskTerminalsView: View {
                     } label: {
                         Text("Back to task")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(minHeight: DesignTokens.targetTouch)
                             .padding(.horizontal, 16)
                             .contentShape(Rectangle())
@@ -277,7 +277,7 @@ struct TaskTerminalsView: View {
                     } label: {
                         Text("Retry")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(minHeight: DesignTokens.targetTouch)
                             .padding(.horizontal, 16)
                             .contentShape(Rectangle())
@@ -298,7 +298,7 @@ struct TaskTerminalsView: View {
                         } label: {
                             Text("New shell")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .frame(minHeight: DesignTokens.targetTouch)
                                 .padding(.horizontal, 16)
                                 .contentShape(Rectangle())
@@ -310,7 +310,7 @@ struct TaskTerminalsView: View {
                         } label: {
                             Text("Back to task")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(appearance.signalText)
+                                .foregroundStyle(appearance.tintText)
                                 .frame(minHeight: DesignTokens.targetTouch)
                                 .padding(.horizontal, 16)
                                 .contentShape(Rectangle())

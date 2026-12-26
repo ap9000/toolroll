@@ -196,7 +196,7 @@ struct BrowserHomeView: View {
                                             HStack(spacing: 12) {
                                                 Image(systemName: profile.activeSession != nil ? "globe.badge.chevron.backward" : "globe")
                                                     .font(.body)
-                                                    .foregroundStyle(profile.activeSession != nil ? appearance.signalText : ToolrollTheme.muted)
+                                                    .foregroundStyle(profile.activeSession != nil ? appearance.tintText : ToolrollTheme.muted)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     HStack(spacing: 6) {
                                                         Text(profile.label)
@@ -244,7 +244,7 @@ struct BrowserHomeView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
-                        .foregroundStyle(appearance.signalText)
+                        .foregroundStyle(appearance.tintText)
                 }
             }
             .task { await loadProfiles() }
@@ -452,7 +452,7 @@ struct BrowserSessionView: View {
                 Button { secureInput.toggle() } label: {
                     Image(systemName: secureInput ? "lock.fill" : "lock.open")
                         .font(.subheadline)
-                        .foregroundStyle(secureInput ? appearance.signalText : ToolrollTheme.muted)
+                        .foregroundStyle(secureInput ? appearance.tintText : ToolrollTheme.muted)
                         .frame(width: 34, height: 34)
                 }
                 .accessibilityLabel(secureInput ? "Secure password input on" : "Switch to secure password input")
@@ -479,7 +479,7 @@ struct BrowserSessionView: View {
                     Button { Task { if await takeOverIfNeeded() { dismissKeyboard(); showCredentials = true } } } label: {
                         Image(systemName: "key.fill")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(appearance.signalText)
+                            .foregroundStyle(appearance.tintText)
                             .frame(width: 38, height: 38)
                             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))

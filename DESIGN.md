@@ -1,1 +1,1 @@
-Read and follow [the Signal design system and polish bar](docs/DESIGN.md).
+Read and follow [the Toolroll design language and polish bar](docs/DESIGN.md).

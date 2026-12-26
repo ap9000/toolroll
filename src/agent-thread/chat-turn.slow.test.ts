@@ -97,7 +97,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
     const owned = JSON.parse(readFileSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`), "utf8")) as { temp: string; tools: string };
     expect(existsSync(owned.temp)).toBe(true);
     expect(existsSync(owned.tools)).toBe(true);
-    expect(directChatTools(w.store, made.turn.id)).toEqual({ agent: "codex", tools: [{ name: "linear", digest: expect.any(String) }], skipped: [] });
+    expect(directChatTools(w.store, made.turn.id)).toEqual({ agent: "codex", tools: [{ name: "linear", digest: expect.any(String) }, { name: "toolroll-secrets", digest: expect.any(String) }], skipped: [] });
     const next = w.host();
     try {
       writeFileSync(join(made.thread.clonePath, "go"), "");

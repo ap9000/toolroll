@@ -910,7 +910,7 @@ private struct LiveRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            LiveMark(color: appearance.signal, height: 16).frame(width: 20, height: 16)
+            LiveMark(color: appearance.tint, height: 16).frame(width: 20, height: 16)
             let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             words {
@@ -973,7 +973,7 @@ struct StreamingReply: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                LiveMark(color: appearance.signal, height: 11).frame(width: 14, height: 11)
+                LiveMark(color: appearance.tint, height: 11).frame(width: 14, height: 11)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     Text(ChatReplyWords.timedStatus(statusWords, started: snapshot.stepStartedAt, now: tick.date, minimumSeconds: 3))
                         .font(.subheadline)

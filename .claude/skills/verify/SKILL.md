@@ -25,7 +25,7 @@ mkdir -p evidence && out=$(mktemp -d "$PWD/evidence/verify.XXXXXX") && printf '%
 
 For a visible fix, show the same journey failing before and passing after.
 For task review, open the result, inspect changes, leave feedback and
-confirm one revision. Follow [DESIGN.md](../../../DESIGN.md) in light and dark.
+confirm one revision. Follow [docs/DESIGN.md](../../../docs/DESIGN.md) in light and dark.
 Check empty, long and failed states for overlap and readable controls.
 Can a newcomer see what happened and one next action without extra instructions?
 Record the candidate, commands, exits, observed difference, evidence paths

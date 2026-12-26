@@ -1,7 +1,7 @@
 //! Drawing the screen from the App, immediate-mode, every frame (layout from the live size each time).
 //!
-//! DESIGN.md: plain words in sentence case; ink for what needs you, never amber; blue only for running, green only for
-//! passed, red only for failed. Every style is a theme role (theme.rs), every mark the glyph set's.
+//! Pair status words and marks with yellow for Needs you, blue for running, green for passed and red for failed.
+//! Styles come from theme roles and marks from the selected glyph set.
 mod chrome;
 mod detail;
 mod dialogs;

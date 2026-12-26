@@ -1876,7 +1876,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
     }
 }
 
-/// Concise Layer-1 Peek preview card rendered on long-press (Signal design language, zero amber).
+/// Concise Layer-1 Peek preview card rendered on long-press.
 struct PeekSummaryPreviewCard: View {
     let row: WorkRow
     let steps: StepCards?

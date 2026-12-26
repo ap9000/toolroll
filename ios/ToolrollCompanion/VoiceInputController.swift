@@ -221,7 +221,7 @@ final class VoiceInputController {
     }
 }
 
-/// Compact Signal-accent mic button for the iOS Lead and reply composer.
+/// Compact accent mic button for the iOS Lead and reply composer.
 struct VoiceInputButton: View {
     @Bindable var controller: VoiceInputController
     @Binding var text: String
@@ -235,14 +235,14 @@ struct VoiceInputButton: View {
         } label: {
             Image(systemName: controller.isListening ? "mic.fill" : "mic")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(controller.isListening ? appearance.signal : ToolrollTheme.muted)
+                .foregroundStyle(controller.isListening ? appearance.tint : ToolrollTheme.muted)
                 .frame(width: 32, height: 32)
                 .background(
-                    Circle().fill(controller.isListening ? appearance.signalSoft : Color.clear)
+                    Circle().fill(controller.isListening ? appearance.tintSoft : Color.clear)
                 )
                 .overlay {
                     if controller.isListening {
-                        Circle().strokeBorder(appearance.signal.opacity(0.55), lineWidth: 1)
+                        Circle().strokeBorder(appearance.tint.opacity(0.55), lineWidth: 1)
                     }
                 }
                 .frame(minWidth: 44, minHeight: 44)
@@ -254,7 +254,7 @@ struct VoiceInputButton: View {
     }
 }
 
-/// Subtle Signal-accent listening indicator shown above the composer while dictating on-device.
+/// Subtle accent listening indicator shown above the composer while dictating on-device.
 struct VoiceListeningBanner: View {
     @Bindable var controller: VoiceInputController
     @Environment(\.toolrollAppearance) private var appearance
@@ -271,14 +271,14 @@ struct VoiceListeningBanner: View {
                     controller.stop()
                 }
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(appearance.signal)
+                .foregroundStyle(appearance.tint)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(appearance.signalSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(appearance.tintSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(appearance.signal.opacity(0.4), lineWidth: 1)
+                    .strokeBorder(appearance.tint.opacity(0.4), lineWidth: 1)
             )
         } else if let error = controller.errorMessage, !error.isEmpty {
             Text(error)
@@ -299,7 +299,7 @@ struct VoiceListeningBanner: View {
         return HStack(spacing: 2.5) {
             ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
                 Capsule()
-                    .fill(appearance.signal)
+                    .fill(appearance.tint)
                     .frame(width: 2.5, height: h)
             }
         }

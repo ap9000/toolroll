@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9"
+    public static let engineContractDigest = "e7d3dbc92bb85ae5f9509ad7f14b35b1e6f5bab9250a259e27de8e4fb9796fd4"
     public static let engineAPIVersion = 1
 }
 
@@ -3136,6 +3136,38 @@ public struct DirectChatStepsResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatSecretCard: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let label: String
+    public let why: String?
+    public let chat: String
+    public let href: String
+    public let localSaved: Bool?
+    public let replaceAt: String?
+    public let result: String?
+    public let local: String?
+    public let github: String?
+    public let replace: Bool?
+    public let reuse: String?
+
+    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil) {
+        self.id = id
+        self.name = name
+        self.label = label
+        self.why = why
+        self.chat = chat
+        self.href = href
+        self.localSaved = localSaved
+        self.replaceAt = replaceAt
+        self.result = result
+        self.local = local
+        self.github = github
+        self.replace = replace
+        self.reuse = reuse
+    }
+}
+
 public struct DirectChatTool: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let ordinal: Int
@@ -3211,6 +3243,7 @@ public enum DirectChatTimelineItem: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
+    public let secretCard: DirectChatSecretCard?
     public let id: String
     public let seq: Int
     public let userPrompt: String
@@ -3226,7 +3259,8 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let artifacts: [DirectChatArtifact]
     public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, failedPatch: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
+    public init(secretCard: DirectChatSecretCard? = nil, id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, failedPatch: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
+        self.secretCard = secretCard
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt

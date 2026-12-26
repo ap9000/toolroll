@@ -1,3 +1,4 @@
+import { answerSecret, localItemFor, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { randomBytes } from "node:crypto";
@@ -295,7 +296,11 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!gate.ok) return checked(ctx, gate.status, "refusal", { error: gate.error });
     const found = host.getThread(gate.who.name, THREAD_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
+    const localItem = await localItemFor(store, found.thread, found.turns.at(-1)?.id, runtime.clock(), stateRoot);
+    if (!canReachThread(gate.who.name, found.thread)) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
     if (!admit(ctx, null).ok) return checked(ctx, 403, "refusal", { error: "Your sign-in changed. Sign in again." });
+    const reply = (id: string, text: string) => ctx.url.searchParams.has("inline") ? text
+      : [text, secretFallback(store, found.thread, id, runtime.clock())].filter(Boolean).join("\n\n");
     const diffScope = ctx.url.searchParams.get("scope"), turnParam = ctx.url.searchParams.get("turn");
     const responseDiff = diffScope === "turn" || (turnParam !== null && HEX32.test(turnParam))
       ? (host.readTurnDiff(gate.who.name, found.thread.id, turnParam) ?? { changedFiles: [], diffText: "", dirty: false }) : found.diff;
@@ -304,7 +309,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
       guardrails: guardrails(store, found.thread, directChatProviderLabel(found.thread.provider)),
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
-      turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, failedPatch: t.failedPatch, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),
+      turns: found.turns.map(t => ({ ...secretView(store, found.thread, t.id, runtime.clock(), localItem), id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: reply(t.id, t.assistantText), errorText: t.errorText, failedPatch: t.failedPatch, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),
       attachments: found.attachments.map(toArtifactView),
       ships: listDirectChatShips(store, found.thread.id).map(toShipSummary),
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
@@ -333,6 +338,14 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   async function send(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "direct-chat-send", "directChatStarted");
     if (!a) return;
+    if (ctx.posted.has("secretCard") || ctx.posted.has("secretValue")) {
+      const origin = runtime.consoleOrigin(ctx.request.headers.host);
+      if (!origin || ctx.request.headers.origin !== origin || ctx.url.search || ctx.request.method !== "POST") return checked(ctx, 400, "directChatStarted", { ok: false, error: "Use the card in this chat." });
+      const result = await answerSecret({ store, host, thread: a.thread, turn: ctx.posted.get("turn") ?? "", clock: runtime.clock,
+        allowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }) }, ctx.posted);
+      return result.ok ? checked(ctx, 200, "directChatStarted", { ...result, threadId: a.threadId, room: "direct-chat:" + a.threadId })
+        : checked(ctx, 409, "directChatStarted", result);
+    }
     const queueIfRunning = ctx.posted.get("queueIfRunning") === "1" || ctx.posted.get("queueIfRunning") === "true";
     const expected = ctx.posted.getAll("expectedPredecessor");
     if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
@@ -586,6 +599,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const found = host.getThread(gate.who.name, PAGE_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return pageRefusal(ctx, 404, "That Direct Chat isn't here.");
     const { thread, turns, attachments, diff, running, queuedSwitch, queuedFollowUp } = found;
+    const localItem = await localItemFor(store, thread, turns.at(-1)?.id, runtime.clock(), stateRoot);
+    if (!admit(ctx, null).ok || !canReachThread(gate.who.name, thread)) return pageRefusal(ctx, 403, "Your access changed. Sign in again.");
     const timelineOf = (turn: unknown): Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }> | undefined => {
       if (turn === null || typeof turn !== "object" || !("timeline" in turn)) return undefined;
       const raw = (turn as { timeline?: unknown }).timeline;
@@ -656,6 +671,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
             const timeline = timelineOf(t);
             const turnProvider = turnProviders[i] ?? thread.provider;
             return {
+              ...secretView(store, thread, t.id, runtime.clock(), localItem),
               id: t.id,
               status: t.status,
               statusLabel: STATUS_WORDS[t.status] ?? t.status,

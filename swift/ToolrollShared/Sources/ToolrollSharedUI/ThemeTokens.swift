@@ -38,7 +38,7 @@ public enum ToolrollColor {
         #endif
     }
 
-    public static func dynamicRGB(_ light: SignalAccentRGB, _ dark: SignalAccentRGB) -> Color {
+    public static func dynamicRGB(_ light: ToolrollAccentRGB, _ dark: ToolrollAccentRGB) -> Color {
         #if canImport(AppKit)
         return Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -77,18 +77,18 @@ public enum ToolrollColor {
         return Color(.sRGB, red: channel(x.red, y.red), green: channel(x.green, y.green), blue: channel(x.blue, y.blue))
     }
 
-    public static func signal(for accentHex: String?, fallback: Color) -> Color {
-        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
-        return dynamicRGB(tokens.light.signal, tokens.dark.signal)
+    public static func tint(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = ToolrollAccent.tokens(for: accentHex) else { return fallback }
+        return dynamicRGB(tokens.light.tint, tokens.dark.tint)
     }
 
-    public static func onSignal(for accentHex: String?, fallback: Color) -> Color {
-        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
+    public static func onTint(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = ToolrollAccent.tokens(for: accentHex) else { return fallback }
         return dynamicRGB(tokens.light.on, tokens.dark.on)
     }
 
-    public static func signalSoft(for accentHex: String?, fallback: Color) -> Color {
-        guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
+    public static func tintSoft(for accentHex: String?, fallback: Color) -> Color {
+        guard let tokens = ToolrollAccent.tokens(for: accentHex) else { return fallback }
         return dynamicRGB(tokens.light.soft, tokens.dark.soft)
     }
 }

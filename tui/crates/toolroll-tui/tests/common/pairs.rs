@@ -24,7 +24,7 @@ pub fn unique() -> (Theme, HashMap<(u8, u8, u8), Ink>) {
     let a = t.code_accent();
     back.insert((a.0, a.1, a.2), Ink::Accent);
     for (i, role) in Role::ALL.iter().enumerate() {
-        let c = Rgb(10 + i as u8 * 13, 3 + i as u8 * 7, 250 - i as u8 * 11);
+        let c = Rgb(10 + i as u8 * 12, 3 + i as u8 * 7, 250 - i as u8 * 11);
         assert!(!back.contains_key(&(c.0, c.1, c.2)));
         t.palette.set(*role, Paint::Rgb(c));
         back.insert((c.0, c.1, c.2), Ink::Role(*role));

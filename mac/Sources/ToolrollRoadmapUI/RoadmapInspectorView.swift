@@ -36,7 +36,7 @@ public struct RoadmapInspectorView: View {
                 VStack(spacing: 8) {
                     Text("No item selected")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                     Text("Pick an item on the board or press ⏎ on a focused card.")
                         .font(.system(size: 12))
                         .foregroundStyle(muted)
@@ -112,7 +112,7 @@ public struct RoadmapInspectorView: View {
                 }
                 Text(item.id)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                 if item.archivedAt != nil {
                     Text("Archived").font(.callout).foregroundStyle(muted)
                 }
@@ -129,28 +129,28 @@ public struct RoadmapInspectorView: View {
             .padding(.vertical, 10)
             .background(colors.surfaceWindow)
 
-            Divider().overlay(RoadmapSignal.line)
+            Divider().overlay(RoadmapColors.line)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     titleAndBodySection(detail)
-                    Divider().overlay(RoadmapSignal.line)
+                    Divider().overlay(RoadmapColors.line)
                     propertiesSection(detail)
 
                     if !item.allLinkedTasks.isEmpty {
-                        Divider().overlay(RoadmapSignal.line)
+                        Divider().overlay(RoadmapColors.line)
                         linkedTasksSection(item.allLinkedTasks)
                     }
 
                     if item.parentItemId == nil {
-                        Divider().overlay(RoadmapSignal.line)
+                        Divider().overlay(RoadmapColors.line)
                         subItemsSection(detail)
                     }
 
-                    Divider().overlay(RoadmapSignal.line)
+                    Divider().overlay(RoadmapColors.line)
                     dependenciesSection(detail)
 
-                    Divider().overlay(RoadmapSignal.line)
+                    Divider().overlay(RoadmapColors.line)
                     activitySection(detail, colNames: colNames)
                 }
                 .padding(14)
@@ -198,7 +198,7 @@ public struct RoadmapInspectorView: View {
                 HStack(alignment: .top) {
                     Text(item.title)
                         .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                         .textSelection(.enabled)
                     Spacer()
                     if detail.canEdit {
@@ -213,7 +213,7 @@ public struct RoadmapInspectorView: View {
                 if !item.body.isEmpty {
                     Text(item.body)
                         .font(.system(size: 12.5))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if detail.canEdit {
@@ -369,7 +369,7 @@ public struct RoadmapInspectorView: View {
                             Spacer()
                             Text(item.fields[key] ?? "")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(RoadmapSignal.ink)
+                                .foregroundStyle(RoadmapColors.ink)
                         }
                     }
                 }
@@ -424,7 +424,7 @@ public struct RoadmapInspectorView: View {
                 if item.contentProvenance != "person" {
                     Text("Agent or external text — always requires your approval before running.")
                         .font(.system(size: 11))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                         .padding(8)
                         .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
@@ -459,7 +459,7 @@ public struct RoadmapInspectorView: View {
                             .foregroundStyle(muted)
                         Text(task.title)
                             .font(.system(size: 12))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .lineLimit(1)
                         Spacer()
                         WorkStatusSymbol(task.needsYou ? .needs : TaskStatusTone(fromWire: task.statusWord).workTone)
@@ -486,7 +486,7 @@ public struct RoadmapInspectorView: View {
                             .foregroundStyle(muted)
                         Text(sub.title)
                             .font(.system(size: 12))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                             .lineLimit(1)
                         Spacer()
                     }
@@ -536,7 +536,7 @@ public struct RoadmapInspectorView: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12))
-                    .foregroundStyle(RoadmapSignal.ink)
+                    .foregroundStyle(RoadmapColors.ink)
                     .lineLimit(1)
                     Spacer()
                     if detail.canEdit && dep.direction == "outbound" {
@@ -587,7 +587,7 @@ public struct RoadmapInspectorView: View {
                     HStack {
                         Text(roadmapActorText(comment.actor))
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(RoadmapSignal.ink)
+                            .foregroundStyle(RoadmapColors.ink)
                         Spacer()
                         Text(roadmapShortDate(comment.createdAt))
                             .font(.system(size: 10.5))
@@ -595,7 +595,7 @@ public struct RoadmapInspectorView: View {
                     }
                     Text(comment.body)
                         .font(.system(size: 12))
-                        .foregroundStyle(RoadmapSignal.ink)
+                        .foregroundStyle(RoadmapColors.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8)

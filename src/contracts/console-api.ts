@@ -397,7 +397,7 @@ export const CONSOLE_FORMS = {
   directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
   directChatStep: formContract("POST /engine/direct-chats/<id>/steps/<step>", ["decision", "digest"]),
   directChatTurbo: formContract("POST /engine/direct-chats/<id>/turbo", ["action"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor", "turn", "secretCard", "secretValue", "destination", "replace", "githubRepo"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),

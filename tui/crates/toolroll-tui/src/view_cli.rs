@@ -18,8 +18,8 @@ a built-in theme (see themes.built_in), a saved theme (save_theme: a name, a bui
 colours; use: true switches to it), or role colours (colors — including chat-bubble and chat-bubble-ink for user chat \
 message bubbles). Every pair of colours the screen draws must keep its contrast, as a 256-colour terminal shows it too: \
 text 4.5:1, marks 3:1 — a change that breaks one is refused with the reason (setting chat-bubble alone automatically \
-picks contrasting text unless you also set chat-bubble-ink). Status colours (needs-you, running, passed, failed and \
-their -soft badges) come from the themes only and can't be set here. At 16 colours (or with NO_COLOR) role colours \
+picks contrasting text unless you also set chat-bubble-ink). Status colours, including the Needs you chip and \
+all status fills, come from the themes only and can't be set here. At 16 colours (or with NO_COLOR) role colours \
 aren't used and the base theme's terminal colours show, so pick a base that suits the person's terminal. Notifications, \
 the key bar, costs and columns can be turned on or added, never off or removed: that is the person's to do. Keys can't \
 be changed here: they stay with the person (tui.toml's [keys], or the Settings screen), so an accept or a cancel never \
@@ -176,8 +176,11 @@ fn role_colors(v: &Value, what: &str) -> Result<Vec<(Role, Rgb)>, String> {
 }
 
 /// The roles whose colour is a status's meaning (and its badge's wash): set by themes only.
-pub const STATUS_ROLES: [Role; 7] = [
+pub const STATUS_ROLES: [Role; 10] = [
     Role::NeedsYou,
+    Role::NeedsYouFill,
+    Role::OnNeeds,
+    Role::NeedsYouSoft,
     Role::Running,
     Role::Passed,
     Role::Failed,
@@ -195,9 +198,9 @@ pub const THEME_STATUS: &str = "That theme changes status colours, so only you c
 /// Said when tui.toml changed between the agent's change being checked and being written.
 pub const CHANGED_MEANWHILE: &str = "Your settings changed meanwhile; ask again.";
 
-/// The backgrounds a base theme is drawn on: the terminal theme on whatever the terminal's is (a dark and a light one).
+/// The backgrounds a base theme is drawn on: the terminal and named themes on whatever the terminal's is (a dark and a light one).
 fn backgrounds_of(base: ThemeName) -> &'static [Option<Rgb>] {
-    if base == ThemeName::Terminal {
+    if matches!(base, ThemeName::Terminal | ThemeName::Named(_)) {
         &[None, Some(Rgb(255, 255, 255)), Some(Rgb(0, 0, 0))]
     } else {
         &[None]

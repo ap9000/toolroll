@@ -6,36 +6,36 @@
 [data-view] .so-home { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 
 /* The list, grouped by what is asked, and the selected one beside it. */
-[data-view] .so-home .so-triage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-top: 1px solid var(--so-line); }
-[data-view] .so-home .so-tri-list { min-height: 0; border-right: 1px solid var(--so-line); overflow: auto; padding: var(--so-space-xs) var(--so-space-sm) var(--so-space-2xl); outline: none; }
-[data-view] .so-home .so-tri-open { min-width: 0; min-height: 0; overflow: auto; padding: var(--so-space-xl) 32px 40px; display: grid; gap: var(--so-space-lg); align-content: start; max-width: 720px; }
-[data-view] .so-home .so-open-k { display: flex; align-items: center; gap: var(--so-space-sm); font-size: 12.5px; color: var(--so-muted); }
-[data-view] .so-home .so-open-k .k-link { color: var(--so-ink); font-weight: 500; }
-[data-view] .so-home .so-open-of { margin: 0; font-size: 12.5px; color: var(--so-muted); }
-[data-view] .so-home .so-open-t { margin: 0; font: 600 20px/1.25 var(--so-font-sans); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+[data-view] .so-home .so-triage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-top: 1px solid var(--tr-separator); }
+[data-view] .so-home .so-tri-list { min-height: 0; border-right: 1px solid var(--tr-separator); overflow: auto; padding: var(--tr-space-xs) var(--tr-space-sm) var(--tr-space-2xl); outline: none; }
+[data-view] .so-home .so-tri-open { min-width: 0; min-height: 0; overflow: auto; padding: var(--tr-space-xl) 32px 40px; display: grid; gap: var(--tr-space-lg); align-content: start; max-width: 720px; }
+[data-view] .so-home .so-open-k { display: flex; align-items: center; gap: var(--tr-space-sm); font-size: 12.5px; color: var(--tr-text-muted); }
+[data-view] .so-home .so-open-k .k-link { color: var(--tr-text-primary); font-weight: 500; }
+[data-view] .so-home .so-open-of { margin: 0; font-size: 12.5px; color: var(--tr-text-muted); }
+[data-view] .so-home .so-open-t { margin: 0; font: 600 20px/1.25 var(--tr-font-sans); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 [data-view] .so-home .so-open-x { margin: 0; font-size: 14px; line-height: 1.65; max-width: 66ch; }
-[data-view] .so-home .so-agent-quote { margin: 0; padding: var(--so-space-sm) var(--so-space-md); border-left: 2px solid var(--so-field-line); border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0; background: var(--so-raised); display: grid; gap: var(--so-space-xs); max-width: 66ch; }
-[data-view] .so-home .so-agent-quote-inline { margin-top: var(--so-space-xs); }
-[data-view] .so-home .so-agent-quote-by { font: var(--so-typography-caption); color: var(--so-muted); }
-[data-view] .so-home .so-agent-quote-body { margin: 0; font: var(--so-typography-body); color: var(--so-ink); overflow-wrap: anywhere; }
-[data-view] .so-home .so-open-chip { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 13px; color: var(--so-muted); }
+[data-view] .so-home .so-agent-quote { margin: 0; padding: var(--tr-space-sm) var(--tr-space-md); border-left: 2px solid var(--tr-field-line); border-radius: 0 var(--tr-radius-sm) var(--tr-radius-sm) 0; background: var(--tr-surface-raised); display: grid; gap: var(--tr-space-xs); max-width: 66ch; }
+[data-view] .so-home .so-agent-quote-inline { margin-top: var(--tr-space-xs); }
+[data-view] .so-home .so-agent-quote-by { font: var(--tr-typography-caption); color: var(--tr-text-muted); }
+[data-view] .so-home .so-agent-quote-body { margin: 0; font: var(--tr-typography-body); color: var(--tr-text-primary); overflow-wrap: anywhere; }
+[data-view] .so-home .so-open-chip { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 13px; color: var(--tr-text-muted); }
 [data-view] .so-home .so-tri-open .k-radios { grid-template-columns: minmax(0, 1fr); max-width: 640px; }
 
 /* A plan waiting for approval, read and approved in the pane (live-pages-and-home.md B2): the plan under the title,
  * the terms line, then the one ink Approve and one link. Hairlines, not boxes. */
-[data-view] .so-home .so-home-approval { display: grid; gap: var(--so-space-lg); min-width: 0; }
-[data-view] .so-home .so-home-plan { min-width: 0; padding-top: var(--so-space-lg); border-top: 1px solid var(--so-line); overflow-wrap: anywhere; }
+[data-view] .so-home .so-home-approval { display: grid; gap: var(--tr-space-lg); min-width: 0; }
+[data-view] .so-home .so-home-plan { min-width: 0; padding-top: var(--tr-space-lg); border-top: 1px solid var(--tr-separator); overflow-wrap: anywhere; }
 /* The terms and the Approve stay in view at the foot of the pane while a long plan scrolls behind them (the offset
  * is the pane's own bottom padding, which sticky positioning leaves out). */
-[data-view] .so-home .so-home-do { position: sticky; bottom: -40px; display: grid; gap: var(--so-space-md); padding: var(--so-space-md) 0 var(--so-space-lg); border-top: 1px solid var(--so-line); background: var(--so-paper); min-width: 0; }
-[data-view] .so-home .so-home-terms { margin: 0; font-size: 13px; line-height: 1.55; color: var(--so-nav-ink); max-width: 66ch; }
-[data-view] .so-home .so-home-approval .k-acts { align-items: center; gap: var(--so-space-lg); }
-[data-view] .so-home .so-home-approval .k-acts .k-link { font-size: 13.5px; color: var(--so-ink); font-weight: 500; }
-[data-view] .so-home .so-home-changed { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--so-ink); }
-[data-view] .so-home .so-home-reading { color: var(--so-muted); }
-[data-view] .so-home .so-home-said { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--so-ink); max-width: 66ch; }
-[data-view] .so-home .so-home-said.is-refused { color: var(--so-danger); }
-[data-view] .so-home .so-home-approved { margin: 0; padding: 10px var(--so-space-md) var(--so-space-xs); font: 500 13px/1.5 var(--so-font-sans); color: var(--so-ink); }
+[data-view] .so-home .so-home-do { position: sticky; bottom: -40px; display: grid; gap: var(--tr-space-md); padding: var(--tr-space-md) 0 var(--tr-space-lg); border-top: 1px solid var(--tr-separator); background: var(--tr-surface-cell); min-width: 0; }
+[data-view] .so-home .so-home-terms { margin: 0; font-size: 13px; line-height: 1.55; color: var(--tr-nav-text); max-width: 66ch; }
+[data-view] .so-home .so-home-approval .k-acts { align-items: center; gap: var(--tr-space-lg); }
+[data-view] .so-home .so-home-approval .k-acts .k-link { font-size: 13.5px; color: var(--tr-text-primary); font-weight: 500; }
+[data-view] .so-home .so-home-changed { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--tr-text-primary); }
+[data-view] .so-home .so-home-reading { color: var(--tr-text-muted); }
+[data-view] .so-home .so-home-said { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--tr-text-primary); max-width: 66ch; }
+[data-view] .so-home .so-home-said.is-refused { color: var(--tr-danger); }
+[data-view] .so-home .so-home-approved { margin: 0; padding: 10px var(--tr-space-md) var(--tr-space-xs); font: 500 13px/1.5 var(--tr-font-sans); color: var(--tr-text-primary); }
 /* An approved row leaves the list: its height and opacity over 200 ms; with reduced motion it simply goes. */
 [data-view] .so-home .so-tri-list .so-ti-leave { overflow: hidden; pointer-events: none; animation: so-ti-leave 200ms ease-out forwards; }
 @keyframes so-ti-leave { from { opacity: 1; max-height: 96px; } to { opacity: 0; max-height: 0; padding-block: 0; } }
@@ -43,14 +43,14 @@
 
 /* The search page (views/search-view.tsx). */
 [data-view] .so-search { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-[data-view] .so-search .so-search-bar { display: flex; padding: 14px var(--so-space-2xl) 6px; }
+[data-view] .so-search .so-search-bar { display: flex; padding: 14px var(--tr-space-2xl) 6px; }
 [data-view] .so-search .so-search-results { padding-bottom: 40px; }
-[data-view] .so-search .so-search-note { margin: 0; padding: 10px var(--so-space-2xl); font-size: 12.5px; color: var(--so-muted); }
+[data-view] .so-search .so-search-note { margin: 0; padding: 10px var(--tr-space-2xl); font-size: 12.5px; color: var(--tr-text-muted); }
 @media (max-width: 760px) {
   [data-view]:has(> .so-home) { min-height: auto; }
   /* Then the rest of the list, rows between hairlines. */
-  [data-view] .so-home .so-triage { display: block; flex: none; border-top: 0; margin-top: var(--so-space-sm); }
-  [data-view] .so-home .so-tri-list { border-right: 0; overflow: visible; padding: 0 var(--so-phone-gutter) var(--so-space-lg); }
-  [data-view] .so-search .so-search-bar { padding: var(--so-phone-card) var(--so-phone-gutter) 6px; }
-  [data-view] .so-search .so-search-note { padding: 10px var(--so-phone-gutter); }
+  [data-view] .so-home .so-triage { display: block; flex: none; border-top: 0; margin-top: var(--tr-space-sm); }
+  [data-view] .so-home .so-tri-list { border-right: 0; overflow: visible; padding: 0 var(--tr-phone-gutter) var(--tr-space-lg); }
+  [data-view] .so-search .so-search-bar { padding: var(--tr-phone-card) var(--tr-phone-gutter) 6px; }
+  [data-view] .so-search .so-search-note { padding: 10px var(--tr-phone-gutter); }
 }
