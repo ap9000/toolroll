@@ -6813,6 +6813,7 @@ await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", []
 });
 
 await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing steps, stopping and continuing", [], async () => {
+  const { sendIdleDirectChatReply, reviewThreadDiff } = await import("./direct-chat-comments.mjs");
   const install = await freshInstall("dc-live", { claude: false, laptop: true, agents: liveDirectChatAgents });
   try {
     const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -6866,8 +6867,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await on.locator('[data-direct-chat-changes-panel] button[aria-label="Close changes"]').click();
 
     // 2. Send a long-running turn with Return, see open steps and live status without reloading, then Stop it.
-    await on.fill("#direct-chat-reply", "Run the long audit");
-    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Run the long audit");
     const secondTurn = on.locator("[data-turn]").nth(1);
     await waitFor(secondTurn.locator("[data-live-row]"), "the live working status row", { timeoutMs: 30_000, seen: () => saysNow(on) });
     const liveStatus = (await secondTurn.locator("[data-live-status]").innerText()).trim();
@@ -6888,8 +6888,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
 
     // 3. Continue with a follow-up turn after stopping, live without reload.
-    await on.fill("#direct-chat-reply", "Continue with a short summary");
-    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Continue with a short summary");
     const thirdTurn = on.locator("[data-turn]").nth(2);
     await waitFor(thirdTurn.locator("strong", { hasText: "README.md" }), "the continued turn markdown answer", { timeoutMs: 60_000, seen: () => saysNow(on) });
     const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
@@ -6900,8 +6899,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     const unchanged = on.locator("[data-turn]").nth(4);
     for (const [message, turn] of [["Draft the rounding note", failed], ["Check the note without editing", unchanged]]) {
       await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the previous turn to finish");
-      await on.fill("#direct-chat-reply", message);
-      await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+      await sendIdleDirectChatReply(on, message);
       await waitFor(turn.getByText("The model connection closed."), "the reason the reply failed", { seen: () => saysNow(on) });
       if (turn === failed) await waitFor(failed.locator("[data-failed-patch] summary"), "this turn's changes");
     }
@@ -6931,12 +6929,11 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
-    await (await import("./direct-chat-comments.mjs")).reviewThreadDiff(on, w.out, settle);
+    await reviewThreadDiff(on, w.out, settle);
     // A lost result must survive a refresh as an interruption. Only a new message resumes the session.
     await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the review's reply to finish");
     const earlier = await on.locator("[data-turn]").count();
-    await on.fill("#direct-chat-reply", "Save the rounding note");
-    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Save the rounding note");
     const partial = on.locator("[data-turn]").nth(earlier);
     await waitFor(partial.getByText(/resume safely/), "the interruption after an edit");
     await on.reload();
@@ -6948,8 +6945,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
-    await on.fill("#direct-chat-reply", "Check the saved note");
-    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    await sendIdleDirectChatReply(on, "Check the saved note");
     await waitFor(on.locator("[data-turn]").nth(earlier + 1).getByText("The note appears once."), "a continuation without a second edit");
     return { stopped: true, continued: true, commentBatches: 2, failedPatch: true, interrupted: true };
   } finally {
