@@ -870,6 +870,22 @@ export function runTrustedCloneGit(binding: TrustedCloneBinding, args: readonly 
   const v = assertTrustedCloneGit(binding); if (!v.ok) throw new Error(v.error);
   return execFileSync("git", [...EXTRA_DIRECT_CHAT_GIT_FLAGS, `--git-dir=${v.realGitDir}`, `--work-tree=${v.realClone}`, ...args], { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir, ...extraEnv }), input, maxBuffer: MAIN_GIT_BUFFER, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
 }
+/** Is any of these texts in a file of the clone, ignored files included, or in a file's name? The texts go in on stdin, never
+ * argv. Rejects when Git can't say. */
+export async function cloneHolds(binding: TrustedCloneBinding, texts: readonly string[]): Promise<boolean> {
+  const lines = texts.flatMap(text => text.split("\n")).filter(line => line !== "");
+  const git = (args: readonly string[], input: string) => new Promise<{ code: number; out: string }>((done, fail) => {
+    const v = assertTrustedCloneGit(binding); if (!v.ok) { fail(new Error(v.error)); return; }
+    const child = execFile("git", [...EXTRA_DIRECT_CHAT_GIT_FLAGS, `--git-dir=${v.realGitDir}`, `--work-tree=${v.realClone}`, ...args],
+      { cwd: v.realClone, encoding: "utf8", env: cleanGitEnv({ GIT_COMMON_DIR: v.realGitDir }), maxBuffer: 4 * MAIN_GIT_BUFFER, timeout: 120_000 },
+      (error, out) => { if (error && error.code !== 1) fail(new Error("Git couldn't search the chat's files.")); else done({ code: error ? 1 : 0, out }); });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+  if ((await git(["grep", "-q", "-a", "-F", "--untracked", "--no-exclude-standard", "-f", "-"], lines.join("\n") + "\n")).code === 0) return true;
+  const names = (await git(["ls-files", "-z", "--cached", "--others"], "")).out;
+  return lines.some(line => names.includes(line));
+}
 export function cloneCommitIdentity(binding: TrustedCloneBinding | null): GitIdentity {
   if (binding === null) return DIRECT_CHAT_IDENTITY;
   let listing = ""; try { listing = runTrustedCloneGit(binding, ["config", "--local", "--list", "-z"]); } catch { /* neutral */ }

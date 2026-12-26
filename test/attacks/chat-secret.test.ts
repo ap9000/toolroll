@@ -329,21 +329,40 @@ test("a parked chat resumes through fenced admission once, without putting a run
     expect(failed.failedPatch).toContain("changed");
     expect(failed.errorText).toContain("refused");
     expect(host["secretScrubbers"].has(granted.id)).toBe(false);
-    // The turn is over and nothing in memory knows the value: only the person's own view may still show the file.
+    // The turn is over and nothing in memory knows the value: only the person's own page may still show the file.
+    await host.drainPendingCleanups();
     const record = () => host.getThreadRecord(owner, thread.id)!;
-    const after = host.inspectThreadDiff(owner, thread.id);
-    expect(after.ok && after.diff.diffText.includes(value)).toBe(true);
-    expect(JSON.stringify([host.refreshDiffCache(record()), record().diffCache])).not.toContain(value);
-    expect(record().diffCache.changedFiles).toContain("README.md");
-    expect(String(store.handle.prepare("SELECT diff_cache_json FROM direct_chat_thread").get()!["diff_cache_json"])).not.toContain(value);
-    // A turn that ends without the value in the files gives the saved copy its text back.
+    const stored = () => String(store.handle.prepare("SELECT diff_cache_json FROM direct_chat_thread").get()!["diff_cache_json"]);
+    const sketch = join(thread.clonePath, "sketch-" + value.replaceAll("/", "-") + ".txt");
+    writeFileSync(sketch, "x");
+    expect(host.getThread(owner, thread.id)!.diff.diffText).toContain(value);
+    const lead = host.inspectThreadDiff(owner, thread.id);
+    expect(lead.ok && lead.diff.changedFiles).toContain("README.md");
+    for (const text of [JSON.stringify(lead), JSON.stringify(host.refreshDiffCache(record())), stored()]) {
+      expect(text).not.toContain("changed " + value.slice(0, 8));
+      expect(text).not.toContain("sketch-");
+      expect(text).not.toContain(hex);
+    }
+    unlinkSync(sketch);
+    // It counts as gone only when no file holds it, ignored files included. One gone value never clears another.
+    const settle = async () => {
+      host["secretScrubbers"].set(granted.id, secretScrubber(value));
+      await host["settleSecret"](record(), granted.id);
+      host["secretScrubbers"].clear();
+      return host.refreshDiffCache(record()).diffText;
+    };
     const readme = readFileSync(join(thread.clonePath, "README.md"));
     writeFileSync(join(thread.clonePath, "README.md"), "safe\n");
     unlinkSync(join(thread.clonePath, hex));
+    writeFileSync(join(thread.clonePath, ".gitignore"), "notes.local\n");
+    writeFileSync(join(thread.clonePath, "notes.local"), "key " + value);
+    expect(await settle()).toBe("");
+    unlinkSync(join(thread.clonePath, "notes.local"));
+    host["setSecretsLeft"](thread.id, 2);
     host["secretScrubbers"].set(granted.id, secretScrubber(value));
-    host["settleSecret"](record(), granted.id);
-    host["secretScrubbers"].clear();
-    expect(host.refreshDiffCache(record()).diffText).toContain("safe");
+    expect(host.refreshDiffCache(record()).diffText).toBe("");
+    expect(await settle()).toBe("");
+    expect(await settle()).toContain("safe");
     writeFileSync(join(thread.clonePath, "README.md"), readme);
     const snapshot = readFileSync(join(stateRoot, "direct-chat", "turns", thread.id, granted.id + ".diff.json"), "utf8");
     for (const text of [snapshot, failed.failedPatch!, failed.errorText!, JSON.stringify(host.readTurnDiff(owner, thread.id, granted.id))]) {

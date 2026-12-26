@@ -67,7 +67,7 @@ export function secretScrubber(value: string) {
   const variants = [...new Set([value, ...shifted, ...shifted.map(part => part.replaceAll("+", "-").replaceAll("/", "_")), escaped, JSON.stringify(escaped).slice(1, -1), hex, hex.toUpperCase(), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"),
     encoded, encoded.replace(/%[A-F0-9]{2}/g, part => part.toLowerCase()), new URLSearchParams({ v: value }).toString().slice(2)])]
     .sort((a,b) => b.length - a.length);
-  return (text: string) => variants.reduce((s, v) => s.replaceAll(v, "[secret]"), text);
+  return Object.assign((text: string) => variants.reduce((s, v) => s.replaceAll(v, "[secret]"), text), { variants });
 }
 
 // Buffer one JSONL frame, never individual pipe chunks. Drop oversized or incomplete lines and stderr.
