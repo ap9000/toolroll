@@ -1,4 +1,6 @@
+import { secretCommand } from "../../agent-thread/slash-commands.js";
 import { SecretCard, type Card } from "./secret-card.js";
+import { cutSecret, draftWithout, mayHoldSecret, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -478,6 +480,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [terminalHint, setTerminalHint] = useState<DirectChatSlashCommand | null>(null);
+  const privateText = useRef("");
+  const [pasted, setPasted] = useState<{ found: Pasted; sent: string; request: string } | null>(null);
+  const [opened, setOpened] = useState<{ turn: string; value: string } | null>(null);
+  const commentYes = useRef<{ request: string; sendAnyway: string }>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const sizedRef = useRef(false);
 
@@ -510,6 +516,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     if (prevThreadIdRef.current !== view.id) {
       prevThreadIdRef.current = view.id;
       setActiveView("chat");
+      setPasted(null);
+      setOpened(null);
       setWaitingToOpenTerminal(false);
       setPasswordDialog(null);
       setMountedTerminalId(view.sessionView?.open && view.sessionView.terminalId ? view.sessionView.terminalId : null);
@@ -540,9 +548,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     } catch { /* Keep the in-memory draft. */ }
   }, [draftKey, state.turns]);
 
-  const saveDraft = useCallback((next: TextDraft) => {
+  const saveDraft = useCallback((edited: TextDraft) => {
+    const next = draftWithout(edited, privateText.current);
+    privateText.current = mayHoldSecret(next.text) ? next.text : "";
     setDraft(next);
-    try { sessionStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
+    setPasted(null);
+    try {
+      if (privateText.current) sessionStorage.removeItem(draftKey);
+      else sessionStorage.setItem(draftKey, JSON.stringify(next));
+    } catch { /* Keep the in-memory draft. */ }
   }, [draftKey]);
 
   // Slash-command menu: opens while the draft is just "/" plus a command name being typed.
@@ -1094,7 +1108,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Comments use the same message endpoint, keeping any independent composer draft and uploads intact.
   const commentTarget = useRef<string | null>(null);
   commentTarget.current = sendBlocked || state.isLegacy || state.id !== view.id ? null : state.id;
-  async function queueFollowUp(promptToSend: string, commentRequest?: string): Promise<string | null> {
+  async function queueFollowUp(promptToSend: string, commentRequest?: string, yes?: { request: string; sendAnyway: string }): Promise<string | null> {
     if (commentRequest) {
       try {
         const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, { cache: "no-store", credentials: "same-origin" });
@@ -1114,11 +1128,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     setQueuing(true);
     if (!commentRequest) setSendError(null);
     try {
+      const request = commentRequest ?? yes?.request ?? makeHex32RequestId();
+      const anyway = yes ?? (commentYes.current?.request === request ? commentYes.current : null);
       const body = new URLSearchParams({
         csrf,
-        request: commentRequest ?? makeHex32RequestId(),
+        request,
         prompt: promptToSend,
         queueIfRunning: "1",
+        askSecrets: "1",
+        ...(anyway ? { sendAnyway: anyway.sendAnyway } : {}),
       });
       const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/messages`, {
         method: "POST",
@@ -1131,14 +1149,22 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
         error?: string;
         queued?: boolean;
         queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
+        pastedSecret?: Omit<Pasted, "words">;
       } | null;
+      if (data?.pastedSecret && commentRequest) {
+        commentYes.current = { request, sendAnyway: data.pastedSecret.sendAnyway };
+        return "A comment looks like it holds a key. Take it out, or send again to send it anyway.";
+      }
+      if (data?.pastedSecret) {
+        setPasted({ found: { ...data.pastedSecret, words: data.error ?? "" }, sent: promptToSend, request });
+        return null;
+      }
       if (!res.ok || !data?.ok) {
         return data?.error ?? "Couldn’t send that follow-up. Try again.";
       }
       if (commentRequest && prevThreadIdRef.current !== state.id) return null;
       if (!commentRequest) {
-        setDraft({ text: "" });
-        try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+        saveDraft({ text: "" });
         setUploadedFiles([]);
       }
       if (data.queued && data.queuedFollowUp) {
@@ -1153,6 +1179,29 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
   }
 
+  /** Opens the person's own card. The composer keeps `rest`, and `value` goes nowhere but the card's field. */
+  async function openSecret(name: string | null, value: string, rest: string): Promise<string | null> {
+    setQueuing(true);
+    const sent = await postChat("/" + state.id + "/messages", { csrf, request: makeHex32RequestId(), prompt: name ? "/secret " + name : "/secret" });
+    setQueuing(false);
+    if (!sent.ok) return sent.error;
+    saveDraft({ text: rest });
+    if (sent.turnId) setOpened({ turn: sent.turnId, value });
+    await refreshDetail();
+    return null;
+  }
+
+  // Attachments follow the words, so a place past them is in a file's name.
+  const pastedAt = pasted && pasted.sent !== draft.text ? draft.text.length - draft.text.trimStart().length : 0;
+  const inDraft = pasted !== null && pastedAt + pasted.found.start + pasted.found.length <= draft.text.trimEnd().length;
+  function savePasted() {
+    if (!pasted) return;
+    const { value, rest } = cutSecret(draft.text, { ...pasted.found, start: pastedAt + pasted.found.start });
+    if (pasted.found.name) return void openSecret(pasted.found.name, value, rest).then(setSendError);
+    saveDraft({ text: rest });
+    textareaRef.current?.focus();
+  }
+
   function onComposerSubmit(event: FormEvent<HTMLFormElement>) {
     setSendError(null);
     const formPrompt = new FormData(event.currentTarget).get("prompt");
@@ -1164,7 +1213,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       event.preventDefault();
       return;
     }
-    if (state.running || terminalOpen) {
+    const secret = secretCommand(hasReadyAttachments ? draft.text : livePrompt);
+    if (secret) {
+      event.preventDefault();
+      // Whatever followed the name may be the value. It goes before anything is sent.
+      saveDraft({ text: secret.name ? "/secret " + secret.name : "/secret" });
+      void openSecret(secret.name, "", "").then(setSendError);
+      return;
+    }
+    if (state.running || terminalOpen || mayHoldSecret(livePrompt)) {
       event.preventDefault();
       void queueFollowUp(livePrompt).then(setSendError);
       return;
@@ -1456,7 +1513,14 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         )}
                       </Message>
                     )}
-                    {turn.secretCard && <SecretCard inline key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
+                    {turn.secretCard && (() => {
+                      // A live update can bring the card before the reply that says it is ours. The key starts it again then.
+                      const mine = opened?.turn === turn.id ? opened : null, key = turn.secretCard.id + (mine ? "-mine" : "");
+                      return turn.secretCard.askName && !turn.secretCard.result
+                        ? <SecretName key={key} card={turn.secretCard} thread={state.id} turn={turn.id} csrf={csrf} focus={mine !== null} refresh={() => void refreshDetail()} leave={() => textareaRef.current?.focus()} />
+                        : <SecretCard inline key={key} card={turn.secretCard} thread={state.id} turn={turn.id} typed={mine?.value}
+                          refresh={() => { setOpened(one => one && { ...one, value: "" }); void refreshDetail(); }} />;
+                    })()}
                     {!turn.secretCard && !state.isLegacy && !state.running && !isRunningTurn && (
                       <TurnHistoryActions threadId={state.id} turnId={turn.id} csrf={csrf} last={turn.id === state.turns.at(-1)?.id} />
                     )}
@@ -1597,6 +1661,9 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             {waiting && !Card && (cardFailed
               ? <KNotice>Couldn’t load the request. <a href={`/direct-chats/${state.id}`}>Reload chat</a></KNotice>
               : <p role="status">Loading request…</p>)}
+            {pasted && <PastedSecret found={pasted.found} busy={queuing} save={inDraft ? savePasted : null}
+              send={() => void queueFollowUp(pasted.sent, undefined, { request: pasted.request, sendAnyway: pasted.found.sendAnyway }).then(setSendError)}
+              back={() => { setPasted(null); textareaRef.current?.focus(); }} />}
             <div className="k-composer-field">
               <div
                 className={cn(

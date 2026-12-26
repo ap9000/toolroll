@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { DirectChatDetail } from "../../contracts/engine-api.js";
 import { keyed } from "../mutation-key.js";
 import { FormToken } from "../ui/index.js";
@@ -11,9 +11,19 @@ function keepEscapeHere(event: KeyboardEvent) {
   if (event.key === "Escape") event.stopPropagation();
 }
 
-export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: boolean; card: Card; thread: string; turn: string; refresh: () => void }) {
+/** `typed`: the person just opened this card, with the key they pasted or nothing yet. */
+export function SecretCard({ card, thread, turn, refresh, inline, typed }: { inline?: boolean; card: Card; thread: string; turn: string; refresh: () => void; typed?: string | undefined }) {
   const csrf = useContext(FormToken);
   const field = useRef<HTMLInputElement>(null);
+  const [mine, forget] = useState(typed);
+  const place = useCallback((node: HTMLInputElement | null) => {
+    field.current = node;
+    if (!node || mine === undefined) return;
+    node.value = mine;
+    node.focus();
+  }, [mine]);
+  // A saved secret needs no field, so the choice is where to begin.
+  useEffect(() => { if (typed !== undefined && !field.current) document.getElementById("secret-" + card.id + "-choice")?.focus(); }, []);
   const receipt = useRef<HTMLParagraphElement>(null);
   const chosen = useRef<HTMLSpanElement>(null);
   const sending = useRef(false);
@@ -29,7 +39,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   // Leaving the chat ends a wait for 1Password, and its prompt.
   useEffect(() => () => asking.current?.abort(), []);
   const result = done || (!busy && card.result);
-  const variable = <span className="dc-secret-name">{card.name}</span>;
+  const variable = <span className="dc-secret-name">{card.name || card.label}</span>;
   const source = !inline && <span>Direct Chat · <bdi>{card.chat}</bdi></span>;
   if (result) return <>
     {source}
@@ -46,7 +56,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   const reuse: [string,string][] = card.reuse ? [["reuse", "Use saved · " + card.reuse]] : [];
   const choices: [string,string][] = picked ? [["1password", "Keep in 1Password"], ...items]
     : card.reuse && !vaulted ? [...reuse, [store, "Replace · " + card.reuse]] : [...reuse, ...items];
-  const destination = choices.find(([key]) => key === selected)?.[0] ?? (picked ? "1password" : card.reuse ? "reuse" : saved && items.some(([key]) => key === store) ? store : card.local ? "local" : "run");
+  const destination = choices.find(([key]) => key === selected)?.[0] ?? (picked ? "1password" : card.reuse && !mine ? "reuse" : saved && items.some(([key]) => key === store) ? store : card.local ? "local" : "run");
   const replacing = destination === "env" ? card.replace : destination === "local" ? card.localSaved : destination === "github" && store === "github";
   const id = "secret-" + card.id;
   const waits = picked || (destination === "reuse" && vaulted) ? card.onePassword : undefined;
@@ -89,6 +99,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
         return;
       }
       if (field.current) field.current.value = "";
+      forget(undefined);
       finish(choice === "decline" ? "Declined" : choice === "reuse" ? card.reuse! : choice === "1password" ? "1Password" : choice === "github" ? "GitHub repo secret · " + card.github : items.find(([key]) => key === choice)![1]);
       setPicked(undefined);
       refresh();
@@ -111,7 +122,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
     {replacing && <span id={id + "-replace"}>This replaces the saved {variable}.</span>}
     {destination === "github" && <span>Save to {card.github} without sharing the value with the agent.</span>}
     {destination !== "reuse" && <div className="dc-secret-field" hidden={picking || !!picked}>
-      <KInput id={id} ref={field} type="password" required autoComplete="off" disabled={busy || picking || !!picked}
+      <KInput id={id} ref={place} type="password" required autoComplete="off" disabled={busy || picking || !!picked}
         aria-invalid={!!error} aria-describedby={[replacing && id + "-replace", error && id + "-error"].filter(Boolean).join(" ") || undefined} />
       {card.onePassword && <KButton variant="ghost" label="Use 1Password" disabled={busy} onClick={() => { report(""); setPicking(true); }} />}
     </div>}

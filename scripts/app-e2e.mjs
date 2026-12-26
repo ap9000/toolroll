@@ -19,6 +19,7 @@
  * for the Python script. Spends a few subscription turns and real builds.
  */
 import { onePasswordJourney } from "./onepassword-journey.mjs";
+import { secretEntryJourney } from "./secret-entry-journey.mjs";
 import { secretAgent, secretJourney } from "./secret-card-journey.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6521,7 +6522,7 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (/Check the (payment connection|backup provider)/.test(prompt) || process.env.PAYMENTS_KEY || process.env.BACKUP_KEY) {
+if (/Check the (payment connection|backup provider)/.test(prompt) || process.env.PAYMENTS_KEY || process.env.BACKUP_KEY || process.env.STRIPE_KEY || process.env.CHECKOUT_KEY) {
   (${secretAgent.toString()})(args, fs, say, session, usage, prompt).catch(() => {
     say({ type: "result", is_error: true, result: "The payment check failed.", usage });
   });
@@ -6614,7 +6615,10 @@ await journey("direct-chat", SCRIPTED, "Secret card", [], async () => {
       if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
       await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
       await waitForSampleProject(on);
-    }, chat => onePasswordJourney(w, install, chat));
+    }, async chat => {
+      await onePasswordJourney(w, install, chat);
+      await secretEntryJourney(w, install, chat);
+    });
   } finally { await install.stop(); }
 });
 

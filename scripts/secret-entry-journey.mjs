@@ -1,0 +1,178 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { until, untilHydrated, waitFor } from "./e2e-kit.mjs";
+
+/** A person's own secret card: `/secret`, and a key pasted into a message, in a chat, a new chat and while the agent works. */
+export async function secretEntryJourney(w, install, { on, start, verified }) {
+  const folder = join(w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out)), "secret-entry");
+  mkdirSync(folder, { recursive: true });
+  const mirrored = head => { const half = randomBytes(16).toString("hex"); return head + half + half.split("").reverse().join(""); };
+  const key = () => mirrored("sk_" + "live_");
+  const card = on.locator(".dc-secret"), field = card.locator("input[type=password]"), composer = on.locator("#direct-chat-reply"), line = on.locator(".dc-pasted");
+  const button = (at, name) => at.getByRole("button", { name, exact: true });
+  const hidden = [], posts = [];
+  on.on("request", one => posts.push(one.url() + "\n" + (one.postData() ?? "")));
+  // A key may be in the message being written, its field, and the one request that carries it. Never elsewhere on the page, in its storage or an address.
+  const nowhere = async where => {
+    const page = await on.evaluate(() => {
+      const all = document.documentElement.cloneNode(true);
+      for (const one of all.querySelectorAll("textarea")) one.remove();
+      return JSON.stringify([all.outerHTML, location.href, document.title, { ...sessionStorage }, { ...localStorage }]);
+    });
+    if (hidden.some(one => page.includes(one))) throw Error("The key is on the page or in its storage " + where);
+  };
+  const picture = async (target, state) => {
+    const { width } = on.viewportSize();
+    for (const colorScheme of ["light", "dark"]) {
+      await on.emulateMedia({ colorScheme });
+      await target.scrollIntoViewIfNeeded();
+      const fits = await target.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth + 1 && box.top >= 0 && box.bottom <= innerHeight + 1 && el.scrollWidth <= el.clientWidth + 1
+          && document.documentElement.scrollWidth <= innerWidth + 1 && [...el.querySelectorAll("button, input, select")].every(one => innerWidth > 390 || !one.offsetHeight || one.offsetHeight >= 44);
+      });
+      if (!fits) throw Error("Doesn't fit: " + state + " at " + width);
+      await on.screenshot({ path: join(folder, state + "-" + width + "-" + colorScheme + ".png"), animations: "disabled" });
+    }
+  };
+  const settled = () => waitFor(on.locator("[data-direct-chat-turn-actions]").last(), "the reply to settle");
+  const send = async text => { await composer.fill(text); await on.locator(".dc-send-btn").click(); };
+  const receipt = async words => {
+    await waitFor(on.locator(".dc-secret-line:focus"), "focus on the receipt");
+    const said = await on.locator(".dc-secret-line").last().innerText();
+    if (!said.startsWith(words)) throw Error("Unexpected receipt: " + said);
+  };
+
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await on.setViewportSize({ width, height });
+    await start("Review the discount rules");
+    await settled();
+    // What follows the name never leaves the page. The card opens empty.
+    const typed = mirrored("");
+    hidden.push(typed);
+    posts.length = 0;
+    await send("/secret CHECKOUT_KEY " + typed);
+    await waitFor(card.locator("input[type=password]:focus"), "the card, ready to type in");
+    if (await field.inputValue() || await composer.inputValue() || posts.some(one => one.includes(typed))) throw Error("Something after the name was kept or sent");
+    await picture(card, "1-secret");
+    await nowhere("after /secret");
+    if (width === 1280) await card.locator("select").selectOption("run");
+    await field.fill(typed);
+    await field.press("Enter");
+    await receipt("CHECKOUT_KEY · ");
+    await verified();
+    await settled();
+
+    await send("/secret");
+    const name = card.locator("input[type=text]:focus, input:not([type]):focus");
+    await waitFor(name, "the card to ask for a name");
+    await picture(card, "2-name");
+    await name.fill("NODE_OPTIONS");
+    await name.press("Enter");
+    await waitFor(card.getByRole("alert").getByText("Use a name like STRIPE_KEY"), "why that name can't be used");
+    await card.locator("input").fill("LOYALTY_KEY");
+    await card.locator("input").press("Enter");
+    await waitFor(card.locator("input[type=password]:focus"), "the same card with its name");
+    await button(card, "Not now").click();
+    await receipt("LOYALTY_KEY · Declined");
+    await on.reload();
+    await untilHydrated(on);
+
+    // A pasted key waits for the choice. The keyboard alone saves it.
+    const safe = key();
+    hidden.push(safe);
+    posts.length = 0;
+    await composer.fill("Use " + safe + " to list customers");
+    await nowhere("while it is only typed");
+    await on.locator(".dc-send-btn").click();
+    await waitFor(line.locator("button:focus").getByText("Save it safely"), "the choice, on its default");
+    if (await line.getByRole("button").count() !== 2 || (await line.innerText()).includes("sk_")) throw Error("Expected one line and two choices");
+    await picture(line, "3-choice");
+    await on.keyboard.press("Escape");
+    await waitFor(on.locator("#direct-chat-reply:focus"), "the message again");
+    if (await line.count() || !(await composer.inputValue()).includes(safe)) throw Error("Escape lost the message");
+    await on.locator(".dc-send-btn").click();
+    await waitFor(line, "the choice again");
+    await on.keyboard.press("Enter");
+    await waitFor(card.locator("input[type=password]:focus"), "the card with the key in it");
+    if (await field.inputValue() !== safe || await composer.inputValue() !== "Use STRIPE_KEY to list customers") throw Error("The key or the message is not where it belongs");
+    await composer.focus();
+    await on.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    if ((await composer.inputValue()).includes(safe)) throw Error("Undo brought the key back");
+    await composer.fill("Use STRIPE_KEY to list customers");
+    await picture(card, "4-card");
+    await nowhere("on the card");
+    if (posts.filter(one => one.includes(safe)).some(one => one.split("\n")[0].includes(safe) || !one.includes("askSecrets=1"))) throw Error("The key went somewhere before it was saved");
+    await field.press("Enter");
+    await receipt("STRIPE_KEY · ");
+    await verified();
+    await settled();
+    await nowhere("after it was saved");
+    await picture(on.locator(".dc-secret-line").last(), "5-saved");
+
+    // Sending it anyway is one yes, for that message only.
+    const loud = key();
+    await send("Use " + loud + " for the demo");
+    await waitFor(line, "the choice for another key");
+    await on.keyboard.press("Tab");
+    await on.keyboard.press("Enter");
+    await waitFor(on.locator(".dc-turn").getByText(loud), "the message in the chat");
+    await settled();
+    await send("Use " + loud + " for the demo");
+    await waitFor(line, "the choice, asked again");
+    await composer.fill("Never mind");
+    if (await line.count()) throw Error("Changing the message kept the choice");
+
+    // A new chat has nowhere to keep the key yet, so its card opens before anything else.
+    const first = key();
+    hidden.push(first);
+    await on.goto(install.base + "/direct-chats");
+    await untilHydrated(on);
+    await on.fill("#dc-new-prompt", "Use " + first + " to list customers");
+    await until("the agent to be ready", () => on.locator(".dc-start-btn").isEnabled(), { everyMs: 100 });
+    await on.locator(".dc-start-btn").click();
+    await waitFor(line.locator("button:focus"), "the choice in a new chat");
+    await picture(line, "6-new-choice");
+    await on.keyboard.press("Enter");
+    await waitFor(card.locator("input[type=password]:focus"), "the card in a new chat");
+    if (await field.inputValue() !== first) throw Error("The new chat's card lost the key");
+    await picture(card, "7-new-card");
+    await nowhere("in a new chat");
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), field.press("Enter")]);
+    await untilHydrated(on);
+    await verified();
+    if (await composer.inputValue() !== "Use STRIPE_KEY to list customers") throw Error("The rest of the message didn't follow into the chat");
+    await nowhere("in the chat it began");
+  }
+
+  // While the agent works a key is asked about before it is queued, and a card waits for the reply.
+  await start("Run the long audit");
+  const queued = key(), waiting = on.locator("[data-direct-chat-queued-followup]");
+  await waitFor(on.locator("[data-direct-chat-stop]"), "a running reply");
+  await send("Then use " + queued);
+  await waitFor(line, "the choice before the queue");
+  if (await waiting.count()) throw Error("The key was queued before the choice");
+  await button(line, "Save it safely").click();
+  await waitFor(on.getByRole("alert").getByText("Wait for the reply to finish"), "why a card can't open yet");
+  if (!(await composer.inputValue()).includes(queued)) throw Error("The message was lost while waiting");
+  await button(line, "Send anyway").click();
+  await waitFor(waiting.getByText(queued), "the queued message");
+  await on.locator("[data-direct-chat-stop]").click();
+
+  const kept = holding(install.root, hidden);
+  if (kept.length) throw Error("A key is in " + kept.join(", "));
+}
+
+/** Files under `folder` with any of `values`. The install is running, so one that goes meanwhile holds nothing. */
+function holding(folder, values) {
+  let all;
+  try { all = readdirSync(folder, { withFileTypes: true }); } catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  return all.flatMap(one => {
+    const path = join(folder, one.name);
+    if (one.isDirectory()) return holding(path, values);
+    if (!one.isFile()) return [];
+    try { const text = readFileSync(path); return values.some(value => text.includes(value)) ? [path] : []; }
+    catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  });
+}

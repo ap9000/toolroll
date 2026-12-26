@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { findSecret } from "../../secret-shapes.js";
 import { LineSteer, steerMessage, type SteerLine } from "../line-steer.js";
 import { patchRows } from "../quote-selection.js";
 import { KButton } from "../ui/kit/index.js";
@@ -73,7 +74,8 @@ export default function DiffComments({ draft: key, newRequest, diff, host, patch
     setSent(false);
     setProblem("");
     try {
-      if (next) sessionStorage.setItem(key, JSON.stringify(next));
+      // A comment can quote a key. It stays on this page then.
+      if (next && !findSecret(JSON.stringify(next))) sessionStorage.setItem(key, JSON.stringify(next));
       else sessionStorage.removeItem(key);
     } catch { setProblem("Keep this page open. The comments couldn’t be saved."); }
   }

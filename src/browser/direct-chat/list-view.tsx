@@ -5,8 +5,8 @@
  * Preserves every data-direct-chat-* attribute, project-scoped model refresh, retry without losing draft, and phone layout.
  */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import type { AgentsRead, DirectChatsList as DirectChatsListApi } from "../../contracts/engine-api.js";
-import { keyed } from "../mutation-key.js";
+import { secretCommand } from "../../agent-thread/slash-commands.js";
+import type { AgentsRead, DirectChatDetail, DirectChatsList as DirectChatsListApi } from "../../contracts/engine-api.js";
 import { returnSends } from "../return-sends.js";
 import { FormToken, cn } from "../ui/index.js";
 import { KButton, KNotice, RowStatusGlyph } from "../ui/kit/index.js";
@@ -14,7 +14,9 @@ import { composerSync, composerWatch, installKitBehavior } from "../ui/kit/behav
 import type { BrowserDirectChatsListView, BrowserSessionViewState } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
-import { agentLabel, chatAgentsOf } from "./helpers.js";
+import { agentLabel, chatAgentsOf, directDraftKey } from "./helpers.js";
+import { SecretCard, type Card } from "./secret-card.js";
+import { cutSecret, PastedSecret, postChat, type Pasted } from "./secret-entry.js";
 
 export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) {
   const csrf = useContext(FormToken);
@@ -33,6 +35,8 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
   const [pickerProject, setPickerProject] = useState<string | null>(null);
   const [pickerVersion, setPickerVersion] = useState(0);
   const [threads, setThreads] = useState(view.threads);
+  const [pasted, setPasted] = useState<Pasted | null>(null);
+  const [opened, setOpened] = useState<{ thread: string; turn: string; card: Card; value: string } | null>(null);
 
   useEffect(() => { setThreads(view.threads); }, [view.threads]);
 
@@ -101,34 +105,47 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
       return;
     }
     if (!prompt.trim() || !project || busy || chosenUnready) return;
+    const secret = secretCommand(prompt);
+    // Whatever followed the name may be the value. It goes before anything is sent.
+    const text = secret ? secret.name ? "/secret " + secret.name : "/secret" : prompt.trim();
+    if (secret) setPrompt(text);
+    const started = await startWith(text);
+    if (started) openChat(started.threadId);
+  }
+
+  const openChat = (thread: string) => { window.location.href = `/direct-chats/${encodeURIComponent(thread)}`; };
+  async function startWith(text: string, sendAnyway?: string) {
     setBusy(true);
     setError(null);
-    try {
-      const body = new URLSearchParams({
-        csrf,
-        project,
-        provider,
-        model: modelId,
-        effort,
-        prompt: prompt.trim(),
-        request: view.requestId ?? "",
-      });
-      const res = await fetch("/engine/direct-chats", {
-        method: "POST",
-        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
-        body: body.toString(),
-      });
-      const data = await res.json().catch(() => ({})) as { ok?: boolean; threadId?: string; error?: string };
-      if (res.ok && data.ok && data.threadId) {
-        window.location.href = `/direct-chats/${encodeURIComponent(data.threadId)}`;
-        return;
-      }
-      setError(data.error ?? "Could not start Direct Chat.");
-    } catch {
-      setError("Could not reach the Toolroll console.");
-    } finally {
-      setBusy(false);
-    }
+    const data = await postChat("", { csrf, project, provider, model: modelId, effort, prompt: text, request: view.requestId ?? "", askSecrets: "1", ...(sendAnyway ? { sendAnyway } : {}) });
+    setBusy(false);
+    if (data.ok) return data;
+    if (data.pastedSecret) setPasted({ ...data.pastedSecret, words: data.error });
+    else setError(data.error);
+    return null;
+  }
+  /** The chat begins with the card, answered here, so the key never has to travel to another page. */
+  async function savePasted() {
+    if (!pasted) return;
+    const { value, rest } = cutSecret(prompt.trim(), pasted);
+    if (!pasted.name) return edit(rest);
+    const started = await startWith("/secret " + pasted.name);
+    if (!started?.turnId) return;
+    try { sessionStorage.setItem(directDraftKey(started.threadId), JSON.stringify({ text: rest })); } catch { /* The words are in the last message. */ }
+    await showCard(started.threadId, started.turnId, value);
+  }
+  async function showCard(thread: string, turn: string, value: string) {
+    const res = await fetch(`/engine/direct-chats/${thread}?inline=1`, { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+    const read = res?.ok ? await res.json() as DirectChatDetail : null;
+    const card = read?.turns.find(one => one.id === turn)?.secretCard;
+    if (!card || card.result) return openChat(thread);
+    setPrompt("");
+    setPasted(null);
+    setOpened({ thread, turn, card, value });
+  }
+  function edit(text: string) {
+    setPrompt(text);
+    setPasted(null);
   }
 
   function onPromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -152,7 +169,10 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
         </>
       ) : (
         <>
-          {projects.length > 0 && (
+          {opened && <div className="dc">
+            <SecretCard inline card={opened.card} thread={opened.thread} turn={opened.turn} typed={opened.value} refresh={() => void showCard(opened.thread, opened.turn, "")} />
+          </div>}
+          {projects.length > 0 && !opened && (
             <form ref={formRef} className="dc-new-form" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
               <div className={cn("k-composer dc-new-composer", prompt.trim() !== "" && "has-text")}>
                 <label className="k-sr" htmlFor="dc-new-prompt">Message</label>
@@ -164,7 +184,7 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
                   data-min="2"
                   data-max="8"
                   value={prompt}
-                  onChange={e => setPrompt(e.target.value)}
+                  onChange={e => edit(e.target.value)}
                   onKeyDown={onPromptKeyDown}
                   required
                   maxLength={20000}
@@ -205,6 +225,8 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
                   />
                 </div>
               </div>
+              {pasted && <PastedSecret found={pasted} busy={busy} save={() => void savePasted()} back={() => { setPasted(null); textareaRef.current?.focus(); }}
+                send={() => void startWith(prompt.trim(), pasted.sendAnyway).then(started => { if (started) openChat(started.threadId); })} />}
               <DirectChatProviderFix agents={agents} provider={provider} />
               {error !== null && <KNotice>{error}</KNotice>}
             </form>
