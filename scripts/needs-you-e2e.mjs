@@ -32,12 +32,12 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     await watchHydration(on);
     await on.goto(home);
     await untilHydrated(on);
-    assert.equal(await on.locator("[data-card]").count(), 0);
+    assert.equal(await card(on).count(), 0);
     await shot(on, "empty");
-    const forget = on.locator("form[data-fresh-chip]").first();
-    if (await forget.count()) {
-      await Promise.all([on.waitForResponse(r => r.url().endsWith("/session/forget-password")), forget.evaluate(form => form.requestSubmit())]);
-    }
+    // Signing in counts as a password typed just now. Clear it on both, so each approval asks again.
+    const { csrf } = await (await on.request.get(home + "&format=workspace", { headers: { accept: "application/json" } })).json();
+    const cleared = await on.request.post(base + "/session/forget-password", { headers: { origin: base }, form: { csrf }, maxRedirects: 0 });
+    assert.ok(cleared.status() < 400, "clearing the recent password returned " + cleared.status());
   }
 
   w.script(
