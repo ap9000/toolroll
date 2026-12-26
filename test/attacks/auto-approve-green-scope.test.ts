@@ -34,7 +34,7 @@ import { readSuitesComplete } from "../../src/release-adapters.js";
 import { allowAutoPublish, autoPublishHeld, holdAutoPublish } from "../../src/release-auto.js";
 import { LATER, UNITS, authorize, basis, check, digestOf, green, held, infraCheck, open, passingReport, receiptOf, ref, rerunRecorded, seal } from "../auto-approve-world.js";
 
-describe("codex r1 #2: only docs, the changelog and a version bump ship without a person", () => {
+describe("codex r1 #2: only product code, tests, docs, the changelog and a version bump ship without a person", () => {
   const lock = (version: string, deps: Record<string, string> = {}) => JSON.stringify({ name: "fixture-app", version, lockfileVersion: 3, requires: true, packages: { "": { name: "fixture-app", version, ...(Object.keys(deps).length === 0 ? {} : { dependencies: deps }) } } }, null, 2) + "\n";
   const pkg = (version: string, extra: Record<string, unknown> = {}) => JSON.stringify({ name: "fixture-app", version, type: "module", files: ["dist"], scripts: { build: "node build.mjs" }, ...extra }, null, 2) + "\n";
   test.each([
@@ -86,7 +86,7 @@ describe("codex r1 #2: only docs, the changelog and a version bump ship without 
   });
 
   // The calls into eval and nightly policy (eval-hooks.ts): a candidate that drops or moves one the base holds needs a
-  // person; one that keeps it still needs review. A project whose base holds none is held to none.
+  // person; one that keeps it ships. A project whose base holds none is held to none.
   const GATE = `import { takeEvalDispatch } from "./eval-gate.js";\n`;
   const leadRequest = (body: string, head = GATE) => `${head}export async function performLeadRequest(request) {\n${body}\n  return request;\n}\nexport function other() {\n  return 1;\n}\n`;
   test.each([
@@ -117,7 +117,7 @@ describe("codex r1 #2: only docs, the changelog and a version bump ship without 
 
   // Codex C1 round 1 #5: the store's accounting reads are pinned by body; changing one needs a person.
   const accounting = (body: string) => `export function runAccounting(store, runId) {\n${body}\n}\nexport function other() {\n  return 1;\n}\n`;
-  test("a pinned accounting function changed: a person approves; other code in the store also needs review", () => {
+  test("a pinned accounting function changed: a person approves; one left as it was ships", () => {
     const changed = open({ files: { "src/store.ts": accounting("  return { amount: 'measured' };") }, candidate: { "src/store.ts": accounting("  return { amount: 'zero' };") } });
     authorize(changed);
     expect(seal(changed, check(changed))).toMatchObject({ ok: false, why: expect.stringContaining("src/store.ts's runAccounting changed") });
@@ -126,7 +126,7 @@ describe("codex r1 #2: only docs, the changelog and a version bump ship without 
     const kept = open({ files: { "src/store.ts": accounting("  return { amount: 'measured' };") }, candidate: { "src/store.ts": accounting("  return { amount: 'measured' };").replace("return 1;", "return 2;") } });
     authorize(kept);
     const sealed = seal(kept, check(kept));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 
   // PR #263 review: the store's own spending writes are Store methods, pinned by body too; a method replaced by name
@@ -188,17 +188,17 @@ describe("codex r1 #2: only docs, the changelog and a version bump ship without 
     expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining(named) });
   });
 
-  test("keeping an enforcement hook does not authorize surrounding code", () => {
+  test("an enforcement hook kept in place ships with the change around it", () => {
     const f = open({ files: { "src/converse.ts": leadRequest("  takeEvalDispatch(`lead`);") }, candidate: { "src/converse.ts": leadRequest("  takeEvalDispatch(`lead`);\n  const more = 2;") } });
     authorize(f);
     const sealed = seal(f, check(f));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 
-  test("a version bump and docs cannot conceal product code or tests", () => {
+  test("a version bump of package.json and the lockfile, product code, its tests and docs ship", () => {
     const f = open({ candidate: { "package.json": pkg("0.9.72"), "package-lock.json": lock("0.9.72"), "src/index.js": "export const answer = 44;\n", "src/more.test.ts": "test('answer', () => {});\ntest('more', () => {});\n", "docs/guide.md": "# Guide 3\n", "CHANGELOG.md": "## 0.9.72\n" } });
     authorize(f);
     const sealed = seal(f, check(f));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 });

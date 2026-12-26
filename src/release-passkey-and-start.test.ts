@@ -28,7 +28,7 @@ import { verifyApproverStanding } from "./principal.js";
 import { RELEASE_START_ACTION, type ReleaseStartPlan } from "./release-start.js";
 import { runOperate } from "./operate.js";
 import { EVIDENCE, releaseFixture } from "../test/release-fixture.js";
-import { authorize, check, green, optIntoTurbo, open as autoFixture, seal as sealAutoWorld } from "../test/auto-approve-world.js";
+import { authorize, check, green, seal as sealAutoWorld } from "../test/auto-approve-world.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
 const LATER = (ms: number) => new Date(NOW.getTime() + ms);
@@ -436,7 +436,6 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
     // 2. Auto-approve-when-green stays functional ONLY when explicitly enabled for that project and CI + release check are green.
     const fOn = releaseFixture({ approve: false });
     try {
-      optIntoTurbo(fOn);
       setReleaseApproval(fOn.store, fOn.repo, true, "alex", NOW);
       expect(authorize(fOn)).toEqual({ ok: true, already: false });
       // auto-check authorizes only the check; no release authority yet!
@@ -462,13 +461,18 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
     }
 
     // 3. Enabled + passing check + green CI seals auto-green and opens release authority.
-    const fGreen = autoFixture();
-    expect(authorize(fGreen)).toEqual({ ok: true, already: false });
-    const run = check(fGreen);
-    const sealed = sealAutoWorld(fGreen, run);
-    expect(sealed).toMatchObject({ ok: true, by: "alex" });
-    expect(fGreen.store.getScope(fGreen.taskId)!.approvalBasis).toBe("auto-green");
-    expect(releaseAuthorityOfTask(fGreen.store, fGreen.taskId)).not.toBeNull();
+    const fGreen = releaseFixture({ approve: false });
+    try {
+      setReleaseApproval(fGreen.store, fGreen.repo, true, "alex", NOW);
+      expect(authorize(fGreen)).toEqual({ ok: true, already: false });
+      const run = check(fGreen);
+      const sealed = sealAutoWorld(fGreen, run);
+      expect(sealed).toMatchObject({ ok: true, by: "alex" });
+      expect(fGreen.store.getScope(fGreen.taskId)!.approvalBasis).toBe("auto-green");
+      expect(releaseAuthorityOfTask(fGreen.store, fGreen.taskId)).not.toBeNull();
+    } finally {
+      fGreen.close();
+    }
   });
 
   test("Finding 8: console release sheet renders WebAuthn passkey + iPhone push + Start release (no password/passwordless promise), completes WebAuthn challenge→approve, and rejects wrong origin", async () => {

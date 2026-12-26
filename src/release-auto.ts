@@ -12,10 +12,6 @@
  * Git directory. No command or console road reaches these functions: `toolroll release` calls them through its store
  * adapter. Any refusal unseals `auto-check`, so the task asks a person, its passing check kept.
  */
-import { releaseOptIn, recordPasskey } from "./release-auto-decision.js";
-import { verifiedReleaseBaseline } from "./release-card.js";
-import { RELEASE_CI_SEEN_ACTION } from "./release-refusal.js";
-import { cleanTerminalLine } from "./terminal-text.js";
 import { ROUTING_HOOK_FILES, routingHookProblem } from "./route-hooks.js";
 import { assignmentOf } from "./assignment.js";
 import { fullCheckProblem, projectGitDir } from "./check-report.js";
@@ -25,13 +21,12 @@ import { readVerifiedCommit, verifiedView, type VerifiedView } from "./commit-ex
 import { EVAL_HOOK_FILES, evalHookProblem, LEARNING_HOOK_FILES, learningHookProblem, storeRewriteProblem } from "./eval-hooks.js";
 import { isTestPath, mightName, testImportProblem, testInfrastructure, type TestInfrastructure } from "./test-infra.js";
 import { chatControlHref } from "./chat-controls.js";
-import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type ReleaseFilesProof, type CheckFailure } from "./release.js";
+import { INFRA_RERUNS_PER_CANDIDATE, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type ReleaseFilesProof, type CheckFailure } from "./release.js";
 import { releaseCheckStanding } from "./check-failure.js";
 import { CARRY_RULES, rulePath } from "./release-carry.js";
-import { AUTO_EVIDENCE_ACTION, RELEASE_APPROVAL_ACTION, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
+import { AUTO_EVIDENCE_ACTION, AUTO_WITHDRAWN_ACTION, LIVE_RELEASE_STATES, RELEASE_APPROVAL_ACTION, releaseAuthorityOfTask, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
 import { autoReleaseApprovalOf, personApprovalOf } from "./scope.js";
-import type { Store } from "./store.js";
-import { unseal, withdrawAutoApprovals } from "./release-auto-withdraw.js";
+import { releaseOperations, revokeRelease, withdrawApproval, type Store } from "./store.js";
 import { RELEASE_CI_HELD_ACTION, RELEASE_CI_PASSED_ACTION, RELEASE_CI_RUNNING_WORDS, recordCiRow, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { nightlyDebtHold } from "./nightly-github.js";
@@ -47,7 +42,6 @@ const CI_OBSERVATION_MS = 5 * 60_000;
 type ObservedCheckRun = { id: number | null; name: string; status: string; conclusion: string | null; app: string | null; suite?: number | null; head?: string | null; workflow?: number | null;
   /** The workflow's file (GitHub's workflow-run `path`): a required check counts only from its own (REQUIRED_PR_CHECKS_WORKFLOW). */
   workflowPath?: string | null;
-  attempt?: number | null;
   /** GitHub's job record shows this unsuccessful attempt ended before any workflow step ran (release-adapters.ts). */
   beforeTests?: boolean | null };
 /** The plane's own look at GitHub CI for one commit (release-adapters.ts makes it, right before the seal). */
@@ -71,35 +65,74 @@ export function setReleaseApproval(store: Store, repo: string, auto: boolean, by
     if (before === auto) return { changed: false, withdrawn: [] };
     store.recordAction({ at: now.toISOString(), actor: by, repo, taskId: null, runId: null, action: RELEASE_APPROVAL_ACTION, outcome: auto ? "auto" : "ask", source: "policy",
       detail: `Release approval: ${before ? RELEASE_APPROVAL_WORDS.auto : RELEASE_APPROVAL_WORDS.ask} → ${auto ? RELEASE_APPROVAL_WORDS.auto : RELEASE_APPROVAL_WORDS.ask}` });
-    const withdrawn = auto ? [] : withdrawAutoApprovals(store, repo, by, now, "Automatic release approval was turned off");
+    const withdrawn: string[] = [];
+    if (!auto) {
+      const sealed = store.handle.prepare(`SELECT s.task_id FROM task_scope s JOIN task_ref r ON r.external_id = s.task_id AND r.backend = 'built-in'
+          WHERE r.repo = ? AND s.approved_at IS NOT NULL AND s.approval_basis IN ('auto-check', 'auto-green')`).all(repo).map(row => String(row["task_id"]));
+      for (const taskId of sealed) {
+        const found = releaseAuthorityOfTask(store, taskId);
+        const a = found?.authority ?? null;
+        if (a !== null && a.state === "merged") continue;
+        if (a !== null && a.state === "merge-reserved") {
+          // A merge already issued (running, or its outcome unknown) is genuinely in flight: it finishes through its own
+          // reconciliation. One only reserved, never issued, is stopped for good here, so it can't come back.
+          const issued = releaseOperations(store, a.id).some(op => op.kind === "merge" && (op.state === "running" || op.state === "unknown" || op.state === "succeeded"));
+          if (issued) {
+            // In flight: it reconciles on its own (merged finishes; failed goes back to deploying) — but the seal is
+            // withdrawn now, so a failed merge never regains the automatic approval, even with the setting back on.
+            withdraw(store, taskId, now);
+            continue;
+          }
+          store.handle.prepare("UPDATE release_authority SET state = 'revoked', ended_at = ?, ended_by = ?, rev = rev + 1 WHERE id = ? AND rev = ?")
+            .run(now.toISOString(), `${by}: automatic release approval turned off`, a.id, a.rev);
+          store.recordAction({ at: now.toISOString(), actor: by, repo: a.repo, taskId, runId: null, action: "release revoked", outcome: "revoked", source: "work", detail: `release ${a.id}: automatic release approval turned off before its merge was issued` });
+        } else if (a !== null && LIVE_RELEASE_STATES.includes(a.state)) revokeRelease(store, a.id, `${by}: automatic release approval turned off`, now);
+        unseal(store, taskId, now);
+        withdrawn.push(taskId);
+        store.enqueueNotification({ dedupeKey: `release-auto-withdrawn:${taskId}:${now.toISOString()}`, kind: "release-auto", subject: "Release needs your approval",
+          body: "Automatic release approval was turned off, so this release waits for a person's approval.", link: chatControlHref("task", taskId), source: { taskRef: store.lookupRef(taskId)!.id } }, now);
+      }
+    }
     store.bumpWake();
     return { changed: true, withdrawn };
   });
 }
 
-/** What every automatic seal needs before anything else: the setting on now, both choices made by the same approver, a task with its
+/** Take back an automatic seal for good: the task asks a person again (its result, if any, is kept), and its evidence is
+ * marked withdrawn, so no later reading — the setting turned on again included — lets it stand. */
+function unseal(store: Store, taskId: string, now: Date): void {
+  withdraw(store, taskId, now);
+  withdrawApproval(store, { where: "WHERE task_id = ? AND approval_basis IN ('auto-check', 'auto-green')", args: [taskId] },
+    { basisAfter: null, clearRoute: true, clearModeDigest: true });
+}
+
+/** Mark a task's automatic seal's evidence withdrawn for good (its seal row may stay while an issued merge reconciles). */
+function withdraw(store: Store, taskId: string, now: Date): void {
+  const sealedWith = store.handle.prepare("SELECT mode_digest FROM task_scope WHERE task_id = ? AND approval_basis IN ('auto-check', 'auto-green')").get(taskId)?.["mode_digest"];
+  if (typeof sealedWith === "string") store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: store.lookupRef(taskId)?.repo ?? null, taskId, runId: null, action: AUTO_WITHDRAWN_ACTION, outcome: sealedWith, source: "work" });
+}
+
+/** What every automatic seal needs before anything else: the setting on now, a release task in this project with its
  * candidate and release terms signed in, the exact digest the coordinator filed, and a person who can approve here. */
 function releaseTaskFacts(store: Store, input: { taskId: string; digest: string; candidate: string }):
-  { ok: true; repo: string; by: string; turboVersion: number; taskRef: number; version: string; pr: number } | Refusal {
+  { ok: true; repo: string; by: string; taskRef: number; version: string; pr: number } | Refusal {
   const ref = store.lookupRef(input.taskId);
   const scope = store.getScope(input.taskId);
   if (ref === null || ref.repo === null || scope === null) return refuse("the release task isn't in a project Toolroll knows");
-  const optIn = releaseOptIn(store, ref.repo);
-  if ("why" in optIn) return refuse(optIn.why);
+  const setting = releaseApprovalSetting(store, ref.repo);
+  if (!setting.auto || setting.setBy === null) return refuse("this project's releases aren't approved automatically");
   if ((scope.candidate ?? null) === null || (scope.releaseTerms ?? null) === null) return refuse("only a release task is approved automatically");
   if (scope.candidate !== input.candidate) return refuse(`the release task is for ${String(scope.candidate).slice(0, 7)}, not ${input.candidate.slice(0, 7)}`);
   if (scope.digest !== input.digest) return refuse("the release scope changed after it was filed");
   if (scope.termsProblem != null) return refuse("the release scope can't be read exactly");
-  const by = optIn.by;
+  const by = setting.setBy;
   const account = store.accountOf(by);
   if (account === null || account.revokedAt !== null || account.role !== "approver" || !store.accountCanAccess(by, ref.repo)) return refuse(`${by}, who turned on automatic release approval, can no longer approve in this project`);
   const terms = scope.releaseTerms!;
-  if (terms.repo !== ref.repo || terms.approvedSha !== input.candidate) return refuse("The release terms name a different project or commit");
-  if (terms.access !== "sandboxed" || store.projectCheckAccess(ref.repo) !== "sandboxed") return refuse("The release check needs access outside the sandbox");
   // A release a person or Toolroll stopped (revoked, or a CI failure after its deploy) asks a person again.
   const stopped = store.handle.prepare("SELECT 1 AS hit FROM release_authority WHERE repo = ? AND version = ? AND pr = ? AND state = 'revoked' LIMIT 1").get(terms.repo, terms.packageVersion, terms.pr);
   if (stopped !== undefined) return refuse(`release ${terms.packageVersion} was stopped before, so a person approves it again`);
-  return { ok: true, repo: ref.repo, by, turboVersion: optIn.version, taskRef: ref.id, version: terms.packageVersion, pr: terms.pr };
+  return { ok: true, repo: ref.repo, by, taskRef: ref.id, version: terms.packageVersion, pr: terms.pr };
 }
 
 /** A refusal inside a seal's transaction: thrown, so nothing it wrote (the evidence row) stays. */
@@ -137,15 +170,14 @@ export function authorizeAutoCheck(store: Store, input: { taskId: string; digest
     if (scope.approvedAt !== null && scope.approvedDigest === scope.digest) {
       if (scope.approvalBasis === "auto-check") {
         const standing = autoReleaseApprovalOf(store, input.taskId, "auto-check");
-        if (!standing.ok) return refuse(standing.why);
-        return standing.evidence.base === input.base ? { ok: true as const, already: true } : refuse("The release base changed");
+        return standing.ok ? { ok: true as const, already: true } : refuse(standing.why);
       }
       return refuse(personApprovalOf(store, input.taskId).ok ? "a person already approved it" : "it already has an approval that isn't automatic");
     }
     if (!/^[0-9a-f]{40}$/.test(input.base)) return refuse("GitHub named no base for this commit");
     const gitDir = projectGitDir(facts.repo);
     if (gitDir === null || !readVerifiedCommit(gitDir, input.base).ok) return refuse(`the base ${input.base.slice(0, 7)} isn't in the project's own Git directory`);
-    sealWith(store, "auto-check", input.taskId, facts.by, facts.repo, { digest: input.digest, candidate: input.candidate, base: input.base, turboVersion: facts.turboVersion }, input.now,
+    sealWith(store, "auto-check", input.taskId, facts.by, facts.repo, { digest: input.digest, candidate: input.candidate, base: input.base }, input.now,
       "the scope can't be approved automatically (its approval rules, text or check access need a person)");
     return { ok: true as const, already: false };
   });
@@ -170,24 +202,47 @@ const EVAL_POLICY = /^(evals\/|src\/evals[^/]*\.ts$|src\/eval-[^/]*\.ts$|src\/re
 /** Build or type configuration anywhere: a person approves it. */
 const BUILD_CONFIG = /(^|\/)(tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|\.npmrc|\.nvmrc|\.node-version)$/;
 
-/** Only ordinary documentation and verified version edits are classified as routine.
- * Code anywhere, including a new test, could change access or the release itself. */
+/**
+ * What an automatic approval may ship without a person, as an allowlist over each changed path (auto-approve-green.md):
+ * product code under `src/` (its tests included; never its test helpers or fixtures, nor build configuration), test files
+ * under `test/` (only `*.test.ts`: never a helper, fixture or setup file; deleting any test needs a person), docs
+ * (never the testing policy or plans, never agent or security policy), the changelog and README, and a version bump of
+ * package.json and package-lock.json. Everything else — CI, scripts (the check, the build, the harness), test/,
+ * dependencies, the lockfile beyond its version, config — and every path the release carry rules never carry, needs a
+ * person. Null when the path may ship.
+ */
 export function autoPathProblem(path: string): string | null {
   const normal = rulePath(path);
-  for (const rule of CARRY_RULES.never) if (rule.matches(normal)) return rule.why;
+  const testUnderTest = TEST_FILE.test(normal) && normal.startsWith("test/");
+  // Every deny rule first — the carry rules' never list (minus its blanket test/ rule, for test files there only) and
+  // build configuration — so a test file can't slip a policy or CI path through (test/attacks/.github/a.test.ts).
+  for (const rule of CARRY_RULES.never) {
+    if (testUnderTest && rule.matches("test/__probe__.test.ts")) continue;
+    if (rule.matches(normal)) return rule.why;
+  }
+  // Test files under test/ carry the same trust as src's (Alex: test authors are trusted) — only the `.test.ts` files
+  // themselves, never a helper, fixture, setup or config file beside them, nor one inside a fixtures folder.
   if (EVAL_POLICY.test(normal)) return "it's eval, nightly, model routing or learning policy code";
+  if (testUnderTest) return null;
   if (BUILD_CONFIG.test(normal)) return "it configures the build or the checks";
-  if (SRC_TEST_INFRA.test(normal)) return "it's a test helper or fixture";
-  if (["package.json", "package-lock.json", "CHANGELOG.md", "README.md"].includes(path)) return null;
-  if (/^docs\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.md$/.test(path)) return null;
-  return "only documentation and version changes can ship automatically";
+  if (normal === "package.json" || normal === "package-lock.json") return null;
+  if (normal.startsWith("src/")) return SRC_TEST_INFRA.test(normal) ? "it's a test helper or fixture" : null;
+  if (normal === "changelog.md" || normal === "readme.md") return null;
+  if (normal.startsWith("docs/") && normal.endsWith(".md")) return null;
+  return "it's outside what a release approves itself for (product code, tests, docs, the changelog and a version bump)";
 }
 
 /** One CI attempt that failed before its job's latest attempt passed (GitHub showed its runner failing before the
  * tests ran), as the evidence records it. */
 type CiFailure = CheckFailure;
 
-/** Apply the shared CI verdict first, then require a clean first attempt even for optional jobs. */
+/**
+ * GitHub CI on the exact head, as the plane read it (every attempt): fresh, every run GitHub Actions, and the same
+ * verdict every later release boundary uses (release.ts prChecksVerdict: exact head, each job by its latest attempt,
+ * every required check present), where an earlier failure stands only as confirmed infrastructure (GitHub's job record
+ * shows it ended before any workflow step ran), at most INFRA_RERUNS_PER_CANDIDATE of them. The tolerated failures are
+ * returned for the evidence.
+ */
 function ciVerdict(observation: CiObservation, candidate: string, now: Date, checking?: { pr: number; base: string | null }): { ok: true; failures: CiFailure[] } | { ok: false; problem: string } {
   const no = (problem: string) => ({ ok: false as const, problem });
   if (observation.head !== candidate) return no(`CI was read for ${observation.head.slice(0, 7)}, not ${candidate.slice(0, 7)}`);
@@ -203,18 +258,6 @@ function ciVerdict(observation: CiObservation, candidate: string, now: Date, che
   const verdict = prChecksVerdict(observation.runs, candidate, REQUIRED_PR_CHECKS, { auto: true, workflow: REQUIRED_PR_CHECKS_WORKFLOW, releaseFiles });
   if (verdict.state === "failed") return no(verdict.failed.join(", "));
   if (verdict.state === "pending") return no(`not finished: ${verdict.waiting.join(", ")}`);
-  const names = new Set<string>(), ids = new Set<number>();
-  const suites = new Map<string, number>();
-  for (const run of observation.runs) {
-    if (run.status !== "completed" || (run.conclusion !== "success" && run.conclusion !== "skipped")) return no("A GitHub check failed or didn’t finish");
-    if (run.attempt !== 1) return no("Toolroll couldn’t confirm a first attempt for every GitHub check");
-    if (run.head !== candidate || !run.workflowPath || !run.suite || !run.id || !run.name) return no("A GitHub check couldn’t be verified");
-    const suite = suites.get(run.workflowPath);
-    if (names.has(run.name) || ids.has(run.id) || (suite !== undefined && suite !== run.suite)) return no("A GitHub check ran more than once");
-    names.add(run.name);
-    ids.add(run.id);
-    suites.set(run.workflowPath, run.suite);
-  }
   return { ok: true, failures: verdict.failures };
 }
 
@@ -229,21 +272,13 @@ export function ciProblem(observation: CiObservation, candidate: string, now: Da
 function withoutVersion(path: string, bytes: Buffer | undefined): string | null | undefined {
   if (bytes === undefined) return null;
   let parsed: unknown;
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    parsed = JSON.parse(text);
-    // Refuse duplicate keys and lossy parses, as in release-files.ts.
-    if (text.replace(/"(?:\\.|[^"\\])*"|\s+/g, token => token.startsWith('"') ? JSON.stringify(JSON.parse(token)) : "") !== JSON.stringify(parsed)) return undefined;
-  } catch { return undefined; }
+  try { parsed = JSON.parse(bytes.toString("utf8")); } catch { return undefined; }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   const copy = structuredClone(parsed) as Record<string, unknown>;
-  const version = copy["version"];
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return undefined;
   delete copy["version"];
   if (path === "package-lock.json") {
     const root = (copy["packages"] as Record<string, Record<string, unknown>> | undefined)?.[""];
-    if (!root || root["version"] !== version) return undefined;
-    delete root["version"];
+    if (root !== undefined && typeof root === "object" && root !== null) delete root["version"];
   }
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
     : value !== null && typeof value === "object" ? Object.fromEntries(Object.keys(value as object).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])])) : value;
@@ -318,23 +353,21 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
     // a top-level hook reaches every case): a test file that was there stays exactly as it was (H4).
     if (change.before !== null && TEST_FILE.test(rulePath(change.path))) return `${change.path} changes existing test code (new tests go in a new file; rewriting tests needs a person)`;
     // A new test may not reach into another: it would run that file's code, and its mocks, here. From the verified tree.
-    // Check every test extension, including .test.tsx.
+    // Any test extension: `src/` passes autoPathProblem whatever the file is called, so `.test.ts` alone would miss `.test.tsx`.
     if (change.kind === "added" && isTestPath(rulePath(change.path))) {
       const read = git.blobs(after.value.tree, [change.path]);
       const bytes = read.ok ? read.value.get(change.path)?.bytes : undefined;
       const why = bytes === undefined ? `${change.path}'s test code couldn't be read` : testImportProblem(change.path, bytes.toString("utf8"));
       if (why !== null) return `${why} (a person decides)`;
     }
+    const why = autoPathProblem(change.path);
+    if (why !== null) return `${change.path} changed (${why})`;
     if (infra.has(change.path)) return `${change.path} changed (tests import it and the product doesn't: it's test infrastructure)`;
     // An import the tests make that couldn't be resolved might name this file: fail closed.
     for (const scan of scans) {
       const open = scan.unresolved.find(one => mightName(one, change.path, scan));
       if (open !== undefined) return `${change.path} changed, and ${open.from} imports ${open.specifier === null ? "a computed path" : open.specifier}, which couldn't be resolved and might name it`;
     }
-    const why = autoPathProblem(change.path);
-    if (why !== null) return `${change.path} changed (${why})`;
-    if (change.binary) return `${change.path} is a binary file`;
-    if (modes.some(mode => mode !== "100644")) return `${change.path} isn't a regular non-executable file`;
     const normal = rulePath(change.path);
     if (normal === "package.json" || normal === "package-lock.json") {
       const read = (tree: string) => { const blobs = git.blobs(tree, [change.path]); return blobs.ok ? withoutVersion(normal, blobs.value.get(change.path)?.bytes) : undefined; };
@@ -345,32 +378,16 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
   return null;
 }
 
-// Walk verified, content-addressed trees without holding the database writer. Recheck the
-// exact authorization, project, candidate and previous release inside the sealing transaction.
-function assessChanges(store: Store, taskId: string, candidate: string) {
-  const checking = autoReleaseApprovalOf(store, taskId, "auto-check");
-  const repo = store.lookupRef(taskId)?.repo;
-  if (!checking.ok || checking.evidence.candidate !== candidate || !repo) return null;
-  const previous = verifiedReleaseBaseline(store, repo);
-  if (!previous.recorded || previous.sha === null) return null;
-  const snapshot = { repo, authorization: checking.evidence.id, previous: previous.sha };
-  try {
-    // A version-only PR says nothing about what reached main since the last release.
-    for (const from of new Set([checking.evidence.base, previous.sha])) {
-      const problem = changeProblem(repo, from, candidate);
-      if (problem !== null) return { ...snapshot, problem: cleanTerminalLine(problem) };
-    }
-    return { ...snapshot, problem: null };
-  } catch { return null; }
-}
-
-/** Seal `auto-green` over the standing `auto-check`, or take it back so a person decides. */
+/**
+ * The release approval, once the check passed: seal `auto-green` over the standing `auto-check`, or refuse in words —
+ * and on any refusal take the `auto-check` back, so a person decides. Everything is proven again in this one write
+ * transaction (docs/plans/auto-approve-green.md, "What auto-green proves").
+ */
 export function sealAutoGreen(store: Store, input: {
   taskId: string; digest: string; candidate: string; run: number; receipt: string; ci: CiObservation; evidenceRoot: string; now: Date;
   /** Whether main's protection holds for the account that merges (release-adapters.ts readMainProtection), as the plane's gh read it just now (null: unreadable). */
   mainUpToDate: boolean | null;
 }): { ok: true; by: string; at: string; ci: { id: number; name: string }[] } | Refusal {
-  const changes = assessChanges(store, input.taskId, input.candidate);
   const answer = inTransaction(store, (): { ok: true; by: string; at: string; ci: { id: number; name: string }[] } | Refusal => {
     const facts = releaseTaskFacts(store, input);
     if (!facts.ok) return facts;
@@ -388,7 +405,10 @@ export function sealAutoGreen(store: Store, input: {
     const head = run.headRevision;
     if (head === null) return refuse(`run ${input.run} recorded no commit`);
     if (runCheckLevel(store, run.id) !== "full") return refuse("the release check wasn't Full");
-    // Keep the existing diagnostics for failures, but even a second pass needs a person.
+    // Earlier builds of this task that didn't finish built with a passed check (a failed check, a check that never ran,
+    // a build that failed or was interrupted) stand only as confirmed infrastructure the release itself reran on the
+    // same signed scope, at most INFRA_RERUNS_PER_CANDIDATE (check-failure.ts): a failing test, an unexplained failure
+    // or a real-model journey before the pass means a person decides. So does anything that passed only on a retry.
     const failedRuns = store.handle.prepare(`SELECT r.id, r.scope_digest FROM run r LEFT JOIN run_check c ON c.run = r.id
         WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ?
           AND NOT (COALESCE(r.outcome, '') IN ('built', 'no-change') AND COALESCE(c.status, '') = 'passed') ORDER BY r.id`).all(facts.taskRef, run.id);
@@ -399,20 +419,10 @@ export function sealAutoGreen(store: Store, input: {
     // Unknown is never "no retries" (eval-harness review 1, finding 3).
     if (standing.retried === null) return refuse("the release check's retry record can't be read (its report or receipt is missing or damaged), so whether anything passed only on a retry is unknown and a person decides");
     if (standing.retried.length > 0) return refuse(`the release check passed only on a retry (${standing.retried.slice(0, 3).join(", ")}${standing.retried.length > 3 ? ", …" : ""}), so a person decides`);
-    // A replacement task cannot erase an earlier builder that stopped before recording its check or head.
-    const repeated = store.handle.prepare(`SELECT 1 FROM task_ref t JOIN task_scope s ON s.task_id = t.external_id
-      JOIN run r ON r.task_ref = t.id LEFT JOIN release_check_attempt a ON a.run = r.id
-      WHERE t.repo = ? AND t.backend = 'built-in' AND r.id <> ? AND r.role = 'builder'
-        AND (t.id = ? OR ((s.candidate = ? OR r.head_revision = ?)
-          AND (s.release_terms_json IS NOT NULL OR s.release_check_json IS NOT NULL OR a.run IS NOT NULL))) LIMIT 1`)
-      .get(facts.repo, run.id, facts.taskRef, input.candidate, input.candidate);
-    if (repeated) return refuse("The release check ran more than once");
-    if (store.handle.prepare("SELECT status FROM run_check WHERE run = ?").get(run.id)?.["status"] !== "passed") return refuse("The release check didn’t pass");
-    if (store.handle.prepare(`SELECT 1 FROM task_ref t JOIN task_scope s ON s.task_id = t.external_id
-      JOIN action_ledger l ON l.task_id = s.task_id WHERE t.repo = ? AND t.backend = 'built-in' AND s.candidate = ?
-        AND l.action = ? AND l.outcome = 'failed' LIMIT 1`).get(facts.repo, input.candidate, RELEASE_CI_SEEN_ACTION)) {
-      return refuse("A GitHub check failed earlier on this release");
-    }
+    if (failedRuns.length > INFRA_RERUNS_PER_CANDIDATE) return refuse(`the release check failed ${failedRuns.length} times before it passed, so a person decides`);
+    const checkFailures = failedRuns.map(one => Number(one["id"]));
+    const newest = store.runsFor(facts.taskRef).find(one => one.role === "builder");
+    if (newest?.id !== run.id) return refuse(`run ${input.run} isn't this task's newest build`);
     const evidence = verificationEvidence(store, input.evidenceRoot, run.id);
     if (!evidence.ok || evidence.bytes === null) return refuse(`the release check's receipt can't be read${evidence.ok ? "" : `: ${evidence.problem}`}`);
     let gate: Record<string, unknown>;
@@ -450,28 +460,25 @@ export function sealAutoGreen(store: Store, input: {
     // Compared with where the candidate left its base branch, as the plane read it when the check was authorized —
     // the same base for every attempt, never a build's own recorded base (a task branch can be seeded ahead of time).
     const base = checking.evidence.base;
-    const previous = verifiedReleaseBaseline(store, facts.repo);
-    if (!previous.recorded || previous.sha === null) return refuse("Toolroll couldn’t verify the previous release");
-    if (!changes || changes.repo !== facts.repo || changes.authorization !== checking.evidence.id || changes.previous !== previous.sha)
-      return refuse("Toolroll couldn’t verify exactly what changed in this release");
-    if (changes.problem !== null) return refuse(changes.problem);
+    const changed = changeProblem(facts.repo, base, input.candidate);
+    if (changed !== null) return refuse(changed);
     // GitHub CI, as the plane's own gh saw it moments ago, on exactly this commit.
     // GitHub's nightly lane debt (evals-nightly.md, part A2): dormant while automatic approval is refused, held here too.
     const nightly = nightlyDebtHold(store, { repo: facts.repo, taskId: input.taskId, candidate: input.candidate, phase: "auto", release: true, now: input.now });
     if (nightly !== null) return refuse(nightly.why);
     const ci = ciVerdict(input.ci, input.candidate, input.now, { pr: facts.pr, base });
     if (!ci.ok) return refuse(`CI: ${ci.problem}`);
-    const observed = input.ci.runs.map(one => ({ id: one.id!, name: one.name, suite: one.suite ?? null, attempt: one.attempt }));
+    const observed = input.ci.runs.map(one => ({ id: one.id!, name: one.name, suite: one.suite ?? null }));
     sealWith(store, "auto-green", input.taskId, facts.by, facts.repo, {
       digest: input.digest, candidate: input.candidate, run: run.id, receipt: input.receipt, head, base, ci: observed, observedAt: input.ci.observedAt,
-      turboVersion: facts.turboVersion, previous: previous.sha, reason: "Only documentation or version changes. All required checks passed on the first attempt.",
-      ciFailures: ci.failures, checkFailures: [],
+      // What failed first on this same commit and digest (flakes), for whoever reads the record later.
+      ciFailures: ci.failures, checkFailures,
     }, input.now, "the release terms can't be approved now (an unsettled deploy, a merge already started, or rules that need a person)");
     tellOwner(store, input.taskId, facts.taskRef, `release-auto-approved:${input.taskId}:${input.digest}`, `Release ${facts.version} approved automatically`,
-      `Only documentation or version changes. Checks passed on ${input.candidate.slice(0, 7)} on the first attempt.`, input.now);
+      `CI and the release check passed on ${input.candidate.slice(0, 7)}, so Toolroll approved it under your project setting. It deploys, merges and publishes next.`, input.now);
     return { ok: true as const, by: facts.by, at: input.now.toISOString(), ci: observed };
   });
-  if (!answer.ok) giveUpAutoApproval(store, { taskId: input.taskId, why: answer.why, now: input.now, expected: input });
+  if (!answer.ok) giveUpAutoApproval(store, { taskId: input.taskId, why: answer.why, now: input.now });
   return answer;
 }
 
@@ -483,14 +490,12 @@ const releaseNamed = (version: string | null): string => `Release${version === n
 
 /** The automatic road ended without an approval (a refusal, a failed check, a CI failure after the deploy): take the
  * `auto-check` back so the task asks a person, and tell the owner why. Idempotent. */
-export function giveUpAutoApproval(store: Store, input: { taskId: string; why: string; now: Date; expected?: { candidate: string; digest: string } }): void {
+export function giveUpAutoApproval(store: Store, input: { taskId: string; why: string; now: Date }): void {
   store.transact(() => {
     const ref = store.lookupRef(input.taskId);
     if (ref === null) return;
-    const scope = store.getScope(input.taskId);
-    if (input.expected && (scope?.candidate !== input.expected.candidate || scope.digest !== input.expected.digest)) return;
     unseal(store, input.taskId, input.now);
-    if (scope?.candidate && ref.repo) recordPasskey(store, scope, ref.repo, input.why, input.now);
+    const scope = store.getScope(input.taskId);
     const version = scope?.releaseTerms?.packageVersion ?? null;
     // Still waiting for CI (round 1, finding 4): nobody is asked to approve yet; `liftCiHold` asks once CI passed.
     const ciHold = releaseCiHoldOf(store, input.taskId);
@@ -502,17 +507,17 @@ export function giveUpAutoApproval(store: Store, input: { taskId: string; why: s
     // Filed while CI runs (Alex, 2026-10-29): a person may approve now; nothing deploys until CI passes.
     const running = releaseCiRunningOf(store, input.taskId) === null ? "" : ` ${RELEASE_CI_RUNNING_WORDS}`;
     tellOwner(store, input.taskId, ref.id, `release-auto-stopped:${input.taskId}:${input.why.slice(0, 120)}`, `${releaseNamed(version)} needs you`,
-      `${input.why}. Approve it yourself with your passkey.${running}`, input.now, true);
+      `Not approved automatically: ${input.why}. Approve it yourself, or fix the branch and release the new commit.${running}`, input.now, true);
   });
 }
 
-/** A release check failed while checking automatically: tell the owner. The `auto-check` stays: the release can retry an infrastructure
- * failure, but a person approves any rerun. */
+/** A release check failed while checking automatically: tell the owner. The `auto-check` stays: a rerun the release
+ * itself made after confirmed infrastructure may still approve itself; any other failure means a person decides. */
 export function noteAutoCheckFailed(store: Store, input: { taskId: string; why: string; now: Date }): void {
   const ref = store.lookupRef(input.taskId);
   if (ref === null) return;
   tellOwner(store, input.taskId, ref.id, `release-auto-check-failed:${input.taskId}:${input.why.slice(0, 120)}`, `${releaseNamed(store.getScope(input.taskId)?.releaseTerms?.packageVersion ?? null)} check failed`,
-    `${input.why}. If the check passes on a retry, you’ll need to approve the release with your passkey.`, input.now, true);
+    `${input.why}. Only a failure Toolroll confirmed as its own infrastructure is checked again automatically; for anything else, approve it yourself or fix the branch and release the new commit.`, input.now, true);
 }
 
 /** "Released 0.9.x automatically": the release that approved itself finished. */

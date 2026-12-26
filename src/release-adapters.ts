@@ -40,8 +40,7 @@ import { macosCases, skipCoverage, skippedCases, uncoveredWords } from "./fenced
 import { runCheckStamp } from "./store.js";
 import { runtimeVersionAt } from "./toolroll-update.js";
 import { noteCiRunning, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
-import { releaseOptIn } from "./release-auto-decision.js";
-import { autoPublishHeld, holdAutoPublish, liftCiHold, releaseCheckPr, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, sealAutoGreen, type CiObservation } from "./release-auto.js";
+import { autoPublishHeld, holdAutoPublish, liftCiHold, releaseCheckPr, authorizeAutoCheck, giveUpAutoApproval, noteAutoCheckFailed, noteAutoRelease, releaseAutoApproves, sealAutoGreen, type CiObservation } from "./release-auto.js";
 import { proveCarry, type BuildRunner } from "./release-carry.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deploymentGate } from "./deploy-gate.js";
@@ -286,7 +285,7 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
     readReleaseFiles(githubJson(reads, ciGh), repo, pr, head, merge);
   const observeCi = async (sha: string, pr?: number): Promise<CiObservation> => {
     const observedAt = (options.now ?? (() => new Date()))().toISOString();
-    const runs = (await readCheckRuns(reads, ciGh, releaseRepo().slug, sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflow: one.workflow ?? null, workflowPath: one.workflowPath ?? null, attempt: one.attempt ?? null,
+    const runs = (await readCheckRuns(reads, ciGh, releaseRepo().slug, sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflow: one.workflow ?? null, workflowPath: one.workflowPath ?? null,
       ...(one.beforeTests === undefined ? {} : { beforeTests: one.beforeTests }) }));
     const files = pr !== undefined && needsReleaseFiles(runs) ? await releaseFiles(releaseRepo().slug, pr, sha, null) : undefined;
     return { head: sha, observedAt, runs, complete: await readSuitesComplete(reads, ciGh, releaseRepo().slug, sha),
@@ -1010,10 +1009,10 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
   const observe = (taskId: string, candidate: string) =>
     auto.observe(candidate, withStore(store => releaseCheckPr(store, taskId, candidate)));
   const reportProblem = () => auto.reportsProtected === true ? null
-    : "Toolroll can’t verify that the build left the CI reports untouched";
+    : "CI test reports aren't protected from candidate writes, so a person must approve this release";
   return {
     async setting(taskId) {
-      return withStore(store => { try { const ref = store.lookupRef(taskId); return ref?.repo != null && "by" in releaseOptIn(store, ref.repo); } catch { return false; } });
+      return withStore(store => { try { const ref = store.lookupRef(taskId); return ref?.repo != null && releaseAutoApproves(store, ref.repo); } catch { return false; } });
     },
     async authorizeCheck(input) {
       const problem = reportProblem();
@@ -1035,7 +1034,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
     async approve(input) {
       const unprotected = reportProblem();
       if (unprotected !== null) {
-        withStore(store => giveUpAutoApproval(store, { taskId: input.taskId, why: unprotected, now: now(), expected: input }));
+        withStore(store => giveUpAutoApproval(store, { taskId: input.taskId, why: unprotected, now: now() }));
         return { ok: false as const, why: unprotected };
       }
       let ci: CiObservation | null = null, problem = "";
@@ -1045,7 +1044,7 @@ function autoReleaseAdapter(withStore: <T>(body: (store: Store) => T) => T, now:
       }
       if (ci === null) {
         const why = `GitHub CI on ${input.candidate.slice(0, 7)} couldn't be read (${problem})`;
-        withStore(store => giveUpAutoApproval(store, { taskId: input.taskId, why, now: now(), expected: input }));
+        withStore(store => giveUpAutoApproval(store, { taskId: input.taskId, why, now: now() }));
         return { ok: false as const, why };
       }
       const observed = ci;
@@ -1096,7 +1095,7 @@ export type AutoObservers = {
  */
 export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: string,
   /** A release tag (pipeline-speed.md, item 3): a push of exactly this tag binds its workflow file too. */
-  options: { tag?: string } = {}): Promise<(CheckRun & { attempt?: number })[]> {
+  options: { tag?: string } = {}): Promise<CheckRun[]> {
   if (options.tag !== undefined && !/^v\d+\.\d+\.\d+$/.test(options.tag)) throw new Error("not a release tag");
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9a-f]{40}$/.test(sha)) throw new Error("not a repository and commit GitHub can be asked about");
   const out = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
@@ -1104,7 +1103,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
   // Which workflow each check suite is a run of (GitHub's workflow-run API): a newer run of a workflow supersedes its
   // older runs on this commit (release.ts prChecksVerdict).
   const flows = await must(run(gh, ["api", "--hostname", "github.com", "--paginate", `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
-    "--jq", ".workflow_runs[] | {run: .id, attempt: .run_attempt, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, repo: .repository.full_name, headRepo: .head_repository.full_name, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
+    "--jq", ".workflow_runs[] | {run: .id, suite: .check_suite_id, workflow: .workflow_id, path: .path, head: .head_sha, event: .event, branch: .head_branch, repo: .repository.full_name, headRepo: .head_repository.full_name, bases: [(.pull_requests // [])[] | .base.ref], prs: [(.pull_requests // [])[] | {number, repo: .base.repo.url}]}"], { cwd: "/", env: ciEnv() }), "gh api actions/runs");
   // A pull request's base can be edited after its runs: a run counts only if no pull request it belongs to ever had its
   // base changed, so a run made against another base can't later read as a run into main. Both GitHub's timeline and its
   // issue events are read (GitHub documents `base_ref_changed` for the events, not the timeline), and an automatic
@@ -1151,7 +1150,6 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     onlyPull.set(branch, bound);
     return bound;
   };
-  const attemptOf = new Map<number, number>();
   const workflowOf = new Map<number, number>();
   // Each suite's workflow run (its id: what a rerun names; GitHub keeps a run's re-runs in its one suite).
   const runOf = new Map<number, number>();
@@ -1162,9 +1160,6 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     if (!Number.isSafeInteger(one["suite"]) || !Number.isSafeInteger(one["workflow"]) || one["head"] !== sha || typeof one["path"] !== "string" || one["path"] === "") throw new Error("GitHub answered a workflow run this can't read");
     const known = workflowOf.get(Number(one["suite"]));
     if (known !== undefined && (known !== Number(one["workflow"]) || pathOf.get(Number(one["suite"])) !== one["path"])) throw new Error("GitHub named two workflows for one check suite");
-    // A repeated suite in a paginated listing is ambiguous, even if its last row says attempt one.
-    if (known !== undefined) attemptOf.delete(Number(one["suite"]));
-    else if (Number.isSafeInteger(one["attempt"])) attemptOf.set(Number(one["suite"]), Number(one["attempt"]));
     workflowOf.set(Number(one["suite"]), Number(one["workflow"]));
     if (Number.isSafeInteger(one["run"]) && Number(one["run"]) > 0) runOf.set(Number(one["suite"]), Number(one["run"]));
     // Only a run on a pull request into main, or a push to main, binds its workflow file: a pull request into another
@@ -1186,7 +1181,6 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
     const suite = Number.isSafeInteger(one["suite"]) ? Number(one["suite"]) : null;
     return { id: Number(one["id"]), name: one["name"], status: one["status"], conclusion: textOr(one["conclusion"]), app: textOr(one["app"]),
       suite, head: textOr(one["head"]), workflow: suite === null ? null : workflowOf.get(suite) ?? null, workflowPath: suite === null ? null : pathOf.get(suite) ?? null,
-      ...(suite !== null && attemptOf.has(suite) ? { attempt: attemptOf.get(suite)! } : {}),
       // Its workflow run, when GitHub named it: what a whole-workflow rerun names (release.ts ciRed).
       ...(suite !== null && runOf.has(suite) ? { workflowRun: runOf.get(suite)! } : {}) } satisfies CheckRun;
   });

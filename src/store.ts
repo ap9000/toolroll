@@ -16965,13 +16965,12 @@ export function carryReleaseApproval(store: Store, w: CarryWrite, now: Date, rec
   return store.transact(() => {
     const a = releaseAuthority(store, w.authority);
     if (a === null) return { ok: false as const, why: `No release ${w.authority}.` };
-    const live = liveReleaseOf(store, a.tipTask, "carry", now);
-    if (!live.applies || !live.ok) return { ok: false as const, why: live.applies && !live.ok ? `The release approval doesn't stand: ${live.why}.` : "The release's current commit isn't part of it." };
-    if (live.authority.id !== a.id) return { ok: false as const, why: "A newer approval replaced this one." };
     const already = releaseCarryTo(store, a.id, w.to);
     if (already !== null) return { ok: true as const, taskId: already.taskId, carry: already };
     if (a.rev !== w.expectRev) return { ok: false as const, why: "The release changed since this carry was checked; check it again." };
     if (a.tipSha !== w.expectTip) return { ok: false as const, why: "The release's current commit moved since this carry was checked." };
+    const live = liveReleaseOf(store, a.tipTask, "dispatch", now);
+    if (!live.applies || !live.ok) return { ok: false as const, why: live.applies && !live.ok ? `The release approval doesn't stand: ${live.why}.` : "The release's current commit isn't part of it." };
     if (a.artifactDigest === null || a.artifactDigest !== w.artifactDigest) return { ok: false as const, why: "The production build differs from the approved one." };
     const problem = recheck();
     if (problem !== null) return { ok: false as const, why: problem };

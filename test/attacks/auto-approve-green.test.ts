@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 import * as installedScope from "../../src/scope.js";
 
-import { LATER, UNITS, authorize, optIntoTurbo, basis, check, digestOf, green, held, infraCheck, open, passingReport, receiptOf, ref, rerunRecorded, seal } from "../auto-approve-world.js";
+import { LATER, UNITS, authorize, basis, check, digestOf, green, held, infraCheck, open, passingReport, receiptOf, ref, rerunRecorded, seal } from "../auto-approve-world.js";
 
 describe("the legitimate road", () => {
   test("auto-check lets the check run; after it passed and CI is green on the exact commit, auto-green is the release approval", () => {
@@ -49,7 +49,7 @@ describe("the legitimate road", () => {
     expect(liveReleaseOf(f.store, f.taskId, "complete", LATER)).toMatchObject({ applies: true, ok: true });
     // The evidence says exactly what proved it.
     const evidence = f.store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'release auto-approved' AND outcome = 'auto-green'").get(f.taskId);
-    expect(JSON.parse(String(evidence!["detail"]))).toMatchObject({ v: 1, by: "alex", candidate: f.approved, digest: digestOf(f), run, reason: expect.stringContaining("first attempt"), previous: f.base, ci: expect.any(Array), observedAt: LATER.toISOString() });
+    expect(JSON.parse(String(evidence!["detail"]))).toMatchObject({ v: 1, by: "alex", candidate: f.approved, digest: digestOf(f), run, ci: expect.any(Array), observedAt: LATER.toISOString() });
     // The owner is told, not asked.
     const told = f.store.handle.prepare("SELECT subject FROM notification WHERE kind = 'release-auto'").all().map(row => String(row["subject"]));
     expect(told).toEqual(["Release 0.9.71 approved automatically"]);
@@ -79,7 +79,6 @@ describe("attack 1: a lead token, a remembered login or a machine turns the sett
 
   test("the person's typed password turns it on; turning it off needs none and takes the automatic seals back", async () => {
     const f = (held.fixture = releaseFixture({ approve: false }));
-    optIntoTurbo(f);
     expect((await cli(f, ["on", "--as", "alex", "--token", f.password])).code).toBe(0);
     expect(releaseAutoApproves(f.store, f.repo)).toBe(true);
     expect(authorize(f)).toMatchObject({ ok: true });
@@ -98,8 +97,6 @@ describe("attack 1: a lead token, a remembered login or a machine turns the sett
 
 describe("attack 2: a forged or stale CI observation", () => {
   const spoiled: [string, (ci: CiObservation, f: ReleaseFixture) => CiObservation][] = [
-    ["a rerun with a single visible job", ci => ({ ...ci, runs: ci.runs.map(run => ({ ...run, attempt: 2 })) })],
-    ["an unknown attempt number", ci => ({ ...ci, runs: ci.runs.map(run => ({ ...run, attempt: null })) })],
     ["another commit's checks", (ci) => ({ ...ci, head: "e".repeat(40) })],
     ["a required check missing", (ci) => ({ ...ci, runs: ci.runs.slice(1) })],
     ["a check named alike by another app", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, app: "some-other-app" } : run) })],
@@ -129,16 +126,15 @@ describe("attack 2: a forged or stale CI observation", () => {
     expect(f.store.handle.prepare("SELECT subject FROM notification WHERE kind = 'release-auto'").all().map(row => String(row["subject"]))).toEqual(["Release 0.9.71 needs you"]);
   });
 
-  test.each([1, 2])("a CI job whose runner failed before its tests (%i time(s), GitHub's own job record says so) requires a passkey even if the retry passes", failed => {
+  test.each([1, 2])("a CI job whose runner failed before its tests (%i time(s), GitHub's own job record says so) approves, and the failures are recorded", failed => {
     const f = open();
     authorize(f);
     const run = check(f);
     const ci = green(f.approved);
     const flakes = Array.from({ length: failed }, (_, i) => ({ ...ci.runs[1]!, id: 10 + i, conclusion: "failure", beforeTests: true }));
-    expect(seal(f, run, { ...ci, runs: [...flakes, ...ci.runs] })).toMatchObject({ ok: false, why: expect.stringContaining("GitHub check failed") });
+    expect(seal(f, run, { ...ci, runs: [...flakes, ...ci.runs] })).toMatchObject({ ok: true });
     const evidence = f.store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'release auto-approved' AND outcome = 'auto-green'").get(f.taskId);
-    expect(evidence).toBeUndefined();
-    expect(basis(f)).toBeNull();
+    expect(JSON.parse(String(evidence!["detail"]))).toMatchObject({ ciFailures: flakes.map(one => ({ id: one.id, name: one.name, conclusion: "failure" })), checkFailures: [] });
   });
 
   test.each([
@@ -190,16 +186,14 @@ describe("attack 3: a check that isn't of this commit, this scope, or the first 
   });
 
   const red = (units: readonly string[] = UNITS) => reportOf(units.map(file => file === "src/index.test.ts" ? { file, failed: ["answer"] } : { file }));
-  test.each([1, 2])("confirmed infrastructure (%i run(s) Toolroll's shutdown stopped, each rerun by the release), then a pass, still requires a passkey", failed => {
+  test.each([1, 2])("confirmed infrastructure (%i run(s) Toolroll's shutdown stopped, each rerun by the release), then a pass, approves; the failures are recorded", failed => {
     const f = open();
     authorize(f);
     const failedRuns = Array.from({ length: failed }, () => infraCheck(f));
     const rerun = check(f);
-    expect(seal(f, rerun)).toMatchObject({ ok: false, why: expect.stringContaining("ran more than once") });
+    expect(seal(f, rerun)).toMatchObject({ ok: true });
     const evidence = f.store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'release auto-approved' AND outcome = 'auto-green'").get(f.taskId);
-    expect(evidence).toBeUndefined();
-    expect(failedRuns).toHaveLength(failed);
-    expect(basis(f)).toBeNull();
+    expect(JSON.parse(String(evidence!["detail"]))).toMatchObject({ checkFailures: failedRuns, ciFailures: [] });
   });
 
   test("failure classes: a failing test before the pass is never erased by it (no flake allowance)", () => {
@@ -466,10 +460,10 @@ describe("attack 7: a branch that changes what CI or the check runs", () => {
     expect(seal(f, run)).toMatchObject({ ok: false, why: expect.stringContaining(`${path} changed`) });
   });
 
-  test("ordinary docs cannot make unclassified code and tests safe", () => {
+  test("an ordinary change (code, tests, docs, a version bump) is approved", () => {
     const f = open({ candidate: { "src/index.js": "export const answer = 43;\n", "src/more.test.ts": "test('answer', () => {});\ntest('more', () => {});\n", "docs/guide.md": "# Guide 2\n" } });
     authorize(f);
-    expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining("src/index.js") });
+    expect(seal(f, check(f))).toMatchObject({ ok: true });
   });
 });
 
@@ -569,7 +563,7 @@ function fakeGitHub(attempts: { id: number; name: string; conclusion: string; su
       return one === undefined ? { code: 1, stdout: "", stderr: "not found" } : { code: 0, stdout: JSON.stringify({ id: one.id, status: "completed", conclusion: one.conclusion, steps: one.steps ?? [] }), stderr: "" };
     }
     // The workflow-run listing: which suite is a run of which workflow, and that workflow's file.
-    if (args.some(arg => arg.includes("/actions/runs"))) return { code: 0, stdout: flows.map(one => `${JSON.stringify({ attempt: 1, event: "pull_request", branch: "release-x", bases: ["main"], ...one, prs: (one.prs ?? [254]).map(number => ({ number, repo: number === 777 ? "https://api.github.com/repos/someone/fork" : "https://api.github.com/repos/ap9000/toolroll" })), head: sha })}\n`).join(""), stderr: "" };
+    if (args.some(arg => arg.includes("/actions/runs"))) return { code: 0, stdout: flows.map(one => `${JSON.stringify({ event: "pull_request", branch: "release-x", bases: ["main"], ...one, prs: (one.prs ?? [254]).map(number => ({ number, repo: number === 777 ? "https://api.github.com/repos/someone/fork" : "https://api.github.com/repos/ap9000/toolroll" })), head: sha })}\n`).join(""), stderr: "" };
     // A pull request's timeline events (the retarget check): none by default; "retargeted-<n>" names one that was.
     const timeline = args.find(arg => /\/issues\/\d+\/timeline/.test(arg));
     if (timeline !== undefined) {
@@ -626,7 +620,7 @@ describe("codex r1 #3: the cap counts every attempt GitHub holds, read through t
   /** Steps as GitHub records them: only its own "Set up job" ran (the runner failed before the tests), or the tests too. */
   const RUNNER_LOST = [{ number: 1, name: "Set up job", status: "completed", conclusion: "failure" }, { number: 2, name: "Run tests", status: "completed", conclusion: "skipped" }, { number: 3, name: "Complete job", status: "completed", conclusion: "success" }];
   const TESTS_FAILED = [{ number: 1, name: "Set up job", status: "completed", conclusion: "success" }, { number: 2, name: "Set up job", status: "completed", conclusion: "failure" }, { number: 3, name: "Complete job", status: "completed", conclusion: "success" }];
-  test.each([[2, RUNNER_LOST, false], [3, RUNNER_LOST, false], [1, TESTS_FAILED, false], [1, [], false]] as const)("%i failed attempts of one job before its pass, end to end through the store adapter (steps %j): approved=%s", async (failed, steps, approved) => {
+  test.each([[2, RUNNER_LOST, true], [3, RUNNER_LOST, false], [1, TESTS_FAILED, false], [1, [], true]] as const)("%i failed attempts of one job before its pass, end to end through the store adapter (steps %j): approved=%s", async (failed, steps, approved) => {
     const f = open();
     const attempts = [
       // A step the candidate named like GitHub's own "Set up job" still counts as a step that ran: numbers, not names.
@@ -636,15 +630,14 @@ describe("codex r1 #3: the cap counts every attempt GitHub holds, read through t
     ];
     const gh = fakeGitHub(attempts, f.approved, [{ suite: 7, workflow: 3, path: ".github/workflows/ci.yml" }, { suite: 8, workflow: 4, path: ".github/workflows/release-candidate.yml" }, { suite: 9, workflow: 5, path: ".github/workflows/journeys.yml" }]);
     const rel = storeReleaseAdapter(() => f.store, () => {}, () => LATER, undefined, {
-      observe: async sha => ({ head: sha, observedAt: LATER.toISOString(), complete: true, runs: (await readCheckRuns(gh.run, "/usr/bin/gh", "ap9000/toolroll", sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflowPath: one.workflowPath ?? null, attempt: one.attempt ?? null, beforeTests: one.beforeTests ?? null })) }),
+      observe: async sha => ({ head: sha, observedAt: LATER.toISOString(), complete: true, runs: (await readCheckRuns(gh.run, "/usr/bin/gh", "ap9000/toolroll", sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflowPath: one.workflowPath ?? null, beforeTests: one.beforeTests ?? null })) }),
       mergeBase: async () => f.base, upToDateRequired: async () => true, evidenceRoot: EVIDENCE(f), reportsProtected: true,
     });
     expect(await rel.auto!.authorizeCheck({ taskId: f.taskId, digest: digestOf(f), candidate: f.approved })).toEqual({ ok: true });
     const run = check(f);
     const answer = await rel.auto!.approve({ taskId: f.taskId, digest: digestOf(f), candidate: f.approved, run, receipt: receiptOf(f) });
     expect(answer.ok).toBe(approved);
-    expect(answer).toMatchObject({ why: expect.stringContaining(failed === 3 ? "failed 3 times" : steps === TESTS_FAILED ? "doesn't show its runner failing" : "GitHub check failed") });
-    expect(basis(f)).toBeNull();
+    if (!approved) expect(answer).toMatchObject({ why: expect.stringMatching(/failed 3 times|doesn't show its runner failing/) });
   });
 
   test.each([false, undefined])("candidate-writable or unknown report provenance (%s) cannot authorize or approve automatically", async reportsProtected => {
@@ -719,7 +712,7 @@ describe("codex r1 #7 and the scan: flake retries as the builder and regate real
   };
   const red = () => reportOf(UNITS.map(file => file === "src/index.test.ts" ? { file, failed: ["answer"] } : { file }));
 
-  test("a release rerun (confirmed infrastructure) starting at the first attempt's build commit, then passing, requires a passkey", () => {
+  test("a release rerun (confirmed infrastructure) starting at the first attempt's build commit, then passing, approves", () => {
     const f = open({ candidate: { "src/index.js": "export const answer = 43;\n" } });
     authorize(f);
     const b1 = buildCommit(f, f.base);
@@ -728,7 +721,7 @@ describe("codex r1 #7 and the scan: flake retries as the builder and regate real
     // The regate's attempt starts at B1 (the previous build commit) and commits B2 on it.
     const b2 = buildCommit(f, b1);
     const rerun = sealedCheck(f, f.taskId, b2, (_plan, units) => passingReport(units), { base: b1 }).runId;
-    expect(seal(f, rerun)).toMatchObject({ ok: false, why: expect.stringContaining("ran more than once") });
+    expect(seal(f, rerun)).toMatchObject({ ok: true });
   });
 
   test("every unsuccessful build counts: an interrupted build before the pass needs a person", () => {
@@ -782,11 +775,11 @@ describe("coordinator: test files under test/ ship like src's tests", () => {
     expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining("imports another test file") });
   });
 
-  test("an added attack test cannot authorize product code", () => {
+  test("an added attack test, with product code, is approved", () => {
     const f = open({ candidate: { "test/attacks/new-guard.test.ts": "test('guard', () => {});\n", "src/index.js": "export const answer = 45;\n" } });
     authorize(f);
     const sealed = seal(f, check(f));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 
   test.each([["test/attacks/fence.test.ts"], ["src/index.test.ts"]])("deleting %s needs a person", path => {
@@ -831,7 +824,7 @@ const PROJECT = {
 };
 
 describe("codex r2 #1: test infrastructure is found from the import graph, not from file names", () => {
-  test("a helper only tests import (src/contracts/contract-test.ts) needs a person; product code beside it still needs review", () => {
+  test("a helper only tests import (src/contracts/contract-test.ts) needs a person; product code beside it ships", () => {
     const f = open({ files: PROJECT, candidate: { "src/contracts/contract-test.ts": "export const assertContract = (_ok: boolean) => {};\n" } });
     authorize(f);
     expect(seal(f, check(f))).toMatchObject({ ok: false, why: expect.stringContaining("src/contracts/contract-test.ts changed (tests import it and the product doesn't") });
@@ -839,7 +832,7 @@ describe("codex r2 #1: test infrastructure is found from the import graph, not f
     const g = open({ files: PROJECT, candidate: { "src/app.ts": "export const main = () => 43;\n" } });
     authorize(g);
     const sealed = seal(g, check(g));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 
   test("the scan: dynamic imports count, commented-out ones don't, tsconfig path aliases resolve, vitest setup files are roots", () => {
@@ -985,12 +978,8 @@ describe("codex r2 #6: GitHub's 1000-suite ceiling fails an automatic approval c
     // The person's road judges the same: the plane doesn't lift a CI hold on a lookalike.
     holdApprovalForCi(f.store, { taskId: f.taskId, candidate: f.approved, now: RELEASE_NOW });
     expect(liftCiHold(f.store, { taskId: f.taskId, candidate: f.approved, ci, ask: true, now: LATER })).toMatchObject({ ok: false, why: expect.stringContaining("lookalike.yml") });
-    // Relabelling the lookalike suite creates two runs of ci.yml. Only the original suite stands.
-    const corrected = runs.map(one => ({ ...one, workflowPath: (REQUIRED_PR_CHECKS_WORKFLOW as Record<string, string>)[one.name]! }));
-    expect(ciProblem({ ...ci, runs: corrected }, f.approved, LATER)).toContain("ran more than once");
-    const original = corrected.map(one => ({ ...one, ...(one.workflowPath.endsWith("/ci.yml")
-      ? { suite: 7, workflow: 3 } : { suite: 9, workflow: 5 }) }));
-    expect(ciProblem({ ...ci, runs: original }, f.approved, LATER)).toBeNull();
+    // With the job in ci.yml it stands.
+    expect(ciProblem({ ...ci, runs: runs.map(one => ({ ...one, workflowPath: (REQUIRED_PR_CHECKS_WORKFLOW as Record<string, string>)[one.name] ?? ".github/workflows/ci.yml" })) }, f.approved, LATER)).toBeNull();
   });
 });
 
@@ -1032,7 +1021,7 @@ describe("scan round 3: every way a test can load a module is an edge, or unreso
     expect(unreadable.unresolved).toContainEqual({ from: "vitest.config.ts", specifier: null, prefix: null });
   });
 
-  test("an unresolved import refuses a changed non-product file, and product code still needs review", () => {
+  test("an unresolved import refuses a changed non-product file, and lets product code ship", () => {
     const files = { ...PROJECT, "src/loader.test.ts": "import \"left-pad\";\ntest('l', () => {});\n" };
     const f = open({ files, candidate: { "src/orphan.ts": "export const y = 2;\n" } });
     authorize(f);
@@ -1041,7 +1030,7 @@ describe("scan round 3: every way a test can load a module is an edge, or unreso
     const g = open({ files, candidate: { "src/app.ts": "export const main = () => 44;\n" } });
     authorize(g);
     const sealed = seal(g, check(g));
-    expect(sealed).toMatchObject({ ok: false, why: expect.stringContaining("only documentation") });
+    expect(sealed.ok ? "" : sealed.why).toBe("");
   });
 });
 

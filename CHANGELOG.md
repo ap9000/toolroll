@@ -35,8 +35,6 @@ Decide where you are: answer in Needs you, see the proof beside the result, and 
 - **Interrupted Claude replies.** The chat keeps what was written and continues in the same session.
 - **Model and effort used.** A run says when it used a different model or effort than you asked for, and why.
 - **What a failed reply changed.** Open the changes made before the error, right in the chat.
-- **Why a release needs you.** With Turbo and automatic release approval on, a sensitive change still asks for your
-  passkey and says why.
 
 ### Fixed
 

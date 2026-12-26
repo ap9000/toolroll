@@ -2088,7 +2088,7 @@ export const quarantinedAuthor = (via: string | null | undefined): boolean => vi
 // One approval per release (docs/plans/release-once.md): the ONE reader of release authority.
 
 /** What a release task is about to do. */
-export type ReleaseAction = "dispatch" | "carry" | "deploy" | "merge" | "complete";
+export type ReleaseAction = "dispatch" | "deploy" | "merge" | "complete";
 export type LiveRelease =
   | { applies: false }
   | { applies: true; ok: true; authority: ReleaseAuthority; carry: ReleaseCarry | null }
@@ -2096,14 +2096,14 @@ export type LiveRelease =
 
 /** Which states each action may start from (deploy and merge also resume their own reservation). */
 const RELEASE_ACTION_STATES: Record<ReleaseAction, readonly string[]> = {
-  dispatch: ["open"], carry: ["open"], complete: ["open"], deploy: ["open", "deploying"], merge: ["deploying", "merge-reserved"],
+  dispatch: ["open"], complete: ["open"], deploy: ["open", "deploying"], merge: ["deploying", "merge-reserved"],
 };
 
 /**
  * Whether a task that belongs to a release authority may do `action` now. It applies to EVERY such task, whether its
  * seal is the person's own or `carried`, and requires all of: the authority's current generation (never superseded,
  * revoked or expired before it started); a state that fits the action; the task is the authority's current tip; the
- * anchor's seal covers the exact anchor digest and is a person's for any carry; the anchor's approver is
+ * anchor's seal is a person's (personApprovalOf, unchanged) on the exact sealed anchor digest; the anchor's approver is
  * still an active approver with access to the project; for a carried task, a carry row for exactly this task, scope
  * digest, candidate and generation; the release check grant and check access as sealed (access only ever the fence);
  * a sealed policy this runtime knows; and, for deploy and merge, no open main-check failure blocking a composed check.
@@ -2128,8 +2128,8 @@ export function liveReleaseOf(store: Store, taskId: string, action: ReleaseActio
   if (!RELEASE_ACTION_STATES[action].includes(a.state)) return refuse(a.state === "open" ? "the release hasn't started deploying" : `the release is already ${a.state === "deploying" ? "deploying" : "merging"}`);
   if (a.tipTask !== taskId) return refuse("this is not the release's current commit");
   const anchor = store.getScope(a.anchorTask);
-  // Only a person's approval can authorize another commit, including a carry already on disk.
-  const person = action === "carry" || carry !== null ? personApprovalOf(store, a.anchorTask) : releaseApprovalOf(store, a.anchorTask, now);
+  // A person's yes, or the plane's own automatic one while the project still approves releases automatically.
+  const person = releaseApprovalOf(store, a.anchorTask, now);
   if (!person.ok) return refuse(`the release approval no longer stands: ${person.why}`);
   if (anchor === null || anchor.approvedDigest !== a.anchorDigest || anchor.digest !== a.anchorDigest) return refuse("the release approval is for different words");
   const account = store.accountOf(person.by);

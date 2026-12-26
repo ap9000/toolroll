@@ -9,7 +9,7 @@ import type {
   BrowserRunView,
 } from "../browser/views/extra-types.js";
 import { checkAccessWords } from "../check-access.js";
-import { releaseStatusWords, noteReleaseReady, releaseApprovalCard, releaseApprovalCarries, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
+import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
 import type { ApprovalFacts } from "../design/kit.js";
 import type { Decision } from "../store.js";
 import type { RouteStamp } from "../phase-routing.js";
@@ -4651,6 +4651,7 @@ function releaseSheetViewData(data: {
 }): BrowserReleaseSheetView {
   const { card } = data;
   const id = card.seal.identity;
+  const carries = card.seal.kind === "terms" && card.seal.terms.policy.carry;
   const checkKind = card.seal.kind === "check" && card.seal.purpose.check === "deploy"
     ? "Deploy check (~4 min)"
     : checkAccessWords(id.access);
@@ -4666,8 +4667,8 @@ function releaseSheetViewData(data: {
     branch: id.branch,
     checkKind,
     accessWarning: releaseAccessWords(id.access),
-    carries: releaseApprovalCarries(card),
-    ciWords: releaseStatusWords(card),
+    carries,
+    ciWords: ciWords(card.ci, id.approvedSha),
     stopped: card.stopped === null ? null : { step: card.stopped.step },
     approved: card.approved === null ? null : { by: card.approved.by },
     refusal: card.refusal,
