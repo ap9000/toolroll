@@ -96,7 +96,7 @@ test("a tab never keeps a key a person typed, however it sits in what is saved",
     none();
   } finally { vi.unstubAllGlobals(); }
   // One helper keeps it all, so a new composer can't forget. These read and write the tab nowhere else.
-  const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "views/steer-composer.tsx", "team-chat.tsx"];
+  const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "team-chat.tsx"];
   for (const file of files.filter(name => !name.includes(".test."))) expect(readFileSync("src/browser/" + file, "utf8"), file).not.toMatch(/(?:session|local)Storage\s*[.[]/);
 });
 

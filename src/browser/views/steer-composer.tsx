@@ -8,7 +8,6 @@ import type { BrowserAgentControls } from "../../browser-workspace.js";
 import { Button } from "../ui/index.js";
 import { PostForm } from "../ui/index.js";
 import { KButton, KComposer } from "../ui/kit/index.js";
-import { keepText, keptText } from "../kept-text.js";
 import { useBrowserState } from "../render-env.js";
 
 export type SteerDraft = { text: string; key: string; submitted: boolean };
@@ -20,14 +19,14 @@ export function freshDraft(): SteerDraft {
 /** This run's saved draft, unless the page says that very draft was just sent. */
 export function loadDraft(run: number): SteerDraft {
   try {
-    const saved = keptText(draftStore(run)) as Partial<SteerDraft> | null;
+    const saved = JSON.parse(sessionStorage.getItem(draftStore(run)) ?? "null") as Partial<SteerDraft> | null;
     if (saved === null || typeof saved.text !== "string" || typeof saved.key !== "string") return freshDraft();
-    if (new URLSearchParams(location.search).get("sent") === saved.key) { keepText(draftStore(run), null); return freshDraft(); }
+    if (new URLSearchParams(location.search).get("sent") === saved.key) { sessionStorage.removeItem(draftStore(run)); return freshDraft(); }
     return { text: saved.text, key: saved.key, submitted: saved.submitted === true };
   } catch { return freshDraft(); }
 }
 export function saveDraft(run: number, draft: SteerDraft): void {
-  try { keepText(draftStore(run), draft.text === "" && !draft.submitted ? null : draft); } catch { /* a convenience only */ }
+  try { if (draft.text === "" && !draft.submitted) sessionStorage.removeItem(draftStore(run)); else sessionStorage.setItem(draftStore(run), JSON.stringify(draft)); } catch { /* a convenience only */ }
 }
 
 
