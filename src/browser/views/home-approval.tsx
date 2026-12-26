@@ -127,12 +127,6 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
       accept(minted);
       return;
     }
-    if (minted.csrf !== csrf) {
-      finish();
-      setSaid({ tone: "refused", text: "Your sign-in changed. Reload to review this plan." });
-      accept(null);
-      return;
-    }
     if (latest === null || nonce === null || latest.taskId !== snapshot.taskId || latest.action !== snapshot.action || latest.digest !== snapshot.digest
       || latest.rebuild !== snapshot.rebuild || !allowed(latest, minted.sensitive)
       || latest.kind !== snapshot.kind || approvalAsk(latest.kind, latest.facts) !== approvalAsk(snapshot.kind, snapshot.facts)) {
