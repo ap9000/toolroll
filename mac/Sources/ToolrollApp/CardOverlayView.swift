@@ -289,11 +289,11 @@ struct CardOverlayView: View {
         switch kind {
         case .approveTask(let row):
             await store.selectTask(row.id, recordHistory: false)
-            await store.approveSelectedTask(password: password)
+            await store.approveSelectedTask(password: password, task: row.id)
             return store.approvalPasswordPrompt
         case .acceptResult(let row):
             await store.selectTask(row.id, recordHistory: false)
-            await store.acceptSelectedResult()
+            await store.acceptSelectedResult(task: row.id)
             return nil
         case .agentRequest(let req):
             let terms = await store.networkRequestTerms(for: req)
