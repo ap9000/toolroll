@@ -1,0 +1,23 @@
+/** Which steps a card can reach. No imports, so the browser's editor and the engine say the same thing. */
+type Links = { id: string; next: string | null; onFail: string | null; limit?: { to: string | null } | undefined;
+  sort: { answers: { to: string }[] } | null; routes?: { to: string }[] | undefined; options?: { to: string }[] | undefined };
+
+/** The steps a card can reach from `start` without passing through a step `stop` picks (those steps aren't included). */
+export function reachableWithout<S extends Links>(stages: readonly S[], start: string, stop: (stage: S) => boolean): Set<string> {
+  const seen = new Set<string>();
+  const queue: (string | null | undefined)[] = [start];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    const stage = stages.find(one => one.id === id);
+    if (stage === undefined || seen.has(stage.id) || stop(stage)) continue;
+    seen.add(stage.id);
+    queue.push(stage.next, stage.onFail, stage.limit?.to, ...[...stage.sort?.answers ?? [], ...stage.routes ?? [], ...stage.options ?? []].map(one => one.to));
+  }
+  return seen;
+}
+
+/** The steps nothing leads to, from the first step or from where a trigger starts. */
+export function unreached<S extends Links>(stages: readonly S[], starts: readonly (string | null | undefined)[]): S[] {
+  const reached = new Set(starts.flatMap(start => start ? [...reachableWithout(stages, start, () => false)] : []));
+  return stages.filter(one => !reached.has(one.id));
+}

@@ -47,6 +47,7 @@
  * The engine is deterministic and model-free: it runs in the worker's pass
  * beside builds, and no card ever skips an approval the task itself needs.
  */
+import { reachableWithout } from "./flow-reach.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { createHash } from "node:crypto";
 import { projectName } from "./project.js";
@@ -408,20 +409,6 @@ export function flowDefinitionFromStore(json: string): string {
     return { ...rest, instructions: `${typeof stage["instructions"] === "string" ? stage["instructions"] : ""}${instructionsMore as string}` };
   });
   return JSON.stringify({ ...(raw as object), stages: whole });
-}
-
-/** The zones a card can reach from `start` without passing through a zone `stop` picks (those zones aren't included). */
-export function reachableWithout(stages: readonly FlowStage[], start: string, stop: (stage: FlowStage) => boolean): Set<string> {
-  const seen = new Set<string>();
-  const queue = [start];
-  while (queue.length > 0) {
-    const id = queue.shift();
-    const stage = stages.find(one => one.id === id);
-    if (stage === undefined || seen.has(stage.id) || stop(stage)) continue;
-    seen.add(stage.id);
-    queue.push(...[stage.next, stage.onFail, stage.limit?.to ?? null, ...(stage.sort?.answers.map(one => one.to) ?? []), ...(stage.routes?.map(one => one.to) ?? []), ...choiceTargets(stage)].filter((one): one is string => one !== null));
-  }
-  return seen;
 }
 
 /** The zones a choose zone's options lead to (an option that ends the card leads to none). */
