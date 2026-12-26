@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ToolrollShared
 
-private func engineFixture(_ name: String, file: String = #filePath) throws -> Data {
+func engineFixture(_ name: String, file: String = #filePath) throws -> Data {
     var dir = URL(fileURLWithPath: file).deletingLastPathComponent()
     while dir.path != "/" {
         let candidate = dir.appendingPathComponent("test/fixtures/engine-api/\(name).json")

@@ -132,4 +132,65 @@ struct WorkflowEditTests {
         let changed = edit.replacingKind(of: inbox, with: report)
         #expect(changed["limit.minutes"] == .number(60) && changed["limit.to"] == .null)
     }
+
+    private func engineReply() throws -> WorkflowEdit {
+        try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("workflow-edit"))
+    }
+
+    @Test func engineReplyIsUnderstood() throws {
+        let edit = try engineReply()
+        let groups = try #require(edit.groups)
+        #expect(!groups.isEmpty && !edit.stages.isEmpty && edit.readOnly == nil)
+        #expect(edit.stages.allSatisfy { edit.kind(of: $0) != nil })
+        let inputs: Set = ["text", "longText", "choice", "toggle", "step", "duration", "limit", "time", "percent", "list"]
+        func check(_ fields: [WorkflowEdit.Field], _ blank: WorkflowValue) throws {
+            for field in fields {
+                #expect(inputs.contains(field.input), "\(field.label) is a \(field.input)")
+                if field.input == "list" { try check(try #require(field.item), .object([:])) }
+                for option in field.options ?? [] {
+                    var step = blank
+                    step.patch(option.set)
+                    #expect(option.matches(step), "\(field.label): \(option.label)")
+                }
+                if let when = field.when {
+                    #expect(!when.is.isEmpty)
+                    for value in when.is {
+                        var step = blank
+                        step[when.path] = value
+                        #expect(field.visible(in: step))
+                    }
+                    var step = blank
+                    step[when.path] = .string("something else")
+                    #expect(!field.visible(in: step))
+                }
+            }
+        }
+        for kind in edit.kinds {
+            #expect(kind.kind == "done" ? kind.group == nil : groups.contains { $0.id == kind.group })
+            var flow = edit.draft
+            flow.add(kind, id: "new", after: edit.stages[0].id)
+            let step = try #require(flow.step("new"))
+            #expect(step.title == kind.label && step["kind"] == .string(kind.kind))
+            try check(kind.fields, step)
+        }
+    }
+
+    @Test func anUnknownKindOfStepIsSavedUnchanged() throws {
+        var reply = try JSONDecoder().decode(WorkflowValue.self, from: engineFixture("workflow-edit"))
+        let start = try #require(reply["stages.0.id"])
+        let unknown = try JSONDecoder().decode(WorkflowValue.self, from: Data(#"""
+        {"id":"later","title":"From a newer engine","kind":"orbit","next":null,"x":412.5,
+         "orbit":{"when":[1,null,false,{"deep":"{{card.title}}"}],"big":9007199254740993},"empty":{},"none":[]}
+        """#.utf8))
+        reply["stages"] = .array(reply["stages"]!.list + [unknown])
+        let edit = try JSONDecoder().decode(WorkflowEdit.self, from: JSONEncoder().encode(reply))
+        #expect(edit.kind(of: unknown) == nil && edit.summary(of: unknown).isEmpty)
+        var draft = edit.draft
+        draft.name = "Renamed"
+        draft.stages[0]["title"] = .string("Changed")
+        let sent = try JSONDecoder().decode(WorkflowValue.self, from: JSONEncoder().encode(WorkflowInput(edit, draft: draft)))
+        #expect(sent["edit.stages"]?.list.last == unknown)
+        #expect(sent["edit.stages.0.title"] == .string("Changed") && sent["edit.stages.0.id"] == start)
+        #expect(sent["edit.stages"]?.list.dropFirst().dropLast() == reply["stages"]?.list.dropFirst().dropLast())
+    }
 }
