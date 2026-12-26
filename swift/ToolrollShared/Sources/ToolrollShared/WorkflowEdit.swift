@@ -160,7 +160,7 @@ public struct WorkflowEdit: Decodable, Sendable {
     public let startSteps: [StartStep]?
 
     public func refusal(deleting id: String) -> String? {
-        startSteps?.first { $0.step == id }.map { $0.name + " starts here. Under Starts, remove it or choose another step first." }
+        startSteps?.first { $0.step == id }.map { $0.name + " starts here. On the web, remove it or have it start in another step first." }
     }
 
     public func kind(of step: WorkflowValue) -> Kind? {

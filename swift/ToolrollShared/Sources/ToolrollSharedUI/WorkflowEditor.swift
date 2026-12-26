@@ -146,7 +146,7 @@ struct WorkflowEditor: View {
                                 .accessibilityActions { moves(step) }
                                 .swipeActions {
                                     if editable {
-                                        Button("Delete", role: .destructive) { remove(step.id) }
+                                        Button("Delete", role: .destructive) { remove(step.id) }.tint(.red)
                                     }
                                 }
                         }
