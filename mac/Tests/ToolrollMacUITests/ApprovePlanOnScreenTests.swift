@@ -129,7 +129,7 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
 func approvesOnlyThePlanOnScreen() async throws {
     URLProtocol.registerClass(PlanConsole.self)
     defer { URLProtocol.unregisterClass(PlanConsole.self) }
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = URL(fileURLWithPath: "/private/tmp/tr-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")),
                                pageDraftDirectory: root.appendingPathComponent("drafts"))
@@ -175,7 +175,7 @@ func approvesOnlyThePlanOnScreen() async throws {
     #expect(store.approvalCard == nil)
 
     try await macCardDecisionJourney(store)
-    try await savedConfirmation(root.resolvingSymlinksInPath())
+    try await savedConfirmation(root)
 }
 
 @MainActor
