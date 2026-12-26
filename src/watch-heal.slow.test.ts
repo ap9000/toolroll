@@ -37,6 +37,11 @@ import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { initRepo } from "../test/git-identity.js";
+import { repoSeed } from "../test/repo-seed.js";
+
+// Both suites start from the same commit. Copy before any worktree links exist, with no background Git maintenance
+// racing the copy. Each watch still gets its own repository, refs and index.
+const copyRepo = repoSeed(cwd => initRepo(args => exec("git", ["-c", "maintenance.auto=false", ...args], { cwd }), cwd));
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */
@@ -112,7 +117,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await initRepo(git, repo);
+    copyRepo(repo);
     lines = [];
   });
   afterEach(async () => {
@@ -1502,13 +1507,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     base = realpathSync(await mkdtemp(join(tmpdir(), "so-up-heal-")));
     repo = join(base, "project");
     db = join(base, "orders.db");
-    await mkdir(repo, { recursive: true });
-    await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
-    await exec("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-    await exec("git", ["config", "user.name", "Test"], { cwd: repo });
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await exec("git", ["add", "."], { cwd: repo });
-    await exec("git", ["commit", "-qm", "first"], { cwd: repo });
+    copyRepo(repo);
     lines = [];
   });
   afterEach(async () => {

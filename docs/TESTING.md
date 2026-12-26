@@ -157,7 +157,7 @@ The summary reports observed concurrency and waits.
 On pull requests and unproven main pushes, `.github/workflows/ci.yml` runs
 every Node 24 test file in twelve Ubuntu shards. Three Mac shards run
 `macos-pr` for host branches, capabilities, native attacks and named smoke
-tests. They use three workers per runner. Every surviving test file selected
+tests. They use four workers per runner. Every surviving test file selected
 in either the base or the candidate runs. The join recomputes that list
 independently. The required `node 24 · ubuntu-latest` and `node 24 · macos-latest`
 checks verify exact file inventories with the base revision's policy
