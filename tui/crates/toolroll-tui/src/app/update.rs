@@ -706,11 +706,16 @@ impl App {
                 match result {
                     Ok(list) => {
                         self.threads.direct_chats_available = list.available;
+                        self.threads.direct_chats_asked = list.available;
+                        // `T` pressed before this was known: the message being typed goes to a Direct Chat too.
+                        if matches!(self.mode, Mode::NewThread(_)) {
+                            self.threads.agent_picker.explicit = list.available;
+                        }
                         self.threads.direct_models = list.models;
                         self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
-                    Err(_) => {}
+                    Err(_) => self.threads.direct_chats_asked = false,
                 }
                 vec![]
             }
@@ -1055,6 +1060,15 @@ impl App {
     /// The threads list: merged into the left column (the selection kept); a refusal means interactive agent threads are
     /// off here, said by nothing on the list (threads are simply not listed; `T` says it) until a later read lists them.
     pub(super) fn got_threads(&mut self, read: Result<LiveThreads, ApiError>) -> Vec<Effect> {
+        let mut fx = self.list_threads(read);
+        // Threads off: `T` starts a Direct Chat instead, once the console has said it can.
+        if self.threads.off && !std::mem::replace(&mut self.threads.direct_chats_asked, true) {
+            fx.push(Effect::FetchDirectChats);
+        }
+        fx
+    }
+
+    fn list_threads(&mut self, read: Result<LiveThreads, ApiError>) -> Vec<Effect> {
         self.threads.fetching = false;
         match read {
             Ok(list) => {

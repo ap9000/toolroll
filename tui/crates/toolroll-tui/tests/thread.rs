@@ -204,7 +204,8 @@ fn threads_refused_by_the_console_are_not_listed_and_asked_for_again_with_the_ne
         app.update(Msg::Threads(Err(ApiError::Refused(
             "Couldn't read your threads (not-available).".into()
         )))),
-        vec![]
+        // `T` can start a Direct Chat instead: whether it can is asked.
+        vec![Effect::FetchDirectChats]
     );
     assert!(app.threads.off);
     assert_eq!(app.items.len(), before);

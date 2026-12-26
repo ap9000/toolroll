@@ -439,6 +439,37 @@ fn a_long_or_hidden_step_cant_be_waved_through() {
     );
 }
 
+/// With interactive agent threads off (as they start), `T` still starts a Direct Chat: whether it can is asked for.
+#[test]
+fn a_chat_starts_with_interactive_threads_off() {
+    let off = json!({ "version": 1, "threads": [], "on": false });
+    let mut app = app_on(fake::scenario_work());
+    let fx = app.update(Msg::Threads(Ok(parse(off.clone()))));
+    assert!(fx.contains(&Effect::FetchDirectChats), "{fx:?}");
+    // Asked once: the next reads of the work don't repeat it, unless it failed.
+    let again = app.update(Msg::Threads(Ok(parse(off.clone()))));
+    assert!(!again.contains(&Effect::FetchDirectChats));
+    app.update(Msg::DirectChats(Err(ApiError::Unreachable("no".into()))));
+    let fx = app.update(Msg::Threads(Ok(parse(off))));
+    assert!(fx.contains(&Effect::FetchDirectChats));
+    let list = fake::fixture("direct-chats-list.json");
+    app.update(Msg::DirectChats(Ok(parse(list))));
+    app.key(key('T'));
+    assert!(matches!(app.mode, Mode::NewThread(_)), "{}", status(&app));
+    // Pressed before any of that was known, the message typed meanwhile goes the same way.
+    let mut app = app_on(fake::scenario_work());
+    app.key(key('T'));
+    typed(&mut app, "Fix it");
+    app.update(Msg::Agents(Ok(parse(fake::fixture("agents.json")))));
+    let list = fake::fixture("direct-chats-list.json");
+    app.update(Msg::DirectChats(Ok(parse(list))));
+    let fx = app.key(code(KeyCode::Enter));
+    assert!(
+        matches!(fx.as_slice(), [Effect::StartDirectChat { prompt, .. }] if prompt == "Fix it"),
+        "{fx:?}"
+    );
+}
+
 #[test]
 fn a_chat_is_found_opened_and_searched() {
     let mut app = app_on(fake::scenario_work());

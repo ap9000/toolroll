@@ -233,6 +233,8 @@ pub struct Threads {
     pub fetching: bool,
     /// Whether `/engine/direct-chats` reported Direct Chats as available (works on any ready agent without Claude-only `flexible-sign-in`).
     pub direct_chats_available: bool,
+    /// That was asked for, and not refused.
+    pub direct_chats_asked: bool,
     /// Multi-agent Direct Chat models reported by `/engine/direct-chats`.
     pub direct_models: Vec<toolroll_api::DirectChatModelOption>,
     /// Multi-agent picker for `T` (`NewThread`).
