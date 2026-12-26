@@ -773,11 +773,11 @@ const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '
 const tomlList = (values: readonly string[]): string => `[${values.map(toml).join(",")}]`;
 
 /** How a launch's tools are offered: research steps' servers only their read-only actions. */
-export type ToolLaunchOptions = { builtin?: BuiltinTool; broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
+export type ToolLaunchOptions = { requestBroker?: import("./tool-broker.js").RequestBroker; builtin?: BuiltinTool; broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
 
 /** The launch's broker, holding its tools' values; the agent gets only its address and token. */
 function brokerFor(launch: ToolLaunch, options: ToolLaunchOptions): Promise<ToolBroker> {
-  return startToolBroker(launch.tools.map(tool => tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
+  return startToolBroker(launch.tools.map(tool => tool.spec.name === "toolroll-secrets" && options.requestBroker ? options.requestBroker : tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
 }
 
 /** A private 0700 folder for one launch's files, and its cleanup with the broker's. */
@@ -976,7 +976,7 @@ async function computerTool(store: Store, key: { kind: "build"; runId: number } 
   return verified ? mintLaunch(store, launch, send, new Date(), verified) : initial;
 }
 
-async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void, computer: Awaited<ReturnType<typeof computerTool>> | null): Promise<ToolLaunchArgs> {
+async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void, computer: Awaited<ReturnType<typeof computerTool>> | null, requestBroker?: ToolLaunchOptions["requestBroker"]): Promise<ToolLaunchArgs> {
   if (computer?.allow) {
     // mcp-connect also uses this module to renew sign-ins.
     const { grantOf, ONE_CLICK, readOnlyGrant, researchToolsOf } = await import("./mcp-connect.js");
@@ -1016,6 +1016,11 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
       return computer.call(op);
     } };
     launch.tools.push({ digest: computer.digest, values: {}, spec: { name: "computer-use", transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Computer use" } });
+  }
+  if (requestBroker && !computer?.allow && !toolless && !launch.tools.some(t => t.spec.name === requestBroker.spec.name)) {
+    offered.requestBroker = requestBroker;
+    const spec: ToolSpec = { name: requestBroker.spec.name, transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Request a secret" };
+    launch.tools.push({ digest: toolDigest(spec), values: {}, spec });
   }
   let launched: ToolLaunchArgs;
   try {
@@ -1063,7 +1068,7 @@ export class RunSignInError extends Error {}
 
 /** What a Direct Chat turn's tools are prepared from: the chat's own records (its thread's project and person), never
  * anything its clone says. `agent` is the chat's agent, as recorded; `provider` is how its tools are delivered. */
-export type ChatToolTurn = { turnId: string; threadId: string; person: string; repo: string; agent: string };
+export type ChatToolTurn = { onSecretRequest?: () => void; turnId: string; threadId: string; person: string; repo: string; agent: string };
 export type ChatToolStore = Pick<Store, "projectTools" | "orgPolicy" | "accountOf" | "accountCanAccess" | "handle">;
 
 /** Why `person` can't hand this chat's agent the project's tools now (re-read at the moment of use), or null when they can:
@@ -1096,7 +1101,21 @@ export async function prepareChatTools(store: ChatToolStore, turn: ChatToolTurn,
     "SELECT 1 FROM direct_chat_turn t JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=?"
   ).get(turn.turnId,turn.threadId,turn.person,turn.repo)
     ? await computerTool(store, { kind: "chat", turnId: turn.turnId }, provider, options) : null;
-  return prepareLaunch(store, launch, provider, options, record, builtin);
+  const canAsk = turn.onSecretRequest && store instanceof Store && options.containment.fence !== "none" && (provider === "claude" || provider === "codex")
+    && store.serviceCursor("turbo-turn:" + turn.turnId) === 0 && store.handle.prepare(
+      "SELECT 1 FROM direct_chat_custody WHERE turn_id=? AND settled_at IS NULL").get(turn.turnId);
+  if (!canAsk || !(store instanceof Store)) return prepareLaunch(store, launch, provider, options, record, builtin);
+  const { parkSecret, readSecretRequest, requestTool } = await import("./agent-thread/secret-request.js");
+  return prepareLaunch(store, launch, provider, options, record, builtin, {
+    kind: "request", spec: { name: "toolroll-secrets" }, definition: requestTool,
+    request: async (raw, active) => {
+      if (!readSecretRequest(raw)) return "Use a non-reserved environment name and short plain text without links.";
+      const { runHardenedMainGitAsync } = await import("./agent-thread/git-workspace.js");
+      const ignored = await runHardenedMainGitAsync(["check-ignore", "-q", "--", ".env"], turn.repo).then(() => true, () => false);
+      if (!active() || chatToolAuthority(store, turn.person, turn.repo)) return "This turn can no longer ask.";
+      return parkSecret(store, turn, raw, new Date(), turn.onSecretRequest, ignored);
+    },
+  });
 }
 
 /** A Direct Chat turn whose agent can't be handed the project's tools yet: none, and the record says why for each. */

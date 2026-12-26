@@ -145,7 +145,7 @@ export function acpTurnFailure(
  * recorded there. Null: none (a turn with nothing to hand, or a store this process can't open); `refused`: its sign-ins
  * couldn't be kept, and it doesn't start.
  */
-export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted" | "disableCheckpointer">, agent: DirectChatProvider, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
+export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted" | "disableCheckpointer">, agent: DirectChatProvider, fenced: boolean, onSecretRequest?: () => void): Promise<ToolLaunchArgs | { refused: string } | null> {
   if (turn.tools === null) return null;
   const opened = openStoreNoMigrate(turn.databaseFile, turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) return null;
@@ -158,10 +158,10 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
     if (thread === undefined || thread.owner !== turn.tools.person || thread.repo !== turn.tools.repo) return null;
     // Toolroll's folder for tool secrets, as the database recorded it: read only if a tool needs one.
     try { startToolSecrets(store, turn.databaseFile, () => new Date(), { eager: false }); } catch { /* a tool with secrets is left out, saying why */ }
-    const prepared = await chatTurnTools(store, { ...turn.tools, agent }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
+    const prepared = await chatTurnTools(store, { ...turn.tools, agent, ...(onSecretRequest ? { onSecretRequest } : {}) }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
     if (prepared === null || "refused" in prepared) return prepared;
     if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
-    if (!prepared.computerUse) return prepared;
+    if (!prepared.computerUse && !onSecretRequest) return prepared;
     retained = true;
     return { ...prepared, cleanup: () => { try { prepared.cleanup(); } finally { store.close(); } } };
   } finally { if (!retained) store.close(); }

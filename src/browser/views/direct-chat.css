@@ -1310,3 +1310,28 @@
   .dc-comments .diff-steer-row button, .dc-pending .k-btn { min-height: 44px; min-width: 44px; }
   .dc-comments .diff-steer textarea { font-size: 16px; }
 }
+
+.dc-secret, .dc-secret-line {
+  max-width: 32rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--tr-text-secondary);
+}
+.dc-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 12px;
+  border-block-start: 1px solid var(--tr-separator);
+  color: var(--tr-text-primary);
+}
+.dc-secret-from, .dc-secret label code { color: var(--tr-text-secondary); }
+.dc-secret-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; }
+.dc-secret-actions .k-selw { margin-inline-end: auto; max-width: 100%; }
+.dc-secret-actions button { white-space: nowrap; }
+.dc-secret :focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .dc-secret :is(input, select, button) { min-height: 44px; }
+  .dc-secret-actions .k-selw { flex-basis: 100%; }
+  .dc-secret-actions select { width: 100%; }
+}

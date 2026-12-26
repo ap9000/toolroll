@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9";
+    "8d81554156221fb20d8284ca9ba053a5236c13ff2cc85377d4af4b3e565351b6";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1822,6 +1822,23 @@ pub struct DirectChatSteps {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectChatSecretCard {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub chat: String,
+    pub href: String,
+    pub result: Option<String>,
+    pub local: Option<String>,
+    pub github: Option<String>,
+    pub replace: Option<bool>,
+    pub reuse: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTool {
     pub id: String,
@@ -1855,6 +1872,8 @@ pub enum DirectChatTimelineItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_card: Option<DirectChatSecretCard>,
     pub id: String,
     pub seq: i64,
     pub user_prompt: String,

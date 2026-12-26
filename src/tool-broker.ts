@@ -33,7 +33,8 @@ import { withoutLeadTokenEnv } from "./names.js";
 export type BuiltinTool = { kind: "builtin"; spec: { name: "computer-use" }; call: (op?: Operation) => Promise<string> };
 type ExternalTool = { kind?: "external"; spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
 
-export type BrokeredTool = ExternalTool | BuiltinTool;
+export type RequestBroker = { kind: "request"; actions?: never; spec: { name: "toolroll-secrets" }; request: (args: unknown, active: () => boolean) => Promise<string>; definition: { name: string } };
+export type BrokeredTool = ExternalTool | BuiltinTool | RequestBroker;
 
 export type BrokerOptions = {
   /** Where a local server's environment comes from (the launch's): only SERVER_ENV's names are taken from it. */
@@ -306,7 +307,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
   const expected = Buffer.from(`Bearer ${token}`);
   let revoked = false;
   const byName = new Map(tools.map(tool => [tool.spec.name, tool]));
-  const local = new Map(tools.filter((tool): tool is ExternalTool => tool.kind !== "builtin" && tool.spec.transport !== "http").map(tool => [tool.spec.name, new LocalServer(tool, options)]));
+  const local = new Map(tools.filter((tool): tool is ExternalTool => tool.kind !== "builtin" && tool.kind !== "request" && tool.spec.transport !== "http").map(tool => [tool.spec.name, new LocalServer(tool, options)]));
   const authorized = (request: IncomingMessage) => {
     const given = Buffer.from(String(request.headers["authorization"] ?? ""));
     return !revoked && given.length === expected.length && timingSafeEqual(given, expected);
@@ -324,7 +325,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     if (tool === undefined) return reply(response, json(404, { error: "No such tool in this launch." }));
     if (request.method === "GET") return reply(response, { status: 405, type: "text/plain", body: "" });
     const server = local.get(tool.spec.name);
-    if (request.method === "DELETE" && tool.kind !== "builtin" && tool.actions === undefined) {
+    if (request.method === "DELETE" && tool.kind !== "builtin" && tool.kind !== "request" && tool.actions === undefined) {
       if (server !== undefined) { server.stop(); return reply(response, { status: 200, type: "text/plain", body: "" }); }
       return reply(response, await relayWeb(tool, request, ""));
     }
@@ -335,16 +336,21 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     try { parsed = JSON.parse(body) as Message | Message[]; } catch { return reply(response, json(400, rpcError(null, "Parse error", -32700))); }
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     if (messages.length === 0 || messages.some(one => one === null || typeof one !== "object" || Array.isArray(one) || typeof one.method !== "string")) return reply(response, json(400, rpcError(null, "Invalid request", -32600)));
-    if (tool.kind === "builtin") {
+    if (tool.kind === "builtin" || tool.kind === "request") {
       // Never hold an observation behind another request in a batch.
       if (messages.length > 1) return reply(response, json(400, rpcError(null, "Send one request at a time.")));
       const answers = [];
       for (const message of messages.filter(isRequest)) {
         const id = message.id;
-        if (message.method === "initialize") answers.push({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "computer-use", version: "1" } } });
-        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: viewTools } });
+        if (message.method === "initialize") answers.push({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: tool.spec.name, version: "1" } } });
+        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: "request" in tool ? [tool.definition] : viewTools } });
         else if (message.method === "tools/call") {
           const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
+          if ("request" in tool) {
+            if (revoked || params?.name !== tool.definition.name) answers.push(rpcError(id, "unsupported_operation"));
+            else answers.push({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: await tool.request(params.arguments, () => !revoked) }] } });
+            continue;
+          }
           const op = operation.safeParse({ name: params?.name, arguments: params?.arguments ?? {} }).data;
           if (!op) answers.push(rpcError(id, "unsupported_operation"));
           else {

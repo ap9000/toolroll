@@ -1,3 +1,4 @@
+import { permittedSecret, secretLog } from "./secret-request.js";
 import { turboProject } from "../turbo.js";
 import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
@@ -99,6 +100,7 @@ export type ChatTurnSpec = {
   cwd: string;
   env: Record<string, string>;
   secretEnv: string[];
+  requestedName?: string;
   /** The turn's fence (fence.ts directChatCliFence), less its network; null: none of Toolroll's (`agy -p`, or an
    * unconfined agent an instance operator allowed where no OS fence exists). */
   fence: { fence: string[]; fenceGrants: FenceGrants } | null;
@@ -182,6 +184,16 @@ export async function runChatTurn(
   // A key handed for this turn moves from this process's environment to the agent's alone, after the fence check.
   const secrets: Record<string, string> = {};
   for (const name of spec.secretEnv) { const value = process.env[name]; delete process.env[name]; if (value !== undefined && value !== "") secrets[name] = value; }
+  const requested = secrets["TOOLROLL_TURN_VALUE"];
+  delete secrets["TOOLROLL_TURN_VALUE"];
+  if (requested !== undefined || spec.requestedName !== undefined) {
+    if (!requested || !spec.fence || typeof spec.requestedName !== "string" || !permittedSecret(spec.requestedName)
+      || (spec.provider !== "claude" && spec.provider !== "codex") || Object.hasOwn(spec.env, spec.requestedName)) {
+      out({ kind: "failed", message: "This chat can’t receive that variable. Nothing started." });
+      return 1;
+    }
+    secrets[spec.requestedName] = requested;
+  }
   const turn = spec, name = NAMES[turn.provider];
   const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
   let custodyMs = 0, proxyMs = 0, toolsMs = 0, parallelMs = 0, confineMs = 0, spawnMs = 0, gateMs = 0;
@@ -296,7 +308,9 @@ export async function runChatTurn(
     ? startProxyFn(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }).finally(() => { proxyMs = Math.round(performance.now() - tProxy); })
     : Promise.resolve(null);
   const tTools = performance.now();
-  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
+  // A successful broker write ends the process group. Only the settled turn can be answered.
+  const park = !requested && !turbo && turn.fence && (turn.provider === "claude" || turn.provider === "codex") ? onStop : undefined;
+  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null, park).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
   const [proxySettled, toolsSettled] = await Promise.allSettled([proxyPromise, toolsPromise]);
   parallelMs = Math.round(performance.now() - tParallel);
   if (proxySettled.status === "fulfilled") proxy = proxySettled.value;
@@ -326,6 +340,11 @@ export async function runChatTurn(
   const useClaudeStdin = turn.provider === "claude";
   const argv = directChatCapArgs(turn.provider, buildProviderCommand({ turbo, provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(useClaudeStdin ? { stdinPrompt: true } : {}), ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
   if (argv === null) { emitTiming("refused"); return end({ kind: "failed", message: `${name} can't hold the spending cap this chat needs, so nothing was started.` }, 1); }
+  if (requested) {
+    if (tools?.computerUse || turbo) return end({ kind: "failed", message: "The chat mode changed. Nothing started." }, 1);
+    if (turn.provider === "claude") argv.push("--no-session-persistence");
+    else argv.splice(turn.sessionId ? 3 : 1, 0, "--ephemeral");
+  }
   const env: Record<string, string> = withoutLeadTokenEnv({ ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) });
   if (tools?.computerUse && turn.provider !== "claude") {
     if (!turn.home || turn.home.kind !== turn.provider || !turn.temp) { emitTiming("refused"); return end({ kind: "failed", message: "The private chat folder is unavailable." }, 1); }
@@ -465,7 +484,11 @@ export async function runChatTurn(
     const onStdoutChunk = (chunk: Buffer) => {
       if (useClaudeStdin) { resetIdleTimer(); feedClaudeStdout(chunk); }
     };
-    if (turbo) {
+    if (requested) {
+      const filtered = secretLog(requested, line => { writeSync(1, line); });
+      spawned.stdout?.on("data", (chunk: Buffer) => { onStdoutChunk(chunk); filtered(chunk); });
+      spawned.stderr?.on("data", () => { if (useClaudeStdin) resetIdleTimer(); });
+    } else if (turbo) {
       spawned.stdout?.on("data", onStdoutChunk);
       spawned.stderr?.on("data", (chunk: Buffer) => { resetIdleTimer(); if (!tools?.computerUse) { try { writeSync(2, chunk); } catch {} } });
     } else if (tools?.computerUse) {
