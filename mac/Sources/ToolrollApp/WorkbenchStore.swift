@@ -2651,25 +2651,27 @@ public final class WorkbenchStore {
         ensureDirectChatPolling()
     }
 
-    public func refreshDirectChatDetail(threadId: String) async {
+    /// True once a read of the chat was applied.
+    @discardableResult
+    public func refreshDirectChatDetail(threadId: String) async -> Bool {
         if activeProfile.isDemo {
             if let demoDiff = DemoFixtures.directChatDiffs[threadId], chatThreadDiffs[threadId] == nil {
                 chatThreadDiffs[threadId] = demoDiff
             }
-            return
+            return false
         }
-        guard let client, isLocalSession else { return }
+        guard let client, isLocalSession else { return false }
         let queued = chatReplyDrafts[threadId]?.queueID
         let version = detailVersions[threadId, default: 0]
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
-            guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
+            guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return false }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
                 try? await refreshDirectChatPicker(project: updated.projectName)
             }
             guard self.client === client, !deletingChatThreadIds.contains(threadId),
-                  version == detailVersions[threadId, default: 0] else { return }
+                  version == detailVersions[threadId, default: 0] else { return false }
             let priorStep = chatThreads.first { $0.id == threadId }?.pendingStep
             if priorStep?.id != updated.pendingStep?.id {
                 Task { await refreshTurboNeeds() }
@@ -2701,7 +2703,7 @@ public final class WorkbenchStore {
             if chatDiffScope == .turn, let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn) {
                 chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
             }
-            guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
+            guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return false }
             if updated.running {
                 runningChatThreadIds.insert(threadId)
             } else {
@@ -2718,21 +2720,26 @@ public final class WorkbenchStore {
                 }
             }
             ensureDirectChatPolling()
+            return true
         } catch {
-            guard let queued, chatReplyDrafts[threadId]?.queueID == queued else { return }
+            guard let queued, chatReplyDrafts[threadId]?.queueID == queued else { return false }
             switch error {
             case ToolrollClientError.unauthenticated, ToolrollClientError.refused, ToolrollClientError.httpStatus(404, _):
                 chatReplyDrafts[threadId]?.failQueue(error.localizedDescription)
             default:
                 break
             }
+            return false
         }
     }
 
     func reloadTurbo(threadId: String) async {
         detailVersions[threadId, default: 0] += 1
-        await refreshDirectChatDetail(threadId: threadId)
+        if await refreshDirectChatDetail(threadId: threadId) { settledReads[threadId, default: 0] += 1 }
     }
+
+    /// Reads of a chat started after an act in it, so what they show includes what became of the act.
+    private(set) var settledReads: [String: Int] = [:]
 
     func refreshTurboNeeds() async {
         guard let client, let rows = await rowsInOrder(client), self.client === client else { return }

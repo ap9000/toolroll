@@ -56,7 +56,8 @@ public enum DirectSecretFailure: String, Error {
     case unlock = "Unlock approvals to continue, or answer on your Mac."
     case invalid = "Enter one line of up to 4,000 bytes without control characters."
     case recorded = "The answer was recorded, but the chat couldn’t continue. Send a follow-up."
-    case unavailable = "Couldn’t confirm the answer. Refresh this chat before trying again."
+    case unavailable = "Couldn’t confirm the answer."
+    case open = "This request is still open. You can answer again."
     case access = "Your project access changed. Sign in again."
     case missing = "The saved secret is unavailable. Check this computer’s secret store."
     case saved = "This secret is already saved. Refresh the chat."
@@ -75,20 +76,41 @@ public enum DirectSecretFailure: String, Error {
     }
 }
 
+/// What the person is typing, for as long as it takes to send it once. The value lives only here, in memory.
 @MainActor @Observable
 public final class DirectSecretEntry {
     public var value = ""
     public private(set) var selected: String?
-    public private(set) var busy = false
+    /// The choice on its way, while one is.
+    public private(set) var sending: String?
+    /// The answer left the field: from here only the Mac knows what became of it.
+    public private(set) var sent = false
     public private(set) var result: String?
     public private(set) var problem: DirectSecretFailure?
     public private(set) var revision = 0
+    @ObservationIgnored private var submission: Task<Void, Never>?
 
     public init() {}
+
+    public var busy: Bool { sending != nil }
+    /// An answer may have arrived. Nothing can be sent until a fresh read shows whether the request is still open.
+    public var unconfirmed: Bool { problem == .unavailable && result == nil }
 
     public func clear() {
         value = ""
         revision &+= 1
+    }
+
+    /// The person left, or the connection changed: wipes the field and stops an answer still in it. One that went out is
+    /// never cut off. The Mac may already be saving it, and a Keychain prompt there puts another app in front.
+    public func leave() {
+        clear()
+        if !sent { submission?.cancel() }
+    }
+
+    /// A fresh read, taken after the last answer, shows this request still waiting.
+    public func reopen() {
+        if unconfirmed || problem == .changed { problem = .open }
     }
 
     public func select(_ destination: String) {
@@ -98,21 +120,35 @@ public final class DirectSecretEntry {
         selected = destination
     }
 
+    @discardableResult
+    public func start(_ choice: DirectSecretChoice, card: DirectChatSecretCard, turn: String,
+                      send: @escaping @MainActor (@MainActor () throws -> [String: String]) async throws -> Void) -> Task<Void, Never>? {
+        guard submission == nil else { return nil }
+        let task = Task {
+            await submit(choice, card: card, turn: turn, send: send)
+            submission = nil
+        }
+        submission = task
+        return task
+    }
+
     public func submit(_ choice: DirectSecretChoice, card: DirectChatSecretCard, turn: String,
                        send: @MainActor (@MainActor () throws -> [String: String]) async throws -> Void) async {
-        guard !busy, result == nil, card.result == nil, choice == .decline || card.choices.contains(choice),
+        guard !busy, !unconfirmed, result == nil, card.result == nil, choice == .decline || card.choices.contains(choice),
               !choice.needsValue || !value.isEmpty else { return }
         if !choice.needsValue { clear() }
-        busy = true
+        sending = choice.id
         problem = nil
         let ticket = revision
-        defer { clear(); busy = false }
-        var consumed = false
+        defer {
+            sending = nil
+            sent = false
+        }
         do {
             try await send {
                 try Task.checkCancellation()
-                guard self.revision == ticket else { throw CancellationError() }
-                consumed = true
+                guard self.revision == ticket, !self.sent else { throw CancellationError() }
+                self.sent = true
                 defer { self.clear() }
                 var fields = ["turn": turn, "secretCard": card.id, "destination": choice.id]
                 if choice.needsValue { fields["secretValue"] = self.value }
@@ -120,12 +156,20 @@ public final class DirectSecretEntry {
                 if choice.id == "github" { fields["githubRepo"] = card.github }
                 return fields
             }
-            guard consumed else { throw DirectSecretFailure.unavailable }
+            guard sent else { throw DirectSecretFailure.unavailable }
             result = choice.result
-        } catch is CancellationError {
-            return
+        } catch is CancellationError where !sent {
+            clear()
         } catch {
-            problem = error as? DirectSecretFailure ?? .unavailable
+            let failure = error as? DirectSecretFailure ?? .unavailable
+            // Dismissing the passkey sheet sends nothing, so what was typed is still there to save.
+            if failure != .unlock { clear() }
+            problem = failure
         }
     }
+}
+
+/// Mirror, `dump` and a debugger's description show the type and nothing it holds.
+extension DirectSecretEntry: CustomReflectable {
+    nonisolated public var customMirror: Mirror { Mirror(self, children: []) }
 }

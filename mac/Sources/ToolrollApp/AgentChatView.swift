@@ -1302,8 +1302,10 @@ public struct AgentChatView: View {
 
                     if let card = msg.secretCard, let turn = msg.turnID {
                         let client = store.client
-                        DirectSecretView(card: card, turn: turn, enabled: store.isLocalSession && client != nil &&
-                                         paneFocused != false && store.chatMode(for: thread.id) != .terminal) { take in
+                        DirectSecretView(card: card, turn: turn, session: store.pageSessionID, read: store.settledReads[thread.id],
+                                         enabled: store.isLocalSession && client != nil &&
+                                         paneFocused != false && store.chatMode(for: thread.id) != .terminal,
+                                         refresh: { await store.reloadTurbo(threadId: thread.id) }) { take in
                             guard let client, store.client === client, store.isLocalSession,
                                   let last = store.chatThreads.first(where: { $0.id == thread.id })?.messages.last,
                                   last.turnID == turn, last.secretCard == card
@@ -1315,7 +1317,7 @@ public struct AgentChatView: View {
                             }
                             try await client.answerDirectSecret(threadId: thread.id, fields: take())
                         }
-                        .id(card.id + store.pageSessionID.uuidString)
+                        .id(card.id)
                     }
                     if let patch = msg.failedPatch {
                         DisclosureGroup("Changes before the error") {

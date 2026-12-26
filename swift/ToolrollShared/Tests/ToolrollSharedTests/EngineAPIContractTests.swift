@@ -315,6 +315,12 @@ func directSecretCustody() async throws {
             throw NSError(domain: sample, code: 1)
         }
         #expect(entry.value.isEmpty && entry.problem == .unavailable && entry.result == nil && !entry.busy)
+        // The answer may have arrived: nothing goes again until a fresh read shows the request still waiting.
+        entry.value = UUID().uuidString
+        await entry.submit(option, card: card, turn: turn) { _ in Issue.record("Sent again without checking") }
+        entry.clear()
+        entry.reopen()
+        #expect(entry.problem == .open && !entry.unconfirmed)
     }
     let run = try #require(card.choice("run"))
     entry.value = UUID().uuidString
@@ -324,6 +330,19 @@ func directSecretCustody() async throws {
         Issue.record("Leaving during unlock allowed a send")
     }
     #expect(entry.value.isEmpty && entry.result == nil)
+    let typed = UUID().uuidString
+    entry.value = typed
+    await entry.submit(run, card: card, turn: turn) { _ in throw DirectSecretFailure.unlock }
+    #expect(entry.value == typed && entry.problem == .unlock, "A dismissed passkey sheet keeps what was typed")
+    var shown = ""
+    dump(entry, to: &shown)
+    #expect(![shown, String(describing: entry), String(reflecting: entry)].contains { $0.contains(typed) })
+    await entry.submit(run, card: card, turn: turn) { take in
+        _ = try take()
+        throw CancellationError()
+    }
+    #expect(entry.value.isEmpty && entry.unconfirmed, "Leaving after the answer left the field is not a refusal")
+    entry.reopen()
     entry.value = UUID().uuidString
     await entry.submit(.decline, card: card, turn: turn) { take in
         let fields = try take()
@@ -347,5 +366,32 @@ func directSecretCustody() async throws {
             #expect(fields["secretValue"] == nil && fields["replace"] == nil)
         }
         #expect(fresh.result == store)
+    }
+}
+
+@MainActor @Test("Leaving wipes a secret that hasn't gone out and never cuts off one that has")
+func directSecretLeaving() async throws {
+    let card = DirectChatSecretCard(id: UUID().uuidString, name: "PAYMENTS_KEY", label: "Payments key", chat: "Shop", href: "")
+    let run = try #require(card.choice("run"))
+    for goesOut in [false, true] {
+        let entry = DirectSecretEntry()
+        entry.value = UUID().uuidString
+        let (reached, arrive) = AsyncStream<Void>.makeStream()
+        let (hold, letGo) = AsyncStream<Void>.makeStream()
+        var cancelled = false
+        let task = entry.start(run, card: card, turn: card.id) { take in
+            // Before it goes out this is the passkey, after it the Mac saving behind its Keychain prompt.
+            if goesOut { _ = try take() }
+            arrive.yield()
+            for await _ in hold { break }
+            cancelled = Task.isCancelled
+            if !goesOut { _ = try take() }
+        }
+        for await _ in reached { break }
+        entry.leave()
+        letGo.yield()
+        await task?.value
+        #expect(cancelled == !goesOut && entry.value.isEmpty && entry.problem == nil)
+        #expect(entry.result == (goesOut ? "This run only" : nil))
     }
 }

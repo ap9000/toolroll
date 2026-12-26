@@ -502,6 +502,66 @@ public extension CompanionDataSource {
     func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult { throw Self.workUnsupported }
 }
 
+/// Whether the system's own sheet (a passkey, Face ID, the camera prompt) is over the app. A passkey sheet answers while
+/// it's still leaving and the scene is still inactive, so it counts as up until the scene settles: what the person was
+/// doing stays theirs through it. Leaving the app settles it too.
+public struct SystemSheet: Equatable, Sendable {
+    public private(set) var isUp = false
+    private var answered = false
+    private var inactive = false
+
+    public init() {}
+
+    public mutating func present() {
+        isUp = true
+        answered = false
+    }
+
+    public mutating func answer() {
+        answered = inactive
+        if !inactive { isUp = false }
+    }
+
+    public mutating func sceneChanged(inactive: Bool) {
+        self.inactive = inactive
+        guard !inactive, answered else { return }
+        isUp = false
+        answered = false
+    }
+}
+
+extension DirectChat {
+    /// One secret answer under this iPhone's approval rules. The value is taken once, inside `send`, after any passkey;
+    /// it is never sent again. With "Always ask", or once the Mac says the window it was thought to have is closed, the
+    /// answer asks for the passkey, and "Always ask" leaves no window behind however the answer ended.
+    @MainActor
+    public static func answerSecret(
+        alwaysAsk: Bool,
+        windowOpen: () async -> Bool,
+        unlock: () async throws -> Void,
+        validate: () throws -> Void,
+        send: () async throws -> Void,
+        forgetWindow: () -> Void,
+        relock: () -> Void
+    ) async throws {
+        try validate()
+        let open = await windowOpen()
+        try validate()
+        defer { if alwaysAsk { relock() } }
+        if alwaysAsk || !open {
+            do { try await unlock() } catch {
+                try Task.checkCancellation()
+                throw DirectSecretFailure.unlock
+            }
+        }
+        try validate()
+        do { try await send() } catch DirectSecretFailure.unlock {
+            forgetWindow()
+            throw DirectSecretFailure.unlock
+        }
+    }
+}
+
 extension LiveCompanionSource {
     public func directList() async throws -> [DirectChatSummary] {
         let reply: DirectList = try await client.call("chat.direct.list", params: [String: String]())

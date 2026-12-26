@@ -408,9 +408,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
     let last = latest();
     const inline = connected !== undefined && !t.isLegacy;
-    const turnId = inline && last?.["status"] === "completed" ? String(last["id"]) : undefined;
+    const finished = () => inline && last?.["status"] === "completed" ? String(last["id"]) : undefined;
+    let turnId = finished();
     let item: Awaited<ReturnType<typeof localItemFor>> | undefined;
-    if (turnId && connected) {
+    // A turn can finish during the check. Its card needs its own answer, never the earlier turn's.
+    for (let checked: string | undefined; turnId && turnId !== checked && connected; turnId = finished()) {
+      checked = turnId;
       item = await localItemFor(store, t, turnId, clock(), host.stateRoot);
       admit(p);
       const current = thread(p, t.id);
@@ -434,7 +437,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
     const rails = guardrails(store, t, directChatProviderLabel(t.provider));
     const cardFor = (id: string) => {
-      const card = secretView(store, t, id, clock(), item).secretCard;
+      const card = secretView(store, t, id, clock(), id === turnId ? item : undefined).secretCard;
       return card && { ...card, chat: head.title };
     };
     const latestCard = turnId ? cardFor(turnId) : undefined;
@@ -495,7 +498,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
         ...(secretCard ? { turnId: id, secretCard } : {}),
         ...(shown ? { failedPatch: shown.failedPatch } : {}),
-        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
+        retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && prompt !== "" && shownPrompt === prompt,
         status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 || shown?.truncated === true };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }
@@ -725,9 +728,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return result;
     }
     if (target && method === "chat.direct.secret") {
-      const check = () => {
+      const reachable = () => {
         admit(p);
         if (!connected?.() || target.isLegacy || thread(p, id).repo !== target.repo) unavailable();
+      };
+      const check = () => {
+        reachable();
         unlocked(p, target.repo);
       };
       check();
@@ -739,7 +745,8 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const result = await answerSecret({ store, host, thread: target, turn: stringOf(params, "turn", true)!, clock,
         allowed: () => { try { check(); return true; } catch { return false; } } }, form);
       onMutated();
-      check();
+      // The answer is already decided. A window that ended while it was saved must not report it as refused.
+      reachable();
       if (result.ok) renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
       return result;
     }
