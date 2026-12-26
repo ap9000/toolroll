@@ -19,9 +19,9 @@
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
-import { existsSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec, type ExecResult, type RunOptions } from "./exec.js";
 import { openStore } from "./store.js";
@@ -378,10 +378,7 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     // Outside the plane's state folder (fenced from every build's commands, as Toolroll's own).
     const log = join(realpathSync(mkdtempSync(join(tmpdir(), "gate-count-"))), "gate-count.txt");
     await writeFile(log, "0");
-    await writeFile(join(repo, ".gitignore"), "node_modules\n");
-    await writeFile(join(repo, "package.json"), JSON.stringify({ type: "module", scripts: { test: "vitest run" } }));
-    await writeFile(join(repo, "package-lock.json"), "{}\n");
-    await writeFile(join(repo, "value.ts"), "export const value = 'map';\n");
+    await writeFile(join(repo, "value.mjs"), "export const value = 'map';\n");
     await writeFile(join(repo, "gate-count.cjs"), `const fs = require('node:fs'); const log = ${JSON.stringify(log)}; fs.writeFileSync(log, String(Number(fs.readFileSync(log,'utf8'))+1));`);
     await git(["add", "."]); await git(["commit", "-qm", "original value and verification"]);
     const store = allowWhereUnfenced(openStore(db)), who = addApprover(store, "alex", T0);
@@ -390,13 +387,12 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     // An explicit reviewer now turns automatic review on by default; this test isolates proof/observation follow-up.
     store.setReviewSwitch(repo, false, "alex", T0);
     register(store, { name: "builder-1", host: "test", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-builder-1" });
-    // Its check counts its runs in a file outside the project: this project's builds write anywhere (writes-mode.ts).
-    store.setProjectWrites(repo, "anywhere", "alex", T0);
+    if (process.platform === "win32") store.setProjectWrites(repo, "anywhere", "alex", T0);
     store.createTask({ id: "t-observe", title: "Restore the earned draft" }, T0);
     store.placeTask(store.lookupRef("t-observe")!.id, repo);
-    propose(store, { taskId: "t-observe", goal: "Restore the earned draft after reload", touches: ["value.ts", "value.test.ts"], acceptance: [{ id: "c1", statement: "The regression fails on the original and passes on the saved candidate", how: null, evidence: ["check"] }], now: T0 });
+    propose(store, { taskId: "t-observe", goal: "Restore the earned draft after reload", touches: ["value.mjs", "value.test.mjs"], acceptance: [{ id: "c1", statement: "The regression fails on the original and passes on the saved candidate", how: null, evidence: ["check"] }], now: T0 });
     expect(approve(store, "t-observe", "alex", T0, store.getScope("t-observe")!.digest, who.token).ok).toBe(true);
-    store.setVerifyCommand({ repo, command: "npm test -- --reporter=dot && node gate-count.cjs", timeoutMs: 30000, approvedBy: "alex" }, T0);
+    store.setVerifyCommand({ repo, command: "node --test value.test.mjs && node gate-count.cjs", timeoutMs: 30000, approvedBy: "alex" }, T0);
     const terms = { ...presetTerms("standard", at(60).toISOString()), repairAuto: true, repairMaxAttempts: 3, reviewAuto: true };
     store.signMode({ repo, name: "standard", termsJson: modeTermsJson(terms), digest: modeDigestOf(terms), signedBy: "alex", absoluteExpiry: terms.absoluteExpiry, publication: terms.publication }, T0);
     store.close();
@@ -407,9 +403,8 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
       expect(prompt).not.toContain("You are a REVIEWER");
       builds++;
       expect(builds).toBe(1); // No proof repair, evidence follow-up or resubmission.
-      if (!existsSync(join(cwd, "node_modules"))) symlinkSync(realpathSync(resolve("node_modules")), join(cwd, "node_modules"), "junction");
-      await writeFile(join(cwd, "value.ts"), "export const value = 'augment_draft';\n");
-      await writeFile(join(cwd, "value.test.ts"), "import {test,expect} from 'vitest'; import {value} from './value'; test('restored reward opens draft',()=>expect(value).toBe('augment_draft'));\n");
+      await writeFile(join(cwd, "value.mjs"), "export const value = 'augment_draft';\n");
+      await writeFile(join(cwd, "value.test.mjs"), "import {test} from 'node:test'; import assert from 'node:assert/strict'; import {value} from './value.mjs'; test('restored reward opens draft',()=>assert.equal(value, 'augment_draft'));\n");
       const done = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)![0];
       await writeFile(join(cwd, done), JSON.stringify({ version: 1, status: "completed", conclusion: "Synthetic candidate regression; original-base control was not run" }));
       return { ...OK, stdout: JSON.stringify({ result: "Synthetic original/candidate regression" }) };

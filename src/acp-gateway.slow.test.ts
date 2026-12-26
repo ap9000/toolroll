@@ -56,15 +56,15 @@ beforeAll(() => {
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
   // The plane's own checkout pool sits beside its database: the fence binds a checkout recorded there.
-  mkdirSync(join(dir, "worktrees"));
-  worktree = join(dir, "worktrees", "wt");
+  mkdirSync(join(dir, "state", "worktrees"), { recursive: true });
+  worktree = join(dir, "state", "worktrees", "wt");
   git(repo, "worktree", "add", "-q", "-b", "task", worktree);
   // The agent lives in its own folder, copied so a test can change it after its check.
   mkdirSync(join(dir, "agent"));
   agent = join(dir, "agent", "fake-acp");
   copyFileSync(FIXTURE, agent);
   execFileSync("chmod", ["+x", agent]);
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "state.db"));
   register(store, { name: RUNNER, host: "test", capacity: 9, repos: [repo], now: T0, newToken: () => `tok-${RUNNER}` });
   store.createTask({ id: "t-1", title: "w" }, T0);
   const ref = store.refFor("built-in", "t-1").id;
@@ -80,7 +80,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   cpSync(kept, dir, { recursive: true, verbatimSymlinks: true });
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "state.db"));
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 afterAll(() => { rmSync(kept, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); });

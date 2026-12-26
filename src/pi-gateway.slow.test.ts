@@ -49,12 +49,12 @@ beforeEach(() => {
   writeFileSync(join(repo, "README.md"), "hi\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
-  mkdirSync(join(dir, "worktrees"));
-  worktree = join(dir, "worktrees", "wt");
+  mkdirSync(join(dir, "state", "worktrees"), { recursive: true });
+  worktree = join(dir, "state", "worktrees", "wt");
   git(repo, "worktree", "add", "-q", "-b", "task", worktree);
   script = join(dir, "fake-pi.mjs");
   writeFileSync(script, `process.stdout.write(${JSON.stringify(`${STREAM}\n`)});\nprocess.stdout.write(JSON.stringify({ type: "probe", key: process.env.ANTHROPIC_API_KEY ?? null, offline: process.env.PI_OFFLINE ?? null }) + "\\n");\n`);
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "state.db"));
   register(store, { name: RUNNER, host: "test", capacity: 9, repos: [repo], now: T0, newToken: () => `tok-${RUNNER}` });
   store.createTask({ id: "t-1", title: "w" }, T0);
   const ref = store.refFor("built-in", "t-1").id;

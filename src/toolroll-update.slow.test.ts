@@ -15,7 +15,7 @@ import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID, createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID, createRunHostTracker, hostGuard, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 
 const hosts = createRunHostTracker();
@@ -937,6 +937,7 @@ const wait = setInterval(() => {
 }, 25);`;
     const hostDir = createRunHostDir(f.stateDir, runId);
     const launched = spawnRunHost({
+      ...hostGuard(f.stateDir, worktree),
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
       runtimeDist: f.oldDist,
@@ -944,7 +945,6 @@ const wait = setInterval(() => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", agentCode],
-      cwd: worktree,
       env: { PATH: process.env["PATH"] ?? "" },
       secretEnv: [],
       owner: "builder",
@@ -1100,7 +1100,7 @@ function liveHost(f: ReturnType<typeof fixture>, probe: ReturnType<typeof sandbo
   const agentCode = `const fs = require("fs"); const capAt = Date.now() + 20_000;
 const wait = setInterval(() => { if (Date.now() >= capAt) process.exit(124); if (fs.existsSync(${JSON.stringify(sentinel)})) { clearInterval(wait); process.stdout.write("done\\n"); process.exit(0); } }, 25);`;
   const hostDir = createRunHostDir(f.stateDir, runId);
-  const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", agentCode], cwd: worktree, env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+  const launched = spawnRunHost({ ...hostGuard(f.stateDir, worktree), v: RUN_HOST_PROTOCOL_VERSION, runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", agentCode], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
   hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
   writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: ref, taskId: label, leaseId: `lease-${label}`, branch: `toolroll/${label}`, worktree, phase: "build", lastSeq: 0, createdAt: startedAt });
   launched.releaseGate();

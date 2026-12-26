@@ -83,9 +83,9 @@ beforeEach(() => {
   writeFileSync(join(repo, "README.md"), "hi\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
-  mkdirSync(join(dir, "worktrees"), { recursive: true });
+  mkdirSync(join(dir, "state", "worktrees"), { recursive: true });
 
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "state.db"));
   const owner = addApprover(store, "alex", T0);
   if (!owner.ok) throw new Error("owner");
   password = owner.token;
@@ -152,7 +152,7 @@ function draftRepair(sourceTaskId: string, sourceRunId: number, sourceDigest: st
 describe("repair stays on the build's provider and binds resume strictly", () => {
   test("openRepairDraft pins repair to the source build's provider and model even when the project's default builder changed", () => {
     const { ref, digest } = createApprovedTask("t-pin");
-    const wt = join(dir, "worktrees", "wt-pin");
+    const wt = join(dir, "state", "worktrees", "wt-pin");
     git(repo, "worktree", "add", "-q", "-b", "task/t-pin", wt);
     const took = acquire(store, ref, RUNNER, { now: T0, token: `tok-${RUNNER}`, newLeaseId: () => "lease-pin", ttlMs: TTL });
     if (!took.ok) throw new Error(took.reason);
@@ -209,7 +209,7 @@ describe("repair stays on the build's provider and binds resume strictly", () =>
 describe.skipIf(!FENCED)("end-to-end ACP failed-check repair inside the OS fence", () => {
   async function runBuild(taskId: string, branch: string, worktreeName: string, baseBranch: string, verifyExit: number, at: Date): Promise<{ runId: number; worktree: string; trace: string[]; rawTrace: string }> {
     const ref = store.refFor("built-in", taskId).id;
-    const worktree = join(dir, "worktrees", worktreeName);
+    const worktree = join(dir, "state", "worktrees", worktreeName);
     git(repo, "worktree", "add", "-q", "-b", branch, worktree, baseBranch);
     const leaseId = `lease-${worktreeName}`;
     const took = acquire(store, ref, RUNNER, { now: at, token: `tok-${RUNNER}`, newLeaseId: () => leaseId, ttlMs: TTL });

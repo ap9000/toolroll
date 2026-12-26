@@ -42,11 +42,11 @@ beforeEach(() => {
   copyFileSync(FIXTURE, join(bin, "opencode"));
   execFileSync("chmod", ["+x", join(bin, "opencode")]);
   env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
-  store = openStore(join(dir, "state.db"));
+  store = openStore(join(dir, "state", "state.db"));
   register(store, { name: RUNNER, host: "test", capacity: 9, repos: [repo], now: new Date(), newToken: () => "tok" });
   const leased = store.acquireWatchLease(RUNNER, repo, "watch-1", 60 * 60_000, new Date());
   if (!leased.ok) throw new Error("watch");
-  pool = new WorktreePool(store, { root: join(dir, "worktrees") });
+  pool = new WorktreePool(store, { root: join(dir, "state", "worktrees") });
   // A fresh database and repository: well past the default 10 s hook limit when this file runs nested inside a fenced
   // inline check on a loaded CI Mac (inline-check-env.slow.test.ts).
 }, 60_000);
@@ -189,8 +189,8 @@ describe("a check's claim and its recovery", () => {
   test("a step that throws after its run began finishes that run, and the check settles", async () => {
     const id = store.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", by: "alex" }, new Date());
     // The canary can't be written: a directory stands where it goes.
-    mkdirSync(join(dir, `acp-check-secret-${id}`));
-    writeFileSync(join(dir, `acp-check-secret-${id}`, "x"), "");
+    mkdirSync(join(dir, "state", `acp-check-secret-${id}`));
+    writeFileSync(join(dir, "state", `acp-check-secret-${id}`, "x"), "");
     await runAcpChecks(job());
     const request = store.acpCheck(id)!;
     expect(request).toMatchObject({ state: "failed", settledAt: expect.any(String) });

@@ -37,7 +37,7 @@ import { OwnEngine } from "./engine-launch.js";
 import { openStore } from "./store.js";
 import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import { createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { createRunHostTracker, hostGuard, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const dirs: string[] = [];
 const hosts = createRunHostTracker();
@@ -60,7 +60,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const runId = 101;
     const runtimeDist = join(stateDir, "fake-dist-v1");
     mkdirSync(runtimeDist, { recursive: true });
-    const markerFile = join(stateDir, "work-output.txt");
+    const markerFile = join(stateDir, "checkout", "work-output.txt");
     const runHostModule = fileURLToPath(new URL("./run-host.ts", import.meta.url));
     const tsxImport = import.meta.resolve("tsx");
 
@@ -74,6 +74,7 @@ describe("detached run host (src/run-host.ts)", () => {
       const runId = ${runId};
       const hostDir = createRunHostDir(stateDir, runId);
       const spec = {
+        ...${JSON.stringify(hostGuard(stateDir))},
         v: 1,
         runId,
         runtimeDist: ${JSON.stringify(runtimeDist)},
@@ -81,7 +82,6 @@ describe("detached run host (src/run-host.ts)", () => {
         transport: "plain",
         file: process.execPath,
         args: ["-e", ${JSON.stringify(agentCode)}],
-        cwd: stateDir,
         env: { PATH: process.env.PATH || "/usr/bin:/bin" },
         secretEnv: ["HOST_SECRET_TEST"],
         owner: "test-run-101",
@@ -161,6 +161,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const hostDir = createRunHostDir(stateDir, runId);
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost({
+      ...hostGuard(stateDir),
       v: 1,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -168,7 +169,6 @@ describe("detached run host (src/run-host.ts)", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "process.stdout.write('idempotent-replay\\n'); process.exit(0);"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "test-replay-102",
@@ -306,6 +306,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const runId = 303;
     const hostDir = createRunHostDir(stateDir, runId);
     const spec: RunHostSpec = {
+      ...hostGuard(stateDir),
       v: 1,
       runId,
       runtimeDist: join(stateDir, "dist"),
@@ -313,7 +314,6 @@ describe("detached run host (src/run-host.ts)", () => {
       transport: "plain",
       file: process.execPath,
       args: ["-e", "setTimeout(() => process.exit(0), 20_000);"],
-      cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "test-stop-303",
@@ -770,6 +770,7 @@ describe("run-host security boundary (e6-fence-secrets)", () => {
     process.env["SO_WORKER_ONLY_SETTING"] = "worker-only";
     try {
       const launched = spawnRunHost({
+        ...hostGuard(stateDir),
         v: RUN_HOST_PROTOCOL_VERSION, runId: 404, runtimeDist: "/tmp/dist", hostDir, transport: "plain", file: process.execPath,
         args: ["-e", "process.stdout.write(JSON.stringify({ a: process.env.ANTHROPIC_API_KEY ?? null, g: process.env.GITHUB_TOKEN ?? null, s: process.env.AWS_SECRET_ACCESS_KEY ?? null, w: process.env.SO_WORKER_ONLY_SETTING ?? null, p: process.env.PLAIN_SETTING ?? null }))"],
         env: { PATH: process.env["PATH"] ?? "", PLAIN_SETTING: "plain", ANTHROPIC_API_KEY: "sk-ant-test", AWS_SECRET_ACCESS_KEY: "aws-secret" },

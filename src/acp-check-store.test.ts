@@ -152,7 +152,10 @@ test("a check request bound to a project is claimed only by that project's watch
   expect(store.acpCheck(unnamed)?.repo).toBe(REPO);
 });
 
-test("antigravity check on darwin uses the project's network: loopback='any' reaches invokeAgent, loopback='proxy-only' fails clearly", async () => {
+const windows = process.platform === "win32";
+const openLaunch = { policy: { version: 1, mode: "open", hosts: [], loopback: "any" } };
+
+test("Antigravity uses the effective network for local services even with saved project limits", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-net-")));
   const repoA = join(dir, "my-app");
   const bin = join(dir, "bin");
@@ -175,18 +178,20 @@ test("antigravity check on darwin uses the project's network: loopback='any' rea
       const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
       const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
 
-      // 1. Default network (loopback: "proxy-only") refuses cleanly on darwin with project name and Settings path, no terminal command.
+      // A Windows store retains the project network. Native guards always allow local services.
       const blockedId = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
-      let invoked = false;
+      const initial: Array<LaunchNetwork | undefined> = [];
       await runAcpChecks({
         store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
-        invoke: async () => { invoked = true; return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: "unexpected" }; },
+        invoke: async (_s, _r, _spec, _inv, opts) => { initial.push(opts?.network); return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: "test stop" }; },
       });
-      expect(invoked).toBe(false);
+      expect(initial).toEqual(windows ? [] : [openLaunch]);
       const blocked = fileStore.acpCheck(blockedId)!;
       expect(blocked.state).toBe("failed");
-      expect(blocked.result).toContain("my-app");
-      expect(blocked.result).toContain("allow local services for this project in Settings → Projects → Network");
+      if (windows) {
+        expect(blocked.result).toContain("my-app");
+        expect(blocked.result).toContain("allow local services for this project in Settings → Projects → Network");
+      } else expect(blocked.result).toBe("session-ok: the run was refused: test stop");
       expect(blocked.result).not.toMatch(/`toolroll|\btoolroll\s+/);
 
       // 2. Project with loopback: "any" reaches invokeAgent with that exact network policy.
@@ -201,7 +206,8 @@ test("antigravity check on darwin uses the project's network: loopback='any' rea
         },
       });
       expect(seenNetworks.length).toBe(1);
-      expect(seenNetworks[0]).toMatchObject({ policy: { mode: "allowlist", loopback: "any" } });
+      if (windows) expect(seenNetworks[0]).toMatchObject({ policy: { mode: "allowlist", loopback: "any" } });
+      else expect(seenNetworks).toEqual([openLaunch]);
       expect(fileStore.acpCheck(okId)?.repo).toBe(repoA);
     } finally {
       fileStore.close();
@@ -235,7 +241,7 @@ test("intersectNetworks returns the narrowest network allowed by both policies (
   });
 });
 
-test("acp-check re-reads the bound project's network before each spawn: tightening open → allowlist during checkout or between steps narrows the next spawn, and widening never widens", async () => {
+test("ACP checks stay open across saved network changes, while Windows retains the narrowest policy", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-recheck-net-")));
   const repoA = join(dir, "my-app");
   const bin = join(dir, "bin");
@@ -274,7 +280,7 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
         };
       };
 
-      // Case 1: open → allowlist between step 1 and step 2. Step 1 gets open; step 2 gets allowlist.
+      // Change the saved list between the two steps.
       fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
       fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
       const seenCase1: Array<LaunchNetwork | undefined> = [];
@@ -291,12 +297,13 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
         },
       });
       expect(seenCase1).toHaveLength(2);
-      expect((seenCase1[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "open", loopback: "any" });
-      expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
-      expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("api.example.com");
+      if (windows) {
+        expect((seenCase1[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "open", loopback: "any" });
+        expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+        expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("api.example.com");
+      } else expect(seenCase1).toEqual([openLaunch, openLaunch]);
 
-      // Case 1b: narrowed DURING invokeAgent's own setup (after the step began, before the spawn): the spawn-time
-      // re-check says so, and invokeAgent starts nothing.
+      // Change the saved list during launch setup.
       fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
       fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
       const holds: Array<string | null> = [];
@@ -310,9 +317,10 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
         },
       });
       expect(holds[0]).toBeNull();
-      expect(holds[1]).toMatch(/narrowed while this check was being set up/);
+      if (windows) expect(holds[1]).toMatch(/narrowed while this check was being set up/);
+      else expect(holds).toEqual([null, null]);
 
-      // Case 2: open → allowlist + loopback:"proxy-only" between step 1 and step 2 on darwin refuses step 2 without spawning.
+      // Change the saved loopback setting between steps.
       fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
       const id2 = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
       const seenCase2: Array<LaunchNetwork | undefined> = [];
@@ -320,15 +328,21 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
         store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
         invoke: async (_s, _r, _spec, _inv, opts) => {
           seenCase2.push(opts?.network);
+          if (seenCase2.length === 2) return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "test stop" };
           fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "alex", now);
           return passStep1(opts);
         },
       });
-      expect(seenCase2).toHaveLength(1);
       expect(fileStore.acpCheck(id2)?.state).toBe("failed");
-      expect(fileStore.acpCheck(id2)?.result).toContain("allow local services for this project in Settings → Projects → Network");
+      if (windows) {
+        expect(seenCase2).toHaveLength(1);
+        expect(fileStore.acpCheck(id2)?.result).toContain("allow local services for this project in Settings → Projects → Network");
+      } else {
+        expect(seenCase2).toEqual([openLaunch, openLaunch]);
+        expect(fileStore.acpCheck(id2)?.result).toBe("session-stop: the run was refused: test stop");
+      }
 
-      // Case 3: open → allowlist during checkout creation (pool.lease) narrows step 1 immediately.
+      // Change the saved list during checkout creation.
       fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
       fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
       const realLease = pool.lease.bind(pool);
@@ -346,9 +360,10 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
       });
       pool.lease = realLease;
       expect(seenCase3).toHaveLength(1);
-      expect((seenCase3[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+      if (windows) expect((seenCase3[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+      else expect(seenCase3).toEqual([openLaunch]);
 
-      // Case 4: allowlist → open between step 1 and step 2 never widens beyond original allowlist.
+      // Remove the saved list between steps.
       fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: ["keep.example.com"], loopback: "any" }, "alex", now);
       fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
       const seenCase4: Array<LaunchNetwork | undefined> = [];
@@ -364,9 +379,11 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
         },
       });
       expect(seenCase4).toHaveLength(2);
-      expect((seenCase4[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
-      expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
-      expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("keep.example.com");
+      if (windows) {
+        expect((seenCase4[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+        expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+        expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("keep.example.com");
+      } else expect(seenCase4).toEqual([openLaunch, openLaunch]);
     } finally {
       fileStore.close();
     }

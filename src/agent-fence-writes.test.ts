@@ -1,3 +1,4 @@
+import { openStore } from "./store.js";
 import { APPROVE_AGAIN, promisedLimit } from "./launch-access.js";
 import { writeFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,13 +44,13 @@ const lookup = (wrap?: { file: string; args: string[]; env: Record<string, strin
 };
 const online = macosFenceAvailable() && lookup() === "found";
 
-test.skipIf(!online)("on macOS a workspace build with an open network resolves a host name", () => {
+test.skipIf(!online)("on macOS a guarded build with an open network resolves a host name", () => {
   const work = realpathSync(mkdtempSync(join("/tmp", "so-dns-")));
   try {
-    const databaseFile = join(work, "orders.db");
-    writeFileSync(databaseFile, "");
+    const databaseFile = join(work, "state", "orders.db");
+    openStore(databaseFile).close();
     const script = "require('node:dns').lookup('github.com', error => process.stdout.write(error ? 'error ' + error.code : 'found'))";
-    expect(lookup(sandboxedSpawn(process.execPath, ["-e", script], [join(work, "denied")], { ...NO_GRANTS, guard: { databaseFile }, writes: { subpaths: [work], prefixes: [] } }, work))).toBe("found");
+    expect(lookup(sandboxedSpawn(process.execPath, ["-e", script], [databaseFile], { ...NO_GRANTS, guard: { databaseFile }, network: { mode: "open" } }, work))).toBe("found");
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
