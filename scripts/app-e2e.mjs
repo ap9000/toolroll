@@ -6489,7 +6489,7 @@ const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
 if (prompt.includes("Check the payment connection") || process.env.PAYMENTS_KEY) {
-  (${secretAgent.toString()})(args, fs, say, session, usage).catch(() => {
+  (${secretAgent.toString()})(args, fs, say, session, usage, prompt).catch(() => {
     say({ type: "result", is_error: true, result: "The payment check failed.", usage });
   });
 } else if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {

@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8d81554156221fb20d8284ca9ba053a5236c13ff2cc85377d4af4b3e565351b6"
+    public static let engineContractDigest = "e7d3dbc92bb85ae5f9509ad7f14b35b1e6f5bab9250a259e27de8e4fb9796fd4"
     public static let engineAPIVersion = 1
 }
 
@@ -3143,19 +3143,23 @@ public struct DirectChatSecretCard: Codable, Equatable, Sendable {
     public let why: String?
     public let chat: String
     public let href: String
+    public let localSaved: Bool?
+    public let replaceAt: String?
     public let result: String?
     public let local: String?
     public let github: String?
     public let replace: Bool?
     public let reuse: String?
 
-    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil) {
+    public init(id: String, name: String, label: String, why: String? = nil, chat: String, href: String, localSaved: Bool? = nil, replaceAt: String? = nil, result: String? = nil, local: String? = nil, github: String? = nil, replace: Bool? = nil, reuse: String? = nil) {
         self.id = id
         self.name = name
         self.label = label
         self.why = why
         self.chat = chat
         self.href = href
+        self.localSaved = localSaved
+        self.replaceAt = replaceAt
         self.result = result
         self.local = local
         self.github = github

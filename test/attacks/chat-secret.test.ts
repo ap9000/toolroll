@@ -11,7 +11,7 @@ import { afterEach } from "vitest";
 import { fakePid } from "../fake-pid.js";
 import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "../../src/agent-thread/_test-kit.js";
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
-import { answerSecret, secretView } from "../../src/agent-thread/secret-answer.js";
+import { answerSecret, continueSaved, localItemFor, secretView } from "../../src/agent-thread/secret-answer.js";
 import { projectSecret, sendGithub, writeProjectEnv } from "../../src/agent-thread/secret-destinations.js";
 import { addApprover } from "../../src/scope.js";
 import { matchRoute } from "../../src/server/route-table.js";
@@ -20,6 +20,8 @@ import { openStore, recordDirectChatTools } from "../../src/store.js";
 test("a chat request cannot replace the launcher, sign-in or Toolroll environment, or inject a link", () => {
   const good = { name: "PAYMENTS_KEY", label: "Payments key" };
   expect(readSecretRequest(good)).toEqual(good);
+  for (const replace of [true, false]) expect(readSecretRequest({ ...good, replace })).toEqual({ ...good, replace });
+  for (const replace of [1, "true", null, {}]) expect(readSecretRequest({ ...good, replace })).toBeNull();
   for (const name of [...ALL_CREDENTIAL_ENV, ...LEAD_TOKEN_ENVS, ...TELEGRAM_TOKEN_ENVS,
     "PATH HOME SHELL NODE_OPTIONS NODE_EXTRA_CA_CERTS LD_PRELOAD DYLD_INSERT_LIBRARIES GIT_DIR SSH_AUTH_SOCK PYTHONPATH PERL5OPT RUBYOPT BASH_ENV ENV IFS npm_config_prefix NPM_CONFIG_USERCONFIG HTTP_PROXY HTTPS_PROXY ALL_PROXY TOOLROLL_TOKEN STANDING_ORDERS_API CLAUDE_CODE CODEX_HOME ANTHROPIC_KEY OPENAI_KEY XDG_CONFIG_HOME GH_TOKEN TMPDIR".split(" ")].flat()) {
     expect(readSecretRequest({ ...good, name }), name).toBeNull();
@@ -30,13 +32,25 @@ test("a chat request cannot replace the launcher, sign-in or Toolroll environmen
   }
 });
 
-test("a split provider frame never writes raw or encoded output to the turn log", () => {
-  const value = 'a+"b/&%=café';
+test.each(['a+"b/&%=café', 'a+\\"b/&%=café'])("a split provider frame never writes raw or encoded output to the turn log", value => {
   const lines: string[] = [];
   const feed = secretLog(value, line => lines.push(line));
-  const data = JSON.stringify({ result: [value, Buffer.from(value).toString("base64"), encodeURIComponent(value)] }) + "\n";
+  const escape = (s: string) => JSON.stringify(s).slice(1, -1);
+  const hex = Buffer.from(value).toString("hex");
+  const result = [value, Buffer.from(value).toString("base64"), encodeURIComponent(value), escape(value), escape(escape(value)), hex, hex.toUpperCase()];
+  const data = JSON.stringify({ result }) + "\n";
   for (const byte of Buffer.from(data)) feed(Buffer.from([byte]));
-  expect(JSON.parse(lines.join(""))).toEqual({ result: ["[secret]", "[secret]", "[secret]"] });
+  expect(JSON.parse(lines.join(""))).toEqual({ result: result.map(() => "[secret]") });
+});
+
+test("a value inside longer base64 text never reaches the turn log", () => {
+  const value = 'k~?>' + randomBytes(24).toString("hex") + "~?>";
+  for (const before of ["", "a", "ab", "user:"]) for (const after of ["", "z", "zz"]) for (const encoding of ["base64", "base64url"] as const) {
+    const lines: string[] = [];
+    secretLog(value, line => lines.push(line))(Buffer.from(JSON.stringify({ result: "Basic " + Buffer.from(before + value + after).toString(encoding) }) + "\n"));
+    expect(lines.join("")).toContain("[secret]");
+    expect(lines.join("").length).toBeLessThan(48);
+  }
 });
 
 const dirs: string[] = [];
@@ -141,11 +155,16 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
       return { ok: false as const, status: 409, error: value };
     };
     const context = { store, host: { stateRoot, sendMessage: resume, notifyThreadChanged: () => {} }, thread, turn, clock, allowed: () => true };
-    for (const changed of [{ allowed: () => false }, { clock: () => new Date(now.getTime() + 3600000) }, { thread: { ...thread, repo: root } }]) {
+    const week = 7 * 24 * 60 * 60_000;
+    expect(secretView(store, thread, turn, new Date(now.getTime() + week - 1)).secretCard?.result).toBeNull();
+    for (const changed of [{ allowed: () => false }, { clock: () => new Date(now.getTime() + week) }, { thread: { ...thread, repo: root } }]) {
       const denied = await answerSecret({ ...context, ...changed }, form);
       expect(denied.ok).toBe(false);
       publicData.push(denied);
     }
+    store.handle.prepare("UPDATE direct_chat_thread SET archived_at=?").run(at);
+    expect((await answerSecret({ ...context, clock: () => new Date(now.getTime() + 3600000) }, form)).ok).toBe(false);
+    store.handle.prepare("UPDATE direct_chat_thread SET archived_at=NULL").run();
     store.handle.prepare("UPDATE direct_chat_turn SET stop_requested_at=?").run(at);
     expect((await answerSecret(context, form)).ok).toBe(false);
     store.handle.prepare("UPDATE direct_chat_turn SET stop_requested_at=NULL").run();
@@ -172,6 +191,78 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
         if (destination === "env" && path === join(repo, ".env")) continue;
         if (lstatSync(path).isFile()) expect(readFileSync(path).includes(variant)).toBe(false);
       }
+    }
+    if (destination === "local" || destination === "env") {
+      const variable = "BACKUP_KEY", grants: (string | undefined)[] = [];
+      const recovery = { ...context, host: { ...context.host, sendMessage: async (input: Parameters<DirectChatHost["sendMessage"]>[0]) => {
+        grants.push(input.secretReply?.grant?.value);
+        return { ok: false as const, status: 409, error: value };
+      } } };
+      const stored = () => destination === "local" ? projectSecret(stateRoot, repo, variable, () => {}) : parseEnv(readFileSync(join(repo, ".env"), "utf8"))[variable];
+      const view = async () => secretView(store, thread, recovery.turn, now, await localItemFor(store, thread, recovery.turn, now, stateRoot)).secretCard!;
+      let seq = 1;
+      const again = async (replace: boolean) => {
+        recovery.turn = randomBytes(16).toString("hex");
+        store.handle.prepare(`INSERT INTO direct_chat_turn (id,thread_id,seq,user_prompt,log_path,stderr_path,byte_offset,status,created_at)
+          VALUES (?,?,?,'Test','out','err',0,'running',?)`).run(recovery.turn,threadId,++seq,at);
+        const next = { ...scope, turnId: recovery.turn };
+        recordDirectChatTools(store, next, '{"tools":[]}', now);
+        parkSecret(store, next, { name: variable, label: "Backup key", replace }, now, undefined, true);
+        store.handle.prepare("UPDATE direct_chat_turn SET status='completed',finished_at=? WHERE id=?").run(at, recovery.turn);
+        store.handle.prepare("INSERT INTO direct_chat_custody (turn_id,settled_at) VALUES (?,?)").run(recovery.turn, at);
+        return view();
+      };
+      const first = await again(false);
+      // Interrupt the receipt transaction after the real write, then restore the dead writer's claim.
+      store.handle.exec("CREATE TEMP TRIGGER stop_save BEFORE INSERT ON action_ledger WHEN NEW.action='Secret saved' BEGIN SELECT RAISE(ABORT,'stop'); END");
+      await answerSecret(recovery, new URLSearchParams({ secretCard: first.id, destination, secretValue: value }));
+      store.handle.exec("DROP TRIGGER stop_save");
+      expect(await stored()).toBe(value);
+      store.handle.prepare("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret.held',?) WHERE turn_id=?")
+        .run(fakePid() + ":" + "c".repeat(32), recovery.turn);
+      const recovered = await view();
+      expect(recovered.result).toBeNull();
+      expect(recovered.reuse).toBe(destination === "local" ? card.local : "Project .env");
+      await continueSaved(recovery);
+      expect(grants).toEqual([]);
+      const use = new URLSearchParams({ secretCard: first.id, destination: "reuse-" + destination });
+      await answerSecret(recovery, use);
+      expect(grants).toEqual([value]);
+      const retry = await again(true);
+      expect(retry.reuse).toBeNull();
+      await continueSaved(recovery);
+      use.set("secretCard", retry.id);
+      expect((await answerSecret(recovery, use)).ok).toBe(false);
+      expect(grants).toEqual([value]);
+      use.set("destination", "decline");
+      await answerSecret(recovery, use);
+      expect((await view()).result).toBe("Declined");
+      expect(await stored()).toBe(value);
+      const fresh = sample();
+      const replace = new URLSearchParams({ secretCard: (await again(true)).id, destination, secretValue: fresh });
+      expect((await answerSecret(recovery, replace)).ok).toBe(false);
+      expect(await stored()).toBe(value);
+      replace.set("replace", "yes");
+      await answerSecret(recovery, replace);
+      expect(grants).toEqual([value, undefined, fresh]);
+      expect(await stored()).toBe(fresh);
+      expect((await view()).result).toBe(recovered.reuse);
+      expect(JSON.stringify(await view())).not.toContain(fresh);
+      expect((await again(true)).replaceAt).toBe(recovered.reuse);
+      await continueSaved(recovery);
+      expect(grants).toHaveLength(3);
+      for (const actor of ["someone-else", owner]) {
+        store.recordAction({ at, actor, repo, taskId: null, runId: null, action: "Secret saved", outcome: recovered.reuse!, source: "access", detail: variable });
+        expect((await again(false)).reuse).toBe(recovered.reuse);
+        await continueSaved(recovery);
+        expect(grants).toHaveLength(actor === owner ? 4 : 3);
+      }
+      await again(true);
+      const previous = recovery.turn;
+      await again(false);
+      expect(secretView(store, thread, previous, now).secretCard?.result).toBe("Expired");
+      expect(host.rewindThread({ owner, threadId, turnId: previous, mode: "conversation" }).ok).toBe(true);
+      expect(secretView(store, thread, previous, now).secretCard?.result).toBe("Expired");
     }
   } finally { host.close(); store.close(); }
 });
@@ -213,5 +304,34 @@ test("a parked chat resumes through fenced admission once, without putting a run
     expect((await Promise.all([answer(), answer()])).filter(one => one.ok)).toHaveLength(1);
     expect(launches).toEqual([{ privateValue: false, persisted: false }, { privateValue: true, persisted: false }]);
     expect(secretView(store, thread, turn, clock()).secretCard?.result).toBe("This run only");
+    const granted = host.getThread(owner, thread.id)!.turns.at(-1)!;
+    const retryScope = { ...scope, turnId: granted.id, requestedName: name };
+    recordDirectChatTools(store, retryScope, '{"tools":[]}', clock());
+    const hex = Buffer.from(value).toString("hex").toUpperCase();
+    const ask = (variable: string, replace: boolean) => parkSecret(store, retryScope, { name: variable, label: "Key", why: "Rejected", replace }, clock());
+    ask("OTHER_KEY", true);
+    ask(name, false);
+    ask(name, true);
+    const parked = store.handle.prepare("SELECT tools_json FROM direct_chat_tool_delivery WHERE turn_id=?").get(granted.id)!;
+    expect(JSON.parse(String(parked["tools_json"])).secret).toMatchObject({ name, label: "Payments key", replace: true });
+    expect(parked["tools_json"]).not.toContain("Rejected");
+    writeFileSync(join(thread.clonePath, "README.md"), "changed " + value + " " + hex + "\n");
+    writeFileSync(join(thread.clonePath, hex), "change");
+    const live = host.inspectThreadDiff(owner, thread.id);
+    expect(live.ok && live.diff.diffText.includes("changed")).toBe(true);
+    expect(JSON.stringify(live)).not.toContain(value);
+    expect(JSON.stringify(host.getThreadRecord(owner, thread.id)?.diffCache)).not.toContain(hex);
+    writeFileSync(granted.logPath, JSON.stringify({ acpTurn: 1, kind: "failed", message: "refused " + value + " " + hex }) + "\n");
+    custody.kill(granted.pid!);
+    host.reconcileRunningTurns();
+    const failed = host.getThread(owner, thread.id)!.turns.at(-1)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.failedPatch).toContain("changed");
+    expect(failed.errorText).toContain("refused");
+    expect(host["secretScrubbers"].has(granted.id)).toBe(false);
+    const snapshot = readFileSync(join(stateRoot, "direct-chat", "turns", thread.id, granted.id + ".diff.json"), "utf8");
+    for (const text of [snapshot, failed.failedPatch!, failed.errorText!, JSON.stringify(host.readTurnDiff(owner, thread.id, granted.id))]) {
+      expect(text.includes(value) || text.includes(hex)).toBe(false);
+    }
   } finally { host.close(); await host.drainPendingCleanups(); store.close(); }
 });

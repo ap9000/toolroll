@@ -16,22 +16,37 @@ export function checkValue(value: string) {
   }
 }
 
-export async function projectSecret(root: string, repo: string, name: string, check: () => void, supply?: string) {
+function projectItem(root: string, repo: string, name: string) {
   if (!permittedSecret(name) || realpathSync(repo) !== repo) throw new Error();
   const folder = secretFolder(root);
   const account = "chat." + createHash("sha256").update(repo).digest("hex") + "." + name;
-  const item = { service: serviceOf(folder), account };
+  return { folder, item: { service: serviceOf(folder), account }, path: pathIn(folder.dir, [account]) };
+}
+
+// A read-only hint for the card. The answer reads again under the item lock.
+export async function hasProjectSecret(root: string, repo: string, name: string) {
+  const { item, path } = projectItem(root, repo, name);
+  const backend = secretBackend();
+  // Never decrypt a value to render a page or wait on a slow keychain prompt.
+  return (backend ? await asyncBackend(backend, AbortSignal.timeout(500)).get(item) : readOwnFile(path)) !== null;
+}
+
+export async function projectSecret(root: string, repo: string, name: string, check: () => void, supply?: string, replace = false) {
+  const { folder, item, path } = projectItem(root, repo, name);
+  const { account } = item;
   return withSecretLockAsync(folder, account, async () => {
     const backend = secretBackend();
-    const path = pathIn(folder.dir, [account]);
     const sealed = backend ? null : readOwnFile(path);
     const previous = backend ? await readSealedAsync(asyncBackend(backend), folder, item) : sealed === null ? null : unseal(sealed, item, folder);
     if (supply === undefined) return previous;
     checkValue(supply);
-    if (previous !== null) throw new DestinationIssue("This project already has that secret. Refresh the chat.");
+    if ((previous !== null) !== replace) throw new DestinationIssue("The saved secret changed. Refresh the chat before saving.");
     check();
     if (backend) {
-      if (await writeSealedAsync(asyncBackend(backend), folder, item, supply, { create: true }) !== "ok") throw new Error();
+      const sink = asyncBackend(backend);
+      // A multi-part item becomes visible only at the final head write.
+      const guarded = { ...sink, set: (...args: Parameters<typeof sink.set>) => { check(); return sink.set(...args); } };
+      if (await writeSealedAsync(guarded, folder, item, supply, { create: !replace }) !== "ok") throw new Error();
     } else writeOwnFile(path, seal(supply, item, folder));
     return supply;
   });

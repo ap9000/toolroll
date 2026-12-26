@@ -1068,7 +1068,7 @@ export class RunSignInError extends Error {}
 
 /** What a Direct Chat turn's tools are prepared from: the chat's own records (its thread's project and person), never
  * anything its clone says. `agent` is the chat's agent, as recorded; `provider` is how its tools are delivered. */
-export type ChatToolTurn = { onSecretRequest?: () => void; turnId: string; threadId: string; person: string; repo: string; agent: string };
+export type ChatToolTurn = { requestedName?: string; onSecretRequest?: () => void; turnId: string; threadId: string; person: string; repo: string; agent: string };
 export type ChatToolStore = Pick<Store, "projectTools" | "orgPolicy" | "accountOf" | "accountCanAccess" | "handle">;
 
 /** Why `person` can't hand this chat's agent the project's tools now (re-read at the moment of use), or null when they can:

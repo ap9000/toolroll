@@ -1,4 +1,4 @@
-import { permittedSecret, secretLog } from "./secret-request.js";
+import { permittedSecret, secretLog, secretScrubber } from "./secret-request.js";
 import { turboProject } from "../turbo.js";
 import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
@@ -193,6 +193,8 @@ export async function runChatTurn(
       return 1;
     }
     secrets[spec.requestedName] = requested;
+    const emit = out, scrub = secretScrubber(requested);
+    out = line => emit(line["kind"] === "failed" ? { ...line, message: scrub(String(line["message"])) } : line);
   }
   const turn = spec, name = NAMES[turn.provider];
   const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
@@ -309,8 +311,8 @@ export async function runChatTurn(
     : Promise.resolve(null);
   const tTools = performance.now();
   // A successful broker write ends the process group. Only the settled turn can be answered.
-  const park = !requested && !turbo && turn.fence && (turn.provider === "claude" || turn.provider === "codex") ? onStop : undefined;
-  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null, park).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
+  const park = !turbo && turn.fence && (turn.provider === "claude" || turn.provider === "codex") ? onStop : undefined;
+  const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null, park, turn.requestedName).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
   const [proxySettled, toolsSettled] = await Promise.allSettled([proxyPromise, toolsPromise]);
   parallelMs = Math.round(performance.now() - tParallel);
   if (proxySettled.status === "fulfilled") proxy = proxySettled.value;

@@ -2,13 +2,23 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "../store.js";
 import { secretStorage } from "../tool-secret-store.js";
 import type { DirectChatHost, DirectChatThreadRow } from "./direct-host.js";
-import { checkValue, DestinationIssue, envReplacement, githubTarget, savedEnv, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
+import { checkValue, DestinationIssue, envReplacement, githubTarget, hasProjectSecret, savedEnv, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { readSecretRequest, type SecretRequest } from "./secret-request.js";
 
 type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string };
 const stale = "This request is no longer open. Check the latest reply.";
 const saved = "Secret saved";
-const lifetime = 30 * 60_000;
+const lifetime = 7 * 24 * 60 * 60_000;
+
+// A crash may leave a claim between the external write and the ledger transaction.
+// Old single-console claims had no process owner. Never steal a live or unprobeable claim.
+function abandoned(claim: string) {
+  if (/^[a-f0-9]{32}$/.test(claim)) return true;
+  const pid = Number(claim.split(":")[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+}
 
 function read(store: Store, thread: DirectChatThreadRow, turn: string, now: Date) {
   const row = store.handle.prepare(`SELECT json_extract(d.tools_json,'$.secret') AS card, t.seq, t.status, t.stop_requested_at,
@@ -20,11 +30,14 @@ function read(store: Store, thread: DirectChatThreadRow, turn: string, now: Date
     .get(turn, thread.id, thread.repo, thread.owner);
   if (!row || typeof row["card"] !== "string" || !row["settled_at"] || row["status"] !== "completed" || row["stop_requested_at"]) return null;
   const card = JSON.parse(row["card"]) as Request;
-  const request = readSecretRequest({ name: card.name, label: card.label, why: card.why });
+  if (card.held && abandoned(card.held)) delete card.held;
+  const request = readSecretRequest({ name: card.name, label: card.label, why: card.why, replace: card.replace });
   if (!request) return null;
   const age = now.getTime() - Date.parse(card.at);
+  const owner = store.accountOf(thread.owner);
   const open = row["latest"] === row["seq"] && row["archived_at"] === null && row["provider"] === row["agent"]
-    && row["provider"] === thread.provider && row["account_generation"] === thread.accountGeneration && age >= 0 && age < lifetime;
+    && row["provider"] === thread.provider && row["account_generation"] === thread.accountGeneration && age >= 0 && age < lifetime
+    && owner?.role === "approver" && !owner.revokedAt && owner.generation === thread.accountGeneration && store.accountCanAccess(thread.owner, thread.repo);
   return { card, request, open };
 }
 
@@ -39,42 +52,58 @@ function computer() {
   const store = secretStorage();
   return store.problem ? null : store.kind === "macos-keychain" ? "macOS Keychain" : "This computer";
 }
-function reusable(store: Store, thread: DirectChatThreadRow, name: string) {
-  const last = store.handle.prepare("SELECT outcome FROM action_ledger WHERE repo=? AND action=? AND detail=? ORDER BY id DESC LIMIT 1")
-    .get(thread.repo, saved, name)?.["outcome"];
+function reusable(store: Store, thread: DirectChatThreadRow, name: string, own = false) {
+  const row = store.handle.prepare("SELECT outcome, actor FROM action_ledger WHERE repo=? AND action=? AND detail=? ORDER BY id DESC LIMIT 1")
+    .get(thread.repo, saved, name);
+  if (own && row?.["actor"] !== thread.owner) return null;
+  const last = row?.["outcome"];
   if (last === "macOS Keychain" || last === "This computer") return last === computer() ? last : null;
   if (last === "Project .env" && envReplacement(thread.repo, name)) return last;
   if (typeof last === "string" && last.startsWith("GitHub repo secret · ") && last === "GitHub repo secret · " + githubTarget(store, thread.repo)) return last;
   return null;
 }
 
-export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date) {
+export async function localItemFor(store: Store, thread: DirectChatThreadRow, turn: string | undefined, now: Date, root: string) {
+  const row = turn && read(store, thread, turn, now);
+  if (!row || !row.open || row.card.outcome || row.card.held || !computer()) return null;
+  try { return await hasProjectSecret(root, thread.repo, row.card.name) ? row.card.id : null; }
+  catch { return undefined; }
+}
+
+export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, localItem?: string | null) {
   const row = read(store, thread, turn, now);
   if (!row) return {};
   const { card, request, open } = row;
   const result = card.outcome ?? (!open ? "Expired" : card.held ? "Saving…" : null);
+  const replace = result || !card.ignored ? null : envReplacement(thread.repo, card.name);
+  const local = result ? null : computer();
+  const known = result ? null : reusable(store, thread, card.name);
+  const localSaved = !!local && (localItem === card.id || (localItem === undefined && known === local));
+  const savedAt = (known === local ? null : known) ?? (localSaved ? local : replace ? "Project .env" : null);
   return { secretCard: {
     ...request, id: card.id, result, chat: thread.title, href: "/direct-chats/" + thread.id,
-    local: result ? null : computer(), github: result ? null : githubTarget(store, thread.repo),
-    replace: result || !card.ignored ? null : envReplacement(thread.repo, card.name),
-    reuse: result ? null : reusable(store, thread, card.name),
+    local, localSaved, github: result ? null : githubTarget(store, thread.repo),
+    replace, reuse: card.replace ? null : savedAt, replaceAt: card.replace ? savedAt : null,
   } };
 }
 
 type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
   thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean };
 
+// Only the person who saved a secret has it used without being asked. Anyone else gets the card.
 export async function continueSaved(input: Context) {
   const { store, thread, turn, clock } = input;
   const row = read(store, thread, turn, clock());
-  if (!row?.open || row.card.outcome || !reusable(store, thread, row.card.name)) return;
+  if (!row?.open || row.card.replace || row.card.held || row.card.outcome || !reusable(store, thread, row.card.name, true)) return;
   await answerSecret(input, new URLSearchParams({ secretCard: row.card.id, destination: "reuse" }));
 }
 
 export async function answerSecret(input: Context, form: URLSearchParams) {
   const { store, host, thread, turn, clock, allowed } = input;
   const destination = form.get("destination"), id = form.get("secretCard"), value = form.get("secretValue") ?? "";
-  const claim = randomBytes(16).toString("hex");
+  const requestId = randomBytes(16).toString("hex");
+  const claim = process.pid + ":" + requestId;
+  const using = destination === "reuse" || destination === "reuse-local" || destination === "reuse-env";
   const refused = (error: string) => ({ ok: false as const, error });
   const current = (held?: string) => {
     const row = read(store, thread, turn, clock());
@@ -99,11 +128,14 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     });
     const { name } = card;
     const check = () => { store.transact(() => current(claim)); };
-    const reuse = reusable(store, thread, name);
+    const known = reusable(store, thread, name);
+    const reuse = destination === "reuse-local" ? computer() : destination === "reuse-env" ? (card.ignored ? "Project .env" : null) : known;
+    const replace = form.get("replace") === "yes";
     let outcome: string;
     let grant: { name: string; value: string } | undefined;
     if (destination === "decline") outcome = "Declined";
-    else if (destination === "reuse" && reuse) {
+    else if (using) {
+      if (card.replace || !reuse || value || replace) throw new DestinationIssue(stale);
       outcome = reuse;
       if (!reuse.startsWith("GitHub")) {
         const found = reuse === "Project .env" ? await savedEnv(thread.repo, name) : await projectSecret(host.stateRoot, thread.repo, name, check);
@@ -112,19 +144,19 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
         grant = { name, value: found };
       }
     } else {
-      if (reuse) throw new DestinationIssue("This secret is already saved. Refresh the chat.");
+      if (known && !card.replace && !replace && !(destination === "local" && known === computer())) throw new DestinationIssue("This secret is already saved. Refresh the chat.");
       checkValue(value);
       if (destination === "github") {
         const target = form.get("githubRepo");
-        if (!target) throw new DestinationIssue(stale);
+        if (!target || (known?.startsWith("GitHub") && !replace)) throw new DestinationIssue(stale);
         await sendGithub(store, thread.repo, target, name, value, check);
         outcome = "GitHub repo secret · " + target;
       } else {
         if (destination === "local" && computer()) {
           outcome = computer()!;
-          await projectSecret(host.stateRoot, thread.repo, name, check, value);
+          await projectSecret(host.stateRoot, thread.repo, name, check, value, replace);
         } else if (destination === "env" && card.ignored) {
-          await writeProjectEnv(thread.repo, name, value, form.get("replace") === "yes", check);
+          await writeProjectEnv(thread.repo, name, value, replace, check);
           outcome = "Project .env";
         } else if (destination === "run") outcome = "This run only";
         else throw new DestinationIssue("Choose an available destination.");
@@ -132,11 +164,10 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
       }
     }
     const record = () => {
-      if (destination === "run") current();
-      if (destination === "reuse" || destination === "decline") current(claim);
+      current(destination === "run" ? undefined : claim);
       update({ ...card, outcome });
       store.recordAction({ at: clock().toISOString(), actor: thread.owner, repo: thread.repo, taskId: null, runId: null,
-        action: destination === "decline" ? "Secret declined" : destination === "reuse" ? "Secret used" : saved,
+        action: destination === "decline" ? "Secret declined" : using ? "Secret used" : saved,
         outcome, source: "access", detail: name });
     };
     if (destination !== "run") {
@@ -146,7 +177,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     const prompt = destination === "decline" ? name + " was declined. Continue without it."
       : grant ? name + " is in this turn’s environment. Continue without printing or storing its value."
       : name + " is saved in GitHub. You do not have the value. Continue.";
-    const sent = await host.sendMessage({ owner: thread.owner, threadId: thread.id, requestId: claim, prompt, displayPrompt: "",
+    const sent = await host.sendMessage({ owner: thread.owner, threadId: thread.id, requestId, prompt, displayPrompt: "",
       expectedPredecessor: turn, stillAllowed: () => {
         if (!allowed()) return false;
         const latest = read(store, thread, turn, clock());

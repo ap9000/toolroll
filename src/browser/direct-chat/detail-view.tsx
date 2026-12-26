@@ -1456,8 +1456,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         )}
                       </Message>
                     )}
-                    {turn.secretCard && <SecretCard key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
-                    {!state.isLegacy && !state.running && !isRunningTurn && (
+                    {turn.secretCard && <SecretCard inline key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
+                    {!turn.secretCard && !state.isLegacy && !state.running && !isRunningTurn && (
                       <TurnHistoryActions threadId={state.id} turnId={turn.id} csrf={csrf} last={turn.id === state.turns.at(-1)?.id} />
                     )}
                   </div>

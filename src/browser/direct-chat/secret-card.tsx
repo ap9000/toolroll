@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { DirectChatDetail } from "../../contracts/engine-api.js";
 import { keyed } from "../mutation-key.js";
 import { FormToken } from "../ui/index.js";
@@ -6,24 +6,38 @@ import { KButton, KInput, KSelect } from "../ui/kit/index.js";
 
 export type Card = NonNullable<DirectChatDetail["turns"][number]["secretCard"]>;
 
-export function SecretCard({ card, thread, turn, refresh }: { card: Card; thread: string; turn: string; refresh: () => void }) {
+function keepEscapeHere(event: KeyboardEvent) {
+  if (event.key === "Escape") event.stopPropagation();
+}
+
+export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: boolean; card: Card; thread: string; turn: string; refresh: () => void }) {
   const csrf = useContext(FormToken);
   const field = useRef<HTMLInputElement>(null);
+  const receipt = useRef<HTMLParagraphElement>(null);
   const sending = useRef(false);
-  const [destination, choose] = useState(card.local ? "local" : "run");
+  const [selected, choose] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
   const [done, finish] = useState("");
-  const result = card.result || done;
-  const variable = <code className="k-mono">{card.name}</code>;
+  useEffect(() => { if (done) receipt.current?.focus(); }, [done]);
+  const result = done || (!busy && card.result);
+  const variable = <span className="dc-secret-name">{card.name}</span>;
+  const source = !inline && <span>Direct Chat · <bdi>{card.chat}</bdi></span>;
   if (result) return <>
-    <p className="dc-secret-line" role="status">{variable} · {result}</p>
+    {source}
+    <p className="dc-secret-line" ref={receipt} tabIndex={-1} onKeyDown={keepEscapeHere}>{variable} · {result}</p>
     {error && <span role="alert">{error}</span>}
   </>;
+  const saved = card.reuse ?? card.replaceAt;
+  const store = saved === "Project .env" ? "env" : saved?.startsWith("GitHub") ? "github" : "local";
   const items: [string,string][] = [["run","This run only"]];
   if (card.replace !== null) items.push(["env","Project .env"]);
   if (card.local) items.push(["local",card.local]);
   if (card.github) items.push(["github","GitHub repo secret"]);
+  const choices: [string,string][] = card.reuse ? [["reuse", "Use saved · " + card.reuse], [store, "Replace · " + card.reuse]] : items;
+  const destination = selected ?? (card.reuse ? "reuse" : saved ? store : card.local ? "local" : "run");
+  const replacing = destination === "env" ? card.replace : destination === "local" ? card.localSaved : destination === "github" && store === "github";
+  const id = "secret-" + card.id;
 
   async function answer(choice: string) {
     if (sending.current) return;
@@ -31,9 +45,12 @@ export function SecretCard({ card, thread, turn, refresh }: { card: Card; thread
     setBusy(true);
     report("");
     try {
-      const body = new URLSearchParams({ csrf, turn, secretCard: card.id, destination: choice });
-      if (choice !== "decline" && choice !== "reuse") body.set("secretValue", field.current?.value ?? "");
-      if (choice === "env" && card.replace) body.set("replace","yes");
+      const target = choice === "reuse" && store !== "github" ? "reuse-" + store : choice;
+      const body = new URLSearchParams({ csrf, turn, secretCard: card.id, destination: target });
+      if (choice !== "decline" && choice !== "reuse") {
+        body.set("secretValue", field.current?.value ?? "");
+        if (replacing) body.set("replace","yes");
+      }
       if (choice === "github" && card.github) body.set("githubRepo",card.github);
       const res = await fetch("/engine/direct-chats/" + thread + "/messages", {
         method: "POST", credentials: "same-origin", mode: "same-origin", referrerPolicy: "same-origin", redirect: "error", cache: "no-store",
@@ -46,7 +63,7 @@ export function SecretCard({ card, thread, turn, refresh }: { card: Card; thread
         return;
       }
       if (field.current) field.current.value = "";
-      finish(choice === "decline" ? "Declined" : card.reuse ?? items.find(([id]) => id === choice)![1]);
+      finish(choice === "decline" ? "Declined" : card.reuse ?? (choice === "github" ? "GitHub repo secret · " + card.github : items.find(([key]) => key === choice)![1]));
       refresh();
     } catch {
       report("Couldn’t confirm the answer. Check your connection and refresh this chat.");
@@ -56,23 +73,25 @@ export function SecretCard({ card, thread, turn, refresh }: { card: Card; thread
     }
   }
 
-  return <form className="dc-secret" autoComplete="off" method="post" onSubmit={event => {
+  return <form className="dc-ask dc-secret" autoComplete="off" method="post" onSubmit={event => {
     event.preventDefault();
-    void answer(card.reuse ? "reuse" : destination);
-  }}>
-    <span className="dc-secret-from">Direct Chat · <bdi>{card.chat}</bdi></span>
-    <label htmlFor={"secret-" + card.id}><strong>{card.label}</strong> {variable}</label>
+    void answer(destination);
+  }} onKeyDown={keepEscapeHere}>
+    {source}
+    <label htmlFor={destination === "reuse" ? id + "-choice" : id}>{card.label}</label>
+    {variable}
     {card.why && <span>{card.why}</span>}
-    {card.reuse ? <span>{card.reuse}</span> : <>
-      <KInput id={"secret-" + card.id} ref={field} type="password" required autoComplete="off" disabled={busy} />
-      {destination === "env" && card.replace && <span>This replaces {variable} in .env.</span>}
-      {destination === "github" && <span>Save to {card.github} without sharing the value with the agent.</span>}
-    </>}
-    {error && <span role="alert">{error}</span>}
+    {replacing && <span id={id + "-replace"}>This replaces the saved {variable}.</span>}
+    {destination === "github" && <span>Save to {card.github} without sharing the value with the agent.</span>}
+    {destination !== "reuse" && <KInput id={id} ref={field} type="password" required autoComplete="off" disabled={busy}
+      aria-invalid={!!error} aria-describedby={[replacing && id + "-replace", error && id + "-error"].filter(Boolean).join(" ") || undefined} />}
+    {error && <span id={id + "-error"} role="alert">{error}</span>}
     <div className="dc-secret-actions">
-      {!card.reuse && <KSelect aria-label="Destination" items={items} value={destination} disabled={busy} onChange={e => choose(e.target.value)} />}
-      <KButton variant="ghost" label="Not now" disabled={busy} onClick={() => void answer("decline")} />
-      <KButton type="submit" variant="primary" label={card.reuse ? "Continue" : "Save securely"} disabled={busy} />
+      <KSelect id={id + "-choice"} aria-label="Destination" items={choices} value={destination} disabled={busy} onChange={e => choose(e.target.value)} />
+      <span>
+        <KButton variant="ghost" label="Not now" disabled={busy} onClick={() => void answer("decline")} />
+        <KButton type="submit" variant="primary" label={destination === "reuse" ? "Continue" : "Save securely"} disabled={busy} />
+      </span>
     </div>
   </form>;
 }

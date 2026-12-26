@@ -878,6 +878,7 @@ export const directChatTimelineItemSchema = z.discriminatedUnion("kind", [
 export const directChatTurnSchema = z.object({
   secretCard: z.object({
     id: hex32, name: z.string(), label: z.string(), why: z.string().optional(), chat: z.string(), href: z.string(),
+    localSaved: z.boolean().optional(), replaceAt: z.string().nullable().optional(),
     result: z.string().nullable(), local: z.string().nullable(), github: z.string().nullable(), replace: z.boolean().nullable(), reuse: z.string().nullable(),
   }).optional(),
   id: hex32,
