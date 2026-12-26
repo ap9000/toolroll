@@ -195,7 +195,7 @@ test("no mix of quotes, escapes, nesting, spacing and invisible characters hides
   const missed: string[] = [];
   for (let i = 0; i < 4000; i++) {
     const words = one([["authorization"], ["cookie"], ["password"], ["api", "key"], ["access", "token"]]);
-    const name = [...words.join(one(["", "-", "_", ".", " ", "__", " - "]))].map(letter =>
+    const name = words.join(one(["", "-", "_", ".", " ", "__", " - "])).split("").map(letter =>
       (chance(0.1) ? wide(letter) : chance(0.3) ? letter.toUpperCase() : letter) + (chance(0.08) ? one(invisible) : "")).join("");
     const edge = [...quotes, ...spaces, ...invisible, "-", "_", "."];
     const key = some(edge, 3) + name + some(edge, 3);
@@ -237,7 +237,7 @@ test("no app can delete the step a trigger starts in, and every app is told whic
   const without = (gone: string) => ({ ...input.edit, stages: input.edit.stages.filter(s => s.id !== gone).map(s => ({ ...s, next: s.next === gone ? "park" : s.next === "park" && gone === "park" ? "done" : s.next })) });
   const said = /Report a problem.*starts in Triage/;
   expect(() => actions.workflowPreview(phone, { workflow: { ...input, edit: without("triage") } })).toThrow(said);
-  const canvas = (edit: ReturnType<typeof without>) => {
+  const canvas = (edit: { start: string; stages: unknown[] }) => {
     const actor = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [repo], "personal");
     if (!actor.ok) throw Error(actor.reason);
     return saveCanvas(store, actor.who, store.getFlow(id)!, new URLSearchParams({ revision: String(store.getFlow(id)!.revision), definition: JSON.stringify({ version: 1, start: edit.start, stages: edit.stages }) }), now);
