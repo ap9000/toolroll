@@ -57,7 +57,9 @@ test("a kept error blanks the whole sign-in header, not just its first word", ()
   for (const scheme of ["Bearer", "Basic", "token"]) expect(redactSecretAssignments(`curl -H Authorization: ${scheme} abc123 failed`)).toBe("curl -H Authorization: [redacted] failed");
   for (const [said, kept] of [
     ["token_type: bearer\naccess_token: abc123", "token_type: [redacted]\naccess_token: [redacted]"],
-    ["token_type: bearer access_token: abc123", "token_type: [redacted] access_token: [redacted]"],
+    ["token_type: bearer access_token: abc123", "token_type: [redacted]"],
+    ["Authorization: Bearer secret_abc123: 401", "Authorization: [redacted]"],
+    ["Authorization: Bearer secret_abc123= failed", "Authorization: [redacted]"],
     ["X-Auth-Token: Bearer abc123", "X-Auth-Token: [redacted]"],
     ["ACCESS_TOKEN=Bearer abc123 next", "ACCESS_TOKEN=[redacted] next"],
     ["Authorization: Basic dXNlcjpwYXM= next", "Authorization: [redacted] next"],
