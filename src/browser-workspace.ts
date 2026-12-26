@@ -1508,6 +1508,9 @@ export type BrowserStepUp = { label: string; fresh: boolean; confirmHref: string
 /** A flow's canvas: zones, cards, and what this person may change. */
 export type BrowserFlowView = {
   kind: "flow";
+  workflowProject?: string;
+  template?: { id: string; starts: string };
+  editReadOnly?: string;
   /** v100: signed in with the identity provider, a step-up is that sign-in (confirmed, or a link to confirm), not a password. */
   stepUp?: BrowserStepUp;
   flow: { id: number; name: string; project: string; revision: number; href: string; owner: string };

@@ -250,6 +250,18 @@ await journey("lead", SCRIPTED, pickerJourney, [draftJourney], async () => {
       await page.keyboard.press("Escape");
       await sheet.waitFor({ state: "hidden" });
       if (await composer.locator("textarea").inputValue() !== draft) throw Error("The composer changed");
+      // A template opens on its steps, not on a question about its name.
+      await composer.getByRole("button", { name: "Workflow", exact: true }).click();
+      await sheet.getByRole("button", { name: /^Coding workflow/ }).click();
+      const editor = page.locator("[data-workflow-editor]");
+      await editor.locator('[data-edit-step="build"]').waitFor();
+      await editor.getByLabel("Workflow name").fill("Fix returns " + size.width);
+      await shot("workflow-template-" + size.width);
+      await editor.getByRole("button", { name: "Create workflow", exact: true }).click();
+      await page.waitForURL(/\/flows\/\d+$/);
+      if (rows("SELECT id FROM flow WHERE name = 'Fix returns " + size.width + "'").length !== 1) throw Error("Expected one workflow from the template");
+      await page.goto(base + "/");
+      if (await composer.locator("textarea").inputValue() !== draft) throw Error("Opening a template lost the draft");
     }
   } finally { await page.setViewportSize(original); }
 });
@@ -399,6 +411,91 @@ await journey("steps", SCRIPTED, "A Draft step writes a reply with Claude, and t
   const posted = rows(`SELECT body FROM notification WHERE kind = 'flow-message' ORDER BY id DESC LIMIT 1`)[0]?.body ?? "";
   if (!posted.startsWith(edited)) throw new Error(`what was posted isn't the owner's version: ${posted.slice(0, 200)}`);
   const run = rows(`SELECT kind, state, result, duration_ms FROM flow_step_run WHERE card = ${card.id} AND kind = 'draft'`)[0];
+  // Replace the last message from a phone, keeping the earlier step, its settings and its links.
+  const original = page.viewportSize();
+  const editor = page.locator("[data-workflow-editor]");
+  const edit = async () => {
+    await page.locator("[data-flow-menu]:visible").first().click();
+    await page.locator(".k-menu").getByRole("button", { name: "Edit workflow" }).click();
+  };
+  const action = name => editor.getByRole("button", { name, exact: true }).click();
+  const step = key => editor.locator(`[data-edit-step="${key}"]`);
+  const instructions = editor.getByLabel("What Claude should write");
+  const checkFit = async () => {
+    const problem = await editor.evaluate(el => {
+      if (el.scrollWidth > innerWidth || el.getBoundingClientRect().height < innerHeight - 1) return "The editor does not fit";
+      for (const field of el.querySelectorAll("input, select, textarea, button")) {
+        const box = field.getBoundingClientRect();
+        if (!box.width) continue;
+        if (box.right > innerWidth + 1 || box.left < -1) return "Off-screen control";
+        if (field.matches("input, select, textarea") && parseFloat(getComputedStyle(field).fontSize) < 16) return "Small field";
+        if (!field.matches("[type=checkbox]") && box.height < 44) return "Small tap target";
+      }
+    });
+    if (problem) throw Error(problem);
+  };
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + "/flows/" + id);
+    await edit();
+    await step("reply").click();
+    await instructions.fill("");
+    await action("Done");
+    await action("Save workflow");
+    await editor.getByRole("alert").waitFor();
+    await instructions.waitFor();
+    if (await instructions.inputValue()) throw Error("A failed save replaced the draft");
+    await checkFit();
+    await shot("workflow-step-error-phone");
+    const words = "Confirm the refund and tell the customer when to expect it. Preserve the original order number.";
+    await instructions.fill(words + "\n" + "Use the date on the receipt. ".repeat(80));
+    await checkFit();
+    await instructions.fill(words);
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.waitForFunction(scheme => getComputedStyle(document.documentElement).colorScheme === scheme, colorScheme);
+      await shot("workflow-step-phone-" + colorScheme);
+    }
+    await action("Done");
+    await step("post").click();
+    await action("Add step");
+    await editor.getByLabel("Step name").fill("Send the summary");
+    await editor.getByLabel("What happens here").selectOption("send");
+    await action("Done");
+    await step("post").click();
+    await action("Delete step");
+    await step("new-step").click();
+    await action("Move up");
+    await step("new-step").click();
+    await action("Move down");
+    await checkFit();
+    await shot("workflow-edit-phone");
+    await action("Save workflow");
+    await editor.waitFor({ state: "detached" });
+    await page.reload();
+    await edit();
+    await step("new-step").getByText("Send the summary").waitFor();
+    if (await step("post").count()) throw Error("The deleted step came back");
+    await step("reply").click();
+    if (await instructions.inputValue() !== words) throw Error("The new instructions were lost");
+    await action("Done");
+    await action("Discard");
+    const editedSteps = (await flowView(id)).stages;
+    if (editedSteps.find(s => s.id === "check")?.next !== "new-step" || editedSteps.find(s => s.id === "new-step")?.next !== "done"
+      || editedSteps.find(s => s.id === "reply")?.zone.x !== 300) throw Error("Editing lost a link or moved the drawing");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-zone="reply"]').waitFor();
+    await edit();
+    await page.locator('[data-zone="new-step"]').click({ position: { x: 24, y: 14 } });
+    await page.locator('[data-flow-zone-panel="new-step"]').waitFor();
+    await shot("workflow-step-desktop");
+    await page.getByRole("button", { name: "Delete step" }).click();
+    await page.getByRole("button", { name: "Save workflow" }).click();
+    await until("deleting on desktop to relink the preceding step", async () => (await flowView(id)).stages.find(s => s.id === "check")?.next === "done");
+  } finally {
+    await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+    await page.setViewportSize(original);
+  }
   return { draft: draft.slice(0, 200), seconds: Math.round(run.duration_ms / 100) / 10, result: run.result };
 });
 

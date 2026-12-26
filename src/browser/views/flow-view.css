@@ -119,6 +119,10 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs { display: grid; gap: 6px; padding: var(--tr-space-md); border: 1px solid var(--tr-separator); border-radius: var(--tr-radius-group); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-signs ul { margin: 0; padding-left: 18px; display: grid; gap: var(--tr-space-xs); font-size: 12.5px; overflow-wrap: anywhere; }
 
+/* A setting's native select, with the kit's chevron. */
+:is([data-view] .fl-page, [data-view].fl-drawer-body, [data-workflow-editor]) select.bg-field { padding-right: 32px; text-overflow: ellipsis; background-repeat: no-repeat; background-position: right 17px center, right 12px center; background-size: 5px 5px;
+  background-image: linear-gradient(45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%), linear-gradient(-45deg, transparent 40%, var(--tr-text-muted) 40% 60%, transparent 60%); }
+
 /* Editing: the drawing's own top bar. */
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-edit-tb .fl-name { max-width: 260px; font-weight: 600; }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-owner { display: inline-flex; align-items: center; gap: 6px; }
@@ -126,8 +130,8 @@
 
 /* Phone: tabs under the header, a 16px gutter, the one-column canvas at 100%, and Expand to the whole screen. */
 @media (max-width: 760px) {
-  :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-phonebar { display: flex; padding: var(--tr-phone-row) var(--tr-phone-gutter); border-bottom: 1px solid var(--tr-separator); }
-  :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-phonebar .k-seg { width: 100%; }
+  :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-phonebar { display: flex; align-items: center; gap: var(--tr-phone-row); padding: var(--tr-phone-row) var(--tr-phone-gutter); border-bottom: 1px solid var(--tr-separator); }
+  :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-phonebar .k-seg { flex: 1; min-width: 0; }
   :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-phonebar .k-seg > button { flex: 1; justify-content: center; }
   :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-head { padding: var(--tr-phone-block) var(--tr-phone-gutter) 0; }
   :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-lead { font-size: 17px; }

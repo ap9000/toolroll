@@ -1,11 +1,12 @@
 /** A flow's canvas: zones are the stages of a team's process, cards are the
  * work moving through them. Drag a card to another zone to move it; open a
  * card to see its history, what zones reported, and to approve or send it
- * back. "Edit workflow" lets you move, resize, add and connect zones: the solid
+ * back. "Edit workflow" lets you move, resize, add and connect steps: the solid
  * arrow is where work goes next, the dashed one where it goes if it's sent
  * back or fails. Every change is the server's: it answers with the flow as
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
+import { withoutStep, type Draft } from "./workflow-steps.js";
 import { SteerControls, SteerNote } from "./steer-composer.js";
 import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
@@ -14,7 +15,7 @@ import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, Mar
 import { Bell, BellOff, Bot, CalendarClock, Hourglass, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, PenLine, Plus, Search, Send, Signpost, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
 import { threadWhen } from "./when.js";
 import { deadlineWords, shortWhen } from "../../when.js";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { BrowserFlowCard, BrowserFlowSentItem, BrowserFlowStage, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
 import { unattendedBudgetOf, unattendedCoverWords, unattendedEndAfterWords, unattendedLimitWords, unattendedRunsOf, untilDayWords } from "../../flow-unattended-words.js";
 import { Passwordless } from "../ui/post-form.js";
@@ -58,7 +59,7 @@ const TRIGGER_ICONS: Record<string, ReactNode> = {
 };
 
 type Reveal = { path: string; address: string | null; secret: string | null };
-type Said = { ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
+type Said = { step?: string; href?: string; ok: boolean; said: string; view?: BrowserFlowView; reveal?: Reveal };
 
 /** The page was opened to allow browser use (`?browser=1`, the link a waiting card and chat give). */
 const browserAsked = () => { try { return new URLSearchParams(window.location.search).get("browser") === "1"; } catch { return false; } };
@@ -68,7 +69,8 @@ async function send(path: string, fields: Record<string, string>, csrf: string):
   try {
     const response = await fetch(path, { method: "POST", body, credentials: "same-origin", headers: keyed({ accept: "application/json" }), signal: AbortSignal.timeout(20_000) });
     const data = await response.json() as Said;
-    return { ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
+    if (path === "/engine/workflows" && response.ok && data.href && /^\/flows\/[1-9]\d*$/.test(data.href)) return { ...data, ok: true };
+    return { ...(data.step ? { step: data.step } : {}), ok: data.ok === true, said: typeof data.said === "string" ? data.said : response.ok ? "Done." : "That didn't go through.", ...(data.view === undefined ? {} : { view: data.view }), ...(data.reveal === undefined ? {} : { reveal: data.reveal }) };
   } catch {
     return { ok: false, said: "That didn't go through. Check your connection and try again." };
   }
@@ -97,7 +99,7 @@ function useLiveFlow(view: BrowserFlowView, setView: (view: BrowserFlowView) => 
     let ok = false;
     try {
       const response = await fetch(`${href}?format=json`, { credentials: "same-origin", headers: { accept: "application/json" } });
-      if (response.ok) { const next = await response.json() as BrowserFlowView; seen.current = next.live; setView(next); ok = true; }
+      if (response.ok) { const next = await response.json() as BrowserFlowView; if (paused.current) { again.current = true; return; } seen.current = next.live; setView(next); ok = true; }
     } catch { /* retried below */ }
     finally { reading.current = false; }
     if (again.current) void read();
@@ -107,7 +109,7 @@ function useLiveFlow(view: BrowserFlowView, setView: (view: BrowserFlowView) => 
   // Done changing the flow: catch up on anything held back meanwhile.
   useEffect(() => { if (!me.editing && again.current) void read(); }, [me.editing, read]);
   useEffect(() => () => window.clearTimeout(retry.current), []);
-  useLiveRoom(roomName("flow", view.flow.id, { card: me.card, editing: me.editing }), (event, data) => {
+  useLiveRoom(view.template ? null : roomName("flow", view.flow.id, { card: me.card, editing: me.editing }), (event, data) => {
     if (event === "change") { const at = data["at"]; if (typeof at !== "string" || at !== seen.current) void read(); }
     // The server's stream fell behind and caught up: read again.
     else if (event === "reload") void read();
@@ -192,7 +194,7 @@ function ZoneNode({ data, selected }: NodeProps<Node<ZoneData, "zone">>) {
           </span>}
         </button>
       </li>)}
-      {cards.length === 0 && <li className="fl-zone-empty">{editing ? stage.kind === "done" ? "" : "Drag the dots to connect zones." : data.hidden > 0 ? "" : "No cards here."}</li>}
+      {cards.length === 0 && <li className="fl-zone-empty">{editing ? stage.kind === "done" ? "" : "Drag the dots to connect steps." : data.hidden > 0 ? "" : "No cards here."}</li>}
       {data.hidden > 0 && <li className="fl-zone-empty">{data.hidden} other card{data.hidden === 1 ? "" : "s"}</li>}
     </ul>
   </div>;
@@ -285,7 +287,7 @@ function flowOrder(stages: BrowserFlowStage[], start: string): BrowserFlowStage[
       const stage = stages.find(one => one.id === id);
       if (stage === undefined) return;
       seen.add(id); ordered.push(stage);
-      for (const answer of stage.sort?.answers ?? []) visit(answer.to);
+      for (const answer of stage.sort?.answers ?? stage.options ?? stage.routes ?? []) visit(answer.to);
       if (stage.sort !== null && stage.onFail !== null) visit(stage.onFail);
       id = stage.next;
     }
@@ -509,7 +511,7 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
       </li>)}</ol>
     </details>}
     {card.outputs.length > 0 && <div className="flex flex-col gap-2">
-      <h3 className="text-body font-semibold">What zones reported</h3>
+      <h3 className="text-body font-semibold">What steps reported</h3>
       {card.outputs.map(output => <details key={output.stage} className="rounded-md border px-3 py-2">
         <summary className="cursor-pointer text-body font-medium">{output.title}</summary>
         <p className="mt-2 whitespace-pre-wrap text-[12.5px] text-muted-foreground">{output.text}</p>
@@ -582,7 +584,7 @@ function SortSettings({ sort, others, ready, set }: { sort: SortSettingsValue; o
   </>;
 }
 
-const FILL_INS = "Fill-ins: {{card.title}}, {{card.description}}, {{card.email}}, {{stage.<zone id>}}.";
+const FILL_INS = "Fill-ins: {{card.title}}, {{card.description}}, {{card.email}}, {{stage.<step id>}}.";
 type RequestValue = NonNullable<BrowserFlowStage["request"]>;
 
 /** A web request: the address, how it's called, headers (secrets go here), and what it sends. */
@@ -627,14 +629,14 @@ function SecretsBox({ view, csrf, apply, words, chosen, choose }: { view: Browse
         : <div className="flex flex-wrap gap-x-3 gap-y-1.5">{view.requestSecrets.map(name => <label key={name} className="inline-flex items-center gap-1.5 font-mono text-mono">
             <input type="checkbox" className="size-4 accent-primary" checked={picked.includes(name)} onChange={event => choose(event.target.checked ? [...picked, name] : picked.filter(one => one !== name))} />{name}</label>)}</div>)}
       {picked.filter(name => !view.requestSecrets.includes(name)).map(name => <p key={name} className="text-caption text-foreground font-medium">{name} isn't saved yet: save it below.</p>)}
-      <div className="flex gap-1.5">
+      {!view.template && <><div className="flex gap-1.5">
         <Input value={secret.name} onChange={event => setSecret({ ...secret, name: event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_") })} className="w-32 shrink-0 font-mono text-mono" placeholder="API_TOKEN" aria-label="Secret name" />
         <Input type="password" autoComplete="off" value={secret.value} onChange={event => setSecret({ ...secret, value: event.target.value })} placeholder="Its value (empty removes it)" aria-label="Secret value" />
       </div>
       <Button size="sm" variant="secondary" className="self-start" disabled={busy || secret.name === ""} onClick={async () => {
         setBusy(true); const result = await send(`${view.flow.href}/secrets`, secret, csrf); setBusy(false); apply(result);
         if (result.ok) { if (choose !== undefined && secret.value.trim() !== "" && !picked.includes(secret.name)) choose([...picked, secret.name]); setSecret({ name: "", value: "" }); }
-      }}>Save secret</Button>
+      }}>Save secret</Button></>}
     </div>
   </details>;
 }
@@ -682,7 +684,7 @@ function SubagentSettings({ stage, others, view, update }: { stage: BrowserFlowS
           {mates.map(one => <option key={one.handle} value={one.handle}>{one.label}{one.working ? "" : " (paused)"}</option>)}</select>}
     </Field>
     <Field label="What to do here"><Textarea rows={4} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What to do here" placeholder="Read the customer's reply and decide what happens next." /></Field>
-    <Answers routes={stage.routes ?? []} others={others} set={routes => update({ routes })} hint="It picks one, and writes what the next zones send. With none, it moves the card on to “Then”." />
+    <Answers routes={stage.routes ?? []} others={others} set={routes => update({ routes })} hint="It picks one, and writes what the next steps send. With none, it moves the card on to “Then”." />
     <label className="flex items-start gap-2 text-body"><input type="checkbox" className="mt-0.5 size-4" checked={stage.reply === true} onChange={event => update({ reply: event.target.checked ? true : undefined })} data-subagent-reply />
       <span>Answer whoever asked<span className="block text-caption text-muted-foreground font-normal">What it writes goes back to the person who added the card, in their chat app.</span></span></label>
   </>;
@@ -756,13 +758,13 @@ function ToolSettings({ tool, view, set }: { tool: NonNullable<BrowserFlowStage[
   </>;
 }
 
-function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart, onClose }: { stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
+export function ZonePanel({ phone = false, stage, stages, view, csrf, apply, update, remove, makeStart, onClose }: { phone?: boolean; stage: BrowserFlowStage; stages: BrowserFlowStage[]; view: BrowserFlowView; csrf: string; apply: (result: Said) => void; update: (change: Partial<BrowserFlowStage>) => void; remove: () => void; makeStart: () => void; onClose: () => void }) {
   const others = stages.filter(one => one.id !== stage.id);
   const select = SELECT;
   const kind = view.kinds.find(one => one.kind === stage.kind);
   return <div className="flex flex-col gap-3" data-flow-zone-panel={stage.id}>
-    <div className="flex items-center gap-2"><h2 className="flex-1 text-title">Edit zone</h2><Button variant="ghost" size="icon" onClick={onClose} aria-label="Close"><X className="size-4" /></Button></div>
-    <Field label="Name"><Input value={stage.title} maxLength={60} onChange={event => update({ title: event.target.value })} aria-label="Zone name" /></Field>
+    {!phone && <div className="flex items-center gap-2"><h2 className="flex-1 text-title">Edit step</h2><Button variant="ghost" size="icon" onClick={onClose} aria-label="Close"><X className="size-4" /></Button></div>}
+    <Field label="Name"><Input value={stage.title} maxLength={60} onChange={event => update({ title: event.target.value })} aria-label="Step name" /></Field>
     <Field label="What happens here" {...(kind === undefined ? {} : { hint: kind.about })}>
       <select className={select} aria-label="What happens here" value={stage.kind} onChange={event => update({ kind: event.target.value as BrowserFlowStage["kind"], ...(event.target.value === "done" ? { next: null, onFail: null } : {}),
         ...(event.target.value === "update" ? { close: stage.close ?? true, message: stage.message ?? "Done: {{card.title}}" } : {}), ...(event.target.value === "check" ? { script: stage.script ?? view.scripts[0]?.name ?? null, runIn: stage.runIn ?? "folder" } : {}),
@@ -777,15 +779,15 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
         ...(event.target.value === "wait" || event.target.value === "done" ? { limit: undefined } : event.target.value !== "inbox" && event.target.value !== "approval" && event.target.value !== "choose" && stage.limit !== undefined ? { limit: { ...stage.limit, to: null } } : {}),
         ...(event.target.value === "choose" ? { next: null, options: stage.options ?? [{ label: "Looks good", to: others.find(one => one.kind === "done")?.id ?? others[0]?.id ?? "end" }, { label: "Ignore", to: "end" }] } : { options: undefined }),
         ...(event.target.value === "task" ? {} : { repo: undefined }),
-        ...(event.target.value === "sort" ? { next: null, sort: stage.sort ?? { question: "What kind of card is this?", answers: others.slice(0, 2).map(one => ({ answer: one.title.slice(0, 40), means: one.title, to: one.id })), sureAt: 0.8, notes: [] } } : {}) })}>
+        ...(event.target.value === "sort" ? { next: null, sort: stage.sort ?? { question: "What kind of card is this?", answers: others.slice(0, 2).map(one => ({ answer: one.title.slice(0, 40), means: one.title, to: one.id })), sureAt: 0.8, notes: [] } } : { sort: null }) })}>
         {view.kinds.map(one => <option key={one.kind} value={one.kind}>{one.label}</option>)}
       </select>
     </Field>
-    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier zones said. Put a “Person decides” zone next to read and edit it first.">
+    {stage.kind === "draft" && <Field label="What Claude should write" hint="Claude reads the card and what earlier steps said. Put a “Person decides” step next to read and edit it first.">
       <Textarea rows={5} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What Claude should write" />
     </Field>}
-    {(stage.kind === "task" || stage.kind === "report") && <Field label="What the agent should do" hint={"Fill-ins: {{card.title}}, {{card.description}}, {{note}} (the latest send-back note), {{stage.<zone id>}} (an earlier zone's report; a research zone adds .items and .report)."}>
-      <Textarea rows={7} value={stage.instructions ?? ""} onChange={event => update({ instructions: event.target.value })} aria-label="What the agent should do" />
+    {(stage.kind === "task" || stage.kind === "report") && <Field label="What the agent should do" hint={"Fill-ins: {{card.title}}, {{card.description}}, {{note}} (the latest send-back note), {{stage.<step id>}} (an earlier step's report. A research step adds .items and .report)."}>
+      <Textarea rows={7} value={stage.instructions ?? ""} maxLength={8000} onChange={event => update({ instructions: event.target.value })} aria-label="What the agent should do" />
     </Field>}
     {stage.kind === "task" && (view.projects ?? []).length > 1 && <Field label="Builds in" hint="Another project files its task there, as the workflow's owner, under that project's approvals.">
       <select className={select} aria-label="Builds in" value={stage.repo ?? view.projects![0]!.path} onChange={event => update({ repo: event.target.value === view.projects![0]!.path ? undefined : event.target.value })}>
@@ -810,10 +812,10 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
     </Field>}
     {stage.kind === "notify" && <Field label="Message"><Input value={stage.message ?? ""} maxLength={1000} onChange={event => update({ message: event.target.value })} aria-label="Message" /></Field>}
     {stage.kind === "update" && <>
-      <Field label="Comment on the issue" hint={"Fill-ins: {{card.title}}, {{note}}, {{stage.<zone id>}}."}><Textarea rows={3} value={stage.message ?? ""} maxLength={1000} onChange={event => update({ message: event.target.value })} aria-label="Comment on the issue" /></Field>
+      <Field label="Comment on the issue" hint={"Fill-ins: {{card.title}}, {{note}}, {{stage.<step id>}}."}><Textarea rows={3} value={stage.message ?? ""} maxLength={1000} onChange={event => update({ message: event.target.value })} aria-label="Comment on the issue" /></Field>
       <label className="flex items-center gap-2 text-body"><input type="checkbox" className="size-4 accent-primary" checked={stage.close !== false} onChange={event => update({ close: event.target.checked })} />Close the issue too (Linear: move it to done)</label>
     </>}
-    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs a “Person decides” zone before this one, and a person's approval of the card since it was built.">
+    {stage.kind === "pull-request" && <Field label="When checks pass" hint="Merging needs a “Person decides” step before this one, and a person's approval of the card since it was built.">
       <select className={select} aria-label="When checks pass" value={stage.merge ?? ""} onChange={event => update({ merge: event.target.value === "" ? undefined : event.target.value as "squash" | "merge" | "rebase" })}>
         <option value="">Move on; a person merges</option><option value="squash">Merge (squash)</option><option value="merge">Merge (merge commit)</option><option value="rebase">Merge (rebase)</option>
       </select>
@@ -853,14 +855,14 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
       </select>
     </Field>}
     {stage.kind !== "wait" && stage.kind !== "done" && <TimeLimit stage={stage} others={others} update={update} />}
-    <div className="grid gap-1.5"><span className="text-body font-medium">Color</span>
+    {!phone && <div className="grid gap-1.5"><span className="text-body font-medium">Color</span>
       <div className="flex gap-2">{view.colors.map(color => <KButton key={color} type="button" variant="ghost" sm iconOnly="check" label={COLOR_NAMES[color] ?? color} aria-pressed={stage.zone.color === color}
         className="rounded-full [&_svg]:invisible aria-pressed:[&_svg]:visible" style={{ background: COLORS[color], color: "var(--tr-surface-cell)" }}
         onClick={() => update({ zone: { ...stage.zone, color } })} />)}</div>
-    </div>
+    </div>}
     <div className="flex flex-wrap gap-2 pt-1">
       {view.start !== stage.id && <Button variant="secondary" size="sm" onClick={makeStart}>New runs start here</Button>}
-      <Button variant="ghost" size="sm" className="text-destructive" onClick={remove} disabled={stages.length <= 1}>Delete zone</Button>
+      <Button variant="ghost" size="sm" className="text-destructive" onClick={remove} disabled={stages.length <= 1}>Delete step</Button>
     </div>
   </div>;
 }
@@ -928,7 +930,7 @@ function NewCard({ view, csrf, apply }: { view: BrowserFlowView; csrf: string; a
     apply(result);
     if (result.ok) { setTitle(""); setDescription(""); }
   }}>
-    <p className="text-caption text-muted-foreground font-normal">It starts in {start?.title ?? "the first zone"}.</p>
+    <p className="text-caption text-muted-foreground font-normal">It starts in {start?.title ?? "the first step"}.</p>
     <Input value={title} onChange={event => setTitle(event.target.value)} placeholder="What needs doing?" maxLength={200} required aria-label="Title" />
     <Textarea value={description} onChange={event => setDescription(event.target.value)} placeholder="Details (optional)" rows={4} aria-label="Details" />
     <KActs><KButton type="submit" variant="primary" label="Start run" busy={busy ? "Adding…" : false} disabled={title.trim() === ""} /></KActs>
@@ -1030,7 +1032,7 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
           ? view.scripts.length === 0 ? <p className="text-body text-muted-foreground">This project has no scripts yet: make one with Scripts in the toolbar.</p> : <>
             <Field label="Script" hint="It prints one item per line (a title, or JSON like {&quot;title&quot;: &quot;…&quot;, &quot;key&quot;: 42}). The same item never makes two cards.">
               <select className={SELECT} value={v("script")} onChange={set("script")} aria-label="Script">{view.scripts.map(one => <option key={one.name} value={one.name}>{one.name} — {one.about}</option>)}</select></Field>
-            <Field label="Secrets it gets (optional)" hint="Names of saved secrets, like CRM_KEY. Save them on a script zone's Secrets."><Input value={v("secrets")} onChange={set("secrets")} className="font-mono" placeholder="CRM_KEY" maxLength={400} /></Field>
+            <Field label="Secrets it gets (optional)" hint="Names of saved secrets, like CRM_KEY. Save them on a script step's Secrets."><Input value={v("secrets")} onChange={set("secrets")} className="font-mono" placeholder="CRM_KEY" maxLength={400} /></Field>
           </>
           : <>
             <Field label="Card title" hint="Each card's date is added to it."><Input value={v("title")} onChange={set("title")} placeholder="Dependency check" maxLength={200} required /></Field>
@@ -1085,7 +1087,7 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
         <Field label="Title when there is none"><Input value={v("title")} onChange={set("title")} maxLength={120} /></Field>
       </>}
       {kind !== "chat" && <Field label="Cards start in"><select className={SELECT} value={v("zone")} onChange={set("zone")}>
-        <option value="">{view.stages.find(one => one.id === view.start)?.title ?? "The first zone"}</option>
+        <option value="">{view.stages.find(one => one.id === view.start)?.title ?? "The first step"}</option>
         {view.stages.filter(one => one.id !== view.start).map(one => <option key={one.id} value={one.id}>{one.title}</option>)}</select></Field>}
       {ingress && <StepUp view={view} password={password} setPassword={setPassword} credential />}
       {anyone && <StepUp view={view} password={password} setPassword={setPassword} />}
@@ -1484,7 +1486,7 @@ function ScriptsPanel({ view, csrf, apply }: { view: BrowserFlowView; csrf: stri
   const set = (key: keyof typeof blank) => (event: { target: { value: string } }) => setDraft(current => current === null ? current : { ...current, [key]: event.target.value });
   const [runsFile, setRunsFile] = useState(false);
   return <div className="flex flex-col gap-4" data-flow-scripts>
-    <p className="text-body text-muted-foreground">Reusable steps with no AI, in shell, Python or Node. A “Run a script” zone runs one with the card, and a schedule can run one to make cards. Any flow in {view.flow.project} can use them.</p>
+    <p className="text-body text-muted-foreground">Reusable steps with no AI, in shell, Python or Node. A “Run a script” step runs one with the card, and a schedule can run one to make cards. Any flow in {view.flow.project} can use them.</p>
     {view.scripts.length > 0 && <ul className="flex flex-col gap-2">{view.scripts.map(script => <li key={script.name} className="rounded-lg border p-3" data-script={script.name}>
       <div className="flex items-start gap-2">
         <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"><ListChecks className="size-3.5" aria-hidden="true" /></span>
@@ -1514,7 +1516,7 @@ function ScriptsPanel({ view, csrf, apply }: { view: BrowserFlowView; csrf: stri
         </div>
         {runsFile || draft.file !== ""
           ? <Field label="File" hint="A path from the top of the project. It gets the card as JSON on stdin (and in $FLOW_INPUT); what it prints is the step's result."><Input value={draft.file} onChange={set("file")} maxLength={200} className="font-mono" placeholder="scripts/enrich.py" required /></Field>
-          : <Field label="Script" hint={"It gets the card as JSON on stdin (and in $FLOW_INPUT). What it prints is the step's result; a last line “goto: <answer>” picks the next zone. Exit 0 passes."}>
+          : <Field label="Script" hint={"It gets the card as JSON on stdin (and in $FLOW_INPUT). What it prints is the step's result; a last line “goto: <answer>” picks the next step. Exit 0 passes."}>
             <Textarea value={draft.body} onChange={set("body")} rows={8} className="font-mono text-[12.5px]" placeholder={SCRIPT_EXAMPLES[draft.language] ?? ""} required /></Field>}
         <Field label="Stop it after (minutes)"><Input type="number" min={1} max={60} value={draft.timeoutMinutes} onChange={set("timeoutMinutes")} className="w-28" /></Field>
         <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy}>Save script</Button><Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>Cancel</Button></div>
@@ -1572,8 +1574,8 @@ function InsightsPanel({ view }: { view: BrowserFlowView }) {
           </li>; })}</ul>}
       </section>
       <section className="flex flex-col gap-1.5">
-        <h3 className="text-body font-semibold">Zones</h3>
-        <table className="w-full text-left text-caption font-normal"><thead className="text-muted-foreground"><tr><th className="py-1 font-medium">Zone</th><th className="font-medium">In</th><th className="font-medium">On</th><th className="font-medium">Failed</th><th className="font-medium">Back</th><th className="font-medium">Typical stay</th></tr></thead>
+        <h3 className="text-body font-semibold">Steps</h3>
+        <table className="w-full text-left text-caption font-normal"><thead className="text-muted-foreground"><tr><th className="py-1 font-medium">Step</th><th className="font-medium">In</th><th className="font-medium">On</th><th className="font-medium">Failed</th><th className="font-medium">Back</th><th className="font-medium">Typical stay</th></tr></thead>
           <tbody>{data.zones.map(zone => <tr key={zone.zone} className="border-t">
             <td className="py-1.5 pr-2 font-medium">{zone.title}{zone.here > 0 ? <span className="text-muted-foreground"> · {zone.here} here</span> : null}</td>
             <td>{zone.entered}</td><td>{zone.movedOn}</td><td className={zone.failed > 0 ? "font-semibold text-destructive" : ""}>{zone.failed}</td><td className={zone.sentBack > 0 ? "font-semibold text-foreground" : ""}>{zone.sentBack}</td><td>{duration(zone.typicalMinutes)}</td>
@@ -1615,7 +1617,7 @@ function InsightsPanel({ view }: { view: BrowserFlowView }) {
 const PHONE_QUERY = "(max-width: 760px)";
 /** The console's one breakpoint (DESIGN.md): a phone gets the list, a one-column canvas and the dock. */
 function usePhone(): boolean {
-  const [phone, setPhone] = useState(() => renderMatches(PHONE_QUERY));
+  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
   useEffect(() => {
     const query = window.matchMedia(PHONE_QUERY);
     const change = () => setPhone(query.matches);
@@ -1625,7 +1627,7 @@ function usePhone(): boolean {
   return phone;
 }
 
-type Draft = { name: string; start: string; stages: BrowserFlowStage[]; owner: string };
+const WorkflowStepEditor = lazy(() => import("./workflow-step-editor.js"));
 const ZOOM = { min: 0.4, max: 2.5 } as const;
 const PHONE_ZONE_WIDTH = 300;
 
@@ -1885,7 +1887,7 @@ function FlowCanvas(props: CanvasProps) {
     {expanded && <div className="fl-xbar"><b>{props.name}</b><span className="k-note">Drag to move · pinch to zoom</span><span className="k-grow" />
       <KButton variant="primary" label="Done" data-flow-collapse onClick={() => props.onCollapse?.()} /></div>}
     <div className="fl-vp" tabIndex={0} role="group" aria-roledescription="canvas" onKeyDown={keys}
-      aria-label={`${props.name}: its zones and cards. Drag to move, pinch or press + and − to zoom, 0 to fit.`}>
+      aria-label={`${props.name} steps and cards. Drag to move, pinch or press + and − to zoom, 0 to fit.`}>
       <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES} onNodesChange={onNodesChange} onNodeDragStop={onNodeDragStop} onConnect={onConnect}
         onEdgesDelete={deleted => { for (const edge of deleted) updateStage(edge.source, edge.id.endsWith("->fail") ? { onFail: null } : edge.id.endsWith("->limit") ? { limit: { ...(stages.find(one => one.id === edge.source)?.limit ?? { minutes: 1440 }), to: null } } : { next: null }); }}
         onPaneClick={() => { if (editing) props.onZone(null); }}
@@ -1899,7 +1901,7 @@ function FlowCanvas(props: CanvasProps) {
       </ReactFlow>
       <ZoomBar {...(vertical && !expanded && props.onExpand !== undefined ? { onExpand: props.onExpand } : {})} />
     </div>
-    {editing && <p className="fl-hint k-note">Drag zones to arrange them. Drag from a zone's right dot to say where work goes next, from its bottom dot for where it goes if sent back.</p>}
+    {editing && <p className="fl-hint k-note">Drag steps to arrange them. Connect the right handle to the next step or the bottom handle to the step for a send-back.</p>}
   </div>;
 }
 
@@ -1980,8 +1982,10 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const [layout, setLayout] = useState<"list" | "canvas">("list");
   const [expanded, setExpanded] = useState(false);
   const expandFrom = useRef<HTMLElement | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editing, setEditing] = useState(!!initial.template);
+  const [draft, setDraft] = useState<Draft | null>(() => initial.template
+    ? { name: initial.flow.name, owner: initial.flow.owner, start: initial.start, stages: initial.stages } : null);
+  const leaving = useRef(false);
   const [zone, setZone] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [mineOnly, setMineOnly] = useBrowserState(() => false, () => { try { return window.localStorage.getItem("so-flows-mine") === "1"; } catch { return false; } });
@@ -2029,23 +2033,42 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const stages = draft?.stages ?? view.stages;
   const start = draft?.start ?? view.start;
   const dirty = draft !== null && JSON.stringify({ name: draft.name, start: draft.start, stages: draft.stages, owner: draft.owner }) !== JSON.stringify({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner });
-  const startEditing = () => { setDraft({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner }); setEditing(true); setZone(null); close(); setTab("steps"); };
+  const baseRevision = useRef(view.flow.revision);
+  const startEditing = () => { baseRevision.current = view.flow.revision; setOutcome(null); setDraft({ name: view.flow.name, start: view.start, stages: view.stages, owner: view.flow.owner }); setEditing(true); setZone(null); close(); setTab("steps"); };
   const stopEditing = () => { setDraft(null); setEditing(false); setZone(null); };
+  const discard = () => {
+    if (saving || dirty && !window.confirm("Discard changes?")) return;
+    if (view.template) { leaving.current = true; window.location.assign("/flows"); return; }
+    setOutcome(null); stopEditing();
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const leave = (event: BeforeUnloadEvent) => { if (leaving.current) return; event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", leave);
+    return () => window.removeEventListener("beforeunload", leave);
+  }, [dirty]);
   const save = async () => {
     if (draft === null || saving) return;
     setSaving(true);
-    const result = await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(view.flow.revision), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
+    const result = view.template && view.workflowProject ? await send("/engine/workflows", { act: "save", workflow: JSON.stringify({
+      project: view.workflowProject, id: view.template.id, revision: baseRevision.current, edit: draft,
+    }) }, csrf) : await send(`${view.flow.href}/save`, { name: draft.name, owner: draft.owner, revision: String(baseRevision.current), definition: JSON.stringify({ version: 1, start: draft.start, stages: draft.stages }) }, csrf);
+    if (result.ok && result.href) { leaving.current = true; window.location.replace(result.href); return; }
     setSaving(false);
     apply(result);
     if (result.ok) stopEditing();
+    else if (result.step && draft.stages.some(s => s.id === result.step)) setZone(result.step);
   };
   const flowApi = useRef<{ center: () => { x: number; y: number } } | null>(null);
+  const newStep = (): BrowserFlowStage => {
+    const taken = new Set(stages.map(one => one.id));
+    const at = (!phone && flowApi.current) ? flowApi.current.center() : { x: Math.max(0, ...stages.map(s => s.zone.x + s.zone.w)) + 180, y: 120 };
+    return { id: slug("New step", taken), title: "New step", kind: "inbox", zone: { x: Math.round(at.x - 140), y: Math.round(at.y - 120), w: 280, h: 300, color: "slate" },
+      instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next: null, onFail: null };
+  };
   const addZone = () => {
     if (draft === null) return;
-    const taken = new Set(draft.stages.map(one => one.id));
-    const at = flowApi.current?.center() ?? { x: 0, y: 0 };
-    const stage: BrowserFlowStage = { id: slug("New zone", taken), title: "New zone", kind: "inbox", zone: { x: Math.round(at.x - 140), y: Math.round(at.y - 120), w: 280, h: 300, color: "slate" },
-      instructions: null, planning: null, approver: null, message: null, close: null, script: null, sort: null, next: null, onFail: null };
+    const stage = newStep();
     setDraft({ ...draft, stages: [...draft.stages, stage] });
     setZone(stage.id);
   };
@@ -2077,7 +2100,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       onPointerDown={steady.onPointerDown} onClick={event => steady.run(event)} />;
   const more = (from: HTMLElement) => menu(from, phone ? view.flow.name : "More", [
     ...(phone ? [{ label: "Starts", act: () => open({ triggers: null }, from) }, { label: "Scripts", act: () => open({ scripts: true }, from) }] : []),
-    ...(view.canEdit && !phone ? [{ label: "Edit workflow", act: startEditing }] : []),
+    ...(view.canEdit && !view.editReadOnly ? [{ label: "Edit workflow", act: startEditing }] : []),
     ...(view.canEdit && primary?.label !== "New run" ? [{ label: "New run", act: () => open({ newCard: true }, from) }] : []),
     ...(view.canEdit && view.unattended.scheduled && view.unattended.active === null ? [{ label: "Run on its own…", act: () => open({ unattended: true }, from) }] : []),
     ...(view.canEdit ? [{ label: "Change it in chat", act: () => { window.location.assign(view.chatHref); } }] : []),
@@ -2094,14 +2117,13 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
             items={[...new Set([draft.owner, ...view.approvers])].map(name => [name, name === view.me ? `${name} (you)` : name] as const)} /></label>
         <span className="k-grow" />
         <KButton variant="ghost" sm lead="code" label="Scripts" onClick={event => open({ scripts: true }, event.currentTarget)} />
-        <KButton sm lead="plus" label="Add zone" onClick={addZone} />
-        <KButton variant="ghost" sm label="Discard" onClick={stopEditing} />
+        <KButton sm lead="plus" label="Add step" onClick={addZone} />
+        <KButton variant="ghost" sm label="Discard" disabled={saving} onClick={discard} />
         <KButton variant="primary" sm label="Save workflow" busy={saving ? "Saving…" : false} disabled={!dirty} onClick={() => void save()} />
       </div>
     : <KPageHeader title={view.flow.name} back="/flows" ctx={view.flow.project}
         right={<>{tabs}{view.canEdit && <KButton variant="ghost" sm lead="bolt" label={live.length > 0 ? `Starts · ${live.length}` : "Starts"} data-open-triggers onClick={event => open({ triggers: null }, event.currentTarget)} />}
-          <KButton variant="ghost" sm lead="code" label="Scripts" data-open-scripts onClick={event => open({ scripts: true }, event.currentTarget)} />{moreButton({ sm: true })}{primaryButton(true)}</>}
-        trailing={moreButton()} />;
+          <KButton variant="ghost" sm lead="code" label="Scripts" data-open-scripts onClick={event => open({ scripts: true }, event.currentTarget)} />{moreButton({ sm: true })}{primaryButton(true)}</>} />;
 
   const latestLine = latest === undefined ? null : <p className="fl-latest"><span className={cn("fl-dot", waitsOnMe(latest) ? "wait" : latest.state === "done" ? "ok" : latest.state === "active" && latest.waiting === null ? "run" : "idle")} aria-hidden="true" />
     <span>{latest.title} · {latest.state === "active" ? `in ${titleOf(latest.stage)}${latest.waiting !== null ? `: ${latest.waiting}` : ""}` : latest.state === "done" ? "done" : "cancelled"}</span><span className="fl-when k-num">{when(latest.updatedAt)}</span></p>;
@@ -2151,6 +2173,18 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     })}
   </div>;
 
+  const selected = draft?.stages.find(s => s.id === zone);
+  const panel = draft && selected && <ZonePanel key={selected.id} phone={phone || !!view.template} stage={selected} stages={draft.stages}
+    view={{ ...view, start, flow: { ...view.flow, owner: draft.owner } }} csrf={csrf} apply={apply}
+    update={change => { setOutcome(null); updateStage(selected.id, change); }}
+    remove={() => { setDraft(withoutStep(draft, selected)); setZone(null); setOutcome(null); }}
+    makeStart={() => setDraft({ ...draft, start: selected.id })} onClose={() => setZone(null)} />;
+  if ((phone || view.template) && editing && draft) return <Suspense fallback={<p role="status">Opening steps…</p>}>
+    <WorkflowStepEditor view={view} draft={draft} selected={selected} icons={KIND_ICONS} order={flowOrder(stages, start)}
+      setDraft={setDraft} select={id => { setZone(id); setOutcome(null); }} newStep={newStep} dirty={dirty} busy={saving}
+      error={outcome && !outcome.ok ? outcome.said : null} discard={discard} save={() => void save()}>{panel}</WorkflowStepEditor>
+  </Suspense>;
+
   const canvas = <FlowCanvas view={view} stages={stages} start={start} owner={draft?.owner ?? view.flow.owner} editing={editing} vertical={phone} expanded={expanded}
     mineOnly={mineOnly} selectedCard={openCard} lookers={lookers} onCard={onCard} onDrop={(card, to) => void move(card, to)} onTriggers={onTriggers} onPress={onPress}
     onZone={setZone} setDraft={setDraftFn} name={view.flow.name} covered={overlay !== null} onExpand={from => { expandFrom.current = from; setExpanded(true); }} onCollapse={collapse} />;
@@ -2160,15 +2194,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     {!phone && !editing && hasOthers && <div className="fl-filter"><KSeg label="Which cards" current={mineOnly ? "mine" : "all"} onChange={key => setMineOnly(key === "mine")} items={[{ key: "all", label: "All cards" }, { key: "mine", label: "Mine" }]} /></div>}
     <div className={cn("fl-stage", editing && zone !== null && "with-aside")}>
       {phone && layout === "list" ? phoneList : <ReactFlowProvider><CanvasApi api={flowApi} />{canvas}</ReactFlowProvider>}
-      {editing && zone !== null && draft !== null && (() => {
-        const selected = draft.stages.find(one => one.id === zone);
-        return selected === undefined ? null : <aside className="fl-aside" data-flow-drawer>
-          <ZonePanel stage={selected} stages={draft.stages} view={view} csrf={csrf} apply={apply} update={change => updateStage(selected.id, change)}
-            remove={() => { setDraft(current => current === null ? current : { ...current, start: current.start === selected.id ? current.stages.find(one => one.id !== selected.id)!.id : current.start,
-              stages: current.stages.filter(one => one.id !== selected.id).map(one => ({ ...one, next: one.next === selected.id ? null : one.next, onFail: one.onFail === selected.id ? null : one.onFail })) }); setZone(null); }}
-            makeStart={() => setDraft(current => current === null ? current : { ...current, start: selected.id })} onClose={() => setZone(null)} />
-        </aside>;
-      })()}
+      {panel && <aside className="fl-aside" data-flow-drawer>{panel}</aside>}
     </div>
     {!editing && recentRuns}
   </>;
@@ -2192,7 +2218,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
 
   return <div className="fl-page" data-kit-page data-flow={view.flow.id}>
     {header}
-    {phone && !editing && <div className="fl-phonebar">{tabs}</div>}
+    {phone && !editing && <div className="fl-phonebar">{tabs}{moreButton()}</div>}
     {!editing && head}
     {editing && <Outcome outcome={outcome} />}
     {!editing && <BrowserFrame view={view} csrf={csrf} apply={apply} phone={phone} {...browserTerms} />}

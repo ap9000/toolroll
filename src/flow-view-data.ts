@@ -27,7 +27,7 @@ import { SENDER_WORDS } from "./webhook-signing.js";
 import { READER_CAPTURED } from "./webhook-readers.js";
 import { canCheckTrigger, canPressTrigger, describeTrigger, FLOW_TRIGGER_KINDS, FLOW_TRIGGER_WORDS, githubRepoOf, HOOK_PATH, hookReady, planeStatusLink, readHooksBase, readLinearKey, senderOf, takesDeliveries, triggerConfigOf, triggerHeadline, type TriggerConfig } from "./flow-triggers.js";
 import { activeUnattendedGrant, unattendedViewOf } from "./flow-unattended.js";
-import { deciderOf, FLOW_COLORS, FLOW_KIND_WORDS, FLOW_STAGE_KINDS, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_COLORS, FLOW_KIND_WORDS, FLOW_STAGE_KINDS, stepWords, type FlowStage } from "./flows.js";
 import { nightlyHealthWords } from "./nightly-check.js";
 import { scaledMs } from "./flow-clock.js";
 import { projectName } from "./project.js";
@@ -328,7 +328,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     browser,
     approvers: store.listApprovers().map(one => one.name).filter(name => store.accountCanAccess(name, flow.repo)),
     projects: [flow.repo, ...setup.repos.filter(one => one !== flow.repo)].map(path => ({ path, name: projectName(path) })),
-    kinds: FLOW_STAGE_KINDS.map(kind => ({ kind, label: FLOW_KIND_WORDS[kind].label, about: FLOW_KIND_WORDS[kind].about })),
+    kinds: FLOW_STAGE_KINDS.map(kind => ({ kind, label: FLOW_KIND_WORDS[kind].label, about: stepWords(FLOW_KIND_WORDS[kind].about) })),
     colors: [...FLOW_COLORS],
   };
 }
