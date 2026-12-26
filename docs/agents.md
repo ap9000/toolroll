@@ -265,6 +265,7 @@ TOOLROLL_COORDINATOR".
 | `list_tasks`, `get_task`, `list_repos`, `queue` | read tasks, repositories and queue order |
 | `list_decisions`, `get_decision` | open decisions (never the builder's recommendation) |
 | `canvas_list_screens`, `canvas_read_pins` | read screens and published feedback within your projects |
+| `list_threads`, `read_thread`, `search_threads`, `wait_thread` | read your person's Direct Chats in your projects (local only; a secret card shows only its state) |
 | `get_project_context` | bounded source excerpts or import impact |
 | `get_assignment`, `get_assignment_brief`, `list_assignment_updates` | read assignments and catch up |
 | `claim_assignment`, `acknowledge_assignment` | act as an assignment's lead (grants no approval) |

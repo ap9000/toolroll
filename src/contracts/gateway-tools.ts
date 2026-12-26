@@ -16,6 +16,11 @@ import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisions
 import { ASSIGNMENT_INPUTS, limit, projectPath } from "./task-fields.js";
 
 const gatewayRepo = text("gatewayRepo").min(1);
+const thread = z.string().regex(/^[0-9a-f]{32}$/);
+
+/** Reads of the credential holder's own Direct Chats. Only the local stdio server offers them (mcp-threads.ts). */
+export const THREAD_TOOLS = ["list_threads", "read_thread", "search_threads", "wait_thread"] as const;
+export type ThreadTool = (typeof THREAD_TOOLS)[number];
 
 export const GATEWAY_TOOL_INPUTS = {
   get_project_context: z.strictObject({ repo: projectPath, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
@@ -73,6 +78,10 @@ export const GATEWAY_TOOL_INPUTS = {
     include_history: z.boolean().optional(),
     limit: limit(100).optional(),
   }),
+  list_threads: z.strictObject({ repo: gatewayRepo.optional(), limit: limit(20).optional(), cursor: z.string().regex(/^[0-9TZ:.-]{20,30}_[0-9a-f]{32}$/).optional() }),
+  read_thread: z.strictObject({ thread, limit: limit(20).optional(), cursor: z.int().min(1).optional() }),
+  search_threads: z.strictObject({ query: text("contextQuery").min(1), limit: limit(20).optional(), cursor: z.int().min(1).max(100).optional() }),
+  wait_thread: z.strictObject({ thread, since: z.string().regex(/^[0-9a-f]{16}$/).optional(), timeout_seconds: z.int().min(1).max(50).optional() }),
 } as const;
 
 export type GatewayToolName = keyof typeof GATEWAY_TOOL_INPUTS;
@@ -81,6 +90,8 @@ export type GatewayToolInput<N extends GatewayToolName> = z.infer<(typeof GATEWA
 // ------------------------------------------------------------- outputs
 
 const proposed = z.looseObject({ proposal: int, kind: z.enum(["next", "reserve", "hold", "unhold", "scope", "cancel", "answer"]), awaiting: str });
+
+const threadRow = { thread: str, title: str, repo: str, agent: str, running: z.boolean(), status: str, changedFiles: int, updatedAt: str };
 
 /** One assignment (assignment.ts `AssignmentSnapshot`). */
 const assignmentOutput = z.looseObject({ version: z.literal(1), rootId: str, activeTaskId: str, title: str, state: str, detail: str, attention: z.array(str) });
@@ -127,6 +138,11 @@ export const GATEWAY_TOOL_OUTPUTS = {
     superseded: list,
     notice: str,
   }),
+  list_threads: z.looseObject({ notice: str, threads: rows(threadRow), nextCursor: str.nullable() }),
+  read_thread: z.looseObject({ ...threadRow, notice: str, change: str, nextCursor: int.nullable(),
+    turns: rows({ turn: str, seq: int, status: str, prompt: str, reply: str, secretRequest: z.enum(["waiting", "answered", "declined", "expired"]).optional() }) }),
+  search_threads: z.looseObject({ notice: str, hits: rows({ thread: str, title: str, repo: str, matched: str, snippet: str }), nextCursor: int.nullable() }),
+  wait_thread: z.looseObject({ thread: str, woke: z.enum(["changed", "finished", "timeout"]), running: z.boolean(), status: str, change: str }),
 } as const satisfies Record<GatewayToolName, z.ZodType>;
 
 // ------------------------------------------------------------- a person's tools
