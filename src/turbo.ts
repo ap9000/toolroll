@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { privateValue } from "./outbound-privacy.js";
+import { withdrawAutoApprovals } from "./release-auto-withdraw.js";
 import type { Store } from "./store.js";
 import { classifyStep, scopeLabels, scopes, stepDetail, type Context, type Scope } from "./turbo-guardrails.js";
 
@@ -47,6 +48,7 @@ export function changeTurbo(store: Store, repo: string, actor: string, now: Date
       VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET state=excluded.state, scopes=excluded.scopes,
       paused_by=excluded.paused_by, paused_at=excluded.paused_at, version=excluded.version, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
       .run(repo, enabled ? "on" : "off", JSON.stringify(selected), pausedBy, pausedAt, version, actor, at);
+    if (withdrawAutoApprovals(store, repo, actor, now, "Turbo mode changed").length) store.bumpWake();
     store.recordAction({ actor, repo, at, taskId: null, runId: null, source: "policy", action: "Turbo mode", outcome: change.action,
       detail: JSON.stringify({ version, enabled, selected, pausedBy }) });
     return { ok: true, said: !enabled ? "Turbo mode is off. Running Turbo chats now ask before each step." :

@@ -234,8 +234,9 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
   const refuse = (reason: CarryRefusal["reason"], message: string, path?: string): CarryRefusal => ({ ok: false, reason, message, ...(path === undefined ? {} : { path }) });
   const a = releaseAuthority(store, input.authority);
   if (a === null) return refuse("authority", `No release ${input.authority}.`);
-  const live = liveReleaseOf(store, a.tipTask, "dispatch", input.now);
+  const live = liveReleaseOf(store, a.tipTask, "carry", input.now);
   if (!live.applies || !live.ok) return refuse("authority", `The release approval doesn't stand: ${live.applies && !live.ok ? live.why : "its current commit isn't part of it"}.`);
+  if (live.authority.id !== a.id) return refuse("authority", "A newer approval replaced this one.");
   if (input.epoch !== undefined && input.epoch !== null && (input.epoch !== a.leaseEpoch || a.leaseExpires === null || a.leaseExpires <= input.now.toISOString())) {
     return refuse("authority", "This coordinator no longer holds the release's lease.");
   }

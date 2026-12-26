@@ -28,9 +28,10 @@ import { chatControlHref } from "./chat-controls.js";
 import { REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type ReleaseFilesProof, type CheckFailure } from "./release.js";
 import { releaseCheckStanding } from "./check-failure.js";
 import { CARRY_RULES, rulePath } from "./release-carry.js";
-import { AUTO_EVIDENCE_ACTION, AUTO_WITHDRAWN_ACTION, LIVE_RELEASE_STATES, RELEASE_APPROVAL_ACTION, releaseAuthorityOfTask, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
+import { AUTO_EVIDENCE_ACTION, RELEASE_APPROVAL_ACTION, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
 import { autoReleaseApprovalOf, personApprovalOf } from "./scope.js";
-import { releaseOperations, revokeRelease, withdrawApproval, type Store } from "./store.js";
+import type { Store } from "./store.js";
+import { unseal, withdrawAutoApprovals } from "./release-auto-withdraw.js";
 import { RELEASE_CI_HELD_ACTION, RELEASE_CI_PASSED_ACTION, RELEASE_CI_RUNNING_WORDS, recordCiRow, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { nightlyDebtHold } from "./nightly-github.js";
@@ -70,51 +71,10 @@ export function setReleaseApproval(store: Store, repo: string, auto: boolean, by
     if (before === auto) return { changed: false, withdrawn: [] };
     store.recordAction({ at: now.toISOString(), actor: by, repo, taskId: null, runId: null, action: RELEASE_APPROVAL_ACTION, outcome: auto ? "auto" : "ask", source: "policy",
       detail: `Release approval: ${before ? RELEASE_APPROVAL_WORDS.auto : RELEASE_APPROVAL_WORDS.ask} → ${auto ? RELEASE_APPROVAL_WORDS.auto : RELEASE_APPROVAL_WORDS.ask}` });
-    const withdrawn: string[] = [];
-    if (!auto) {
-      const sealed = store.handle.prepare(`SELECT s.task_id FROM task_scope s JOIN task_ref r ON r.external_id = s.task_id AND r.backend = 'built-in'
-          WHERE r.repo = ? AND s.approved_at IS NOT NULL AND s.approval_basis IN ('auto-check', 'auto-green')`).all(repo).map(row => String(row["task_id"]));
-      for (const taskId of sealed) {
-        const found = releaseAuthorityOfTask(store, taskId);
-        const a = found?.authority ?? null;
-        if (a !== null && a.state === "merged") continue;
-        if (a !== null && a.state === "merge-reserved") {
-          // A merge already issued (running, or its outcome unknown) is genuinely in flight: it finishes through its own
-          // reconciliation. One only reserved, never issued, is stopped for good here, so it can't come back.
-          const issued = releaseOperations(store, a.id).some(op => op.kind === "merge" && (op.state === "running" || op.state === "unknown" || op.state === "succeeded"));
-          if (issued) {
-            // In flight: it reconciles on its own (merged finishes; failed goes back to deploying) — but the seal is
-            // withdrawn now, so a failed merge never regains the automatic approval, even with the setting back on.
-            withdraw(store, taskId, now);
-            continue;
-          }
-          store.handle.prepare("UPDATE release_authority SET state = 'revoked', ended_at = ?, ended_by = ?, rev = rev + 1 WHERE id = ? AND rev = ?")
-            .run(now.toISOString(), `${by}: automatic release approval turned off`, a.id, a.rev);
-          store.recordAction({ at: now.toISOString(), actor: by, repo: a.repo, taskId, runId: null, action: "release revoked", outcome: "revoked", source: "work", detail: `release ${a.id}: automatic release approval turned off before its merge was issued` });
-        } else if (a !== null && LIVE_RELEASE_STATES.includes(a.state)) revokeRelease(store, a.id, `${by}: automatic release approval turned off`, now);
-        unseal(store, taskId, now);
-        withdrawn.push(taskId);
-        store.enqueueNotification({ dedupeKey: `release-auto-withdrawn:${taskId}:${now.toISOString()}`, kind: "release-auto", subject: "Release needs your approval",
-          body: "Automatic release approval was turned off, so this release waits for a person's approval.", link: chatControlHref("task", taskId), source: { taskRef: store.lookupRef(taskId)!.id } }, now);
-      }
-    }
+    const withdrawn = auto ? [] : withdrawAutoApprovals(store, repo, by, now, "Automatic release approval was turned off");
     store.bumpWake();
     return { changed: true, withdrawn };
   });
-}
-
-/** Take back an automatic seal for good: the task asks a person again (its result, if any, is kept), and its evidence is
- * marked withdrawn, so no later reading — the setting turned on again included — lets it stand. */
-function unseal(store: Store, taskId: string, now: Date): void {
-  withdraw(store, taskId, now);
-  withdrawApproval(store, { where: "WHERE task_id = ? AND approval_basis IN ('auto-check', 'auto-green')", args: [taskId] },
-    { basisAfter: null, clearRoute: true, clearModeDigest: true });
-}
-
-/** Mark a task's automatic seal's evidence withdrawn for good (its seal row may stay while an issued merge reconciles). */
-function withdraw(store: Store, taskId: string, now: Date): void {
-  const sealedWith = store.handle.prepare("SELECT mode_digest FROM task_scope WHERE task_id = ? AND approval_basis IN ('auto-check', 'auto-green')").get(taskId)?.["mode_digest"];
-  if (typeof sealedWith === "string") store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: store.lookupRef(taskId)?.repo ?? null, taskId, runId: null, action: AUTO_WITHDRAWN_ACTION, outcome: sealedWith, source: "work" });
 }
 
 /** What every automatic seal needs before anything else: the setting on now, both choices made by the same approver, a task with its
@@ -439,16 +399,18 @@ export function sealAutoGreen(store: Store, input: {
     // Unknown is never "no retries" (eval-harness review 1, finding 3).
     if (standing.retried === null) return refuse("the release check's retry record can't be read (its report or receipt is missing or damaged), so whether anything passed only on a retry is unknown and a person decides");
     if (standing.retried.length > 0) return refuse(`the release check passed only on a retry (${standing.retried.slice(0, 3).join(", ")}${standing.retried.length > 3 ? ", …" : ""}), so a person decides`);
-    // Check earlier release attempts on this commit even across a replacement task.
-    const repeated = store.handle.prepare(`SELECT 1 FROM release_check_attempt a JOIN run r ON r.id = a.run
-      JOIN task_ref t ON t.id = r.task_ref JOIN task_scope s ON s.task_id = t.external_id
-      WHERE t.repo = ? AND t.backend = 'built-in' AND a.run <> ? AND (s.candidate = ? OR r.head_revision = ?) LIMIT 1`)
-      .get(facts.repo, run.id, input.candidate, input.candidate);
-    if (repeated || store.handle.prepare("SELECT 1 FROM run WHERE task_ref = ? AND role = 'builder' AND id <> ? LIMIT 1").get(facts.taskRef, run.id)) {
-      return refuse("The release check ran more than once");
-    }
+    // A replacement task cannot erase an earlier builder that stopped before recording its check or head.
+    const repeated = store.handle.prepare(`SELECT 1 FROM task_ref t JOIN task_scope s ON s.task_id = t.external_id
+      JOIN run r ON r.task_ref = t.id LEFT JOIN release_check_attempt a ON a.run = r.id
+      WHERE t.repo = ? AND t.backend = 'built-in' AND r.id <> ? AND r.role = 'builder'
+        AND (t.id = ? OR ((s.candidate = ? OR r.head_revision = ?)
+          AND (s.release_terms_json IS NOT NULL OR s.release_check_json IS NOT NULL OR a.run IS NOT NULL))) LIMIT 1`)
+      .get(facts.repo, run.id, facts.taskRef, input.candidate, input.candidate);
+    if (repeated) return refuse("The release check ran more than once");
     if (store.handle.prepare("SELECT status FROM run_check WHERE run = ?").get(run.id)?.["status"] !== "passed") return refuse("The release check didn’t pass");
-    if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND outcome = 'failed' LIMIT 1").get(input.taskId, RELEASE_CI_SEEN_ACTION)) {
+    if (store.handle.prepare(`SELECT 1 FROM task_ref t JOIN task_scope s ON s.task_id = t.external_id
+      JOIN action_ledger l ON l.task_id = s.task_id WHERE t.repo = ? AND t.backend = 'built-in' AND s.candidate = ?
+        AND l.action = ? AND l.outcome = 'failed' LIMIT 1`).get(facts.repo, input.candidate, RELEASE_CI_SEEN_ACTION)) {
       return refuse("A GitHub check failed earlier on this release");
     }
     const evidence = verificationEvidence(store, input.evidenceRoot, run.id);

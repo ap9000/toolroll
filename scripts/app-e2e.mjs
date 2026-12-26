@@ -5140,6 +5140,18 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
   const ref = rows(`SELECT id FROM task_ref WHERE external_id = '${id}'`)[0].id;
   const problems = [];
   try {
+    // Synthetic stale automatic approval on the held task. Turning Turbo off must reopen this same sheet.
+    await page.goto(`${base}/settings/project?repo=${encodeURIComponent(repo)}#turbo`);
+    await untilHydrated(page);
+    const turbo = page.locator("#turbo-mode");
+    const toggle = () => kitSave(page, turbo, { button: turbo.getByRole("switch"), password: w.passwords[auth[1]] });
+    await toggle();
+    await untilHydrated(page);
+    if (await turbo.getByRole("switch").getAttribute("aria-checked") !== "true") throw Error("Could not enable Turbo for the release");
+    sql(`UPDATE task_scope SET approved_at = '${new Date().toISOString()}', approved_by = '${auth[1]}',
+      approved_digest = digest, approval_basis = 'auto-check' WHERE task_id = '${id}'`);
+    await toggle();
+    if (await turbo.getByRole("switch").getAttribute("aria-checked") !== "false") throw Error("Could not turn Turbo off");
     // Desktop: the push's opaque locator lands on the sheet.
     await page.goto(`${base}/approve/${ref}`);
     await page.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });

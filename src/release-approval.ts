@@ -119,15 +119,20 @@ export function releaseApprovalCard(store: Store, taskId: string, options: { rea
   return { ok: true, card: { taskId, taskRef: ref.id, repo: ref.repo, scope, seal, card, terms, ci, passkeyReason: reason, refusal, approved, stopped, digest } };
 }
 
+/** The signed carry policy applies only to a person's approval. */
+export function releaseApprovalCarries(card: ReleaseApprovalCard): boolean {
+  return card.seal.kind === "terms" && card.seal.terms.policy.carry
+    && card.scope.approvalBasis !== "auto-check" && card.scope.approvalBasis !== "auto-green";
+}
+
 /** What approving does, in the sheet's and the CLI's words: the consequence, the check's access, and whether later
  * commits carry. */
 function releaseConsequence(card: ReleaseApprovalCard): string[] {
   const id = card.seal.identity;
-  const carries = card.seal.kind === "terms" && card.seal.terms.policy.carry;
   return [
     `Approving runs the release check on ${id.approvedSha.slice(0, 7)}, then deploys, merges, tags and publishes once GitHub CI and the check pass.`,
     ...(releaseAccessWords(id.access) === null ? [] : [releaseAccessWords(id.access)!]),
-    carries ? "Later commits that only change tests, docs or the changelog carry this approval." : "Every later commit asks again.",
+    releaseApprovalCarries(card) ? "Later commits that only change tests, docs or the changelog carry this approval." : "Every later commit asks again.",
   ];
 }
 
@@ -186,7 +191,7 @@ export function noteReleaseReady(store: Store, input: { taskId: string; now: Dat
     if (found === null || approvalOf(found.scope).approved || taskArchived(store, input.taskId)) return false;
     if (input.to === undefined && passkeyReason(store, found.scope) === null) {
       const optIn = releaseOptIn(store, found.ref.repo);
-      const reason = "why" in optIn ? optIn.why : found.seal.kind === "check" && found.seal.purpose.check === "deploy"
+      const reason = "why" in optIn ? optIn.why : found.seal.kind === "check" && found.seal.purpose.purpose === "main-release"
         ? "Releases from main need your approval" : "Toolroll couldn’t verify automatic approval for this release";
       recordPasskey(store, found.scope, found.ref.repo, reason, input.now);
     }
