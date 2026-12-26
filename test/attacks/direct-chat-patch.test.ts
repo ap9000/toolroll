@@ -10,6 +10,8 @@ const end = fence + "END OPENSSH PRIVATE KEY" + fence;
 const safe = "diff --git a/note b/note\n@@ -1 +1 @@\n-old\n+Round once\n";
 
 test.each([
+  ["private JWK", "", '+  "kty": "EC",\n+  "d": "' + "ab_C".repeat(10) + '"'],
+  ["private JWK edit outside the type's hunk", "", '-  "d": "' + "xy_1".repeat(10) + '",\n+  "d": "' + "zy_2".repeat(10) + '"'],
   ["OpenSSH tail", "", " " + end],
   ["PEM hunk context", fence + "BEGIN PRIVATE KEY" + fence, ""],
   ["PuTTY hunk context", "PuTTY-User-Key-File-2: ssh-rsa", ""],

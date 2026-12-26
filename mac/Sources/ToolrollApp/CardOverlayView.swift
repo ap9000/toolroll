@@ -37,8 +37,6 @@ private struct OverlayIrreversibleConfirmation: Identifiable {
 
 private struct OverlayStepUpPrompt: Identifiable {
     enum Kind {
-        case approveTask(WorkRow)
-        case acceptResult(WorkRow)
         case agentRequest(AgentRequest)
     }
     let id = UUID()
@@ -287,14 +285,6 @@ struct CardOverlayView: View {
 
     private func performStepUp(_ kind: OverlayStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
-        case .approveTask(let row):
-            await store.selectTask(row.id, recordHistory: false)
-            await store.approveSelectedTask(password: password)
-            return store.approvalPasswordPrompt
-        case .acceptResult(let row):
-            await store.selectTask(row.id, recordHistory: false)
-            await store.acceptSelectedResult()
-            return nil
         case .agentRequest(let req):
             let terms = await store.networkRequestTerms(for: req)
             let res = await store.approveAgentRequest(req, terms: terms, typedPassword: password)
@@ -577,7 +567,8 @@ struct CardOverlayView: View {
     }
 
     private func waitingTaskBody(_ row: WorkRow) -> some View {
-        let isResult = row.need?.state == "review" || row.word.lowercased().contains("ready") || row.word.lowercased().contains("review")
+        let action = store.overlayAction(for: row)
+        let isResult = action != .reviewPlan
         let question = resolvedQuestion(for: row)
         let stateLabel = question != nil ? "Question" : (isResult ? "Ready to review" : "Needs approval")
         let cleanAsk = (row.need?.ask ?? row.ask ?? row.detail).map { ApprovalPlanDigest.cleanFaceText($0) }
@@ -609,7 +600,7 @@ struct CardOverlayView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let ask = cleanAsk, !ask.isEmpty, question == nil {
+            if let ask = action.summary ?? cleanAsk, !ask.isEmpty, question == nil {
                 Text(ask)
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -617,8 +608,8 @@ struct CardOverlayView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if isResult {
-                let shots = store.selectedTaskId == row.id ? (store.taskResult?.screenshots ?? []) : []
+            if case .accept(let shown) = action {
+                let shots = store.taskResult?.screenshots ?? []
                 TaskBeforeAfterProofLoader(
                     store: store,
                     row: row,
@@ -626,12 +617,13 @@ struct CardOverlayView: View {
                     compact: true,
                     onPinNote: nil
                 )
+                .id(shown.receipt)
             }
 
             if let question {
                 questionOptionsSection(row: row, question: question)
             } else {
-                waitingActionButtons(row: row, isResult: isResult)
+                waitingActionButtons(row: row, action: action)
             }
         }
     }
@@ -666,62 +658,35 @@ struct CardOverlayView: View {
         .padding(.top, 2)
     }
 
-    private func waitingActionButtons(row: WorkRow, isResult: Bool) -> some View {
+    private func waitingActionButtons(row: WorkRow, action: OverlayTaskAction) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button {
-                    guard !actionBusy else { return }
-                    if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
-                        stepUpPrompt = OverlayStepUpPrompt(
-                            kind: isResult ? .acceptResult(row) : .approveTask(row),
-                            title: isResult ? "Confirm accept" : "Confirm approval",
-                            message: "Enter your password to continue.",
-                            confirmLabel: isResult ? "Accept result" : "Approve and build"
-                        )
-                        return
+                if case .accept(let shown) = action {
+                    ResultAcceptanceButton(store: store, shown: shown, label: "Accept result") { error in
+                        actionStatus = error
                     }
-                    actionBusy = true
-                    actionStatus = isResult ? "Accepting changes…" : "Approving…"
-                    Task {
-                        await store.selectTask(row.id, recordHistory: false)
-                        if isResult {
-                            await store.acceptSelectedResultFromCard()
-                        } else {
-                            await store.requestApprovalFromCard()
-                        }
-                        actionBusy = false
-                        if let prompt = store.approvalPasswordPrompt {
-                            actionStatus = nil
-                            stepUpPrompt = OverlayStepUpPrompt(
-                                kind: isResult ? .acceptResult(row) : .approveTask(row),
-                                title: isResult ? "Confirm accept" : "Confirm approval",
-                                message: prompt,
-                                confirmLabel: isResult ? "Accept result" : "Approve and build"
-                            )
-                        } else {
-                            actionStatus = nil
-                        }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .disabled(actionBusy)
+                } else if action == .reviewResult, store.selectedTaskId == row.id, store.shownResult(for: row.id) == nil {
+                    ReloadResultButton(store: store, task: row.id)
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .disabled(actionBusy)
+                } else {
+                    Button(action == .reviewPlan ? "Review plan" : "Review result") {
+                        controller.openMainWindow()
+                        Task { await store.reviewFromCard(row.id) }
                     }
-                } label: {
-                    Text(isResult ? "Accept result" : "Approve and build")
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .disabled(actionBusy)
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(actionBusy)
 
-                if isResult {
+                if action != .reviewPlan {
                     Button(showSendBackField ? "Cancel" : "Send back") {
                         showSendBackField.toggle()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(actionBusy)
                 }
-
-                Spacer()
-
-                Button("Open") {
-                    controller.openMainWindow(selectingTaskId: row.id)
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
 
             if showSendBackField {

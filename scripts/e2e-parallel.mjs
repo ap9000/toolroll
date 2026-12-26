@@ -51,7 +51,7 @@ const APP_GROUP_PRIORITY = [
   "stop", "maya", "direct-chat", "flows", "lead", "rosa", "memory",
 ];
 
-/** Order groups longest-first for known scripts when the caller did not specify --run-groups. */
+/** Order groups longest-first within the selected lane. */
 export function orderGroups(groups, scriptName) {
   if (scriptName !== "app") return groups;
   const rank = name => {
@@ -117,7 +117,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const empty = every && picked !== null ? picked.filter(one => !filtered.some(each => each.name === one)) : [];
   if (empty.length > 0) { console.error(`No ${journeys === "all" ? "" : `${journeys} `}journeys in ${empty.join(", ")}: every named group must run.`); process.exit(2); }
   const name = basename(script, ".mjs").replace(/-e2e$/, "");
-  const groups = picked === null ? orderGroups(filtered, name) : filtered;
+  // CI names the groups it owes. Sorting after validation preserves that exact set.
+  const groups = picked === null || journeys === "scripted" ? orderGroups(filtered, name) : filtered;
   if (groups.length === 0 && every) { console.error(`No ${journeys === "all" ? "" : `${journeys} `}journeys to run in ${picked === null ? "any group" : picked.join(", ")}: --every-group never passes empty.`); process.exit(2); }
   if (groups.length === 0) {
     checkResult({ kind: "journey-inventory", script: name, journeys, groups: [] });

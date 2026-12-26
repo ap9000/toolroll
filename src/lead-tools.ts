@@ -65,7 +65,7 @@ import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS 
 import type { VerifiedApprover } from "./principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
-import { readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
+import { readDisplayArtifact, readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, diffCacheOf, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
@@ -1267,7 +1267,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const seen = new Set([...(same ? prior.notes.map(one => one.id) : []), ...page.map(one => one.id)]);
       ctx.readResults?.set(snapshot.run, { step: ctx.step, snapshot: { ...snapshot, notes: snapshot.notes.filter(one => seen.has(one.id)) } });
       const artifact = ctx.store.artifactsFor(snapshot.run).find(one => one.id === snapshot.artifact)!;
-      const diff = readVerifiedArtifact(ctx.evidenceRoot!, artifact);
+      const diff = readDisplayArtifact(ctx.evidenceRoot!, artifact);
       const snippet = diff.ok ? diff.content.toString("utf8") : "";
       return { ok: true, body: { task: snapshot.task, root: snapshot.root, currentExecution: snapshot.execution,
         run: snapshot.run, title: snapshot.title, feedback: page, feedbackTotal: snapshot.notes.length,
@@ -1287,7 +1287,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (!found.ok) return found;
       const artifact = ctx.store.artifactsFor(found.run).find(one => one.kind === "terminal-diff");
       if (artifact === undefined) return { ok: true, body: { task: found.task, run: found.run, files: [], notice: "No saved diff for this result." } };
-      const read = readVerifiedArtifact(ctx.evidenceRoot!, artifact);
+      const read = readDisplayArtifact(ctx.evidenceRoot!, artifact);
       if (!read.ok) return { ok: false, message: "The saved changes could not be verified." };
       const files = patchFiles(read.content.toString("utf8"));
       const shortened = artifact.truncated ? "The saved diff was shortened when stored; later files may be missing." : null;

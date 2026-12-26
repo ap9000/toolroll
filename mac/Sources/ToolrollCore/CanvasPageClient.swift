@@ -190,6 +190,7 @@ extension ToolrollClient {
         struct ListReply: Decodable {
             struct Row: Decodable { let kind, id: String }
             let items: [Row]
+            let indexState: String?
         }
         struct ItemReply: Decodable {
             struct Detail: Decodable { let listing: CanvasListing }
@@ -198,7 +199,10 @@ extension ToolrollClient {
         guard project.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw CanvasImageError.malformed }
         let root = "/engine/library/items"
         let list = try await send(makeRequest(path: root + "?kind=canvas&project=" + project), as: ListReply.self, allowRedirects: false)
-        guard let item = list.items.first(where: { $0.kind == "canvas" }) else { return [] }
+        guard let item = list.items.first(where: { $0.kind == "canvas" }) else {
+            if list.indexState != nil { throw ToolrollClientError.refused("The library isn’t ready yet.") }
+            return []
+        }
         guard item.id.wholeMatch(of: /[a-zA-Z0-9_-]{1,100}/) != nil else { throw CanvasImageError.malformed }
         let path = root + "/" + item.id
         let reply = try await send(makeRequest(path: path), as: ItemReply.self, allowRedirects: false)

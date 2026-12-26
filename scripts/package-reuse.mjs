@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Trusted binary reuse for `.github/workflows/package-build.yml` on release tag pushes.
+ * Trusted binary reuse for `.github/workflows/package-build.yml` on tags and same-repository PRs to main.
  *
  * Most releases only change TypeScript, UI, docs, or one of the two Rust binaries (toolroll-tui / toolroll-engine),
  * yet `package-build.yml` spent ~8m20s rebuilding both Rust binaries from scratch on `macos-15-intel` (82% of
@@ -11,8 +11,9 @@
  * being released, downloads it safely, and re-verifies it natively on this runner before accepting it:
  *
  * Trust rules (fail closed to compiling from source on any mismatch, gap, or error):
- * 1. Only runs on `push` events where `ref` is a verified ancestor of `origin/main` (read through `deploy-git.mjs`,
- *    never trusting repository git config or transports). Pull requests and nightly schedules never reuse.
+ * 1. Tags prove ref is on origin/main. PRs run this helper from the event's main base, prove that base
+ *    is on origin/main, and require identical inputs there and at the head. Only published builds can
+ *    supply PR binaries. The head is checked out after this step. Nightly schedules never reuse.
  * 2. Only accepts artifacts from completed, successful runs in this exact repository (`repository` and
  *    `head_repository` both equal `--repo`) of:
  *      - `.github/workflows/publish.yml` (`event === "push"`) whose `head_sha` is an ancestor of `ref`;
@@ -40,7 +41,7 @@ import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, re
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, inflateRawSync } from "node:zlib";
-import { readGit, treeOf } from "./deploy-git.mjs";
+import { headOf, readGit, treeOf } from "./deploy-git.mjs";
 import { fetchGitHubApi, fetchGitHubPages } from "./release-verify.mjs";
 import { ENGINE_BINARY, bundledEngine, engineSelfCheckProblems, expectedContract } from "./engine-build.mjs";
 import { BINARY as TUI_BINARY, PLATFORMS, binaryProblems, bundled as bundledTui, selfCheckProblems } from "./tui-build.mjs";
@@ -148,6 +149,12 @@ export function inputFingerprint(entries, kind) {
     hash.update(`${one.mode} ${one.type} ${one.id} ${one.path}\n`);
   }
   return hash.digest("hex");
+}
+
+/** The base can self-check a PR binary only when its inputs, including the contract, are identical. */
+export function unchangedFingerprint(base, head, kind) {
+  const wanted = inputFingerprint(head, kind);
+  return wanted !== null && wanted === inputFingerprint(base, kind) ? wanted : null;
 }
 
 /** Whether a GitHub artifact 302 redirect target is an allowed HTTPS blob host (never sends credentials there). */
@@ -627,7 +634,7 @@ async function runCli(args) {
     return 0;
   }
   if (command !== "try") {
-    console.error("usage: package-reuse.mjs try --repo <owner/name> --ref <sha> --event <name> --platform <p> --tui-bin <dir> --tui-reports <dir> --engine-bin <dir> --engine-reports <dir> [--github-output <file>]");
+    console.error("usage: package-reuse.mjs try --repo <owner/name> --ref <sha> [--base <main sha>] --event <name> --platform <p> --tui-bin <dir> --tui-reports <dir> --engine-bin <dir> --engine-reports <dir> [--github-output <file>]");
     return 2;
   }
   const repo = flag(args, "repo") ?? "";
@@ -646,14 +653,17 @@ async function runCli(args) {
   };
   // Always fail closed (exit 0 with reused=false) on ineligible events, missing params, or transient errors so
   // package-build.yml cleanly falls back to compiling from source.
-  if (event !== "push" || !REPO.test(repo) || !SHA.test(ref) || !Object.hasOwn(PLATFORMS, platform)
+  const base = flag(args, "base") ?? "";
+  const pull = event === "pull_request" && SHA.test(base);
+  if ((!pull && event !== "push") || !REPO.test(repo) || !SHA.test(ref) || !Object.hasOwn(PLATFORMS, platform)
     || !tuiBin || !tuiReports || !engineBin || !engineReports) {
     console.error(`package-reuse: ineligible (event=${event}, platform=${platform}); building from source`);
     writeOutputs(false, false);
     return 0;
   }
   try {
-    const ancestors = readMainAncestors(root, ref, process.env);
+    if (pull && headOf(["-C", root], process.env) !== base) throw new Error("checkout does not match the PR base");
+    const ancestors = readMainAncestors(root, pull ? base : ref, process.env);
     const treeCache = new Map();
     const entriesOf = sha => {
       if (!treeCache.has(sha)) treeCache.set(sha, treeOf(["-C", root], sha, process.env));
@@ -662,8 +672,13 @@ async function runCli(args) {
     const fingerprintOfCommit = (sha, kind) => {
       try { return inputFingerprint(entriesOf(sha), kind); } catch { return null; }
     };
-    const tuiFp = fingerprintOfCommit(ref, "tui");
-    const engineFp = fingerprintOfCommit(ref, "engine");
+    const wanted = kind => pull ? unchangedFingerprint(entriesOf(base), entriesOf(ref), kind) : fingerprintOfCommit(ref, kind);
+    const tuiFp = wanted("tui");
+    const engineFp = wanted("engine");
+    if (pull && tuiFp === null && engineFp === null) {
+      writeOutputs(false, false);
+      return 0;
+    }
     const apiCache = new Map();
     const memoApi = path => {
       let pending = apiCache.get(path);
@@ -675,7 +690,7 @@ async function runCli(args) {
     };
     const [publishBody, bundleBody] = await Promise.all([
       memoApi(`repos/${repo}/actions/workflows/${WORKFLOW_META.publish.apiPath}/runs?status=success&per_page=20`),
-      memoApi(`repos/${repo}/actions/workflows/${WORKFLOW_META.bundle.apiPath}/runs?status=success&per_page=30`),
+      pull ? { workflow_runs: [] } : memoApi(`repos/${repo}/actions/workflows/${WORKFLOW_META.bundle.apiPath}/runs?status=success&per_page=30`),
     ]);
     const publishRuns = Array.isArray(publishBody?.workflow_runs) ? publishBody.workflow_runs : [];
     const bundleRuns = Array.isArray(bundleBody?.workflow_runs) ? bundleBody.workflow_runs : [];

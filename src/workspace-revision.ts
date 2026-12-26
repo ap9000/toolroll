@@ -120,6 +120,14 @@ export function workspaceWrittenTables(db: Database, afterRev: number, throughRe
   for (const commit of commits) for (const table of commit) out.add(table);
   return out;
 }
+/** Only in-process receipts and their own request audits. A gap, unknown
+ * statement or mixed commit must still refresh Work. Never authorizes a read. */
+export function onlyChatReceipts(db: Database, from: number, to: number): boolean {
+  const commits = workspaceCommitTables(db, from, to);
+  return commits !== null && commits.length > 0 && commits.every(tables =>
+    tables.size > 0 && [...tables].every(tag => tag === 'thread_read' || tag === 'action_ledger:chat-read'));
+}
+
 /** The service_cursor row a write that may move a task between projects also moves: a task's own placement or family
  * (task_ref), a project, or a write the reader can't place ('': a script). A reader limited to some projects may take a
  * snapshot one workspace revision behind only while this one stands still (work-snapshots.ts): a task moved out of
@@ -406,11 +414,15 @@ export function trackWorkspaceWrites(db: Database): Database {
     prepare(sql) {
       const statement = db.prepare(sql), { effect, tag } = effectOf(sql);
       if (effect.kind === 'none') return statement;
+      // Pin the parameter positions to insertAction's exact statement. Any
+      // different shape retains the general ledger tag and refreshes Work.
+      const audit = sql === "INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,?,?,?,?,?,?,?)";
       const run = <T>(body: () => T): T => effect.kind === 'write' ? measured(effect, tag, body) : (control(effect, () => { body(); }), undefined as T);
       return passThrough(statement, {
         run: (...params) => effect.kind !== 'write' ? runControl(effect, control, () => statement.run(...params))
           : effect.table === WITNESS_TABLE && !effect.quiet ? witnessWrite(sql, params, () => statement.run(...params))
-          : measured(effect, tag, () => statement.run(...params)),
+          : measured(effect, audit && params[2] === null && params[3] === null && params[4] === null
+            && params[5] === 'chat thread read' && params[7] === 'request' ? 'action_ledger:chat-read' : tag, () => statement.run(...params)),
         get: (...params) => run(() => statement.get(...params)),
         all: (...params) => run(() => statement.all(...params)),
       });

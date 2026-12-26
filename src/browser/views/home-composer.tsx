@@ -10,7 +10,7 @@ const transferFailed = "This tab couldn’t save your draft. Copy it into New ta
 
 /** One draft in this tab for this sign-in and project. New task owns filing, including project
  * selection, permissions and retry. Chat owns the receipt after a message leaves this box. */
-export function HomeComposer({ view, user }: { view: BrowserWorkView; user: string }) {
+export function HomeComposer({ view, user, phone }: { view: BrowserWorkView; user: string; phone: boolean }) {
   const csrf = useContext(FormToken);
   const project = view.project;
   const [text, setText] = useBrowserState(() => "", () => askDraft(csrf, project));
@@ -93,8 +93,8 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
   // A plain link still opens the task form if the workspace script never loads.
   if (!interactive) return <a className="k-link" href={view.list.newTask.href}>New task</a>;
   return <div className="so-home-ask">
-    <KComposer id="home" line label="Plan, ask, build" placeholder="Plan, ask, build…" value={text} textareaRef={box}
-      onChange={edit} onSend={() => void send()} maxRows={4} disabled={busy} sendDisabled={busy}
+    <KComposer id="home" line label="Plan, ask, build" placeholder={phone ? "Write…" : "Plan, ask, build…"} value={text} textareaRef={box}
+      onChange={edit} onSend={() => void send()} maxRows={phone ? 5 : 4} disabled={busy} sendDisabled={busy}
       sendLabel={ask ? "Ask the lead" : "Review new task"} error={error}
       note={error === transferFailed ? <a className="k-link" href={view.list.newTask.href} target="_blank" rel="noopener">Open New task</a>
         : error && ask ? <a className="k-link" href={href}>Open Chat</a> : null}

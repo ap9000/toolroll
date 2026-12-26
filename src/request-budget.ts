@@ -136,6 +136,7 @@ export class RequestBudget {
   private readonly flushMs: number;
   private readonly usage = new Map<string, Usage>();
   private lastFlush: number;
+  private lastCleanup = -Infinity;
 
   constructor(options: RequestBudgetOptions) {
     this.store = options.store;
@@ -215,8 +216,11 @@ export class RequestBudget {
     const now = this.clock();
     this.lastFlush = now;
     for (const [id, usage] of this.usage) if (usage.dirty) this.save(id, usage, now);
-    // Saved rows whose every count has expired are no use to anyone.
+    // Look for expired minute buckets once a minute, and wake the writer only when there are some.
+    if (now >= this.lastCleanup && now - this.lastCleanup < MINUTE) return;
+    this.lastCleanup = now;
     const cutoff = now - DAY - MINUTE;
+    if (!this.store.handle.prepare("SELECT 1 FROM request_budget_usage WHERE saved_at <= ? LIMIT 1").get(cutoff)) return;
     if (this.store.requestWriter) this.store.requestWriter.enqueue({ kind: "prune", cutoff });
     else this.store.handle.prepare("DELETE FROM request_budget_usage WHERE saved_at <= ?").run(cutoff);
   }

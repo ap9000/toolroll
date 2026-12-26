@@ -449,6 +449,9 @@ public final class WorkbenchStore {
     public private(set) var selectedTaskId: String?
     public private(set) var stepCards: StepCardsResponse?
     public private(set) var taskResult: TaskResultResponse? = nil
+    private var detailRead: UUID?
+    var loadingResult: Bool { detailRead != nil }
+    private(set) var isApproving = false
     public var taskOverview: TaskOverviewResponse? = nil
     public var pendingSendBackPrefill: String? = nil
     public private(set) var taskEvidenceImages: [String: Data] = [:]
@@ -467,7 +470,6 @@ public final class WorkbenchStore {
     private var lastLiveDiffFetchAt: [Int: Date] = [:]
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
-    public var approvalPasswordPrompt: String?
     public var approvalSecuritySettings: ApprovalSecuritySettings = .default
     public var requireApprovalConfirmation: Bool { approvalSecuritySettings.requireConfirmation }
     public private(set) var passwordSet: Bool? = nil
@@ -490,7 +492,7 @@ public final class WorkbenchStore {
         return .init(origin: activeProfile.origin, databasePath: db, account: activeProfile.account)
     }
 
-    private var canPrompt: Bool {
+    var canPrompt: Bool {
         loginTarget != nil && NSApp?.isActive == true && Bundle.main.bundleURL.pathExtension == "app"
             && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }
@@ -971,6 +973,7 @@ public final class WorkbenchStore {
                 await self.selectTask(taskId)
             }
         }
+        decideController.requiresResultConfirmation = { [weak self] in self?.requireApprovalConfirmation ?? true }
         decideController.onOpenCard = { [weak self] card in
             guard let self else { return }
             if let itemId = card.roadmapItemId {
@@ -979,7 +982,12 @@ public final class WorkbenchStore {
                 Task { await self.openFlowDecision(href: card.href) }
             } else if let taskId = card.taskId {
                 self.workspaceMode = .workbench
-                Task { await self.selectTask(taskId) }
+                if card.mainChoice?.actKind == "approve-plan" || card.mainChoice?.actKind == "accept-result" {
+                    let row = self.workRowsResponse.rows.first { card.id == "task:\($0.id)" }
+                    Task { await self.reviewFromCard(row?.id ?? taskId) }
+                } else {
+                    Task { await self.selectTask(taskId) }
+                }
             }
         }
         decideController.onMutated = { [weak self] in
@@ -4449,7 +4457,7 @@ public final class WorkbenchStore {
         localSessionCookie = (name, value, creds.origin)
     }
 
-    private func adoptConnectedLocalSession(_ creds: LocalSessionCredentials, silent: Bool) async {
+    func adoptConnectedLocalSession(_ creds: LocalSessionCredentials, silent: Bool) async {
         let localProf = ConnectionProfile(
             name: "local",
             origin: creds.origin,
@@ -4594,7 +4602,6 @@ public final class WorkbenchStore {
         selectedTaskId = nil
         selectedChatThreadId = nil
         approvalCard = nil
-        approvalPasswordPrompt = nil
         workRowsResponse = WorkRowsResponse()
         archivedRows = []
         presence = PresenceSnapshot()
@@ -4662,7 +4669,6 @@ public final class WorkbenchStore {
         resetTerminalWorkspaceState(for: client)
         selectedTaskId = nil
         approvalCard = nil
-        approvalPasswordPrompt = nil
         notice = nil
         await start()
     }
@@ -4690,7 +4696,6 @@ public final class WorkbenchStore {
             resetTerminalWorkspaceState(for: client)
             selectedTaskId = nil
             approvalCard = nil
-            approvalPasswordPrompt = nil
             notice = WorkbenchNotice(kind: .info, message: "Connected to \(profile.displayTitle) as \(profile.account).")
             await start()
         } catch {
@@ -4826,6 +4831,8 @@ public final class WorkbenchStore {
         selectedTerminalId = nil
         guard selectedTaskId != taskId || stepCards?.task.id != taskId else { return }
         selectedTaskId = taskId
+        stepCards = nil
+        diffResponse = nil
         taskViewMode = .activity
         detachHiddenTerminals()
         taskResult = nil
@@ -4845,7 +4852,6 @@ public final class WorkbenchStore {
         selectedDiffRunId = nil
         pendingTaskReviewComments = []
         approvalCard = nil
-        approvalPasswordPrompt = nil
         await loadSelectedTaskDetails(taskId: taskId)
         restartSSE()
     }
@@ -4974,6 +4980,7 @@ public final class WorkbenchStore {
     }
 
     public func loadSelectedTaskDetails(taskId: String) async {
+        guard selectedTaskId == taskId else { return }
         if activeProfile.isDemo {
             taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
             stepCards = DemoFixtures.steps(for: taskId, watch: demoWatch)
@@ -5021,6 +5028,9 @@ public final class WorkbenchStore {
         }
 
         guard let client else { return }
+        let read = UUID()
+        detailRead = read
+        defer { if detailRead == read { detailRead = nil } }
         async let stepsReq = client.fetchSteps(taskId: taskId)
         async let candsReq = client.fetchCandidates(taskId: taskId)
         async let diffReq = client.fetchDiff(taskId: taskId)
@@ -5028,7 +5038,13 @@ public final class WorkbenchStore {
         async let overviewReq = client.fetchTaskOverview(taskId: taskId)
 
         var activeLiveRun: Int? = nil
-        if let steps = try? await stepsReq {
+        let fetchedSteps = try? await stepsReq
+        guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
+        if let steps = fetchedSteps {
+            if let review = steps.review, review.run != taskResult?.run || review.receipt != stepCards?.review?.receipt {
+                taskResult = nil
+                clearResultDiff()
+            }
             stepCards = steps
             activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
@@ -5041,6 +5057,7 @@ public final class WorkbenchStore {
             selectedLiveRunId = targetRun
             if let runId = targetRun {
                 await pollLiveRunIncremental(runId: runId, includeDiff: false)
+                guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
                 if liveRunRecordsById[runId] == nil {
                     liveRunRecords = []
                 }
@@ -5055,32 +5072,41 @@ public final class WorkbenchStore {
             let needsApproval = steps.cards.contains(where: { $0.needsYou && $0.terms != nil })
                 || (selectedRow?.status == .needs && steps.review == nil && selectedRow?.need?.question == nil)
             if needsApproval && isLocalSession {
-                if let card = try? await client.fetchApprovalCard(taskId: taskId), card.digest != nil {
-                    approvalCard = card
-                } else {
-                    approvalCard = nil
-                }
+                let card = try? await client.fetchApprovalCard(taskId: taskId)
+                guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
+                approvalCard = card.flatMap { reviewablePlan($0, root: taskId) }
             } else {
                 approvalCard = nil
             }
         }
-        if let result = try? await resultReq {
-            if selectedTaskId == taskId {
-                taskResult = result
-            }
-        } else if selectedTaskId == taskId {
-            taskResult = nil
-        }
+        let fetchedResult = try? await resultReq
         let fetchedOverview = (try? await overviewReq) ?? nil
-        if selectedTaskId == taskId {
-            taskOverview = fetchedOverview
+        let fetchedCandidates = try? await candsReq
+        let fetchedDiff = try? await diffReq
+        guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
+        detailRead = nil
+        taskResult = fetchedResult
+        if let review = stepCards?.review {
+            func matches(_ task: String, _ run: Int?) -> Bool {
+                run == review.run && (task == taskId || task == fetchedSteps?.task.id)
+            }
+            if fetchedSteps == nil || fetchedResult.map({ matches($0.task, $0.run) }) != true {
+                taskResult = nil
+            }
+            let diff = fetchedDiff.flatMap { matches($0.task, $0.run) ? $0 : nil }
+            if fetchedDiff?.run != nil && diff == nil { taskResult = nil }
+            if taskResult == nil || diff == nil || diffResponse?.run != review.run || selectedDiffRunId != nil {
+                clearResultDiff()
+            }
+            if taskResult != nil { diffResponse = diff }
+        } else if let fetchedDiff {
+            diffResponse = fetchedDiff
         }
-        if let cands = try? await candsReq { candidatesResponse = cands }
-        if let diff = try? await diffReq {
-            diffResponse = diff
-        }
+        taskOverview = fetchedOverview
+        if let fetchedCandidates { candidatesResponse = fetchedCandidates }
         if let runId = activeLiveRun {
             await refreshLiveRunDiff(runId: runId, force: true)
+            guard selectedTaskId == taskId, self.client === client else { return }
         } else {
             liveRunDiff = nil
         }
@@ -5116,8 +5142,6 @@ public final class WorkbenchStore {
             }
             inspectorTab = .lead
             isInspectorVisible = true
-        case "accept":
-            await acceptSelectedResultFromCard()
         case "settings-agents":
             showSettings(.agents)
         case "retry":
@@ -5236,6 +5260,14 @@ public final class WorkbenchStore {
         return Array(Set(all)).sorted()
     }
 
+    private func clearResultDiff() {
+        diffResponse = nil
+        selectedDiffRunId = nil
+        selectedDiffPath = nil
+        selectedDiffFile = nil
+        liveRunDiff = nil
+    }
+
     public func selectDiffRun(_ runId: Int?) async {
         selectedDiffRunId = runId
         if activeProfile.isDemo {
@@ -5244,6 +5276,7 @@ public final class WorkbenchStore {
         guard let client, let taskId = selectedTaskId else { return }
         do {
             let diff = try await client.fetchDiff(taskId: taskId, runId: runId)
+            guard selectedTaskId == taskId, selectedDiffRunId == runId, self.client === client else { return }
             diffResponse = diff
             if let current = selectedDiffPath, diff.files.contains(where: { $0.path == current }) {
                 await selectDiffFile(path: current)
@@ -5317,129 +5350,128 @@ public final class WorkbenchStore {
            let live = liveRunDiff,
            let runId = live.run ?? stepCards?.liveRun {
             let fileIndex = live.files.first(where: { $0.path == path })?.fileIndex ?? 0
-            if let liveFile = try? await client.fetchLiveRunDiffFile(runId: runId, fileIndex: fileIndex) {
+            let liveFile = try? await client.fetchLiveRunDiffFile(runId: runId, fileIndex: fileIndex)
+            guard selectedTaskId == taskId, selectedDiffPath == path, self.client === client,
+                  isShowingLiveRunDiff, (liveRunDiff?.run ?? stepCards?.liveRun) == runId else { return }
+            if let liveFile {
                 selectedDiffFile = liveFile
                 return
             }
         }
         let fileIndex = diffResponse?.files.first(where: { $0.path == path })?.fileIndex ?? 0
         do {
-            selectedDiffFile = try await client.fetchDiffFile(taskId: taskId, fileIndex: fileIndex, runId: diffResponse?.run)
+            let run = diffResponse?.run
+            let file = try await client.fetchDiffFile(taskId: taskId, fileIndex: fileIndex, runId: run)
+            guard selectedTaskId == taskId, selectedDiffPath == path, self.client === client, diffResponse?.run == run else { return }
+            selectedDiffFile = file
         } catch {
+            guard selectedTaskId == taskId, selectedDiffPath == path else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
-    public func requestApprovalFromCard(note: String = "") async {
-        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedNote.isEmpty, let taskId = selectedTaskId {
-            await steerTask(taskId: taskId, note: trimmedNote)
-        }
-        if requireApprovalConfirmation {
-            if isTouchIDEnabled {
-                await approveSelectedTaskWithTouchID()
-            } else {
-                approvalPasswordPrompt = "Confirm with your password to approve."
-            }
-            return
-        }
-        await approveSelectedTask(password: "")
+    static let planChangedWords = "The plan changed. Review it, then approve."
+
+    private func reviewablePlan(_ card: ApprovalCard, root: String) -> ApprovalCard? {
+        guard card.task == (stepCards?.task.id ?? root), card.task == root || stepCards?.task.root == root,
+              card.digest?.isEmpty == false, card.nonce?.isEmpty == false,
+              card.terms.contains(where: { !$0.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
+        return card
     }
 
-    public func acceptSelectedResultFromCard() async {
-        if requireApprovalConfirmation {
-            if isTouchIDEnabled {
-                let title = selectedRow?.title ?? selectedTaskId ?? "this task"
-                guard await unlockPasswordWithTouchID(reason: "Accept changes for \(title)") != nil else { return }
-                await acceptSelectedResult()
-            } else {
-                approvalPasswordPrompt = "Confirm with your password to merge or accept changes."
-            }
-            return
+    func stillShowing(_ pressed: ShownPlan) -> Bool {
+        guard selectedTaskId == pressed.root, client === pressed.client,
+              let current = approvalCard, current.task == pressed.card.task,
+              current.task == (stepCards?.task.id ?? pressed.root),
+              current.digest == pressed.card.digest, current.terms == pressed.card.terms else {
+            notice = WorkbenchNotice(kind: .refusal, message: Self.planChangedWords)
+            return false
         }
-        await acceptSelectedResult()
+        return true
     }
 
-    public func approveSelectedTask(password: String = "") async {
-        guard let rootTaskId = selectedTaskId else { return }
-        let queryTaskId = stepCards?.task.id ?? rootTaskId
+    func reviewSelectedPlan(task: String) async {
+        guard selectedTaskId == task, let client else { return }
+        do {
+            let card = try await client.fetchApprovalCard(taskId: stepCards?.task.id ?? task)
+            guard selectedTaskId == task, self.client === client else { return }
+            guard let plan = reviewablePlan(card, root: task) else {
+                notice = WorkbenchNotice(kind: .refusal, message: card.problem ?? "No plan is available to review.")
+                return
+            }
+            approvalCard = plan
+        } catch {
+            guard selectedTaskId == task, self.client === client else { return }
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    func requestApprovalFromCard(_ pressed: ShownPlan, note: String = "", password: String? = nil) async -> (noteSent: Bool, prompt: String?) {
+        guard !isApproving, stillShowing(pressed), busyLabel == nil else { return (false, nil) }
+        isApproving = true
+        defer { isApproving = false }
+        var proof = password ?? ""
+        if proof.isEmpty && (requireApprovalConfirmation || approvalCard?.problem != nil) {
+            let title = selectedRow?.title ?? pressed.root
+            let unlocked = await unlockPasswordWithTouchID(reason: "Approve plan for \(title)")
+            guard stillShowing(pressed) else { return (false, nil) }
+            guard let unlocked, !unlocked.isEmpty else { return (false, "Confirm with your password to approve.") }
+            proof = unlocked
+        }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            guard await steerTask(taskId: pressed.card.task, note: trimmed) else { return (false, nil) }
+            guard stillShowing(pressed) else { return (true, nil) }
+        }
+        return (!trimmed.isEmpty, await approveSelectedTask(pressed, password: proof))
+    }
+
+    @discardableResult
+    func approveSelectedTask(_ pressed: ShownPlan, password: String) async -> String? {
+        guard stillShowing(pressed), let digest = pressed.card.digest, let nonce = approvalCard?.nonce else { return nil }
+        if requireApprovalConfirmation && password.isEmpty { return "Confirm with your password to approve." }
+        let task = pressed.card.task
         busyLabel = "Approving plan…"
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
-            demoApprovedTasks.insert(rootTaskId)
+            demoApprovedTasks.insert(pressed.root)
             approvalCard = nil
-            approvalPasswordPrompt = nil
-            notice = WorkbenchNotice(kind: .info, message: "Approved plan for \(rootTaskId). Build started.")
+            notice = WorkbenchNotice(kind: .info, message: "Approved plan for \(pressed.root). Build started.")
             await refreshAll()
-            return
+            return nil
         }
 
-        guard let client else { return }
+        guard let client else { return nil }
+        func refreshNonce() async throws -> String? {
+            let fresh = try await client.fetchApprovalCard(taskId: task)
+            guard stillShowing(pressed) else { return nil }
+            approvalCard = reviewablePlan(fresh, root: pressed.root)
+            guard stillShowing(pressed) else { return nil }
+            return fresh.nonce
+        }
         do {
-            var card: ApprovalCard
-            if let existing = approvalCard,
-               (existing.task == queryTaskId || existing.task == rootTaskId),
-               existing.digest != nil,
-               existing.nonce != nil {
-                card = existing
-            } else {
-                card = try await client.fetchApprovalCard(taskId: queryTaskId)
-                approvalCard = card
-            }
-            guard let shownDigest = card.digest, let nonce = card.nonce else {
-                notice = WorkbenchNotice(kind: .refusal, message: card.problem ?? "No pending approval on this task.")
-                return
-            }
-
+            let reply: String
             do {
-                let reply = try await client.approveTask(taskId: card.task, digest: shownDigest, nonce: nonce, password: password)
-                approvalPasswordPrompt = nil
-                approvalCard = nil
-                notice = WorkbenchNotice(kind: .info, message: reply)
-                await refreshAll()
+                reply = try await client.approveTask(taskId: task, digest: digest, nonce: nonce, password: password)
             } catch let err as ToolrollClientError where err.localizedDescription.localizedCaseInsensitiveContains("stale") {
-                let fresh = try await client.fetchApprovalCard(taskId: queryTaskId)
-                approvalCard = fresh
-                if let freshDigest = fresh.digest, let freshNonce = fresh.nonce, freshDigest == shownDigest {
-                    let reply = try await client.approveTask(taskId: fresh.task, digest: freshDigest, nonce: freshNonce, password: password)
-                    approvalPasswordPrompt = nil
-                    approvalCard = nil
-                    notice = WorkbenchNotice(kind: .info, message: reply)
-                    await refreshAll()
-                } else {
-                    notice = WorkbenchNotice(kind: .refusal, message: "Plan terms changed — review the refreshed plan and click Approve & Build again.")
-                }
+                guard let fresh = try await refreshNonce(), stillShowing(pressed) else { return nil }
+                reply = try await client.approveTask(taskId: task, digest: digest, nonce: fresh, password: password)
             }
-        } catch let error as ToolrollClientError where handleSignInRefusal(error) {
-        } catch ToolrollClientError.passwordRequired(let msg) {
-            approvalPasswordPrompt = msg
-            if let fresh = try? await client.fetchApprovalCard(taskId: queryTaskId) {
-                approvalCard = fresh
+            if selectedTaskId == pressed.root, self.client === client, approvalCard?.digest == digest, approvalCard?.task == task {
+                approvalCard = nil
             }
-        } catch {
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
-            if let fresh = try? await client.fetchApprovalCard(taskId: queryTaskId), fresh.digest != nil {
-                approvalCard = fresh
-            }
-        }
-    }
-
-    public func acceptSelectedResult() async {
-        guard let taskId = stepCards?.task.id ?? selectedTaskId,
-              let review = stepCards?.review
-        else { return }
-        busyLabel = "Accepting result…"
-        defer { busyLabel = nil }
-
-        guard let client else { return }
-        do {
-            let reply = try await client.acceptResult(taskId: taskId, runId: review.run, receipt: review.receipt)
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
+        } catch let error as ToolrollClientError where handleSignInRefusal(error) {
         } catch {
+            guard stillShowing(pressed) else { return nil }
+            _ = try? await refreshNonce()
+            guard stillShowing(pressed) else { return nil }
+            if case ToolrollClientError.passwordRequired(let words) = error { return words }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
+        return nil
     }
 
     public func sendBackSelectedResult(note: String) async {
@@ -6865,12 +6897,15 @@ public final class WorkbenchStore {
         """
     }
 
-    public func steerTask(taskId: String, note: String) async {
+    @discardableResult
+    public func steerTask(taskId: String, note: String) async -> Bool {
         let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
         do {
             try await deliverSteer(taskId: taskId, note: note, run: run, key: DirectChatDateParser.makeHex32RequestId())
+            return true
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            return false
         }
     }
 
@@ -6900,7 +6935,9 @@ public final class WorkbenchStore {
         guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
         let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: run, key: key)
         notice = WorkbenchNotice(kind: .info, message: reply)
-        if selectedTaskId == taskId { await loadSelectedTaskDetails(taskId: taskId) }
+        if let root = selectedTaskId, root == taskId || stepCards?.task.id == taskId {
+            await loadSelectedTaskDetails(taskId: root)
+        }
     }
 
     public func pingApproval(taskId: String) async {
@@ -7970,12 +8007,6 @@ public final class WorkbenchStore {
     }
 
     static let reconnectedWords = "Toolroll reconnected while you confirmed. Nothing was sent; try again."
-
-    public func approveSelectedTaskWithTouchID() async {
-        let title = selectedRow?.title ?? selectedTaskId ?? "this task"
-        guard let pw = await unlockPasswordWithTouchID(reason: "Approve plan for \(title)") else { return }
-        await approveSelectedTask(password: pw)
-    }
 
     public func refreshAgentRequests(notifyNew: Bool = true) {
         guard !activeProfile.isDemo, let dbPath = resolvedLocalDatabasePath else {

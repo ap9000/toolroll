@@ -24,8 +24,7 @@ private struct CockpitIrreversibleConfirmation: Identifiable {
 
 private struct CockpitStepUpPrompt: Identifiable {
     enum Kind {
-        case approvePlan
-        case acceptResult
+        case approvePlan(ShownPlan)
         case worktreeSetup(repoPath: String, command: String)
     }
     let id = UUID()
@@ -129,16 +128,6 @@ public struct TaskCockpitView: View {
             questionNote = ""
             acceptedAnswer = nil
         }
-        .onChange(of: store.approvalPasswordPrompt) { _, newPrompt in
-            if let prompt = newPrompt, !prompt.isEmpty, stepUpPrompt == nil {
-                stepUpPrompt = CockpitStepUpPrompt(
-                    kind: .approvePlan,
-                    title: "Confirm approval",
-                    message: prompt,
-                    confirmLabel: "Approve and build"
-                )
-            }
-        }
         .onChange(of: store.composerFocusTick) { _, _ in
             steerFocused = true
         }
@@ -163,9 +152,9 @@ public struct TaskCockpitView: View {
                 message: prompt.message,
                 confirmLabel: prompt.confirmLabel,
                 onTouchID: store.isTouchIDEnabled ? {
-                    guard let pw = await store.unlockPasswordWithTouchID(reason: prompt.title) else {
-                        return "Cancelled."
-                    }
+                    let unlocked = await store.unlockPasswordWithTouchID(reason: prompt.title)
+                    if case .approvePlan(let pressed) = prompt.kind, !store.stillShowing(pressed) { return nil }
+                    guard let pw = unlocked else { return "Cancelled." }
                     return await performCockpitStepUp(prompt.kind, password: pw)
                 } : nil,
                 onSubmitPassword: { pw in
@@ -173,9 +162,6 @@ public struct TaskCockpitView: View {
                 }
             )
             .dismissSheetOnOutsideClick()
-            .onDisappear {
-                store.approvalPasswordPrompt = nil
-            }
         }
         .alert(
             confirmIrreversible.map { "“\($0.option.label)” can't be undone" } ?? "Confirm answer",
@@ -277,6 +263,9 @@ public struct TaskCockpitView: View {
                             resultReviewCard(row: row, review: review)
                                 .id("review-card")
                         }
+                        if store.stepCards == nil && (row.group == "review" || row.need?.ask == "review") {
+                            ReloadResultButton(store: store, task: row.id)
+                        }
 
                         if let card = store.approvalCard {
                             inAppApprovalCard(row: row, card: card)
@@ -292,7 +281,7 @@ public struct TaskCockpitView: View {
                         } else if movedInfo(for: row) == nil,
                                   row.status == .needs,
                                   question(of: row) == nil,
-                                  store.stepCards?.review == nil,
+                                  store.stepCards?.review == nil, row.group != "review", row.need?.ask != "review",
                                   store.taskResult?.report == nil,
                                   store.stepCards?.planStopped == nil {
                             fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
@@ -338,12 +327,8 @@ public struct TaskCockpitView: View {
 
     private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
-        case .approvePlan:
-            await store.approveSelectedTask(password: password)
-            return store.approvalPasswordPrompt
-        case .acceptResult:
-            await store.acceptSelectedResult()
-            return nil
+        case .approvePlan(let pressed):
+            return await submitPlan(pressed, password: password)
         case .worktreeSetup(let repoPath, let command):
             let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
             return res.ok ? nil : res.message
@@ -926,14 +911,12 @@ public struct TaskCockpitView: View {
 
             OverviewActionFlowLayout(spacing: 8) {
                 ForEach(steps) { step in
-                    Button {
+                    Group {
                         if step.kind == "accept" {
-                            triggerAcceptFromCard()
+                            acceptButton(row, label: step.label)
                         } else {
-                            Task { await store.handleOverviewNextStep(step, taskId: row.id) }
+                            Button(step.label) { Task { await store.handleOverviewNextStep(step, taskId: row.id) } }
                         }
-                    } label: {
-                        Text(step.label)
                     }
                     .buttonStyle(KitButtonStyle(step.primary ? .primary : .ghost, compact: true))
                     .help(step.description)
@@ -974,46 +957,35 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private var primaryReviewActionLabel: String {
-        if let pr = store.candidatesResponse?.candidates.first(where: { $0.publication?.prNumber != nil })?.publication?.prNumber {
-            return "Merge PR #\(pr)"
+    @ViewBuilder
+    private func acceptButton(_ row: WorkRow, label: String = "Accept result", blocked: Bool = false) -> some View {
+        if let shown = store.shownResult(for: row.id) {
+            ResultAcceptanceButton(store: store, shown: shown, label: label)
+                .disabled(blocked)
+        } else {
+            ReloadResultButton(store: store, task: row.id)
         }
-        return "Accept result"
     }
 
-    private func triggerApproveFromCard() {
+    private func submitPlan(_ pressed: ShownPlan, password: String? = nil) async -> String? {
         let note = approvalAddNote
-        approvalAddNote = ""
-        if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
-            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, let taskId = store.selectedTaskId {
-                Task { await store.steerTask(taskId: taskId, note: trimmed) }
-            }
-            stepUpPrompt = CockpitStepUpPrompt(
-                kind: .approvePlan,
-                title: "Confirm approval",
-                message: "Enter your password to approve and start building.",
-                confirmLabel: "Approve and build"
-            )
-            return
-        }
-        Task { await store.requestApprovalFromCard(note: note) }
+        let reply = await store.requestApprovalFromCard(pressed, note: note, password: password)
+        guard store.selectedTaskId == pressed.root else { return nil }
+        if reply.noteSent && approvalAddNote == note { approvalAddNote = "" }
+        return reply.prompt
     }
 
-    private func triggerAcceptFromCard() {
-        if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
-            stepUpPrompt = CockpitStepUpPrompt(
-                kind: .acceptResult,
-                title: "Confirm \(primaryReviewActionLabel.lowercased())",
-                message: "Enter your password to confirm.",
-                confirmLabel: primaryReviewActionLabel
-            )
-            return
+    private func triggerApproveFromCard(_ pressed: ShownPlan) {
+        Task {
+            if let prompt = await submitPlan(pressed), store.stillShowing(pressed) {
+                stepUpPrompt = CockpitStepUpPrompt(kind: .approvePlan(pressed), title: "Confirm approval",
+                                                   message: prompt, confirmLabel: "Approve and build")
+            }
         }
-        Task { await store.acceptSelectedResultFromCard() }
     }
 
     private func inAppApprovalCard(row: WorkRow, card: ApprovalCard) -> some View {
+        let pressed = ShownPlan(root: row.id, card: card, client: store.client)
         let digest = ApprovalPlanDigest.parse(from: card.terms)
         let visibleChecks = showFullApprovalChecks ? digest.checks : Array(digest.checks.prefix(5))
         let hiddenCheckCount = max(0, digest.checks.count - 5)
@@ -1212,6 +1184,7 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 TextField("Anything to add?", text: $approvalAddNote)
+                    .disabled(store.busyLabel != nil || store.isApproving)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1221,8 +1194,11 @@ public struct TaskCockpitView: View {
                     .onSubmit {
                         let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        approvalAddNote = ""
-                        Task { await store.steerTask(taskId: row.id, note: trimmed) }
+                        let draft = approvalAddNote
+                        Task {
+                            if store.stillShowing(pressed), await store.steerTask(taskId: pressed.card.task, note: trimmed),
+                               store.selectedTaskId == row.id, approvalAddNote == draft { approvalAddNote = "" }
+                        }
                     }
 
                 Button("Not now") {
@@ -1237,13 +1213,14 @@ public struct TaskCockpitView: View {
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 } else {
                     Button {
-                        triggerApproveFromCard()
+                        triggerApproveFromCard(pressed)
                     } label: {
                         Text("Approve and build")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .disabled(store.busyLabel != nil)
                 }
             }
         }
@@ -1288,8 +1265,8 @@ public struct TaskCockpitView: View {
                 .lineLimit(2)
             Spacer(minLength: 8)
             if store.canApproveInApp {
-                Button("Approve and build") {
-                    triggerApproveFromCard()
+                Button("Review plan") {
+                    Task { await store.reviewSelectedPlan(task: taskId) }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
             } else {
@@ -1377,12 +1354,9 @@ public struct TaskCockpitView: View {
                         sendBackOpen.toggle()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    Button("Accept report") {
-                        triggerAcceptFromCard()
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(!review.accept.blockers.isEmpty)
+                    acceptButton(row, label: "Accept report", blocked: !review.accept.blockers.isEmpty)
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .keyboardShortcut(.return, modifiers: [.command])
                 }
             }
 
@@ -1426,7 +1400,7 @@ public struct TaskCockpitView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let summary = report.summary, !summary.isEmpty {
+                if let summary = result.reviewSummary, !summary.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Summary")
                             .font(.headline)
@@ -1572,8 +1546,8 @@ public struct TaskCockpitView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let handoff = result.handoff {
-                    Text(ApprovalPlanDigest.cleanFaceText(handoff.conclusion))
+                if store.stepCards?.review != nil || result.reviewSummary?.isEmpty == false {
+                    Text(result.summaryWords)
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
                         .lineSpacing(3.5)
@@ -1589,6 +1563,7 @@ public struct TaskCockpitView: View {
                 compact: false,
                 onPinNote: review != nil ? { sendBackOpen = true } : nil
             )
+            .id(result.run)
 
             if result.screenshots.count == 1,
                let onlyShot = result.screenshots.first,
@@ -1737,11 +1712,9 @@ public struct TaskCockpitView: View {
                     }
 
                     if review != nil {
-                        Button(primaryReviewActionLabel) {
-                            triggerAcceptFromCard()
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        .keyboardShortcut(.return, modifiers: [.command])
+                        acceptButton(row)
+                            .buttonStyle(KitButtonStyle(.primary, compact: true))
+                            .keyboardShortcut(.return, modifiers: [.command])
                     }
                 }
             }
@@ -1788,6 +1761,10 @@ public struct TaskCockpitView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let result = store.taskResult {
+                Text(result.summaryWords).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
 
             TaskBeforeAfterProofLoader(
                 store: store,
@@ -1880,11 +1857,9 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
-                Button(primaryReviewActionLabel) {
-                    triggerAcceptFromCard()
-                }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .keyboardShortcut(.return, modifiers: [.command])
+                acceptButton(row)
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .keyboardShortcut(.return, modifiers: [.command])
             }
         }
         .padding(16)

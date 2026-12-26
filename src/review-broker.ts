@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fence } from "./brief-fence.js";
 import { readBoundedHttpBody } from "./broker-body.js";
+import { reviewText } from "./review-diff.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
 import { toolLauncherPath, type ToolLaunchArgs } from "./project-tools.js";
@@ -202,7 +203,7 @@ function redactAndFence(text: string): string {
 const okText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }] });
 const errText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: ReadonlyMap<string, string>): ReviewBrokerToolDef[] {
+export function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: ReadonlyMap<string, string>): ReviewBrokerToolDef[] {
   let totalReadBytes = 0;
 
   const readRepoFile: ReviewBrokerToolDef = {
@@ -232,7 +233,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: R
       if (!read.ok) return errText(read.reason);
       if (read.bytes.includes(0)) return errText(`"${rel}" appears to be a binary file.`);
       totalReadBytes += read.bytes.length;
-      const allLines = read.bytes.toString("utf8").split("\n");
+      const allLines = reviewText(read.bytes.toString("utf8")).split("\n");
       const slice = allLines.slice(startLine - 1, startLine - 1 + maxLines);
       const numbered = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");
       const note = read.truncated || startLine - 1 + maxLines < allLines.length
@@ -343,7 +344,7 @@ function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: R
           const text = read.bytes.toString("utf8");
           if (!text.includes(query)) continue;
           const relPath = relative(realRoot, child).split(sep).join("/");
-          const lines = text.split("\n");
+          const lines = reviewText(text).split("\n");
           for (let i = 0; i < lines.length && matches.length < maxMatches && outBytes < MAX_SEARCH_OUTPUT_BYTES; i++) {
             const line = lines[i]!;
             if (!line.includes(query)) continue;

@@ -229,6 +229,12 @@ describe("runOperateAs", () => {
     const consoleAccess = { visible: () => true, admissionList: () => [B], managedRepos: () => [B] };
     expect(await runOperateAs(["read", "page:notes", "--json"], { principal: samRead, store, write, consoleAccess, options: { now: NOW } })).toBe(1);
     expect(last()).toMatchObject({ reason: "not-found" });
+    for (const alias of ["thread:project:" + A, "thread:task:" + taskA]) {
+      expect(await as(samRead, ["read", alias, "--json"])).toBe(0);
+      expect(last()).toMatchObject({ state: "idle", items: [] });
+      expect.soft(await as(samRead, ["wait", "--for", alias + ":idle", "--timeout", "0", "--json"]), alias).toBe(0);
+      expect.soft(last()).toMatchObject({ state: "idle" });
+    }
     const { thread } = store.openLeadThread(alex.account, "private", NOW);
     const key = "thread:lead:" + thread.id;
     store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: "Private reply" }, NOW);

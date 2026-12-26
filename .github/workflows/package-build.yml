@@ -64,31 +64,35 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
     env:
+      # Read only the pinned main checkout with the token. Forks go straight to a source build.
+      PR_REUSE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha == inputs.ref && github.event.pull_request.base.sha != '' }}
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.PR_REUSE == 'true' && github.event.pull_request.base.sha || inputs.ref }}
+          fetch-depth: ${{ env.PR_REUSE == 'true' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24.22"
-      # On release tag pushes only (never pull_request or nightly schedule): reuse a binary already built by
-      # package-build.yml from a verified ancestor on main (or proven squash-merged PR tree) when every build input
-      # matches blob-for-blob, then re-sign (macOS) and natively self-check it here before accepting. Fails closed to
-      # compiling from source on any mismatch or error.
-      - name: Reuse verified binaries from trusted main build (tag push only)
+      # The main checkout includes the PR head as Git objects only. Check both fingerprints
+      # before using a published binary. Tags also allow proven squash merges as before.
+      - name: Reuse verified binaries from trusted main build
         id: reuse
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ env.PR_REUSE == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref }}
           EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -f "$(git rev-parse --git-dir)/shallow" ]; then
+          if [ "$EVENT" = pull_request ]; then
+            test "$GITHUB_BASE_REF" = main
+          elif [ -f "$(git rev-parse --git-dir)/shallow" ]; then
             # Deeper than package-reuse's ANCESTOR_LIMIT (100): its first-parent walk must not reach the shallow edge.
             if ! git fetch --quiet --depth=250 origin +refs/heads/main:refs/remotes/origin/main \
               || ! git merge-base --is-ancestor "$REF" refs/remotes/origin/main 2>/dev/null; then
@@ -107,7 +111,7 @@ jobs:
           fi
           node scripts/package-reuse.mjs try \
             --repo "$GITHUB_REPOSITORY" \
-            --ref "$REF" \
+            --ref "$REF" --base "$BASE_SHA" \
             --event "$EVENT" \
             --platform "$PLATFORM" \
             --tui-bin "$RUNNER_TEMP/workbench/bin" \
@@ -115,6 +119,12 @@ jobs:
             --engine-bin "$RUNNER_TEMP/engine/bin" \
             --engine-reports "$RUNNER_TEMP/engine/reports" \
             --github-output "$GITHUB_OUTPUT"
+      - id: candidate
+        if: ${{ env.PR_REUSE == 'true' }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
         if: ${{ steps.reuse.outputs.tui_reused != 'true' || steps.reuse.outputs.engine_reused != 'true' }}
         run: |

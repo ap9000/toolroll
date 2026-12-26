@@ -5,8 +5,18 @@ import { join } from "node:path";
 export async function checkProjectMemory({ page, repo, db, base, until, out, cli, auth }, phone) {
   // Standalone runs start with a runner registration. Seed the Console project without a task.
   const { openStore } = await import("../dist/store.js");
+  const { recordDecision } = await import("../dist/project-memory.js");
   const store = openStore(db);
-  try { if (!store.listProjects().some(p => p.path === repo)) store.upsertProject(repo, "Shop", new Date()); }
+  // Synthetic history in the isolated project. The next decision crosses the export boundary.
+  const actor = auth[auth.indexOf("--as") + 1];
+  const oldest = "Keep the original receipt number on returns";
+  try {
+    if (!store.listProjects().some(p => p.path === repo)) store.upsertProject(repo, "Shop", new Date());
+    for (let i = 0; i < 200; i++) {
+      const claim = i === 0 ? oldest : `Keep the tax rate for receipt series ${i} with each sale`;
+      recordDecision(store, { repo, actor, draft: { claim, why: "Refunds must use the original sale terms." } });
+    }
+  }
   finally { store.close(); }
   const claim = "Keep checkout totals in cents";
   const why = "Rounding each line separately can change the final amount. Convert to the display currency only when printing the receipt.";
@@ -33,6 +43,8 @@ export async function checkProjectMemory({ page, repo, db, base, until, out, cli
     if (on !== page) await on.goto(search);
     await link(on).click();
     await on.getByText(why, { exact: false }).first().waitFor();
+    const text = await on.locator("body").innerText();
+    if (!text.includes("Older entries were left out.") || text.includes(oldest)) throw Error("Library did not show a partial history");
     if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Memory text overflowed");
     await on.screenshot({ path: join(out, `project-memory-${size}.png`), fullPage: true });
   }
@@ -48,10 +60,12 @@ export async function checkProjectMemory({ page, repo, db, base, until, out, cli
   if (added) writeFileSync(other, marked, { flag: "wx" });
   if (!snapshot().includes("Every function gets a test.") || !snapshot().includes(claim) ||
       !readFileSync(rule, "utf8").includes(claim)) throw Error("Confirmed memory files are missing saved notes");
+  if (!snapshot().includes("Older entries were left out.") || snapshot().includes(oldest)) throw Error("Snapshot omitted history silently");
   await page.goto(knowledge);
   const retire = page.locator("#knowledge-decisions .k-srec").filter({ hasText: claim }).getByRole("button", { name: "Retire" });
   await Promise.all([page.waitForNavigation(), retire.click()]);
   if (snapshot().includes(claim) || readFileSync(rule, "utf8").includes(claim)) throw Error("Retired decision still in project files");
+  if (!snapshot().includes(oldest)) throw Error("Retiring a decision did not bring back the oldest one");
   if (added && readFileSync(other, "utf8") !== marked) throw Error("Saving changed an unselected file");
   memory("off");
   if (added) {

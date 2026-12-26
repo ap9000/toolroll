@@ -615,7 +615,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
             size: one.artifact.bytesStored,
           })),
           checks: selected?.checks ?? null,
-          ...(readable?.revision ? { revision: readable.revision, proof: readable.proof, unavailableScreens: readable.unavailableScreens,
+          unavailableScreens: readable?.unavailableScreens,
+          ...(readable?.proof ? { revision: readable.revision, proof: readable.proof,
             outputArtifact: selected?.outputArtifact, otherOutputs: otherOutputs(run, readable.proof, selected?.outputArtifact) } : {}),
         };
       // Re-proved after the read: a task or run gone from view sends nothing it read.

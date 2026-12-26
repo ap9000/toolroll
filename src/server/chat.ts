@@ -54,7 +54,7 @@ worstCaseForPrice
 type DemoResultView = BrowserDemoResultView;
 import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
-import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
+import { readDisplayArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
@@ -1663,7 +1663,7 @@ export function createChatHandlers(
     const text = (kind: string): string | null => {
       const artifact = artifacts.find(one => one.kind === kind);
       if (artifact === undefined) return null;
-      const read = readVerifiedArtifact(evidenceRoot, artifact);
+      const read = readDisplayArtifact(evidenceRoot, artifact);
       return read.ok ? read.content.toString("utf8") : null;
     };
     const shot = artifacts.find(one => one.kind === "screenshot");

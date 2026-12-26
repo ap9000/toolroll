@@ -109,6 +109,24 @@ test("exhaustion is ledgered once per window per token, from either route, never
   expect(JSON.stringify(limitRows())).not.toMatch(/so_/);
 });
 
+test("an idle flush needs no writer lock and expired usage still gets removed", () => {
+  const limits = budget(), id = token("read");
+  expect(limits.admit(id, "api")).toEqual({ ok: true });
+  limits.flush();
+  const other = openStore(file);
+  try {
+    store.handle.exec("PRAGMA busy_timeout=0");
+    other.handle.exec("BEGIN IMMEDIATE");
+    now += 60_000;
+    expect(() => limits.flush()).not.toThrow();
+  } finally { other.close(); }
+  const saved = () => store.handle.prepare("SELECT 1 FROM request_budget_usage WHERE token_id=?").get(id);
+  expect(saved()).toBeDefined();
+  now += 86_400_000 + 60_000;
+  limits.flush();
+  expect(saved()).toBeUndefined();
+});
+
 test("a restart doesn't reset a client hammering the server: saved usage is restored on the next open", () => {
   const id = token("act"), limits = budget();
   times(30, () => limits.admit(id, "api"));

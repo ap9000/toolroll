@@ -86,7 +86,7 @@ struct CanvasPagePane: View {
                                 PageScreens(detail: detail) { task in
                                     guard session == store.pageSessionID else { throw CancellationError() }
                                     func picture(_ caption: String, _ path: String) -> PagePicture {
-                                        PagePicture(caption) { _ in
+                                        PagePicture(caption, source: path) { _ in
                                             guard session == store.pageSessionID, client === store.client else { throw CancellationError() }
                                             return try await client.fetchAuthenticatedBytes(path: path)
                                         }

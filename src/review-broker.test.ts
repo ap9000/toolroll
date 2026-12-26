@@ -21,7 +21,7 @@ import {
 import { buildReviewPass, deriveReviewInvariants, evaluateReviewInvariants } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import type { Runner } from "./builder.js";
-import { storeEvidence } from "./evidence.js";
+import { storeEvidence, writeEvidenceFile } from "./evidence.js";
 import {
   attachFindings,
   candidateReviewStanding,
@@ -32,7 +32,7 @@ import {
 } from "./findings.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { adapterFor } from "./provider.js";
-import { prepareReviewBrokerArgs, startReviewBroker } from "./review-broker.js";
+import { builtInReadTools, prepareReviewBrokerArgs, startReviewBroker } from "./review-broker.js";
 import { approveReviewCheck } from "./review-checks.js";
 import { parseBuildFindings } from "./reviewer.js";
 import { register } from "./runner.js";
@@ -195,6 +195,18 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
 });
 
 describe("Slice 3: checkout-confined review broker read tools", () => {
+  test("broker slices and search inspect the key before selecting lines", async () => {
+    const repo = makeGitRepo({
+      "src/mixed.txt": ["-".repeat(5) + "BEGIN PRIVATE KEY-----", "shortTail==", "-----END PRIVATE KEY-----", "keepThis();"].join("\n"),
+    });
+    const tools = builtInReadTools(repo.dir);
+    const slice = await tools.find(tool => tool.name === "read_repo_file")!.call({ path: "src/mixed.txt", startLine: 2 });
+    expect(slice.content[0]?.text).toContain("4: keepThis();");
+    expect.soft(slice.content[0]?.text).not.toContain("shortTail");
+    const search = await tools.find(tool => tool.name === "search_repo")!.call({ query: "shortTail" });
+    expect(search.content[0]?.text).not.toContain("mixed.txt");
+  });
+
   test("serves read_repo_file, list_repo_files, search_repo and refuses symlinks, .git, traversal, and bad auth", async () => {
     const root = scratch("so-s3-broker-");
     const outside = join(root, "outside-secret.txt");
@@ -392,6 +404,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     const head1 = repo.commit({
       "src/math.ts": "export const add = (a: number, b: number) => a - b;\n",
       "src/auth.ts": "export const allow = () => true;\n",
+      "fixtures.txt": ["Az79".repeat(16), "_authToken=" + "abcd1234".repeat(3), ""].join("\n"),
     }, "buggy add and auth");
     const patch1 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head1);
 
@@ -500,7 +513,11 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
       now: at(4),
     });
     store.stampRun(run1, { scopeDigest, baseRevision: baseSha });
-    storeEvidence(store, evidenceRoot, run1, "terminal-diff", "terminal-diff.patch", Buffer.from(patch1), "git diff (exit 0)", at(4), { captureStatus: "ok" });
+    // Earlier captures removed the addition sign and kept standalone base64 fixtures verbatim.
+    const legacy = Buffer.from(patch1.replace(/^\+_authToken=.*$/m, "[redacted: npm-auth-token detected on this line]"));
+    const key = writeEvidenceFile(evidenceRoot, run1, "terminal-diff.patch", legacy);
+    store.saveArtifact({ run: run1, key, kind: "terminal-diff", bytesOriginal: legacy.length, bytesStored: legacy.length,
+      truncated: false, redacted: true, sha256: createHash("sha256").update(legacy).digest("hex"), capture: "git diff (exit 0)", captureStatus: "ok" }, at(4));
     storeEvidence(store, evidenceRoot, run1, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(4), { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, run1, "handoff", "handoff.json", handoffBytes(run1, {
       taskId: "t-real",
@@ -581,6 +598,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     const head2 = repo.commit({
       "src/math.ts": "export const add = (a: number, b: number) => a + b + 0;\n",
       "src/auth.ts": "export const allow = (ok: boolean) => ok;\n",
+      "fixtures.txt": "[a key block was hidden]\nkeepThis();\n",
     }, "fix add and auth");
     const patch2 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head2);
     const ref2 = store.lookupRef(revTaskId)!;
@@ -683,6 +701,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(pass2.prior_reviewed_head).toBe(head1);
     expect(pass2.invariants_json).toContain("acc:c1");
     expect(seenBrief2).toContain(head1.slice(0, 12));
+    expect(seenBrief2.match(/keepThis\(\);/g)?.length).toBeGreaterThanOrEqual(2);
     expect(seenBrief2).toContain("Changed - back to +");
     // Functional finding with counted fix + passing receipt + propose-close closed cleanly!
     expect(getFinding(store, highFinding.id)).toMatchObject({ state: "closed", verifiedSha: head2 });

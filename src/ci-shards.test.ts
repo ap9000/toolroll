@@ -406,6 +406,13 @@ describe("ci-speed item 1: timing-balanced shards", () => {
   test("old and missing timings still assign this checkout's entire suite exactly once", () => {
     const all = inventory(REPO);
     write(scratch, "old.json", JSON.stringify({ linux: { "src/gone.test.ts": 9, [all[0]!]: 5 } }));
+    const checked = join(scratch, "checked.json");
+    write(scratch, "checked.json", JSON.stringify({ linux: { [all[0]!]: 3, [all[1]!]: 7 }, darwin: { [all[0]!]: 12 } }));
+    const combined = readTimings(join(scratch, "old.json"), checked);
+    expect(combined.linux[all[0]!]).toBe(4);
+    expect(combined.linux[all[1]!]).toBe(7);
+    expect(combined.darwin[all[0]!]).toBe(12);
+    expect(readTimings(join(scratch, "missing.json"), checked)).toEqual(readTimings(checked));
     for (const name of ["old.json", "missing.json"]) {
       const table = readTimings(join(scratch, name));
       for (const [platform, count] of [["linux", 12], ["darwin", 5]] as const) {

@@ -13,7 +13,7 @@ import { readSchemaVersion, refArchived, stopFactOf, type Store, type ProofVerdi
 import { approvalOf, liveReleaseOf, localWorkEligible, machineActing } from "./scope.js";
 import { LOCAL_OWNER_LAPSED, currentLocalOwner, localActNow, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow } from "./local-owner.js";
 import { openWorkDecisionOf, taskWorkSummaryOf, workDecisionAction, type WorkAction, type WorkSummaryAccess } from "./work-summary.js";
-import { evidenceRoot, readVerifiedArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
+import { evidenceRoot, readDisplayArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
 import { commitObserved, moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -521,7 +521,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     artifacts.filter(artifact => artifact.kind === kind).at(-1) ?? null)].filter((one): one is Artifact => one !== null);
   const savedContext = { goal: scope?.goal ?? null, outOfScope: scope?.outOfScope ?? null,
     excerpts: selected.map(artifact => {
-      const read = root === undefined ? null : readVerifiedArtifact(root, artifact);
+      const read = root === undefined ? null : readDisplayArtifact(root, artifact);
       const text = read?.ok ? read.content.toString("utf8") : null;
       return { artifactId: artifact.id, runId: artifact.run, kind: artifact.kind, sha256: artifact.sha256,
         text: text?.slice(0, 8000) ?? null, shortened: artifact.truncated || (text?.length ?? 0) > 8000,

@@ -29,6 +29,7 @@ import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, ki
 import { VOCABULARY } from "../../design/vocabulary.js";
 import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
+import { draftSession } from "../workspace-client.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
@@ -162,7 +163,7 @@ function Question({ item, onDone, onSettled }: { item: Item; onSettled: (title: 
   const question = row.question!;
   const csrf = useContext(FormToken);
   const [answers, setAnswers] = useContext(QuestionState)!;
-  const key = JSON.stringify([csrf, row.id, question]);
+  const key = JSON.stringify([draftSession(csrf), row.id, question]);
   const { choice, busy, error, note = "" } = answers[key] ?? { choice: "", busy: false, error: null };
   const [confirmed, confirm] = useState("");
   const irreversible = question.options.some(one => one.id === choice && "reversible" in one && one.reversible !== true);
@@ -330,6 +331,10 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const csrf = useContext(FormToken);
   const [drafts] = useState(() => new Map<string, string>());
   const questions = useState<Answers>({});
+  const [query, search] = useState("");
+  // A late approval can reload after the person has already typed on another card.
+  const typed = useRef({ answers: questions[0], query });
+  typed.current = { answers: questions[0], query };
   const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const menu = useKMenu();
@@ -338,8 +343,17 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [departing, setDeparting] = useState<Item | null>(null);
   const [said, setSaid] = useState<Said>(null);
+  useLayoutEffect(() => {
+    const { homeApproval, ...state } = window.history.state ?? {};
+    if (!homeApproval) return;
+    window.history.replaceState(state, "");
+    if (homeApproval.session !== draftSession(csrf)) return;
+    setSaid(homeApproval.receipt);
+    search(homeApproval.query ?? "");
+    questions[1](homeApproval.notes ?? {});
+    for (const [key, note] of homeApproval.drafts ?? []) drafts.set(key, note);
+  }, []);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
-  const [query, search] = useState("");
   const [ask, filter] = useState<BrowserHomeAsk | null>(null);
   const [snoozed, snooze] = useState(new Set<string>());
   const [batch, setBatch] = useState<{ items: Item[]; kind: BatchItem["kind"]; trigger: HTMLElement } | null>(null);
@@ -456,16 +470,33 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     const at = items.findIndex(one => one.id === id);
     const remaining = items.filter(one => one.id !== id);
     const next = remaining[at]?.home ? remaining[at] : remaining.find(one => one.home) ?? remaining[at] ?? null;
-    setSaid({ title: items[at]?.title ?? id, words, ...(version ? { version } : {}) });
+    const receipt = { title: items[at]?.title ?? id, words, ...(version ? { version } : {}) };
+    setSaid(receipt);
     // A late reply can belong to a previous question or run on this very same task.
     const handled = items[at];
-    if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
-    setDeparting(handled ?? null);
-    if (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected) {
+    const reload = workspace?.sensitive && handled?.home?.ask === "approve";
+    const replaced = handled && !stillListed(latestSections.current, handled);
+    if (replaced && !reload) { nudge(); return; }
+    if (!replaced && (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected)) {
       setSelected(next?.id ?? null);
       keepSelection(next?.id ?? null);
       if (drawer) setOpen(false);
     }
+    // Carry the receipt and unsent text only. Never restore a choice, confirmation or password.
+    if (reload) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("confirm");
+      url.searchParams.delete("planVersion");
+      const notes: Answers = {};
+      for (const [key, { note }] of Object.entries(typed.current.answers)) {
+        if (note) notes[key] = { note, choice: "", busy: false, error: null };
+      }
+      const homeApproval = { session: draftSession(csrf), receipt, drafts, notes, query: typed.current.query };
+      window.history.replaceState({ ...window.history.state, homeApproval }, "", url);
+      window.location.reload();
+      return;
+    }
+    setDeparting(handled ?? null);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
     window.setTimeout(() => {
@@ -702,7 +733,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
             {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
           </p>}
         </div>
-        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} />
+        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} phone={phone} />
       </div>
       {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>
@@ -877,7 +908,7 @@ function WorkPanel({ item, onDone, onSettled, onClose, secure }: { item: Item; s
   if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} onSettled={onSettled} item={item} onDone={onDone} /></>;
   if (row?.ask === "approve") return <HomeApproval row={row} secure={secure === true}
     header={full => <>{kicker(full)}<CardTitle item={item} /></>}
-    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={(id, version) => onDone(id, "Approved.", version)} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
+    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onDone={onDone} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
   return <TaskPanel item={item} kicker={kicker} onDone={onDone} onSettled={onSettled} />;
 }
 
@@ -1206,7 +1237,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
   const [said, setSaid] = useState<{ tone: "refused" | "words"; text: string } | null>(null);
   const [changed, setChanged] = useState(false);
   const drafts = useContext(FeedbackDrafts);
-  const draftKey = JSON.stringify([csrf, workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
+  const draftKey = JSON.stringify([draftSession(csrf), workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
   const [note, setNote] = useState(() => drafts?.get(draftKey) ?? "");
   useLayoutEffect(() => setNote(drafts?.get(draftKey) ?? ""), [draftKey, drafts]);
   // A press still on its way, or whose answer was lost: kept for this task outside the panel (pendingActs), so leaving and

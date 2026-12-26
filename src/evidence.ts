@@ -31,6 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
+import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
 import { TEXT_LIMITS } from "./text-limits.js";
@@ -471,6 +472,18 @@ export function storeEvidence(
   now: Date,
   options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number } = {},
 ): number {
+  const beforeMasking = content.length;
+  if (kind === "terminal-diff" || kind === "diff") {
+    const raw = content.toString("utf8");
+    const safe = savedPatch(raw);
+    if (safe !== raw) {
+      content = Buffer.from(safe, "utf8");
+      // A lone base64 fixture warrants display masking, not a publication hold.
+      if (privateKeyIn(raw) || legacyKeyLine(raw) || keyBodyReplacement(raw) || scanPatchForSecrets(raw).length > 0) {
+        options = { ...options, redacted: true };
+      }
+    }
+  }
   // `cap`: a sealed structured payload with its own documented bound (a release check's report: 256 KiB), never above what
   // a reader of this kind accepts (evidenceReadCap): a record written larger would never verify again.
   const cap = options.cap === undefined ? EVIDENCE_CAPS[kind] : Math.min(options.cap, evidenceReadCap(kind));
@@ -486,7 +499,8 @@ export function storeEvidence(
       run: runId,
       kind,
       key,
-      bytesOriginal,
+      // Masking can shrink a complete diff. Retain its original size for review limits.
+      bytesOriginal: Math.max(beforeMasking, bytesOriginal),
       bytesStored: stored.length,
       truncated: bytesOriginal > stored.length,
       sha256: createHash("sha256").update(stored).digest("hex"),
@@ -528,6 +542,28 @@ export function readVerifiedArtifact(
     if (read.ok) keepBytes(memoKey, identity, read.content);
     return read;
   });
+}
+
+/** Verify the original bytes first. Older patches may still contain key bodies. Never use
+ * the display copy for a digest, custody check or approval. */
+export function readDisplayArtifact(root: string, artifact: Artifact): ReturnType<typeof readVerifiedArtifact> | { ok: false; withheld: true; problem: string } {
+  const read = readVerifiedArtifact(root, artifact);
+  if (!read.ok) return read;
+  if (artifact.kind === "review-context") {
+    // Full-file items are individually hashed. Withhold a sensitive legacy download intact.
+    try {
+      const { items } = JSON.parse(read.content.toString("utf8")) as { items: { content: string }[] };
+      if (items.some(item => privateKeyIn(item.content) || legacyKeyLine(item.content))) return { ok: false, withheld: true, problem: "This evidence may contain a private key." };
+    } catch { return { ok: false, withheld: true, problem: "This review context could not be read." }; }
+    return read;
+  }
+  if (artifact.kind !== "terminal-diff" && artifact.kind !== "diff") return read;
+  const raw = read.content.toString("utf8");
+  if (artifact.redacted && artifact.capture.startsWith("review-part-")) {
+    return { ok: false, withheld: true, problem: "This review includes a file that may contain a private key." };
+  }
+  const safe = savedPatch(raw);
+  return safe === raw ? read : { ok: true, content: Buffer.from(safe, "utf8") };
 }
 
 /** Display reads in progress (forDisplay): only they may be answered from VERIFIED_BYTES. */
@@ -991,6 +1027,33 @@ export function scanPatchForSecrets(patch: string): PatchSecretHit[] {
   return hits;
 }
 
+/** Keep the diff sign when hiding a credential so the file counts and subsequent line numbers survive. */
+export function redactPatchLines(patch: string): string {
+  return redactSecretLines(patch, scanPatchForSecrets(patch), "+");
+}
+
+/** The same representation for saved changes, older verified patches, and a fresh Git fallback. */
+export function savedPatch(raw: string): string {
+  return redactPatchLines(hideKeyFiles(raw, "saved"));
+}
+
+/** Compare against the verified bytes, including the exact prefix for a capped capture. */
+export function matchesTerminalDiff(raw: string, verified: Buffer, truncated: boolean): boolean {
+  if (truncated && verified.length === 0) return false;
+  const matches = (patch: string) => {
+    const bytes = Buffer.from(patch);
+    return (truncated ? bytes.subarray(0, verified.length) : bytes).equals(verified);
+  };
+  // Before whole-file masking, capture replaced only flagged additions, including their sign.
+  if (matches(savedPatch(raw)) || matches(redactSecretLines(raw, scanPatchForSecrets(raw)))) return true;
+  // A short-lived capture format also hid a file quoting the placeholder.
+  // Reproduce those bytes solely for verification, never for a fresh review.
+  if (!previouslyMasked(raw)) return false;
+  const prior = raw.split(/(?<=\n)(?=diff --git )/).map(file =>
+    patchLines(file, privateKeyIn(file) || previouslyMasked(file))).join("");
+  return matches(redactPatchLines(prior));
+}
+
 /** The alert for a candidate head with a flagged added line: where each
  * hit is and what to do, without repeating the value. */
 export function secretAlert(hits: readonly PatchSecretHit[], runId: number): { subject: string; body: string } {
@@ -1006,13 +1069,14 @@ export function secretAlert(hits: readonly PatchSecretHit[], runId: number): { s
 }
 
 /** Replace every hit line with a marker naming what was found — the display copy holds no secret. */
-export function redactSecretLines(text: string, hits: readonly SecretHit[]): string {
+export function redactSecretLines(text: string, hits: readonly SecretHit[], prefix: "" | "+" = ""): string {
+  if (hits.length === 0) return text;
   const flagged = new Map(hits.map(hit => [hit.line, hit.name]));
   return text
     .split("\n")
     .map((line, index) => {
       const name = flagged.get(index + 1);
-      return name === undefined ? line : `[redacted: ${name} detected on this line]`;
+      return name === undefined ? line : `${prefix}[redacted: ${name} detected on this line]`;
     })
     .join("\n");
 }
@@ -1131,7 +1195,7 @@ export async function captureTerminalDiff(
   // every gate over the same head would otherwise repeat it.
   const rawPatch = patch.code === 0 ? patch.stdout : patch.stderr;
   const hits = patch.code === 0 ? scanPatchForSecrets(rawPatch) : [];
-  const patchContent = Buffer.from(hits.length > 0 ? redactSecretLines(rawPatch, hits) : rawPatch, "utf8");
+  const patchContent = Buffer.from(rawPatch, "utf8");
   const diffId = storeEvidence(store, root, runId, "terminal-diff", "terminal-diff.patch", patchContent, patchCommand, now, {
     redacted: hits.length > 0,
     captureStatus: patch.code === 0 ? "ok" : "failed",

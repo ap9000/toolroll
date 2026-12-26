@@ -1159,8 +1159,11 @@ fn builder_report_on_the_result() {
     let report = parse(
         serde_json::json!({ "version": 1, "task": "t-done", "deliverable": "report", "run": 2,
       "role": "scout", "outcome": "built", "verdict": null, "summary": "Reviewed the saved result.", "handoff": null, "screenshots": [],
-      "report": { "ok": true, "title": "Result review", "summary": "The retry guard preserves the draft.", "document": "Reviewed the result.", "truncated": false, "items": [], "followUps": [], "shots": [] } }),
+      "unavailableScreens": 1,
+      "report": { "ok": true, "title": "Result review", "summary": "The retry guard preserves the draft.", "document": "Reviewed the result.", "truncated": false, "items": [], "followUps": [],
+        "shots": [{ "file": "cart.png", "caption": "Cart", "url": "https://shop.example/cart", "artifactUrl": null, "problem": "Missing" }] } }),
     );
     app.update(Msg::Result("t-done".into(), Ok(Some(report))));
     assert!(screen(&mut app, 120, 44).contains("The retry guard preserves the draft."));
+    assert!(screen(&mut app, 120, 44).contains("Screenshots unavailable (1)"));
 }

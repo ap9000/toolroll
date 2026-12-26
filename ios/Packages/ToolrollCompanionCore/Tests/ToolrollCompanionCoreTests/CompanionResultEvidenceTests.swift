@@ -13,10 +13,15 @@ func resultEvidenceFixtureDecodes() throws {
     #expect(evidence.screenshots.map(\.mime) == ["image/png", "image/png"])
     let checks = try #require(evidence.checks)
     #expect(checks.failed)
+    #expect(evidence.revision == nil)
+    #expect(evidence.outputArtifact != nil && evidence.proof?.first?.artifact == evidence.outputArtifact)
     #expect(checks.command == "npm test")
     #expect(checks.label == "Check failed · exit 1")
     #expect(checks.lines.last == .init(line: try #require(checks.failingLine), text: "AssertionError: expected 10.04 to be 10.05"))
     #expect(!evidence.isEmpty)
+    let report = #"{"version":1,"task":"cart","run":4,"screenshots":[],"unavailableScreens":1}"#
+    let missing = try JSONDecoder().decode(TaskResultEvidence.self, from: Data(report.utf8))
+    #expect(!missing.isEmpty && missing.unavailableScreens == 1)
 }
 
 @Test("The demo result has two screenshots whose bytes load, and a failed-check variant for journeys")

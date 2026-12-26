@@ -123,7 +123,8 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
     // An unrestricted person's own history survives console changes. Scoped histories still need an exact match.
     const threads = rows.filter(one => admitsHistory(history, one["ceiling_digest"])
       || (personalAccess === null && one["ceiling_digest"] === ALL_PROJECTS_HISTORY));
-    if ((key.kind === "lead" || facts.requireLatest) && (!threads.length || threads.at(-1) !== rows.at(-1))) return null;
+    // An empty alias is idle. If a latest row exists, a wait must be allowed to see it.
+    if ((key.kind === "lead" || facts.requireLatest) && threads.at(-1) !== rows.at(-1)) return null;
     return { key, role: "owner", threads: threads.map(one => ({ key: `lead:${one["id"]}`, leadThread: num(one["id"]) })), direct: null, leadId: null, leadName: leadNameOf(store, viewer.name), approver: viewer.name, access };
   };
   switch (key.kind) {

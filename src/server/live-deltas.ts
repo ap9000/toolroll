@@ -61,7 +61,7 @@ const CHAT_ONLY_TABLES: ReadonlySet<string> = new Set([
 const CHAT_READ_AUDIT_ACTION = "chat thread read";
 const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,
-  "action_ledger",
+  "action_ledger", "action_ledger:chat-read",
 ]);
 const CHAT_WATCH_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,

@@ -73,6 +73,12 @@ private final class DraftTextView: UITextView {
             == "Use docs/pages/layouts.md: Layouts next.")
     let list = #"{"project":{"id":"p","name":"App"},"canEdit":false,"pages":[],"invalid":[{"slug":"bad","message":"error"}],"total":0}"#
     #expect(try JSONDecoder().decode(CanvasPageList.self, from: Data(list.utf8)).invalid.count == 1)
+    let original = PagePicture("Cart", source: "/r/2/evidence/5") { _ in Data() }
+    let revision = PagePicture("Cart total", source: "/r/2/evidence/5") { _ in Data() }
+    let other = PagePicture("Cart", source: "/r/3/evidence/6") { _ in Data() }
+    var pictures = [original]
+    pictures.appendScreens([revision, other])
+    #expect(pictures.map(\.id) == [original.id, other.id])
 }
 
 @Test func checklistUsesTheOriginalLineInTheSelectedOption() throws {
