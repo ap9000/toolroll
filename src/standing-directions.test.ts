@@ -331,6 +331,15 @@ describe("Standing Directions store & CRUD", () => {
       const patchedJson = (await patchRes.json()) as { direction: { enabled: boolean } };
       expect(patchedJson.direction.enabled).toBe(false);
 
+      // A file that can't be read refuses in words, and is left as it is.
+      const file = standingDirectionsPath(store)!, whole = readFileSync(file, "utf8");
+      writeFileSync(file, whole.slice(0, -20));
+      const refused = await fetch(`${base}/engine/directions/${createdJson.direction.id}`, { method: "DELETE", headers: { authorization: `Bearer ${actMinted.token}` } });
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/Nothing was changed/);
+      expect(readFileSync(file, "utf8")).toBe(whole.slice(0, -20));
+      writeFileSync(file, whole);
+
       const delRes = await fetch(`${base}/engine/directions/${createdJson.direction.id}`, {
         method: "DELETE",
         headers: { authorization: `Bearer ${actMinted.token}` },

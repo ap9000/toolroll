@@ -7,19 +7,22 @@ the older format.
 
 ## 0.9.228 — 2026-12-26
 
-Your files and saved passwords stay safe in ten places a full read of the code found wanting.
+Your files and saved passwords stay safe where a full read of the code found gaps.
 
 ### Fixed
 
 - **New files survive a rebase.** `toolroll handoff rebase` stops when Git isn't tracking a new file yet. It used to
   delete it.
-- **Hand-edited files are kept.** Saving a panel or a standing direction no longer erases the parts of its file that
-  Toolroll couldn't read.
+- **Damaged files aren't overwritten.** Saving a panel or a standing direction no longer erases the parts of its file
+  that Toolroll couldn't read.
 - **Declining one request on the Mac.** The other requests waiting beside it stay whole, and a decline that couldn't be
   saved says so.
 - **Saved passwords stay with their server.** Change the mail server or the sign-in provider in Settings and Toolroll
   asks for the password or secret again.
-- **Tool keys don't follow redirects.** A project tool that sends Toolroll to another address gets a refusal, not your key.
+- **Keys don't follow redirects.** A project tool, workflow request or sign-in provider that sends Toolroll to another
+  address no longer gets your key there.
+- **Passwords stay out of the address.** Adding a passkey or checking an agent before its page had finished loading could
+  put your password in the address bar.
 - **Tokens in saved errors.** The whole sign-in header is hidden, not only its first word.
 - **Clicks in a shared browser.** They land where you point when the picture doesn't fill the panel.
 

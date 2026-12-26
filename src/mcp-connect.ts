@@ -349,7 +349,7 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
   if (had !== undefined && (had.spec.url !== spec.url || had.spec.bearer !== ACCESS)) return { ok: false, said: `This project already has a tool called ${spec.name}, set up another way. Remove it on this page to connect ${service.label} by signing in.` };
   let body: TokenResponse;
   try {
-    const answer = await fetcher(visit.token, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
+    const answer = await fetcher(visit.token, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
       body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: visit.redirect, client_id: visit.clientId, code_verifier: visit.verifier, resource: visit.resource, ...(visit.clientSecret === null ? {} : { client_secret: visit.clientSecret }) }) });
     const read = readTokenResponse(await answer.json());
     // An answer of `null` reads as none, like one that isn't JSON.

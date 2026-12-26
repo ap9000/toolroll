@@ -8129,17 +8129,17 @@ public final class WorkbenchStore {
             return outcome
         }
 
-        if request.kind != .network {
-            AgentRequestStore.resolve(
-                databasePath: dbPath,
-                id: request.id,
-                status: .approved,
-                note: outcome.message
-            )
-        }
+        let saved = request.kind == .network || AgentRequestStore.resolve(
+            databasePath: dbPath,
+            id: request.id,
+            status: .approved,
+            note: outcome.message
+        ) != nil
         refreshAgentRequests(notifyNew: false)
         await refreshAll()
-        notice = WorkbenchNotice(kind: .info, message: outcome.message)
+        notice = saved
+            ? WorkbenchNotice(kind: .info, message: outcome.message)
+            : WorkbenchNotice(kind: .refusal, message: "Approved, but the request couldn't be marked as answered. It may still show as waiting.")
         return (true, outcome.message)
     }
 

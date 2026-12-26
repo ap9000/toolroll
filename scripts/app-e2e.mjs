@@ -3126,6 +3126,8 @@ await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's
     await person.locator('a[href="/settings/passkeys"]').first().click();
     const add = person.locator("form[data-add-passkey]");
     await add.waitFor({ timeout: 15_000 });
+    // Sent before the page has loaded its script, a form without this puts the password in the address.
+    if (await add.getAttribute("method") !== "post") throw new Error("the passkey form would send its password in the address");
     // The wrong password adds nothing, and says why where it was typed.
     await add.locator('input[name="password"]').fill("not-the-password");
     await add.locator('button[type="submit"]').click();

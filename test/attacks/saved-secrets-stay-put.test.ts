@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { redactSecretAssignments } from "../../src/builder.js";
 import { readEmailSettings, saveEmailSettings } from "../../src/email-settings.js";
+import { runRequest, setFlowSecret } from "../../src/flow-actions.js";
+import { exchangeOidcCode, newOidcVisit } from "../../src/oidc.js";
 import { testTool, validateToolSpec } from "../../src/project-tools.js";
 import { saveSsoSettings } from "../../src/sso-settings.js";
 
@@ -34,6 +36,28 @@ test("a tool's sign-in headers never follow a redirect", async () => {
   expect(seen).toEqual([]);
 });
 
+test("a workflow's secret isn't sent on when the address redirects", async () => {
+  const seen: (string | undefined)[] = [];
+  const elsewhere = await listen((request, response) => { seen.push(String(request.headers["x-key"])); response.end("moved"); });
+  const step = await listen((_request, response) => { response.writeHead(307, { location: elsewhere }).end(); });
+  const repo = join(dir, "repo");
+  setFlowSecret(dir, repo, "SHOP_KEY", "value-for-shop-only");
+  const card = { title: "", description: "", note: "", outputs: {} } as never;
+  const send = (headers: Record<string, string>) => runRequest({ request: { method: "GET", url: step, headers, body: null } } as never, card, repo, { fetch, dir });
+  expect(await send({ "x-key": "{{secret.SHOP_KEY}}" })).toMatchObject({ state: "failed", said: expect.stringContaining("won't pass your secret on") });
+  expect(seen).toEqual([]);
+  expect(await send({})).toMatchObject({ state: "passed", output: "moved" });
+});
+
+test("a sign-in provider's token address can't send the client secret elsewhere", async () => {
+  const seen: string[] = [];
+  const elsewhere = await listen((request, response) => { request.on("data", chunk => seen.push(String(chunk))); request.on("end", () => response.end(JSON.stringify({ id_token: "x" }))); });
+  const token = await listen((_request, response) => { response.writeHead(307, { location: elsewhere }).end(); });
+  const answer = await exchangeOidcCode({ token } as never, { clientId: "toolroll", clientSecret: "client-value-1" } as never, "code", newOidcVisit(), "http://127.0.0.1/back");
+  expect(answer.ok).toBe(false);
+  expect(seen).toEqual([]);
+});
+
 test("a saved mail password isn't sent to a server it wasn't given for", () => {
   const form = { host: "smtp.shop.example", port: 587, secure: "", user: "a@shop.example", from: "a@shop.example", password: "app-password-1", imapHost: "imap.shop.example" };
   expect(saveEmailSettings(dir, form).ok).toBe(true);
@@ -43,6 +67,8 @@ test("a saved mail password isn't sent to a server it wasn't given for", () => {
   expect(readEmailSettings(dir)).toMatchObject({ host: "smtp.shop.example", imap: { host: "imap.shop.example" } });
   expect(saveEmailSettings(dir, { ...form, from: "b@shop.example", password: "" }).ok).toBe(true);
   expect(readEmailSettings(dir)?.password).toBe("app-password-1");
+  expect(saveEmailSettings(dir, { ...form, host: "relay.shop.example", imapHost: "", user: "", password: "" }).ok).toBe(true);
+  expect(readEmailSettings(dir)?.password).toBe("");
 });
 
 test("a saved client secret isn't sent to a new sign-in provider", () => {
@@ -60,6 +86,11 @@ test("a kept error blanks the whole sign-in header, not just its first word", ()
     ["token_type: bearer access_token: abc123", "token_type: [redacted]"],
     ["Authorization: Bearer secret_abc123: 401", "Authorization: [redacted]"],
     ["token_type: bearer Authorization: Basic abc123 next", "token_type: [redacted] next"],
+    [`ACCESS_TOKEN="Bearer abc123" next`, "ACCESS_TOKEN=[redacted] next"],
+    [`AUTHORIZATION='Basic abc123' next`, "AUTHORIZATION=[redacted] next"],
+    [`{"Authorization": "Bearer abc123"} next`, `{"Authorization": [redacted] next`],
+    [String.raw`{\"password\":\"abc123\"} next`, String.raw`{\"password\":[redacted] next`],
+    [`PASSWORD="three secret words" next`, "PASSWORD=[redacted] next"],
     ["Authorization: Bearer secret_abc123= failed", "Authorization: [redacted]"],
     ["X-Auth-Token: Bearer abc123", "X-Auth-Token: [redacted]"],
     ["ACCESS_TOKEN=Bearer abc123 next", "ACCESS_TOKEN=[redacted] next"],

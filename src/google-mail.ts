@@ -76,7 +76,7 @@ export function googleConsent(client: GoogleMail, redirectUri: string, by: strin
 }
 
 const post = async (fetcher: typeof fetch, url: string, form: Record<string, string>) => {
-  const response = await fetcher(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
+  const response = await fetcher(url, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
   let body: Record<string, unknown> = {};
   try { body = await response.json() as Record<string, unknown>; } catch { /* an empty or broken answer */ }
   return { status: response.status, body };

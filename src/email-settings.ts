@@ -40,8 +40,8 @@ export function saveEmailSettings(dir: string, input: { host: unknown; port: unk
   const typed = typeof input.password === "string" && input.password !== "" ? input.password : null;
   // A saved password goes only to the servers it was given for.
   const moved = saved !== null && (host !== saved.host || (imapHost !== "" && imapHost !== saved.imap?.host));
-  if (typed === null && moved && saved.password !== "") return { ok: false, message: "Enter the mail password again: the server changed." };
-  const password = typed ?? saved?.password ?? "";
+  if (typed === null && moved && user !== "" && saved.password !== "") return { ok: false, message: "Enter the mail password again: the server changed." };
+  const password = typed ?? (moved ? "" : saved?.password ?? "");
   writeFileSync(join(dir, EMAIL_FILE), JSON.stringify({ host, port, secure: input.secure === true || input.secure === "on" || input.secure === "true" || port === 465, user, from, password,
     // 993 is TLS from the start; any other port must upgrade with STARTTLS before the password is sent.
     imap: imapHost === "" ? null : { host: imapHost, port: imapPort, secure: imapPort === 993 } }), { mode: 0o600 });

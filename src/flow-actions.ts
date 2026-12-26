@@ -55,9 +55,11 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   const text = { title: card.title, description: card.description, note: card.note, outputs: card.outputs };
   const url = fillFlowText(request.url, text, encodeURIComponent);
   const missing: string[] = [];
+  let signed = false;
   const headers: Record<string, string> = {};
   for (const [name, template] of Object.entries(request.headers)) {
     const withSecrets = template.replace(/\{\{\s*secret\.([A-Z][A-Z0-9_]*)\s*\}\}/g, (_match, secret: string) => {
+      signed = true;
       if (secrets[secret] === undefined) missing.push(secret);
       return secrets[secret] ?? "";
     });
@@ -80,9 +82,13 @@ export async function runRequest(stage: FlowStage, card: FlowCardRow, repo: stri
   const shown = (() => { try { const parsed = new URL(url); return `${parsed.origin}${parsed.pathname}${parsed.search === "" ? "" : "?…"}`; } catch { return url; } })();
   let response: Response;
   try {
-    response = await io.fetch(url, { method: request.method, headers, ...(body === undefined ? {} : { body }), signal: AbortSignal.timeout(30_000) });
+    // A secret goes only to the address on the step.
+    response = await io.fetch(url, { method: request.method, redirect: signed ? "manual" : "follow", headers, ...(body === undefined ? {} : { body }), signal: AbortSignal.timeout(30_000) });
   } catch (error) {
     return { state: "retry", said: `Couldn't reach ${where}${error instanceof Error && error.name === "TimeoutError" ? " within 30 seconds" : ""}.` };
+  }
+  if (signed && response.status >= 300 && response.status < 400) {
+    return { state: "failed", said: `${where} sends this request to another address, and Toolroll won't pass your secret on. Put the final address on the step.` };
   }
   const answered = blank(scrub(clip(await response.text().catch(() => ""), 64_000), secrets));
   const log = `${request.method} ${shown}\n→ ${response.status} ${response.statusText}\n\n${clip(answered, 64_000)}`;
