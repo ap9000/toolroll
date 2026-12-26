@@ -16,11 +16,13 @@ The Mac approves only the plan in front of you, private keys stay hidden, and th
 
 ### Fixed
 
-- **Approving on the Mac.** The Mac app approves only the plan it is showing. Switching tasks quickly, or pressing
-  Approve before the plan loaded, could approve one you hadn't seen.
+- **Approving on the Mac.** The Mac app approves a plan, or accepts a result, only in the version you're looking at. The
+  floating card opens the plan first, and changed work asks you to look again.
 - **Private keys in finished results.** A file holding a key is hidden in changes, downloads and the Lead's previews,
   older results included. An automatic review that couldn't read part of a change now asks you to look.
-- **Needs you after a password.** The page updates again once you approve, and a plan approved elsewhere leaves the list.
+- **Needs you after a password.** The page updates again however an approval ends, even if you moved to another card or
+  approved on another device. What you were typing stays.
+- **Writing on a phone's Home.** A longer message gets the full width instead of a narrow column.
 - **Missing screenshots are counted.** A result says how many of its screenshots can't be shown, on every app.
 - **Screenshots in Pages.** No duplicates, and one that failed to load can be tried again.
 - **Fairer chat costs.** Stopping background work in a Claude chat no longer repeats an earlier charge.
