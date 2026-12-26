@@ -6,7 +6,7 @@ import struct ToolrollShared.NotificationChannelSettings
 import enum ToolrollShared.WorkStatusKind
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, agents, keyboard, notifications, phone, connection
+    case general, appearance, agents, keyboard, notifications, phone, connection, about
 
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum SettingsPane: String, CaseIterable {
         case .phone: "Phone"
         case .notifications: "Notifications"
         case .connection: "Connection & Account"
+        case .about: "About"
         }
     }
 
@@ -29,6 +30,7 @@ enum SettingsPane: String, CaseIterable {
         case .phone: "iphone"
         case .notifications: Vocabulary.Symbols.notifications
         case .connection: Vocabulary.Symbols.network
+        case .about: "info.circle"
         }
     }
 }
@@ -127,6 +129,8 @@ struct WorkbenchSettings: View {
             notificationsForm
         case .connection:
             connection
+        case .about:
+            AboutUpdateView()
         }
     }
 

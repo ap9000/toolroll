@@ -99,6 +99,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
+            AutoUpdater.shared.start(SparkleDriver.forThisCopy())
         }
     }
 
@@ -147,9 +148,17 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return .terminateLater
             default:
+                AutoUpdater.shared.cancelledQuit()
                 return .terminateCancel
             }
         }
+    }
+}
+
+private extension WorkbenchStore {
+    func showUpdates() {
+        showSettings(.about)
+        AutoUpdater.shared.check()
     }
 }
 
@@ -220,6 +229,9 @@ struct ToolrollMacApp: App {
         .defaultSize(width: 1380, height: 860)
         .commands {
             CommandGroup(after: .appInfo) {
+                if AutoUpdater.shared.phase != .off {
+                    Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
+                }
                 Button("What's New") {
                     Task { await ToolrollWindowCoordinator.shared.showWhatsNew(store: store) }
                 }
@@ -598,6 +610,9 @@ private struct ToolrollMenuBarContent: View {
             Text(!store.turboNeeds.isEmpty ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+            if AutoUpdater.shared.hasUpdate {
+                Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
+            }
             Divider()
             ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
                 if let id = need.turboThreadId {

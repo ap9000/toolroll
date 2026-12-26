@@ -309,3 +309,28 @@ fn live_fleet_overview_navigation_rendering_and_actions() {
     assert!(closed.contains(&Effect::Watch(app.rooms())));
     assert!(!app.rooms().contains(&"agents-live".to_string()));
 }
+
+/// CPU and memory as the engine measured them, on every tile that has them and no other.
+#[test]
+fn the_fleet_shows_cpu_and_memory() {
+    let mut app = on("t-done");
+    app.key(key('L'));
+    let tile = |id: &str, run: i64| {
+        json!({ "runId": run, "taskId": id, "title": id, "project": "shop", "role": "builder",
+            "provider": "claude", "model": "sonnet", "state": "working", "now": "Running vitest",
+            "subagentCount": 0, "changedFiles": 0, "startedAt": "2026-11-14T12:00:00.000Z" })
+    };
+    let mut measured = tile("t-live", fake::LIVE_RUN);
+    measured["cpuPercent"] = json!(12.5);
+    measured["rssBytes"] = json!(734_003_200);
+    let tiles = json!([measured, tile("t-rate", 88)]);
+    app.now = NOW;
+    app.update(Msg::LiveFleet(Ok(parse(
+        json!({ "version": 1, "tiles": tiles }),
+    ))));
+    for (w, h) in [(140, 32), (80, 24)] {
+        let shown = screen_no_amber(&mut app, w, h);
+        assert_eq!(shown.matches("12.5% CPU  734 MB").count(), 1, "{shown}");
+        assert_eq!(shown.matches("% CPU").count(), 1, "{shown}");
+    }
+}

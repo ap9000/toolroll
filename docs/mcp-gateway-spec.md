@@ -71,7 +71,9 @@ claude mcp add --transport http toolroll https://<host>/mcp --header "Authorizat
   its next call. Passwords and cookies sign in nothing here; a request
   carrying a browser `Origin` is refused; the console's Host check runs
   first.
-- A coordinator credential sees exactly the stdio tools above.
+- A coordinator credential sees the stdio tools above, except the Direct Chat
+  reads (`list_threads`, `read_thread`, `search_threads`, `wait_thread`), which
+  are only on stdio.
 - A person sees `status`, `list_tasks`, `canvas_list_screens`,
   `canvas_read_pins`, `task_show`, `task_review` (the
   `--brief` packet), `review_findings`, and — with an act token on an

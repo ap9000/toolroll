@@ -16,6 +16,14 @@ impl App {
         {
             return crate::agents::check_again(self);
         }
+        if self.mode == Mode::DirectChat {
+            let code = match ev.kind {
+                MouseEventKind::ScrollDown => KeyCode::Down,
+                MouseEventKind::ScrollUp => KeyCode::Up,
+                _ => return vec![],
+            };
+            return self.key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
         if matches!(self.mode, Mode::LeadProviders(_)) {
             if ev.kind == MouseEventKind::Down(MouseButton::Left) {
                 if let Some((_, code)) = self

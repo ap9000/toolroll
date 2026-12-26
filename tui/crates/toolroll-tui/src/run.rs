@@ -718,6 +718,22 @@ impl Loop {
                     }));
                 }
             }
+            Effect::ListDirectChats(gen) => drop(tokio::spawn(async move {
+                let _ = tx.send(Msg::DirectChatList(gen, client.direct_chats(None).await));
+            })),
+            Effect::FetchDirectChat(ask) => drop(tokio::spawn(async move {
+                let result = client.direct_chat(&ask.chat).await;
+                let _ = tx.send(Msg::DirectChat(ask, result));
+            })),
+            Effect::DirectAnswer { ask, answer } => drop(tokio::spawn(async move {
+                let done = answer.done();
+                let result = client
+                    .act(&answer.path(&ask.chat), &answer.fields(), &done)
+                    .await;
+                // The value goes with the answer, before anyone hears how it went.
+                drop(answer);
+                let _ = tx.send(Msg::DirectAnswered(ask, result));
+            })),
             Effect::StartDirectChat {
                 project,
                 prompt,
@@ -1280,7 +1296,12 @@ async fn event_loop(
                         // Colouring left for later frames: draw again at the next slot.
                         dirty = app.highlight_pending;
                     }
-                    Event::Paste(p) => { pending.extend(app.paste(&p)); dirty = true; }
+                    // Wiped once taken: a secret can be pasted.
+                    Event::Paste(p) => {
+                        let p = zeroize::Zeroizing::new(p);
+                        pending.extend(app.paste(&p));
+                        dirty = true;
+                    }
                     Event::Mouse(m) => { pending.extend(app.mouse(m)); dirty = true; }
                     // Drawn at once: a key right behind a resize meets the new layout (a terminal that no longer fits
                     // takes no keys), and the terminal hears its new size.
