@@ -31,8 +31,8 @@ import { PACKAGE_VERSION } from "./version.js";
 import type { Store } from "./store.js";
 import { authenticateCoordinator } from "./coordinator.js";
 import {
-  LEGACY, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, TOOLS, UNSUPPORTED_VERSION,
-  callCoordinatorTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type Json,
+  LEGACY, LOCAL_TOOLS, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, UNSUPPORTED_VERSION,
+  callLocalTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
 } from "./mcp-core.js";
 
 export { LEGACY, MODERN } from "./mcp-core.js";
@@ -74,15 +74,21 @@ export function serveMcp(
           : "no live coordinator credential matches this token",
     };
   }
-  // Cancellation semantics on a SERIAL server (round-2 finding 2, stated
-  // rather than pretended): every request completes before the next line
-  // is read, so no cancellation can arrive while its target is genuinely
-  // in flight — and the revision permits ignoring cancellations for
-  // completed requests. The registry exists so any future asynchronous
-  // tool inherits correct suppression, and so a pre-cancelled FUTURE id
-  // can never be blacklisted (the in-flight check).
+  // Every request but wait_thread completes before the next line is read, so
+  // only a wait can be cancelled in flight: it ends at once and its answer is
+  // suppressed. The revision permits ignoring cancellations for completed
+  // requests, and a pre-cancelled FUTURE id is never blacklisted (the
+  // in-flight check).
   const cancelled = new Set<string>();
-  const inFlight = new Set<string>();
+  const inFlight = new Map<string, AbortController>();
+  /** End every open wait while the store is still open, then leave. */
+  let left = false;
+  const leave = (): void => {
+    if (left) return;
+    left = true;
+    for (const call of inFlight.values()) call.abort();
+    io.exit(0);
+  };
   // Legacy lifecycle state (review finding 2): initialize must come first
   // in the handshake era; the modern era is stateless by design.
   let initializeSeen = false;
@@ -91,27 +97,35 @@ export function serveMcp(
   // era-classified request decides, and the other era's metadata refuses.
   let pinnedEra: "modern" | "legacy" | null = null;
 
-  const error = (id: Json, code: number, message: string): void =>
+  const error = (id: Json, code: number, message: string): void => {
+    if (id !== null && cancelled.has(JSON.stringify(id))) return; // suppressed entirely
     io.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
+  };
 
   const respond = (id: Json, era: "modern" | "legacy", result: Record<string, Json>, cacheable: boolean): void => {
     if (id !== null && cancelled.has(JSON.stringify(id))) return; // suppressed entirely
     io.write(JSON.stringify({ jsonrpc: "2.0", id, result: shapeResult(era, result, cacheable) }));
   };
 
-  const callTool = (id: Json, era: "modern" | "legacy", params: Record<string, unknown>): void => {
+  const settle = (id: Json, era: "modern" | "legacy", outcome: CallOutcome): void => {
+    if (outcome.kind === "result") return respond(id, era, outcome.result, false);
+    error(id, outcome.code, outcome.message);
+    if (outcome.fatal) leave();
+  };
+
+  const callTool = (id: Json, era: "modern" | "legacy", params: Record<string, unknown>, signal: AbortSignal): void | Promise<void> => {
     // A restore or rollback puts a different file at the database's path: this server's connection still reads and
     // writes the one it replaced, so it answers nothing more and exits (the agent starts it again on the new one).
     if (!store.databaseFileCurrent()) {
       error(id, -32000, "the database was replaced underneath this server (a Toolroll restore or rollback) — restart it");
-      io.exit(0);
+      leave();
       return;
     }
     // A moved schema or a credential that no longer stands refuses in words and the server exits clean.
-    const outcome = callCoordinatorTool({ store, token, enrolled, canvasRepos, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params);
-    if (outcome.kind === "result") return respond(id, era, outcome.result, false);
-    error(id, outcome.code, outcome.message);
-    if (outcome.fatal) io.exit(0);
+    const outcome = callLocalTool({ store, token, enrolled, canvasRepos, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params, signal);
+    // Null: the caller went away, so there is nobody to answer.
+    if (outcome instanceof Promise) return outcome.then(one => { if (one !== null && !left) settle(id, era, one); });
+    settle(id, era, outcome);
   };
 
   io.onLine(line => {
@@ -128,7 +142,7 @@ export function serveMcp(
     // and tools from another is lying to somebody.
     if (!store.schemaCurrent()) {
       error(id, -32000, "the database schema moved underneath this server — restart it");
-      io.exit(0);
+      leave();
       return;
     }
 
@@ -140,6 +154,7 @@ export function serveMcp(
       const target = params["requestId"];
       if (target !== undefined && inFlight.has(JSON.stringify(target as Json))) {
         cancelled.add(JSON.stringify(target as Json));
+        inFlight.get(JSON.stringify(target as Json))?.abort();
       }
       return; // a notification — no reply of any kind
     }
@@ -201,7 +216,7 @@ export function serveMcp(
         supportedVersions: [MODERN, LEGACY],
         capabilities: { tools: {} },
         _meta: { [META_SERVER]: { name: "toolroll", version: PACKAGE_VERSION } },
-        ...toolsPayload(TOOLS),
+        ...toolsPayload(LOCAL_TOOLS),
       }, true);
       return;
     }
@@ -238,23 +253,33 @@ export function serveMcp(
       return;
     }
     if (method === "tools/list") {
-      respond(id, era, toolsPayload(TOOLS), true);
+      respond(id, era, toolsPayload(LOCAL_TOOLS), true);
       return;
     }
     if (method === "tools/call") {
       const key = JSON.stringify(id);
-      inFlight.add(key);
+      if (inFlight.has(key)) return error(id, -32600, "a request with this id is still running");
+      const going = new AbortController();
+      inFlight.set(key, going);
+      const done = (): void => { inFlight.delete(key); cancelled.delete(key); };
+      // A busy database refuses this call only; the server stays for the next one.
+      const failed = (why: unknown): void => {
+        io.log(`toolroll mcp: ${why instanceof Error ? why.message : String(why)}`);
+        if (!left) error(id, -32000, "Toolroll could not read its database — try again");
+      };
+      let later: void | Promise<void> = undefined;
       try {
-        callTool(id, era, params);
-      } finally {
-        inFlight.delete(key);
-        cancelled.delete(key);
+        later = callTool(id, era, params, going.signal);
+      } catch (why) {
+        failed(why);
       }
+      if (later instanceof Promise) void later.catch(failed).finally(done);
+      else done();
       return;
     }
     error(id, -32601, `unknown method \`${method}\``);
   });
 
-  io.onEof(() => io.exit(0));
+  io.onEof(leave);
   return { ok: true };
 }

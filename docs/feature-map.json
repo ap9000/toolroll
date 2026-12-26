@@ -1170,6 +1170,12 @@
       "keys": ["f"],
       "feature": "Filter roadmap items",
       "reason": "Scope::Roadmap keymap parity reserved for Slice 4 terminal Roadmap view; covered by Rust keys tests and src/keymap.test.ts."
+    },
+    {
+      "action": "direct-chats",
+      "keys": [],
+      "feature": "Direct Chats",
+      "reason": "Outside this runtime slice; tui/e2e/direct-chats.mjs drives it against a real console, and the workbench tests cover its screens."
     }
   ]
 }

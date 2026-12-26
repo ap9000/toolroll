@@ -2,6 +2,12 @@ use super::*;
 
 impl App {
     pub fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let fx = self.key_here(key);
+        crate::direct::guard(self);
+        fx
+    }
+
+    fn key_here(&mut self, key: KeyEvent) -> Vec<Effect> {
         self.step_nav.pending = None;
         // A key: what was said before it may give way now.
         self.key_since_said = true;
@@ -27,7 +33,10 @@ impl App {
         // A dialog acts only once it was on screen, exactly as it is now, in the last frame (a window too small draws
         // none, and two keys in one read meet a dialog never drawn). Esc still closes it.
         if let Some(k) = self.dialog_key() {
-            if self.drawn_dialog.as_ref() != Some(&k) && key.code != KeyCode::Esc {
+            if self.drawn_dialog.as_ref() != Some(&k)
+                && key.code != KeyCode::Esc
+                && !crate::direct::edits_value(self, &key)
+            {
                 self.say(Tone::Refused, UNDRAWN);
                 return vec![];
             }
@@ -152,6 +161,7 @@ impl App {
                 vec![]
             }
             Mode::LiveFleet => crate::fleet::key(self, key),
+            Mode::DirectChat => crate::direct::key(self, key),
             Mode::Goto => crate::goto::key(self, key),
             Mode::Directions(modal) => crate::directions::key(self, modal, key),
             Mode::Help => {
@@ -1065,6 +1075,11 @@ impl App {
             return vec![];
         }
         self.key_since_said = true;
+        // Before anything copies it: what is pasted here may be a secret.
+        if self.mode == Mode::DirectChat {
+            crate::direct::paste(self, pasted);
+            return vec![];
+        }
         if self.mode == Mode::ShellOpening {
             let bytes = match self.term.as_ref().map(|p| p.paste_bytes(pasted)) {
                 Some(Ok(bytes)) => bytes,
@@ -1620,6 +1635,16 @@ impl App {
 
     /// Bring line `i` (of `total`) of the focused pane into view.
     pub(super) fn show_line(&mut self, i: usize, total: usize) {
+        if self.chat_focused() {
+            self.chat.follow = false;
+            self.chat.scroll = i.saturating_sub(2);
+            return;
+        }
+        if self.thread_selected().is_some() && self.tab != Tab::Diff {
+            self.follow = false;
+            self.scroll = total.saturating_sub(i + 3);
+            return;
+        }
         match self.tab {
             // Live: a line above the output is always on screen; one in the output is scrolled to.
             Tab::Live if i < self.live_head_lines => {}

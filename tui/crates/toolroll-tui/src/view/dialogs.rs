@@ -230,6 +230,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
         Mode::ModelSwitcher(_) => return crate::chat_providers::draw_model_switcher(f, app, area),
         Mode::AgentHandoff(_) => return crate::handoff::draw(f, app, area),
         Mode::Goto => return crate::goto::draw(f, app, area),
+        Mode::DirectChat => return crate::direct::draw(f, app, area),
         Mode::Directions(ref modal) => return crate::directions::draw(f, app, modal, area),
         Mode::BuilderPassword { task, setup } => {
             let task = clean(task);

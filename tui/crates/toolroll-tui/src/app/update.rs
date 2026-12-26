@@ -2,6 +2,18 @@ use super::*;
 
 impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Effect> {
+        if matches!(
+            msg,
+            Msg::Signal(LiveSignal::Ended) | Msg::Work(Err(ApiError::Unreachable(_)))
+        ) {
+            crate::direct::lost(self);
+        }
+        let fx = self.update_here(msg);
+        crate::direct::guard(self);
+        fx
+    }
+
+    fn update_here(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
             Msg::AccountTheme(result) => {
                 if !self.theme_changed {
@@ -694,14 +706,22 @@ impl App {
                 match result {
                     Ok(list) => {
                         self.threads.direct_chats_available = list.available;
+                        self.threads.direct_chats_asked = list.available;
+                        // `T` pressed before this was known: the message being typed goes to a Direct Chat too.
+                        if matches!(self.mode, Mode::NewThread(_)) {
+                            self.threads.agent_picker.explicit = list.available;
+                        }
                         self.threads.direct_models = list.models;
                         self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
-                    Err(_) => {}
+                    Err(_) => self.threads.direct_chats_asked = false,
                 }
                 vec![]
             }
+            Msg::DirectChat(ask, result) => crate::direct::got(self, ask, result),
+            Msg::DirectAnswered(ask, result) => crate::direct::answered(self, ask, result),
+            Msg::DirectChatList(gen, result) => crate::direct::got_list(self, gen, result),
             Msg::DirectChatStarted { provider, result } => match result {
                 Ok(toolroll_api::DirectChatStarted::Started { thread_id, .. }) => {
                     let name = toolroll_api::agent_display_name(&provider);
@@ -709,8 +729,12 @@ impl App {
                         Tone::Said,
                         format!("Started Direct Chat session with {name}."),
                     );
-                    self.filed = Some(thread_id);
-                    self.refresh()
+                    let mut fx = self.refresh();
+                    // Opened here: it is where the agent's questions are answered. A box being typed in stays.
+                    if self.mode == Mode::Normal && self.remote_badge.is_none() {
+                        fx.extend(crate::direct::open(self, thread_id));
+                    }
+                    fx
                 }
                 Ok(toolroll_api::DirectChatStarted::Refused { error, .. }) => {
                     self.say(Tone::Refused, clean(&error));
@@ -1036,6 +1060,15 @@ impl App {
     /// The threads list: merged into the left column (the selection kept); a refusal means interactive agent threads are
     /// off here, said by nothing on the list (threads are simply not listed; `T` says it) until a later read lists them.
     pub(super) fn got_threads(&mut self, read: Result<LiveThreads, ApiError>) -> Vec<Effect> {
+        let mut fx = self.list_threads(read);
+        // Threads off: `T` starts a Direct Chat instead, once the console has said it can.
+        if self.threads.off && !std::mem::replace(&mut self.threads.direct_chats_asked, true) {
+            fx.push(Effect::FetchDirectChats);
+        }
+        fx
+    }
+
+    fn list_threads(&mut self, read: Result<LiveThreads, ApiError>) -> Vec<Effect> {
         self.threads.fetching = false;
         match read {
             Ok(list) => {
@@ -1380,6 +1413,11 @@ impl App {
                 vec![]
             }
             LiveSignal::Change(room) if room == "agents-live" => self.refresh_fleet(),
+            LiveSignal::Change(room) | LiveSignal::Gone(room)
+                if room.starts_with("direct-chat:") =>
+            {
+                crate::direct::read(self)
+            }
             LiveSignal::Change(room) if room == "workspace" => {
                 let mut fx = self.fetch_work();
                 if self.chat.loaded && (self.chat.optimistic_sent.is_some() || self.chat.is_busy())
@@ -1441,6 +1479,7 @@ impl App {
                 let mut fx = self.refresh();
                 fx.extend(self.poll_live(true));
                 fx.extend(self.refresh_fleet());
+                fx.extend(crate::direct::read(self));
                 if self.chat.loaded && !self.chat.loading {
                     self.chat.loading = true;
                     fx.push(Effect::FetchLeadChat);
@@ -1570,6 +1609,7 @@ impl App {
         }
         // Worktree edits need not grow the log. Keep a timed diff read even while connected.
         if self.ticks.is_multiple_of(16) {
+            fx.extend(crate::direct::tick(self));
             fx.extend(self.live_diff());
             // CPU and memory can change without a log or state event.
             if !self.live_up
@@ -1644,6 +1684,7 @@ impl App {
         if self.mode == Mode::LiveFleet {
             ranked.push("agents-live".into());
         }
+        ranked.extend(crate::direct::room(self));
         let runs = self
             .transcript
             .run

@@ -1,4 +1,5 @@
-//! Search within the focused pane (`/`): Live's output, Steps, the Diff's lines, or the Terminal pane's scrollback.
+//! Search within the focused pane (`/`): Live's output, Steps, the Diff's lines, the Terminal pane's scrollback, or a
+//! conversation (a thread's, or the Lead's while its message box isn't being typed in: there `/` is a character).
 //! A search mode of its own while it is open: what is typed is the query; Enter keeps it, n and N step through the
 //! matches, Esc leaves. Matches are lit on screen (whatever the theme: reversed), and the pane moves to the current one.
 //!
@@ -26,9 +27,17 @@ pub struct Search {
     pub count: usize,
 }
 
-/// The focused pane's text, one cleaned line per drawn line where it can be; None: nothing here may be searched or
-/// exported (no task, a thread, or an agent's sign-in pane).
+/// The focused pane's text, one cleaned line per drawn line where it can be; None: nothing here may be searched (no
+/// task, or an agent's sign-in pane).
 pub fn pane_text(app: &mut App) -> Option<(&'static str, Vec<String>)> {
+    if app.chat_focused() {
+        return (!app.chat.text.is_empty()).then(|| ("chat", app.chat.text.clone()));
+    }
+    if let Some(id) = app.thread_selected().filter(|_| app.tab != Tab::Diff) {
+        let view = app.threads.view.as_ref().filter(|v| v.id == id)?;
+        let (_, _, _, lines) = view.lines.as_ref()?;
+        return Some(("thread", lines.iter().map(line_text).collect()));
+    }
     // The width the pane was last drawn at (its text wraps as drawn); 80 before any frame.
     let w = match app.areas.content.width {
         0 => 80,
@@ -43,21 +52,23 @@ pub fn export_text(app: &mut App) -> Option<(&'static str, Vec<String>)> {
     pane_text_in(app, crate::view::Room::export())
 }
 
+/// A drawn line's words, cleaned.
+pub fn line_text(l: &ratatui::text::Line<'_>) -> String {
+    clean(
+        &l.spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>(),
+    )
+    .trim_end()
+    .to_string()
+}
+
 /// The focused pane's text laid out in `room` (view::Room): as drawn (search), or whole (export).
 pub fn pane_text_in(app: &mut App, room: crate::view::Room) -> Option<(&'static str, Vec<String>)> {
     if app.thread_selected().is_some() || app.selected_item().is_none_or(|i| !i.is_task) {
         return None;
     }
-    let line_text = |l: &ratatui::text::Line<'_>| -> String {
-        clean(
-            &l.spans
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>(),
-        )
-        .trim_end()
-        .to_string()
-    };
     let w = room.w;
     match app.tab {
         // Live: what is drawn above the output (a failure, what the agent said, a wait), then the whole output.

@@ -2087,6 +2087,8 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
           expected_digest: current.digest, operation: "append", value: "Delivery on Friday." } }] },
         { text: "I added the delivery date.", calls: [] },
       ] } });
+      const slot = page.locator('[data-page-slot]:has(.lc-page[data-canvas-card="checkout-pricing"])').last();
+      const previous = await slot.getAttribute("data-page-slot");
       await send(prompt);
       const human = current.body.replace(/Within \d+ days/, "Within " + days + " days");
       try {
@@ -2100,12 +2102,15 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
         await until("the Page closed", async () => !await pane.count());
       } finally { writeFileSync(join(w.provider.dir, "release-" + hold), ""); }
       await until("both edits survived", () => readPolicy().body === human.replace("## Refunds", "Delivery on Friday.\n## Refunds"));
-      const slot = page.locator('[data-page-slot]:has(.lc-page[data-canvas-card="checkout-pricing"])').last();
+      // Until this reply is drawn, the last card is the previous reply's, which then shrinks and loses its Undo.
+      await until("this reply's own card", async () => await slot.getAttribute("data-page-slot") !== previous);
       const undo = slot.getByRole("button", { name: "Undo", exact: true });
       await waitFor(undo, "Undo on this reply");
       await undo.scrollIntoViewIfNeeded();
       if (await slot.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("Undo overflows its card");
-      const checkAction = () => slot.locator(".lc-undo").evaluate(el => {
+      // Measured from the slot: a finished undo is drawn again as a new element, so a held one can already be gone.
+      const checkAction = () => slot.evaluate(row => {
+        const el = row.querySelector(".lc-undo");
         const card = el.previousElementSibling.getBoundingClientRect(), action = el.getBoundingClientRect();
         const style = getComputedStyle(el), label = document.createRange();
         label.selectNodeContents(el);

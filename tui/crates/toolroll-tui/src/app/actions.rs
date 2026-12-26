@@ -163,6 +163,11 @@ impl App {
                 self.status = None;
                 vec![]
             }
+            // A Direct Chat waiting for an answer opens where it is answered.
+            Action::Open if crate::direct::chat_of(item.as_ref()).is_some() => {
+                let chat = crate::direct::chat_of(item.as_ref()).unwrap_or_default();
+                crate::direct::open(self, chat)
+            }
             // Narrow, the list showing: Enter opens the selected task's panel and focuses it.
             Action::Open if self.narrow && self.narrow_list => {
                 self.narrow_list = false;
@@ -713,6 +718,7 @@ impl App {
                 vec![]
             }
             Action::LiveFleet => crate::fleet::open(self),
+            Action::DirectChats => crate::direct::open_list(self),
             Action::Layout => self.next_layout(),
             Action::NextPane | Action::PreviousPane if self.chat_split_active() => {
                 self.focus = Focus::Detail;
@@ -1136,6 +1142,7 @@ impl App {
             | Mode::Fatal(..)
             | Mode::TakeOver
             | Mode::ShellOpening => None,
+            Mode::DirectChat => Some(crate::direct::drawn_key(&self.direct)),
             Mode::Build {
                 title,
                 preview,
@@ -1286,6 +1293,9 @@ impl App {
     }
 
     pub(super) fn quit(&mut self) -> Vec<Effect> {
+        if self.mode == Mode::DirectChat {
+            crate::direct::close(self);
+        }
         if self.owned && !matches!(self.mode, Mode::Fatal(..)) {
             self.mode = Mode::Quit;
             vec![]
