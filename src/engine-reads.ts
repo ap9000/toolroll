@@ -39,9 +39,10 @@ import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
 import { agentSetupOf, agentUsesOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection, type AgentUseFacts } from "./agent-detect.js";
-import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
+import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactPatchLines, savedPatch, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
-import { cleanLiveText, HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "./live-records.js";
+import { hideKeyFiles, hiddenKeyLine, HIDDEN_LINE, HIDDEN_NAME, keyBodyShaped, keyMaterialIn, patchLines } from "./diff-keys.js";
+import { cleanLiveText } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
@@ -461,8 +462,7 @@ function liveFallbackDiffOf(store: Store, run: Run, view: NonNullable<ReturnType
       { timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024, binding: { repo } },
     );
     if (ran.status !== 0 || typeof ran.stdout !== "string" || ran.stdout.trim() === "") return null;
-    const hits = scanPatchForSecrets(ran.stdout);
-    const patch = hits.length > 0 ? redactSecretLines(ran.stdout, hits) : ran.stdout;
+    const patch = savedPatch(ran.stdout);
     return { ok: true, patch, truncated: true, stat: view };
   } catch {
     return null;
@@ -544,17 +544,7 @@ function acceptFactsOf(store: Store, assignment: AssignmentSnapshot, viewer: str
 /** The largest file a context read loads (its head blob), and the longest line it sends. */
 const CONTEXT_FILE_BYTES = 2 * 1024 * 1024;
 const CONTEXT_LINE_CHARS = 2_000;
-/**
- * Whether a file holds key material a context read never shows, anywhere in it (conservative: a false alarm only
- * hides context): a PEM private key, a PuTTY private key, an AWS secret key assignment (any value), or a private JWK
- * ("d" alongside "kty", "crv" or "n": a JWK is often spread over many lines, so this looks at the whole file).
- */
-function keyMaterialIn(content: string): boolean {
-  if (holdsPrivateKey(content)) return true;
-  if (/\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]/i.test(content)) return true;
-  return /"d"\s*:\s*"[^"]{8,}"/.test(content) && /"(?:kty|crv|n)"\s*:/.test(content);
-}
-
+const HIDDEN_CONTEXT = "This file holds what looks like a private key or secret, so its hidden lines aren't shown here.";
 /**
  * Lines `from`..`from + count - 1` of one file of a result as its build left it, to show context its hunks hide
  * (T2's context expand). The file is the patch's own file `file` (the same sealed bytes the hunks read), read at the
@@ -575,6 +565,8 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
   const unread = "The rest of this file can't be read here. Press w to see it in the browser.";
   if (!Number.isSafeInteger(from) || from < 1 || !Number.isSafeInteger(count) || count < 1 || count > DIFF_CONTEXT_MAX) return answer([], null, unread);
   if (/^deleted file mode /m.test(text) || /^\+\+\+ \/dev\/null$/m.test(text)) return answer([], 0, "This file was removed by the change.");
+  // The patch can be the only place a marker survives, for example when the edit removed it.
+  if (hiddenKeyLine(text)) return answer([], null, HIDDEN_CONTEXT);
   const stat = source.stat?.stat;
   const head = run.headRevision;
   if (repo === null || head === null || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head) || stat == null || "problem" in stat || stat.head !== head) return answer([], null, unread);
@@ -600,6 +592,10 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
   } catch {
     return answer([], null, unread);
   }
+  return contextLines(bytes, from, count, answer);
+}
+
+function contextLines<T>(bytes: Buffer, from: number, count: number, answer: (lines: ResultDiffContext["lines"], lineCount: number | null, problem: string | null) => T): T {
   let content: string;
   try {
     if (bytes.includes(0)) throw new Error("binary");
@@ -609,7 +605,7 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
   }
   // A private key can span lines, and any window could start or end inside one: a file holding key material anywhere
   // shows none of its hidden lines here (not only the lines asked for).
-  if (keyMaterialIn(content)) return answer([], null, "This file holds what looks like a private key or secret, so its hidden lines aren't shown here.");
+  if (keyMaterialIn(content)) return answer([], null, HIDDEN_CONTEXT);
   const all = content.split("\n");
   if (all.at(-1) === "") all.pop();
   const lineCount = all.length;
@@ -619,7 +615,9 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
   const hits = new Map(scanPatchForSecrets(["diff --git a/f b/f", `@@ -0,0 +1,${whole.length} @@`, ...whole.map(line => `+${line}`)].join("\n")).map(hit => [hit.line - 3, hit.name] as const));
   const lines = whole.map((line, index) => {
     const name = hits.get(index);
-    return { newLine: from + index, text: name === undefined ? line.slice(0, CONTEXT_LINE_CHARS) : `[redacted: ${name} detected on this line]` };
+    const clean = cleanLiveText(line);
+    const shown = name !== undefined ? `[redacted: ${name} detected on this line]` : keyBodyShaped(clean) ? HIDDEN_LINE : clean.slice(0, CONTEXT_LINE_CHARS);
+    return { newLine: from + index, text: shown };
   });
   return answer(lines, lineCount, null);
 }
@@ -857,51 +855,11 @@ function agentChoicesOf(store: Store, taskId: string, ref: ReturnType<Store["loo
  * it couldn't be read, in words. */
 export type ThreadChanges = { ok: true; patch: string; truncated: boolean } | { ok: true; none: true } | { ok: false; message: string };
 
-// Either end can be the only marker in a partial diff. PuTTY has no END line.
-const KEY_MARK = /(?:-----|---- )(?:BEGIN|END)[ \t][A-Z0-9 \t]*PRIVATE[ \t]KEY|PuTTY-User-Key-File|Private-(?:Lines|MAC):|\[redacted: (?:putty-)?private-key detected/i;
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/u;
-// Old caches erased the diff sign along with the marker. A signed hidden line still identifies just one line.
-const holdsPrivateKey = (text: string) => KEY_MARK.test(text) || text.includes(HIDDEN_KEY_BLOCK)
-  || (text.includes(HIDDEN_LINE) && text.split(/\r?\n/).includes(HIDDEN_LINE));
-
-/** Check complete sections before either the display limit or hunk cleanup can remove the only marker. */
-function hideKeyFiles(raw: string): string {
-  if (!holdsPrivateKey(raw) && !CONTROLS.test(raw)) return raw;
-  return raw.split(/(?<=\n)(?=diff --git )/).map(file => {
-    const hidden = holdsPrivateKey(file) || (CONTROLS.test(file) && file.split("\n").some(line => CONTROLS.test(line) && holdsPrivateKey(cleanLiveText(line))));
-    return hidden ? "diff --git a/[key hidden] b/[key hidden]\n" : file;
-  }).join("");
-}
-
-// A change entirely inside a key may include neither marker.
-const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
-
 /** Hide key files before any limit, then clean the remaining lines, preserving diff signs and hunk numbers. */
 export function shownPatch(text: string, bound: (patch: string) => string = patch => patch): string {
-  let inHunk = false;
-  return bound(hideKeyFiles(text)).replace(/\r\n/g, "\n").split("\n").map(line => {
-    // A file's own header names its paths: one that looks like a key is replaced by a marker, the line kept whole.
-    if (line.startsWith("diff --git ")) {
-      inHunk = false;
-      return keyShaped(line) ? `diff --git a/${HIDDEN_NAME} b/${HIDDEN_NAME}` : cleanLiveText(line);
-    }
-    const named = inHunk ? null : /^(---|\+\+\+) (.*)$/.exec(line);
-    if (named !== null) return keyShaped(named[2]!) ? `${named[1]} ${named[1] === "---" ? "a" : "b"}/${HIDDEN_NAME}` : cleanLiveText(line);
-    const hunk = /^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)(.*)$/.exec(line);
-    if (hunk !== null) {
-      inHunk = true;
-      const context = hunk[2]!;
-      return keyShaped(context) || keyBody(cleanLiveText(context)) ? hunk[1]! : cleanLiveText(line);
-    }
-    const marker = inHunk && /^[-+ ]/.test(line) ? line[0]! : "";
-    const body = marker === "" ? line : line.slice(1);
-    const seen = cleanLiveText(body);
-    return keyShaped(body) || keyBody(seen) ? `${marker}${HIDDEN_LINE}` : `${marker}${seen}`;
-  }).join("\n");
+  return patchLines(bound(hideKeyFiles(text)).replace(/\r\n/g, "\n"), false, keyShaped);
 }
 
-/** Said in place of a file name that looks like a key. */
-const HIDDEN_NAME = "[a name was hidden]";
 /** A thread's file name as shown: cleaned, or hidden when it looks like a key. */
 export const shownName = (path: string): string => keyShaped(path) ? HIDDEN_NAME : cleanLiveText(path);
 
@@ -966,15 +924,7 @@ const isSafeRelPath = (rel: string): boolean =>
 /** Redact every line flagged by `scanPatchForSecrets` on top of `shownPatch`'s key-block & keyShaped filter. */
 export function redactLivePatch(rawPatch: string, bound?: (patch: string) => string): string {
   const cleaned = shownPatch(rawPatch, bound);
-  const hits = scanPatchForSecrets(cleaned);
-  if (hits.length === 0) return cleaned;
-  const byLine = new Map(hits.map(hit => [hit.line - 1, hit.name] as const));
-  return cleaned.split("\n").map((line, index) => {
-    const name = byLine.get(index);
-    if (name === undefined) return line;
-    const prefix = line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") ? line[0]! : "";
-    return `${prefix}[redacted: ${name} detected on this line]`;
-  }).join("\n");
+  return redactPatchLines(cleaned);
 }
 
 /** Synthesize a bounded unified diff for one untracked regular text file (skipping symlinks and binary files). */
@@ -1221,20 +1171,5 @@ export function runDiffContextOf(store: Store, evidenceRoot: string, run: Run, f
       at += n;
     }
   } catch { return answer([], null, unread); } finally { closeSync(fd); }
-  let content: string;
-  try {
-    if (bytes.includes(0)) throw new Error("binary");
-    content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch { return answer([], null, "This file isn't text."); }
-  if (keyMaterialIn(content)) return answer([], null, "This file holds what looks like a private key or secret, so its hidden lines aren't shown here.");
-  const all = content.split("\n");
-  if (all.at(-1) === "") all.pop();
-  const lineCount = all.length;
-  const whole = all.slice(from - 1, from - 1 + count).map(line => line.replace(/\r$/, ""));
-  const hits = new Map(scanPatchForSecrets(["diff --git a/f b/f", `@@ -0,0 +1,${whole.length} @@`, ...whole.map(line => `+${line}`)].join("\n")).map(hit => [hit.line - 3, hit.name] as const));
-  const lines = whole.map((line, index) => {
-    const name = hits.get(index);
-    return { newLine: from + index, text: name === undefined ? cleanLiveText(line.slice(0, CONTEXT_LINE_CHARS)) : `[redacted: ${name} detected on this line]` };
-  });
-  return answer(lines, lineCount, null);
+  return contextLines(bytes, from, count, answer);
 }

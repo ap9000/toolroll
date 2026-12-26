@@ -10,7 +10,7 @@ import type { HarnessProblemKind } from "./contracts/harness-problem.js";
  * agent reads the scope, acceptance criteria and diff in a fresh read-only
  * session and returns findings graded HIGH, MEDIUM or LOW.
  *
- * - Any HIGH sends the task back up to twice (`AUTO_SEND_BACKS = 2`), through
+ * - A hidden change goes directly to a person. Otherwise a HIGH sends the task back up to twice (`AUTO_SEND_BACKS = 2`), through
  *   the ordinary revision path, with the HIGH findings as its note. A HIGH
  *   after the cap goes to the person with the findings.
  * - After a primary review converges cleanly on a substantial or multi-round
@@ -52,7 +52,9 @@ import { NO_RECORDED_REMOTE, RemoteMains, type RemoteMainRead } from "./remote-m
 import { canonicalProject } from "./project.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import type { Runner as WorktreeRunner } from "./worktree.js";
-import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { hiddenKeyLine, keyBodyReplacement, legacyKeyLine, previouslyMasked, privateKeyIn } from "./diff-keys.js";
+import { reviewText } from "./review-diff.js";
+import { matchesTerminalDiff, readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind, UNCONFIRMED_PREFIX } from "./findings.js";
@@ -1333,7 +1335,7 @@ export function reviewBrief(
       "",
       "Range-diff across base update:",
       "```diff",
-      escapeDiffFences(truncateUtf8Bytes(context.rangeDiff, 8 * 1024)),
+      escapeDiffFences(truncateUtf8Bytes(reviewText(context.rangeDiff, "range"), 8 * 1024)),
       "```",
     );
   }
@@ -1450,6 +1452,7 @@ type ReviewOutcome =
   | {
       ok: true;
       findings: BuildFinding[];
+      hiddenFindings?: BuildFinding[];
       resolutions: ReviewFindingResolution[];
       invariants: ReviewInvariantJudgement[];
       requiredInvariants: DerivedReviewInvariant[];
@@ -1634,8 +1637,23 @@ function tryExactReviewReuse(
 
 type ReviewRemotes = Pick<RemoteMains, "read" | "close">;
 
+// Only the header names the file. An added line can itself start with +++.
+function reviewPath(section: string): string {
+  const header = section.split(/^@@ /m, 1)[0]!;
+  return diffSectionPath(header) ?? (header.split("\n", 1)[0] || "(unknown file)");
+}
+
+function reviewPatch(raw: string, hidden: Set<string>, saved?: { redacted: boolean }): string {
+  return raw.split(/(?<=\n)(?=diff --git )/).map(section => {
+    if (privateKeyIn(section) || keyBodyReplacement(section) || (saved && (legacyKeyLine(section) || (saved.redacted && hiddenKeyLine(section)) || /^[+-]\[a line was hidden\]\r?$/m.test(section)))) {
+      hidden.add(reviewPath(section));
+    }
+    return reviewText(section, "patch", saved !== undefined, () => hidden.add(reviewPath(section)));
+  }).join("");
+}
+
 type OwnReviewDiff =
-  | { ok: true; patch: string; base?: string }
+  | { ok: true; patch: string; hidden: Set<string>; base?: string }
   | { ok: false; problem: string; tooLarge?: true };
 
 /** Share one remote-main check per repo within a single review pass so batch reviews avoid redundant ls-remote calls. */
@@ -1666,6 +1684,7 @@ async function ownReviewDiff(
 ): Promise<OwnReviewDiff> {
   if (!repo || !COMMIT_SHA.test(head)) return { ok: false, problem: "missing repository or invalid candidate revision" };
   const maxBytes = options.maxBytes ?? OWN_DIFF_MAX_BYTES;
+  const hidden = new Set<string>();
   const remoteRepo = store.projectRemote(repo) !== null ? repo : (canonicalProject(repo) ?? repo);
   try {
     const read = await remotes.read(remoteRepo);
@@ -1680,13 +1699,12 @@ async function ownReviewDiff(
         if (diffArtifact?.truncated === true) {
           return { ok: false, tooLarge: true, problem: "the saved diff was cut at capture; record the project's remote to review the whole change" };
         }
-        if (saved.content.length > maxBytes) {
+        if (Math.max(saved.content.length, diffArtifact!.bytesOriginal) > maxBytes) {
           const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
           return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
         }
         const raw = saved.content.toString("utf8");
-        const hits = scanPatchForSecrets(raw);
-        return { ok: true, patch: hits.length > 0 ? redactSecretLines(raw, hits) : raw };
+        return { ok: true, patch: reviewPatch(raw, hidden, diffArtifact), hidden };
       }
       return {
         ok: false,
@@ -1711,8 +1729,7 @@ async function ownReviewDiff(
       const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
       return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
     }
-    const hits = scanPatchForSecrets(diff.stdout);
-    return { ok: true, patch: hits.length > 0 ? redactSecretLines(diff.stdout, hits) : diff.stdout, base: baseSha };
+    return { ok: true, patch: reviewPatch(diff.stdout, hidden), hidden, base: baseSha };
   } catch (error) {
     return { ok: false, problem: error instanceof Error ? error.message.slice(0, 200) : "unknown error" };
   }
@@ -1794,6 +1811,7 @@ async function runReviewer(store: Store, options: {
   const isBugFix = isBugFixFiling(title, scope?.goal);
   const readContext = () => sealedReviewContext(store, options.root, options.sourceRunId, sourceHead);
   const sealed = readContext();
+  for (const path of sealed?.hidden ?? []) own.hidden.add(path);
   const familyFindings = findingsOfTask(store, options.taskId);
   const policyDigest = reviewReusePolicyDigest({
     familyFindings,
@@ -1816,7 +1834,8 @@ async function runReviewer(store: Store, options: {
 
   // The prior pass and policy both bind the pass kind. Only an independent
   // whole-change final review can answer another final request.
-  if (priorPass !== null) {
+  // A previous reviewer may have seen a whole-file placeholder even for a literal in source.
+  if (priorPass !== null && own.hidden.size === 0 && !previouslyMasked(own.patch)) {
     const reused = tryExactReviewReuse(store, {
       prior: priorPass,
       sourceRunId: options.sourceRunId,
@@ -1903,22 +1922,17 @@ async function runReviewer(store: Store, options: {
           if (actual.code !== 0 || actual.timedOut) {
             return fail("evidence", "could not recompute diff in detached review checkout");
           }
-          const hits = scanPatchForSecrets(actual.stdout);
-          const actualClean = hits.length > 0 ? redactSecretLines(actual.stdout, hits) : actual.stdout;
-          const actualBuf = Buffer.from(actualClean, "utf8");
-          if (!diffArtifact!.truncated) {
-            const actualSha = createHash("sha256").update(actualBuf).digest("hex");
-            if (actualSha !== diffArtifact!.sha256) {
-              return fail("evidence", "detached review checkout diff digest does not match the sealed terminal-diff artifact");
+          if (!matchesTerminalDiff(actual.stdout, savedDiff.content, diffArtifact!.truncated)) {
+            return fail("evidence", "detached review checkout diff digest does not match the sealed terminal-diff artifact");
+          }
+          // Local captures may already hide a whole file. Recover the reviewer's
+          // lines only from the detached, verified comparison, within the same limit.
+          if (own.base === undefined && own.hidden.size > 0) {
+            if (utf8Bytes(actual.stdout) > (options.ownDiffMaxBytes ?? OWN_DIFF_MAX_BYTES)) {
+              return fail("too-large", "candidate diff exceeds the review limit", "refused");
             }
-          } else {
-            if (savedDiff.content.length === 0) {
-              return fail("evidence", "truncated sealed terminal-diff artifact is empty");
-            }
-            const prefixSha = createHash("sha256").update(actualBuf.subarray(0, savedDiff.content.length)).digest("hex");
-            if (prefixSha !== diffArtifact!.sha256) {
-              return fail("evidence", "detached review checkout diff prefix does not match the sealed terminal-diff artifact");
-            }
+            own.hidden = new Set(sealed?.hidden);
+            own.patch = reviewPatch(actual.stdout, own.hidden);
           }
         }
         // Bind via trustedWorktreeBinding (fail closed if symlinked or tampered).
@@ -1978,8 +1992,7 @@ async function runReviewer(store: Store, options: {
       } else if (dedicatedCheckout !== null) {
         const delta = await git("git", ["-C", dedicatedCheckout, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", priorPass.reviewedHead, sourceHead, "--"], { timeoutMs: 60_000 });
         if (delta.code === 0 && !delta.timedOut) {
-          const deltaHits = scanPatchForSecrets(delta.stdout);
-          deltaDiff = deltaHits.length > 0 ? redactSecretLines(delta.stdout, deltaHits) : delta.stdout;
+          deltaDiff = reviewPatch(delta.stdout, own.hidden);
           passMode = "incremental";
         } else {
           comparisonGap = `could not compute delta from prior reviewed commit ${priorPass.reviewedHead.slice(0, 12)}; ran full pass`;
@@ -2131,7 +2144,7 @@ async function runReviewer(store: Store, options: {
             const artifact = artifacts.find(one => one.capture === part.id);
             const bytes = artifact === undefined ? null : readVerifiedArtifact(options.root, artifact);
             if (!bytes?.ok || artifact?.sha256 !== part.sha256) throw new Error(`saved review part ${idx + 1} is unavailable`);
-            return { ...part, text: bytes.content.toString("utf8") };
+            return { ...part, text: reviewPatch(bytes.content.toString("utf8"), own.hidden, artifact) };
           });
           for (let i = 0; i < adoptIndex; i++) {
             const expectedPart = partRecords[i]!;
@@ -2165,7 +2178,10 @@ async function runReviewer(store: Store, options: {
       if (partRecords.length > 1) {
         try {
           for (const part of partRecords) {
-            storeEvidence(store, options.root, options.reviewerRunId, "terminal-diff", part.id, Buffer.from(part.text, "utf8"), part.id, options.clock());
+            // A key may be in another part of the same file. Keep these review
+            // inputs available for verified resumption, but withhold them from downloads.
+            const redacted = own.hidden.size > 0 && part.text.split(/(?<=\n)(?=diff --git )/).some(section => own.hidden.has(reviewPath(section)));
+            storeEvidence(store, options.root, options.reviewerRunId, "terminal-diff", part.id, Buffer.from(part.text, "utf8"), part.id, options.clock(), { redacted });
           }
           const manifest: SavedReviewInput = {
             head: sourceHead,
@@ -2387,6 +2403,10 @@ async function runReviewer(store: Store, options: {
       return fail("incomplete", incomplete);
     }
     const missingAuditFindings = missingRootCauseFindings(isBugFix, handoffAudit);
+    const hiddenFindings = [...own.hidden].map((file): BuildFinding => ({
+      severity: "HIGH", invariantClass: "trust-boundary", file, line: 1,
+      scenario: "Some lines were hidden because they may contain a private key. Review this file in the project.",
+    }));
     const finalFindings = evaluated.synthesizedFindings.length > 0 || missingAuditFindings.length > 0
       ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings, ...missingAuditFindings])
       : mergedFindings;
@@ -2407,7 +2427,7 @@ async function runReviewer(store: Store, options: {
       storeEvidence(store, options.root, options.reviewerRunId, "structured-output", "review-findings.json",
         Buffer.from(JSON.stringify({
           version: FINDINGS_VERSION,
-          findings: finalFindings,
+          findings: mergeReviewFindings([...hiddenFindings, ...finalFindings]),
           ...(evaluated.settled.length === 0 ? {} : { invariants: evaluated.settled }),
           policyDigest,
         }), "utf8"),
@@ -2416,6 +2436,7 @@ async function runReviewer(store: Store, options: {
     return {
       ok: true,
       findings: finalFindings,
+      hiddenFindings,
       resolutions: collectedResolutions,
       invariants: evaluated.settled,
       requiredInvariants: effectiveRequiredInvariants,
@@ -2725,6 +2746,7 @@ function settleReviewPass(
     repo: string;
     root: string;
     findings: BuildFinding[];
+    hiddenFindings: BuildFinding[];
     invariants?: readonly ReviewInvariantJudgement[];
     requiredInvariants?: readonly DerivedReviewInvariant[];
     resolutions?: readonly ReviewFindingResolution[];
@@ -2747,9 +2769,8 @@ function settleReviewPass(
     });
     return { run: sourceRunId, outcome: "not-reviewed", detail: words };
   }
-  const findings = evaluated.synthesizedFindings.length > 0
-    ? mergeReviewFindings([...input.findings, ...evaluated.synthesizedFindings])
-    : input.findings;
+  // The model's reply limit cannot discard a file that needs a person.
+  const findings = [...input.hiddenFindings, ...mergeReviewFindings([...input.findings, ...evaluated.synthesizedFindings])];
   const high = findings.filter(one => one.severity === "HIGH");
   const followUps = findings.filter(one => one.severity !== "HIGH");
   const sourceRunRow = store.getRun(sourceRunId);
@@ -2760,7 +2781,7 @@ function settleReviewPass(
     const at = clock();
     store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: at });
     // Bounded: ONLY primary passes may send back; an independent `final` pass never loops or sends back.
-    const sent = passKind === "primary" && high.length > 0 && mayResend(store, taskId)
+    const sent = passKind === "primary" && input.hiddenFindings.length === 0 && high.length > 0 && mayResend(store, taskId)
       ? sendBack(store, root, sourceRunId, taskId, repo, high, at)
       : null;
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
@@ -2777,6 +2798,13 @@ function settleReviewPass(
       }, at);
     }
     recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId, passKind }, at);
+    if (passKind === "primary" && input.hiddenFindings.length > 0) {
+      const occurrence = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?");
+      input.hiddenFindings.forEach((one, index) => {
+        const row = occurrence.get(`build-review:${sourceRunId}:${index}`);
+        if (row) escalateFindingToPerson(store, Number(row["finding_id"]), "system", `${one.file} — ${one.scenario}`, at);
+      });
+    }
     let disagreementReason: string | null = null;
     if (passKind === "final" && high.length > 0) {
       // Final-pass disagreement: primary cleared the change, independent final reviewer raised HIGH blocker(s).
@@ -2925,6 +2953,7 @@ async function runAdmittedReview(
       repo: admitted.repo,
       root: options.root,
       findings: reviewed.findings,
+      hiddenFindings: reviewed.hiddenFindings ?? [],
       invariants: reviewed.invariants,
       requiredInvariants: reviewed.requiredInvariants,
       resolutions: reviewed.resolutions,
@@ -3014,6 +3043,7 @@ export async function adoptReviewHost(
       repo,
       root: rev.evidenceRoot ?? options.root,
       findings: reviewed.findings,
+      hiddenFindings: reviewed.hiddenFindings ?? [],
       invariants: reviewed.invariants,
       requiredInvariants: reviewed.requiredInvariants,
       resolutions: reviewed.resolutions,

@@ -66,7 +66,7 @@ import { closeFinding, familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, 
 import { labelProviderCapture, providerCapture } from "../provider-capture.js";
 import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts } from "../fast-start.js";
 import { evidencePack } from "../evidence-pack.js";
-import { readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
+import { readDisplayArtifact, readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
 import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
 import { validKeyTail } from "../live-records.js";
@@ -3104,8 +3104,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   }
 
   function sendArtifact(response: ServerResponse, linked: Artifact): void {
-    const read = readVerifiedArtifact(evidenceRoot, linked);
+    const read = readDisplayArtifact(evidenceRoot, linked);
     if (!read.ok) {
+      if ("withheld" in read) return respond(response, 403, "text/plain; charset=utf-8", read.problem);
       return respond(response, 410, "text/plain; charset=utf-8", "the evidence no longer matches its record");
     }
     // A validated screenshot is the one evidence kind meant to render

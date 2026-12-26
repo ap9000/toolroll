@@ -5,6 +5,15 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.227 — 2026-12-26
+
+Private keys stay hidden in finished work, and small fixes to the newest features.
+
+### Fixed
+
+- **Private keys in finished results.** A file holding a key is hidden in changes, downloads and the Lead's previews,
+  older results included. An automatic review that couldn't read part of a change now asks you to look.
+
 ## 0.9.226 — 2026-12-25
 
 Decide where you are: answer in Needs you, see the proof beside the result, and turn Pages into slides.
