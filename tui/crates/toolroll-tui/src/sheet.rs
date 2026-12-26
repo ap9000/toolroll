@@ -1,7 +1,5 @@
-//! The sheets look (DESIGN.md "Signal", B): a ground with paper sheets set into it, raised blocks, soft status badges,
-//! keycaps, a solid ink chip for what needs you and one ink verb. Where the terminal can't fill (16 colours, NO_COLOR)
-//! the same shapes are drawn with rules, weight and reversal, so nothing disappears: a sheet becomes a rounded outline,
-//! a raised block a titled group, a badge its hue (or its words), a keycap bold, and the chip and the verb reversed.
+//! Paper sheets sit on the window ground. Status words use soft fills and the Needs you chip uses yellow.
+//! At 16 colours and with NO_COLOR, outlines, weight and reversal keep the same words and controls visible.
 //!
 //! Drawing only: every style comes from a theme role (theme.rs), and every word drawn is given by the caller.
 use crate::text::width;
@@ -183,7 +181,7 @@ pub fn badge(words: &str, role: Role) -> Span<'static> {
     }
 }
 
-/// The solid ink chip on what needs you: " Question ", reversed at every depth.
+/// The yellow Needs you chip stays reversed at every depth.
 pub fn chip(words: &str) -> Span<'static> {
     Span::styled(format!(" {words} "), theme::chip())
 }
@@ -203,8 +201,14 @@ pub fn count(n: usize, needs: bool) -> Span<'static> {
 pub fn scrim(buf: &mut Buffer) {
     let fills = theme::fills();
     let muted = theme::dim();
+    let chip = theme::chip();
+    let paper = theme::base();
     for cell in buf.content.iter_mut() {
         if fills {
+            // When yellow fades to muted, reverse paper onto it instead of the chip's dark text.
+            if cell.modifier.contains(Modifier::REVERSED) && Some(cell.bg) == chip.bg {
+                cell.set_style(paper);
+            }
             if let Some(fg) = muted.fg {
                 cell.set_fg(fg);
             }

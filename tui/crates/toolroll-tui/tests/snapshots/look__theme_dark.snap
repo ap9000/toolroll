@@ -32,45 +32,45 @@ abbbbbbbbaaccccccaaddddddddddddddddddddddaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeee
 agghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
 agghhhhhiiiggggggggggggggggggggggggggggggggggaggjjjjjjjjiiiiiiiiiiiiiiiiiiiiiiiiiiiiigggggggggggggga
 aggggggggggggggggggggggggggggggggggggggggggggagghhhhhhhhhhhhhhhhhhhhhhhgggggggggggggggggggggggggggga
-agghhhhhhhhhfffggggggggggggggggggggggggggggggaggkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgggggggggggggggggga
-agglhhhhhhhhhhhhhhhhhhhhhhhggggggffffffffffggaggeeeeeeeeeeeeeeeeeeggggggggggggggggggggggggggggggggga
-aggkkkkkkkkggggggggggggggggggggggggggggggggggaggmmnnnnnnnnnnnnnnnnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
-agglhhhhhhhhhhhhhhhggggggggggggggggffffffffggaggmmoommmmmmmmmmmmmmmmmmmmmmmppppppppmmmmmmmmmmmmmmgga
-aggkkkkkkkkkgggggggggggggggggggggggggggggggggaggmmoommmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
+aggkkkkkkkkkfffggggggggggggggggggggggggggggggagglllllllllllllllllllllllllllllllllgggggggggggggggggga
+aggkhhhhhhhhhhhhhhhhhhhhhhhggggggffffffffffggaggeeeeeeeeeeeeeeeeeeggggggggggggggggggggggggggggggggga
+aggllllllllggggggggggggggggggggggggggggggggggaggmmnnnnnnnnnnnnnnnnmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
+aggkhhhhhhhhhhhhhhhggggggggggggggggffffffffggaggmmoommmmmmmmmmmmmmmmmmmmmmmppppppppmmmmmmmmmmmmmmgga
+agglllllllllgggggggggggggggggggggggggggggggggaggmmoommmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
 aggggggggggggggggggggggggggggggggggggggggggggaggmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
 agghhhhhhhiiiggggggggggggggggggggggggggggggggaggmmppppqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmmmmgga
 aggrjjjjjjjjjjjjjjjjjjjjjjjjrrrrreeeeeeeeeeggaggmmpppmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
 aggrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrggaggmmpppppmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
 aggshggggggggggggggggggggggggggggeeeeeeeeeeggaggmmpppppppppppppppppppmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
-aggkkkkkkkkggggggggggggggggggggggggggggggggggaggmmoommmmmmmmmmmmppppppppppppppppppppmmmmmmmmmmmmmgga
+aggllllllllggggggggggggggggggggggggggggggggggaggmmoommmmmmmmmmmmppppppppppppppppppppmmmmmmmmmmmmmgga
 aggggggggggggggggggggggggggggggggggggggggggggaggmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmgga
 agghhhhhhiiigggggggggggggggggggggggggggggggggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
 aggthgggggggggggggggggggggggggggguuuuuuuuuuggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
-aggkkkkkkkkggggggggggggggggggggggggggggggggggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
+aggllllllllggggggggggggggggggggggggggggggggggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
 aggggggggggggggggggggggggggggggggggggggggggggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
-aggggggggggggggggggggggggggggggggggggggggggggaggkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkggggggggggga
+aggggggggggggggggggggggggggggggggggggggggggggaggllllllllllllllllllllllllllllllllllllllllggggggggggga
 aggggggggggggggggggggggggggggggggggggggggggggaggggggggggggggggggggggggggggggggggggggggggggggggggggga
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 aacccccdddddaacccdddddaacccdddddddaacccddddaacccddddddddddddaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-a = fg #ededed bg #0b0b0b
-b = fg #ededed bg #0b0b0b bold
-c = fg #ededed bg #2a2a2a bold
-d = fg #a1a1a1 bg #0b0b0b
-e = fg #70b8ff bg #232d37
-f = fg #ffd60a bg #161616 bold reversed
-g = fg #ededed bg #161616
-h = fg #ededed bg #161616 bold
-i = fg #a1a1a1 bg #2a2a2a
-j = fg #ededed bg #3a3a3a bold
-k = fg #a1a1a1 bg #161616
-l = fg #ffd60a bg #161616 bold
-m = fg #ededed bg #1c1c1c
-n = fg #a1a1a1 bg #1c1c1c bold
-o = fg #3dd68c bg #1c1c1c
-p = fg #a1a1a1 bg #1c1c1c
-q = fg #ededed bg #1c1c1c bold
-r = fg #ededed bg #3a3a3a
-s = fg #70b8ff bg #161616
-t = fg #3dd68c bg #161616
-u = fg #3dd68c bg #1b3127
+a = fg #f5f5f7 bg #1c1c1e
+b = fg #f5f5f7 bg #1c1c1e bold
+c = fg #f5f5f7 bg #242426 bold
+d = fg #bcbcc4 bg #1c1c1e
+e = fg #83c2ff bg #293543
+f = fg #ffd60a bg #1c1c1e bold reversed
+g = fg #f5f5f7 bg #2c2c2e
+h = fg #f5f5f7 bg #2c2c2e bold
+i = fg #bcbcc4 bg #242426
+j = fg #f5f5f7 bg #253e58 bold
+k = fg #ffd60a bg #2c2c2e bold
+l = fg #bcbcc4 bg #2c2c2e
+m = fg #f5f5f7 bg #3a3a3c
+n = fg #bcbcc4 bg #3a3a3c bold
+o = fg #30d158 bg #3a3a3c
+p = fg #bcbcc4 bg #3a3a3c
+q = fg #f5f5f7 bg #3a3a3c bold
+r = fg #f5f5f7 bg #253e58
+s = fg #83c2ff bg #2c2c2e
+t = fg #30d158 bg #2c2c2e
+u = fg #30d158 bg #2d4a36

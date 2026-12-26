@@ -1,6 +1,5 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
-assertion_line: 200
 expression: "themed(ThemeName::Terminal, Depth::TrueColor, None)"
 ---
  Toolroll   shop   $1.84 today · plan 62%                                ◐ 2 working    2 need you  
@@ -53,23 +52,23 @@ aggggggggggggggggggggggggggggggggggggggggggggagggggggggggggggggggggggggggggggggg
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 aacccccdddddaacccdddddaacccdddddddaacccddddaacccddddddddddddaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-a = fg terminal bg #0b0b0b
-b = fg terminal bg #0b0b0b bold
-c = fg terminal bg #2a2a2a bold
-d = fg #a1a1a1 bg #0b0b0b
-e = fg #70b8ff bg #232d37
-f = fg terminal bg terminal bold reversed
+a = fg terminal bg #1c1c1e
+b = fg terminal bg #1c1c1e bold
+c = fg terminal bg #242426 bold
+d = fg #bcbcc4 bg #1c1c1e
+e = fg #83c2ff bg #293543
+f = fg #ffd60a bg #1c1c1e bold reversed
 g = fg terminal bg terminal
 h = fg terminal bg terminal bold
-i = fg #a1a1a1 bg #2a2a2a
-j = fg #ededed bg #3a3a3a bold
-k = fg #a1a1a1 bg terminal
-l = fg terminal bg #1c1c1c
-m = fg #a1a1a1 bg #1c1c1c bold
-n = fg #3dd68c bg #1c1c1c
-o = fg #a1a1a1 bg #1c1c1c
-p = fg terminal bg #1c1c1c bold
-q = fg #ededed bg #3a3a3a
-r = fg #70b8ff bg terminal
-s = fg #3dd68c bg terminal
-t = fg #3dd68c bg #1b3127
+i = fg #bcbcc4 bg #242426
+j = fg #f5f5f7 bg #253e58 bold
+k = fg #bcbcc4 bg terminal
+l = fg terminal bg #3a3a3c
+m = fg #bcbcc4 bg #3a3a3c bold
+n = fg #30d158 bg #3a3a3c
+o = fg #bcbcc4 bg #3a3a3c
+p = fg terminal bg #3a3a3c bold
+q = fg #f5f5f7 bg #253e58
+r = fg #83c2ff bg terminal
+s = fg #30d158 bg terminal
+t = fg #30d158 bg #2d4a36

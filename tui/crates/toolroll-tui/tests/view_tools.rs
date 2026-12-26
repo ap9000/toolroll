@@ -116,6 +116,9 @@ fn keys_contrast_and_unknown_settings_are_refused_and_nothing_is_written() {
     assert!(swap.contains("is a status colour"), "{swap}");
     for role in [
         "needs-you",
+        "needs-you-fill",
+        "on-needs",
+        "needs-you-soft",
         "running",
         "passed",
         "failed",

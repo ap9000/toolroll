@@ -1,5 +1,5 @@
 // Run from the repo root with node scripts/design-tokens.mjs.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -406,6 +406,22 @@ function swift(themes) {
 }
 
 const snake = key => kebab(key).replaceAll("-", "_");
+// Terminal cells are opaque. Flatten washes on paper and use the explicit shades for text and high contrast.
+function tuiPalette(mode) {
+  const web = key => tokens.colors[key].web[mode];
+  const paper = web(tokens.tuiPalette.Paper.from);
+  const palette = Object.fromEntries(Object.entries(tokens.tuiPalette).map(([role, colors]) => {
+    if (colors[mode]) return [role, colors[mode]];
+    const color = web(colors.from);
+    return [role, colors.opacity ? mixHex(paper, color, colors.opacity) : composite(color, paper)];
+  }));
+  for (const role of ["NeedsYou", "Running", "Passed", "Failed"]) {
+    for (const bg of ["Paper", "Raised", role + "Soft"]) requireAA(mode + " " + role, palette[role], palette[bg]);
+  }
+  requireAA(mode + " Needs you chip", palette.OnNeeds, palette.NeedsYouFill);
+  return palette;
+}
+
 function rust(themes) {
   const frames = Array.from(vocabulary.marks.running.tui);
   const groups = Object.entries(vocabulary).map(([group,items]) => [
@@ -430,7 +446,7 @@ function rust(themes) {
     ...["light","dark","highContrast"].map(mode => [
       "pub fn "+snake(mode)+"() -> Palette {",
       "    Palette::of(Role::ALL.map(|role| match role {",
-      ...Object.entries(tokens.tuiPalette).map(([role,colors]) => `        Role::${role} => "${colors[mode]}",`),
+      ...Object.entries(tuiPalette(mode)).map(([role,color]) => `        Role::${role} => "${color}",`),
       "    }))", "}", "",
     ].join("\n")),
     "pub const PRESENCE: &[(Rgb, Rgb)] = &[",
@@ -495,6 +511,7 @@ export function verifyDesignFiles(files = designFiles()) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   for (const [path, content] of Object.entries(designFiles())) {
     const file = fileURLToPath(new URL(path, root));
+    if (existsSync(file) && readFileSync(file, "utf8") === content) continue;
     mkdirSync(dirname(file), {recursive:true});
     writeFileSync(file, content);
   }
