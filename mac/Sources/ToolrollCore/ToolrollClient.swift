@@ -2084,7 +2084,7 @@ public actor ToolrollClient {
     public func acceptResult(taskId: String, runId: Int, receipt: String) async throws -> String {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
         if !transport.isLocalSession {
-            return try await runRemoteCli(argv: ["task", "complete", taskId], defaultDone: "Accepted. Task complete.")
+            return try await runRemoteCli(argv: ["task", "complete", taskId, "--digest", receipt], defaultDone: "Accepted. Task complete.")
         }
         return try await sendFormAct(
             path: "/t/\(enc)/complete",

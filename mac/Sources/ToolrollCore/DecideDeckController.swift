@@ -312,6 +312,10 @@ public final class DecideDeckController: ObservableObject {
         autoFlush: Bool
     ) {
         reasonBanner = nil
+        if choice.actKind == "approve-plan", let onOpenCard {
+            onOpenCard(card)
+            return
+        }
         let gen = sessionGeneration
         let windowSeconds = undoWindowSeconds
         guard let staged = holdBuffer.stage(

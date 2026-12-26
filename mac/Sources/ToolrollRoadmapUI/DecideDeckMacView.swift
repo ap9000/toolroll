@@ -224,6 +224,10 @@ public struct DecideDeckMacView: View {
         .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
     }
 
+    private func primaryLabel(_ card: DecideCard) -> String {
+        card.mainChoice?.actKind == "approve-plan" ? "Review plan" : card.mainChoice?.label ?? "Open card"
+    }
+
     private func deckStage(_ card: DecideCard, presentation: DecideCardPresentation) -> some View {
         let offset = reduceMotion ? 0 : controller.swipeAccumulator.clampedOffset
         let progress = controller.swipeAccumulator.progress
@@ -261,7 +265,7 @@ public struct DecideDeckMacView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(muted)
                 }
-                Text("→ \(presentation.rightVerdict.allowed ? (card.mainChoice?.label ?? "Open card") : "Open card")")
+                Text("→ \(presentation.rightVerdict.allowed ? primaryLabel(card) : "Open card")")
                     .font(.system(size: 11.5))
                     .foregroundStyle(muted)
                 Text("⌘Z Undo (4s)")
@@ -279,7 +283,7 @@ public struct DecideDeckMacView: View {
         let label: String = {
             if !allowed { return "Open card" }
             switch direction {
-            case .right: return card.mainChoice?.label ?? "Accept"
+            case .right: return primaryLabel(card)
             case .left: return card.otherChoices.first?.label ?? "Send back"
             case .up: return card.upChoice?.label ?? "Turn into task"
             }
@@ -389,7 +393,7 @@ public struct DecideDeckMacView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if rightVerdict.allowed {
+                    if rightVerdict.allowed, card.mainChoice?.actKind != "approve-plan" {
                         Button("Open card") {
                             onOpenCard?(card)
                         }
@@ -421,8 +425,8 @@ public struct DecideDeckMacView: View {
 
                     Spacer()
 
-                    if rightVerdict.allowed, let main = card.mainChoice {
-                        Button(main.label) {
+                    if rightVerdict.allowed, card.mainChoice != nil {
+                        Button(primaryLabel(card)) {
                             _ = controller.triggerSwipe(.right)
                         }
                         .buttonStyle(RoadmapButtonStyle(.primary, compact: false))

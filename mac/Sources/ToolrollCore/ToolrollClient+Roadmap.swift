@@ -419,8 +419,7 @@ extension ToolrollClient {
     public func executeDecideChoice(
         card: DecideCard,
         choice: DecideChoice,
-        note: String? = nil,
-        password: String = ""
+        note: String? = nil
     ) async throws -> DecideExecutionResult {
         if choice.destructive || choice.tone == "danger" {
             return DecideExecutionResult(ok: false, message: "Destructive actions require opening the card.", needsCardOpen: true)
@@ -431,29 +430,7 @@ extension ToolrollClient {
 
         switch choice.actKind {
         case "approve-plan":
-            guard let taskId = choice.taskId, let expectedDigest = choice.digest else {
-                return DecideExecutionResult(ok: false, message: "Missing pinned plan details. Open the card.", needsCardOpen: true)
-            }
-            let approvalCard = try await fetchApprovalCard(taskId: taskId)
-            guard approvalCard.problem == nil,
-                  let digest = approvalCard.digest,
-                  digest == expectedDigest,
-                  let nonce = approvalCard.nonce,
-                  !nonce.isEmpty
-            else {
-                return DecideExecutionResult(ok: false, message: approvalCard.problem ?? "Plan changed while waiting. Open the card to review.", needsCardOpen: true)
-            }
-            do {
-                let words = try await approveTask(taskId: taskId, digest: digest, nonce: nonce, password: password)
-                return DecideExecutionResult(ok: true, message: words)
-            } catch let err as ToolrollClientError {
-                switch err {
-                case .passwordRequired(let msg), .passwordNotSet(let msg), .fullSignInNeeded(let msg):
-                    return DecideExecutionResult(ok: false, message: msg, needsCardOpen: true)
-                default:
-                    throw err
-                }
-            }
+            return DecideExecutionResult(ok: false, message: "Open the task to review the plan.", needsCardOpen: true)
 
         case "replan":
             let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
