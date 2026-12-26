@@ -17,14 +17,14 @@ const taskChatHref = (taskId: string): string => `/chat?task=${encodeURIComponen
 type Shown = { phase: "reading" } | { phase: "shown"; snapshot: ApprovalSnapshot | null; sensitive: boolean } | { phase: "unread" };
 type Said = { tone: "refused" | "words" | "checking"; text: string } | null;
 
-export function HomeApproval({ row, secure, header, preview, facts, onApproved, onChanged, onSettled }: {
+export function HomeApproval({ row, secure, header, preview, facts, onDone, onChanged, onSettled }: {
   row: BrowserHomeRow;
   secure: boolean;
   header: (showTaskLink: boolean) => ReactNode;
   preview: string | null;
   facts: ReactNode;
-  /** The approval was kept: Home takes the row out and selects the next one. */
-  onApproved: (id: string, version?: string) => void;
+  /** Home shows the outcome above the list and moves to the next card. */
+  onDone: (id: string, words: string, version?: string) => void;
   /** Something changed that Home's own list should show (a vote, a refusal's re-read): Home reads itself again. */
   onChanged: () => void;
   /** The selection moved while this approval's answer was on its way: what became of it, for this row (never drawn in
@@ -122,9 +122,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
     const nonce = mintedNonce(minted);
     if (minted === null) { finish(); setSaid({ tone: "refused", text: "Couldn’t read the plan just now. Nothing changed." }); void readAgain(); return; }
     if (latest === null && taskViewOf(minted)?.id === snapshot.taskId && taskViewOf(minted)?.approved != null) {
-      finish();
-      setSaid({ tone: "words", text: "This plan was already approved." });
-      accept(minted);
+      onDone(row.id, "This plan was already approved.");
       return;
     }
     if (latest === null || nonce === null || latest.taskId !== snapshot.taskId || latest.action !== snapshot.action || latest.digest !== snapshot.digest
@@ -144,7 +142,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
       onChanged(); return;
     }
     if (answer.kind === "elsewhere" && !secure) { window.location.assign(href); return; }
-    if (answer.kind === "answer" && answer.outcome === "approved") { onApproved(row.id, snapshot.digest); return; }
+    if (answer.kind === "answer" && answer.outcome === "approved") { onDone(row.id, "Approved.", snapshot.digest); return; }
     if (answer.kind === "answer" && answer.outcome === "refused") {
       setSaid({ tone: "refused", text: `${sentence(answer.words)} Nothing changed.` });
       setBusy("checking");
@@ -153,6 +151,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
       return;
     }
     if (answer.kind === "answer") {
+      if (secure) { onDone(row.id, sentence(answer.words)); return; }
       setSaid({ tone: "words", text: sentence(answer.words) });
       finish();
       onChanged();
@@ -166,7 +165,7 @@ export function HomeApproval({ row, secure, header, preview, facts, onApproved, 
     if (after === undefined) return;
     const task = taskViewOf(after);
     if (after === null || task === null) { finish(); setSaid({ tone: "checking", text: "Couldn’t check yet. Open the task to see where it stands." }); return; }
-    if (task.approve == null && task.approved != null) { onApproved(row.id); return; }
+    if (task.approve == null && task.approved != null) { onDone(row.id, "Approved."); return; }
     setSaid({ tone: "words", text: task.approve != null ? "Not approved yet: it still waits for your approval." : "It no longer waits for an approval here." });
     finish();
     onChanged();

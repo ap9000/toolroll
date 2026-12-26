@@ -14,6 +14,8 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
   const who = auth[1];
   const store = openStore(w.db);
   try {
+    // This throwaway installation has one owner using two devices.
+    for (const person of Object.keys(w.passwords)) if (person !== who) assert.ok(store.revokeAccount(person, who, new Date()).ok);
     setOwnerMode(store, "secure", who, new Date());
     setPasswordless(store, false, who, new Date());
   } finally { store.close(); }
@@ -56,6 +58,18 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
   );
   cli(["task", "add", "Calculate the daily balance for statements, including days without transactions", "--id", id, "--repo", repo, ...auth]);
   cli(["task", "scope", id, "--goal", "Add a daily balance function in src/math.js and test it in test/balance.test.js.", "--acceptance", "Balance totals the entries|check", ...auth]);
+  // A live Home that missed the other device's update. Only its initial read is in Fast mode.
+  const stale = await page.context().newPage();
+  await stale.route("**/live?*", route => route.fulfill({ status: 204 }));
+  const fixture = openStore(w.db);
+  try {
+    setOwnerMode(fixture, "fast", who, new Date());
+    await stale.goto(link);
+    await card(stale).locator("[data-home-ready] [data-home-approve]").waitFor();
+  } finally {
+    setOwnerMode(fixture, "secure", who, new Date());
+    fixture.close();
+  }
   let version;
   for (const on of screens) {
     await on.goto(link);
@@ -82,15 +96,30 @@ await w.check("Answer and approve the same Needs you cards on two devices", [], 
     await field.press("Enter");
   };
   await confirm(page);
-  await page.locator("[data-work-said]", { hasText: "Approved" }).waitFor();
-  await card(page).waitFor({ state: "detached" });
+  const returned = async (on, words) => {
+    await on.locator('html[data-live] [data-work-said]', { hasText: words }).waitFor();
+    const params = new URL(on.url()).searchParams;
+    assert.equal(params.get("view"), "needs-you");
+    assert.ok(!params.has("confirm") && !params.has("planVersion"));
+    assert.equal(await on.locator('input[type="password"]').count(), 0);
+    await card(on).locator("[data-home-approval]").waitFor({ state: "detached" });
+  };
+  await returned(page, "Approved");
+  await page.getByText("Approval version " + version.slice(0, 12)).waitFor();
   await confirm(phone);
-  await card(phone).getByText(/already approved|plan changed/i).first().waitFor();
+  await returned(phone, /already approved/i);
   await shot(phone, "already-approved");
 
   const ask = await until("the daily balance question", () => rows(`SELECT d.id, d.run FROM decision d JOIN run r ON r.id=d.run
     JOIN task_ref t ON t.id=r.task_ref WHERE t.external_id='${id}' AND d.state='open'`)[0]);
+  // The stale tab must fetch the replacement card itself, even without the live notification.
+  await card(stale).locator("[data-home-approve]").click();
+  await stale.locator("[data-work-said]", { hasText: /already approved/i }).waitFor();
+  await card(stale).locator('input[value="omit"]').waitFor({ state: "attached" });
+  await stale.close();
   for (const on of screens) {
+    // The worker's new question arrives without a manual refresh after the password document.
+    await card(on).locator('input[value="omit"]').waitFor({ state: "attached" });
     // Leave both reads still while the other device answers.
     await on.goto(link + "&confirm=plan");
     const panel = card(on);

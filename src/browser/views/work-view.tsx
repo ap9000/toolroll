@@ -29,6 +29,7 @@ import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, ki
 import { VOCABULARY } from "../../design/vocabulary.js";
 import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
+import { draftSession } from "../workspace-client.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
@@ -338,6 +339,12 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [departing, setDeparting] = useState<Item | null>(null);
   const [said, setSaid] = useState<Said>(null);
+  useLayoutEffect(() => {
+    const { homeApproval, ...state } = window.history.state ?? {};
+    if (!homeApproval) return;
+    window.history.replaceState(state, "");
+    if (homeApproval.session === draftSession(csrf)) setSaid(homeApproval.receipt);
+  }, []);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
   const [query, search] = useState("");
   const [ask, filter] = useState<BrowserHomeAsk | null>(null);
@@ -456,7 +463,8 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     const at = items.findIndex(one => one.id === id);
     const remaining = items.filter(one => one.id !== id);
     const next = remaining[at]?.home ? remaining[at] : remaining.find(one => one.home) ?? remaining[at] ?? null;
-    setSaid({ title: items[at]?.title ?? id, words, ...(version ? { version } : {}) });
+    const receipt = { title: items[at]?.title ?? id, words, ...(version ? { version } : {}) };
+    setSaid(receipt);
     // A late reply can belong to a previous question or run on this very same task.
     const handled = items[at];
     if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
@@ -465,6 +473,15 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       setSelected(next?.id ?? null);
       keepSelection(next?.id ?? null);
       if (drawer) setOpen(false);
+    }
+    // Never reconnect the password document. Carry only the displayed outcome across a full load.
+    if (workspace?.sensitive && handled?.home?.ask === "approve") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("confirm");
+      url.searchParams.delete("planVersion");
+      window.history.replaceState({ ...window.history.state, homeApproval: { session: draftSession(csrf), receipt } }, "", url);
+      window.location.reload();
+      return;
     }
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
@@ -877,7 +894,7 @@ function WorkPanel({ item, onDone, onSettled, onClose, secure }: { item: Item; s
   if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} onSettled={onSettled} item={item} onDone={onDone} /></>;
   if (row?.ask === "approve") return <HomeApproval row={row} secure={secure === true}
     header={full => <>{kicker(full)}<CardTitle item={item} /></>}
-    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={(id, version) => onDone(id, "Approved.", version)} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
+    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onDone={onDone} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
   return <TaskPanel item={item} kicker={kicker} onDone={onDone} onSettled={onSettled} />;
 }
 

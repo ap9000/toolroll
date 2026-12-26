@@ -3,12 +3,26 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.StepQuestion
 
+struct HomePlanReview {
+    var card: ApprovalCard?
+    var needsSetup: Bool { card?.problem == "Set a password to approve this." }
+
+    // A submitted nonce needs a fresh read even if the reply is lost. A blocked press leaves it intact.
+    mutating func begin(_ shown: ApprovalCard, current: Bool, busy: Bool) -> String? {
+        guard current, card == shown else { return "The plan changed. Review it again." }
+        if needsSetup { return shown.problem }
+        if busy { return "Another action is in progress. Try again when it finishes." }
+        card = nil
+        return nil
+    }
+}
+
 struct HomeTaskActions: View {
     let store: WorkbenchStore
     let client: ToolrollClient
     let row: WorkRow
     let visible: Bool
-    @State private var plan: ApprovalCard?
+    @State private var review = HomePlanReview()
     @State private var question: StepQuestion?
     @State private var confirming = false
     @State private var needsProof = false
@@ -33,13 +47,17 @@ struct HomeTaskActions: View {
                     Task { await answer(question, option: option, note: note) }
                 }
                 .id(question.id)
-            } else if let plan, let digest = plan.digest {
+            } else if let plan = review.card, let digest = plan.digest {
                 HomePlanTerms(version: digest, rows: plan.terms)
-                Button("Approve and build") {
-                    if store.requireApprovalConfirmation || needsProof || plan.problem != nil {
+                Button(review.needsSetup ? "Set password…" : "Approve and build") {
+                    if review.needsSetup {
+                        store.openSetPassword()
+                    } else if store.requireApprovalConfirmation || needsProof || plan.problem != nil {
                         confirming = true
                     } else {
-                        Task { await approve(plan, password: "") }
+                        Task {
+                            if let error = await approve(plan, password: ""), review.card == plan { problem = error }
+                        }
                     }
                 }
                 .buttonStyle(KitButtonStyle(.primary))
@@ -47,14 +65,12 @@ struct HomeTaskActions: View {
                     StepUpConfirmationSheet(store: store, title: "Confirm approval",
                         message: "\(row.title) · Version \(digest.prefix(12))", confirmLabel: "Approve and build",
                         onTouchID: {
-                            guard current, self.plan == plan,
-                                  let secret = await store.unlockPasswordWithTouchID(reason: "Approve \(row.title) · \(digest.prefix(12))")
+                            guard current, visible, review.card == plan else { return "The plan changed. Review it again." }
+                            guard let secret = await store.unlockPasswordWithTouchID(reason: "Approve \(row.title) · \(digest.prefix(12))")
                             else { return "Cancelled." }
-                            await approve(plan, password: secret)
-                            return nil
+                            return await approve(plan, password: secret)
                         }, onSubmitPassword: { password in
                             await approve(plan, password: password)
-                            return nil
                         })
                 }
             } else {
@@ -99,44 +115,49 @@ struct HomeTaskActions: View {
                         return
                     }
                 }
-                plan = card
+                review.card = card
             }
         } catch { problem = error.localizedDescription }
     }
 
-    private func approve(_ card: ApprovalCard, password: String) async {
-        guard current, visible, plan == card, let digest = card.digest, let nonce = card.nonce,
-              !store.requireApprovalConfirmation || !password.isEmpty else { return }
-        await submit("Approving…") {
+    private func approve(_ card: ApprovalCard, password: String) async -> String? {
+        guard let digest = card.digest, let nonce = card.nonce,
+              !store.requireApprovalConfirmation || !password.isEmpty else { return "Review the plan again." }
+        return await submit("Approving…", plan: card) {
             let words = try await client.approveTask(taskId: card.task, digest: digest, nonce: nonce, password: password)
             return "Version \(digest.prefix(12)) · \(words)"
         }
-        plan = nil
     }
 
     private func answer(_ ask: StepQuestion, option: StepQuestion.Option, note: String) async {
         guard current, visible, question == ask, ask.options.contains(option) else { return }
-        await submit("Sending…") {
+        _ = await submit("Sending…") {
             try await client.answerQuestion(questionId: ask.id, optionId: option.id, note: note, confirmed: !option.reversible)
         }
     }
 
-    private func submit(_ label: String, action: () async throws -> String) async {
-        guard store.busyLabel == nil, receipt == nil else { return }
+    private func submit(_ label: String, plan: ApprovalCard? = nil, action: () async throws -> String) async -> String? {
+        let busy = store.busyLabel != nil || receipt != nil
+        if let plan {
+            if let error = review.begin(plan, current: current && visible, busy: busy) { return error }
+            confirming = false
+        } else if busy { return nil }
         store.busyLabel = label
         defer { store.busyLabel = nil }
         problem = nil
         do {
             let words = try await action()
-            guard client === store.client else { return }
+            guard client === store.client else { return nil }
             receipt = words
             store.notice = WorkbenchNotice(kind: .info, message: "\(row.title) · \(words)")
             await store.refreshAll()
         } catch {
-            guard client === store.client else { return }
+            guard client === store.client else { return nil }
+            if store.handleSignInRefusal(error) { return nil }
             if case ToolrollClientError.passwordRequired = error { needsProof = true }
             if current { problem = error.localizedDescription }
             else { store.notice = WorkbenchNotice(kind: .refusal, message: "\(row.title) · \(error.localizedDescription)") }
         }
+        return nil
     }
 }
