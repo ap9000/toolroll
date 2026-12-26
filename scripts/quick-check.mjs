@@ -2,26 +2,28 @@
 /**
  * The Quick check: typecheck, the tests named after the changed files, the attack suite (test/attacks) whenever a
  * security-critical file changed, and local-parity CI checks:
- *   - Rust changes (tui/**, Cargo.toml/lock, *.rs): cargo clippy --locked --workspace --all-targets -- -D warnings
+ *   - Rust changes (tui/**, Cargo.toml/lock, *.rs): cargo fmt --all --check, then cargo clippy --locked --workspace --all-targets -- -D warnings
  *   - Web/bundle changes (src/browser/**, scripts/browser-build.mjs, ceilings): build:browser + speed-budget --assets-only + workspace.js gzip ceiling check
  *   - Linux fence/containment changes: Linux native fence check (TOOLROLL_REQUIRE_NATIVE=linux when on Linux with bwrap)
- *   - Always: `npm run check:clean` (the cleanliness ratchet CI's node 26 · SQLite job runs), and, when a file that
+ *   - Fresh check: `npm run check:clean` (the cleanliness ratchet CI's node 26 · SQLite job runs), and, when a file that
  *     judges other changes (scripts/gate-files.json, read from the base) changed against the base, including
  *     uncommitted and untracked files, the gate-changes disclosure: each such file needs a `Gate-change:` trailer in a
  *     commit of this branch.
  *
- * node scripts/quick-check.mjs [--base <ref>] [--plan]
+ * node scripts/quick-check.mjs [--base <ref>] [--plan] [--feedback]
  *
  * Changed files are those between --base (default HEAD~1, the build's own commit) and the working tree, plus untracked
- * ones. --plan prints what would run and runs nothing. Missing local toolchains (e.g. cargo, bwrap, or non-Linux OS)
+ * ones. --feedback defaults to the branch merge base, uses local incremental type info for iteration only,
+ * and defers the exhaustive cleanliness ratchet. --plan prints what would run and runs nothing. Missing local toolchains (e.g. cargo, bwrap, or non-Linux OS)
  * warn clearly and skip while CI enforces the lane.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { baseOf, RUST_FILES } from "./gate-premerge.mjs";
 import { judge, parseGateList } from "./gate-changes.mjs";
 
 /** The guards a build's attacks go after: a change to one runs the whole attack suite. teardown-git.ts is the one
@@ -32,7 +34,7 @@ export const SECURITY_CRITICAL = [
   "src/sandbox-runtime.ts", "src/login-secrets.ts",
 ];
 export const ATTACK_SUITE = ["vitest", "run", "--config", "test/attacks/vitest.config.ts"];
-export const RUST_FILES = [/^tui\//, /^Cargo\.(?:toml|lock)$/, /\.rs$/];
+export { RUST_FILES };
 export const WEB_BUNDLE_FILES = [/^src\/browser\//, /^scripts\/browser-build\.mjs$/, /^test\/perf\/(?:wire|speed)-ceilings\.json$/];
 export const LINUX_FENCE_FILES = [
   /^src\/(?:agent-fence|brief-fence|containment|container-state|fenced-|project-sandbox|sandbox-|process-identity|spawn-env)/,
@@ -158,11 +160,24 @@ function checkWorkspaceBundleCeiling(root) {
   console.log(`✓ Browser bundle · workspace.js gzip bytes: ${gz} / ${ceiling} (${ceiling - gz} bytes headroom)`);
 }
 
+/** Per-checkout compiler cache used only by the explicitly local feedback path. */
+function feedbackTypeArgs(args, name) {
+  const dir = join(process.cwd(), "node_modules", ".cache", "toolroll-feedback");
+  mkdirSync(dir, { recursive: true });
+  return [...args, "--incremental", "--tsBuildInfoFile", join(dir, name + ".tsbuildinfo")];
+}
+
 function main() {
   const args = process.argv.slice(2);
-  const base = args.includes("--base") ? args[args.indexOf("--base") + 1] : process.env.TOOLROLL_TASK_BASE ?? "HEAD~1";
+  const feedback = args.includes("--feedback");
+  delete process.env.TOOLROLL_TEST_LANE;
+  delete process.env.WIRE_WRITE_CEILINGS;
+  if (feedback && process.env.CI) throw Error("--feedback is for local iteration only, not CI");
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   process.chdir(root);
+  const asked = args.includes("--base") ? args[args.indexOf("--base") + 1] : process.env.TOOLROLL_TASK_BASE;
+  if (args.includes("--base") && !asked) throw Error("--base needs a ref");
+  const base = asked ?? (feedback ? baseOf(root).sha : "HEAD~1");
   const changed = changedSince(base);
   const plan = quickPlan(changed, folder => readdirSync(join(root, folder)));
   console.log(
@@ -174,6 +189,7 @@ function main() {
     `${plan.linuxFence === null ? "no linux native fence" : `linux native fence (${plan.linuxFence})`}.`,
   );
   if (args.includes("--plan")) {
+    if (feedback) console.log("  local incremental compiler feedback; exhaustive lint/dead code/test inventory deferred to fresh check");
     for (const file of plan.tests) console.log(`  ${file}`);
     if (plan.rust !== null) console.log(`  rust: ${plan.rust}`);
     if (plan.webBundle !== null) console.log(`  webBundle: ${plan.webBundle}`);
@@ -182,7 +198,22 @@ function main() {
   }
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-  step("Typecheck", npm, ["run", "typecheck"]);
+  const undisclosed = gateDisclosure(base);
+  if (undisclosed !== null) {
+    console.error(`✗ Gate-change disclosure failed\n${undisclosed}`);
+    process.exit(1);
+  }
+  console.log("✓ Gate-change disclosure: every changed gate file is disclosed (or none changed)");
+
+  const rustReady = plan.rust !== null && hasTool("cargo");
+  if (rustReady) step("Rust format", "cargo", ["fmt", "--all", "--check"], process.env, join(root, "tui"));
+  if (feedback) {
+    console.log("Local feedback: incremental typecheck, focused tests and relevant lanes only. Full Oxlint/Knip, design and test-type/unused/attack-type ratchets run in fresh check:quick, not here. Not final candidate evidence.");
+    step("Diff whitespace check", "git", ["diff", "--check", base, "--"]);
+    step("Typecheck (incremental)", npx, ["--no-install", "tsc", ...feedbackTypeArgs(["--noEmit"], "source")]);
+    step("Browser typecheck (incremental)", npx, ["--no-install", "tsc", ...feedbackTypeArgs(["-p", "tsconfig.browser.json"], "browser")]);
+    if (plan.tests.length) step("Test typecheck (incremental)", npx, ["--no-install", "tsc", ...feedbackTypeArgs(["-p", "tsconfig.test.json"], "tests")]);
+  } else step("Typecheck", npm, ["run", "typecheck"]);
   if (plan.tests.length > 0) step("Tests named after the changes", npx, ["vitest", "run", ...plan.tests]);
 
   const linuxFenceReady = plan.linuxFence !== null && process.platform === "linux" && hasTool("bwrap");
@@ -226,16 +257,16 @@ function main() {
 
   // Local parity with CI's cheap-to-miss judges: the cleanliness ratchet (knip/oxlint/test types) and the
   // gate-changes disclosure, which the focused tests and typecheck above never look at.
-  step("Cleanliness ratchet", npm, ["run", "check:clean"]);
-  const undisclosed = gateDisclosure(base);
-  if (undisclosed !== null) {
-    console.error(`✗ Gate-change disclosure failed\n${undisclosed}`);
-    process.exit(1);
+  if (!feedback && process.env.CI) step("Cleanliness ratchet", npm, ["run", "check:clean"]);
+  else if (!feedback) {
+    step("Cleanliness ratchet", process.execPath, ["scripts/clean-gates.mjs", "--local-quick"]);
+    step("Swift comment lint", process.execPath, ["scripts/lint-comments.mjs", "mac/Sources", "mac/Tests"]);
+  } else if (changed.some(file => file.startsWith("mac/") && file.endsWith(".swift"))) {
+    step("Swift comment lint", process.execPath, ["scripts/lint-comments.mjs", "mac/Sources", "mac/Tests"]);
   }
-  console.log("✓ Gate-change disclosure: every changed gate file is disclosed (or none changed)");
 
   if (plan.rust !== null) {
-    if (!hasTool("cargo")) {
+    if (!rustReady) {
       console.log(`! Rust files changed (${plan.rust}) — cargo is not installed; skipping cargo clippy (CI will run it).`);
     } else {
       step("Rust clippy", "cargo", ["clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"], process.env, join(root, "tui"));

@@ -8,6 +8,7 @@ import { designFindings } from "./design-lint.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -195,18 +196,30 @@ const tally = keys => {
  * @param {string} stdout */
 const tscErrors = stdout => [...stdout.matchAll(/^(.+?)\(\d+,\d+\): error TS(\d+):/gm)].map(([, file, code]) => ({ file, code }));
 
-async function measure() {
+async function measure(local = false) {
   const timeoutMs = resolveTimeoutMs();
   const run = (/** @type {string} */ bin, /** @type {readonly string[]} */ args) => runGateTool(bin, args, { timeoutMs });
   let results;
   try {
-    results = await Promise.all([
-      run("oxlint", ["--format", "json"]),
-      run("knip", ["--reporter", "json", "--no-progress"]),
-      run("tsc", ["-p", "tsconfig.test.json"]),
-      run("tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]),
-      run("tsc", ["-p", "tsconfig.attacks.json"]),
-    ]);
+    /** @type {readonly [string, readonly string[]][]} */
+    const commands = [
+      ["oxlint", ["--format", "json"]],
+      ["knip", ["--reporter", "json", "--no-progress"]],
+      ["tsc", ["-p", "tsconfig.test.json"]],
+      ["tsc", ["-p", "tsconfig.test.json", "--noUnusedLocals", "--noUnusedParameters"]],
+      ["tsc", ["-p", "tsconfig.attacks.json"]],
+    ];
+    // Only local quick checks change scheduling; constrained laptops should not launch five heavy tools at once.
+    const workers = local ? Math.max(1, Math.min(3, availableParallelism() - 1, Math.floor(process.availableMemory() / (8 * 1024 ** 3)))) : commands.length;
+    results = [];
+    if (local) console.log("clean gates: " + workers + " concurrent tools (local memory and CPU)");
+    for (let at = 0; at < commands.length; at += workers) {
+      results.push(...await Promise.all(commands.slice(at, at + workers).map(async ([bin, args]) => {
+        const start = performance.now();
+        try { return await run(bin, args); }
+        finally { if (local) console.log("clean gates: " + [bin, ...args].join(" ") + " (" + ((performance.now() - start) / 1000).toFixed(1) + "s)"); }
+      })));
+    }
   } catch (error) {
     for (const pid of [...activePids]) killProcessGroup(pid, "SIGKILL");
     throw error;
@@ -231,7 +244,7 @@ const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]
 
 const isMain = process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const now = await measure();
+  const now = await measure(process.argv.includes("--local-quick"));
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
   if (process.argv.includes("--update")) {
     for (const [rule, count] of Object.entries(now.design)) {

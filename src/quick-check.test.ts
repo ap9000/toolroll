@@ -4,10 +4,11 @@
  * throwaway repository in --plan mode, so the changed-path discovery is covered too.
  */
 import { describe, expect, test } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { baseOf } from "../scripts/gate-premerge.mjs";
 import { ATTACK_SUITE, changedSince, quickPlan, SECURITY_CRITICAL } from "../scripts/quick-check.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -57,6 +58,7 @@ describe("the Quick check", () => {
       mkdirSync(join(dir, "src"));
       writeFileSync(join(dir, "src", "a.ts"), "1\n");
       git("add", "."); git("commit", "-qm", "base");
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
       writeFileSync(join(dir, "src", "agent-fence.ts"), "2\n");
       git("add", "."); git("commit", "-qm", "change");
       writeFileSync(join(dir, "src", "a.ts"), "3\n");
@@ -66,10 +68,25 @@ describe("the Quick check", () => {
       try {
         expect(changedSince("HEAD~1")).toEqual(["src/a.ts", "src/agent-fence.ts", "src/new file.ts"]);
         expect(changedSince("HEAD")).toEqual(["src/a.ts", "src/new file.ts"]);
+        // Formatting in an earlier branch commit must still be in the feedback plan.
+        mkdirSync(join(dir, "tui"));
+        writeFileSync(join(dir, "tui", "main.rs"), "fn main(){ }\n");
+        git("add", "tui"); git("commit", "-qm", "rust");
+        git("add", "src/a.ts"); git("commit", "-qm", "ts");
+        expect(quickPlan(changedSince("HEAD~1"), () => []).rust).toBeNull();
+        expect(quickPlan(changedSince(baseOf(dir).sha), () => []).rust).toBe("tui/main.rs");
       } finally { process.chdir(cwd); }
       const planned = execFileSync(process.execPath, [join(root, "scripts", "quick-check.mjs"), "--plan"], { cwd: root, encoding: "utf8" });
       expect(planned).toMatch(/^Quick check against HEAD~1 \(\d+ changed\): typecheck; /);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("local feedback may not be used in CI, even in plan mode", () => {
+    const result = spawnSync(process.execPath, [join(root, "scripts", "quick-check.mjs"), "--feedback", "--plan"], {
+      cwd: root, env: { ...process.env, CI: "true" }, encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("for local iteration only");
   });
 
   test("plans local-parity checks only when Rust, web/bundle, or Linux fence files change", () => {
