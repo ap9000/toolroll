@@ -136,14 +136,15 @@ const liveFileParam = (params: Record<string, unknown>): "main" | "sub" => {
 
 /** The check a saved log is about, and how it ended. The checkout, a batch's merges and the project's setup are logged
  * before it, so they count only when they failed and no check followed. A result checked again on its own after its
- * batch failed is shown by that check. Older logs have no step headings. */
-function checkedCommandOf(text: string): { command: string | null; exitCode: number | null } {
+ * batch failed is shown by that check. A check's own output can imitate a heading, so a later exit 0 counts only when
+ * the verified receipt says the same. Older logs have no step headings. */
+function checkedCommandOf(text: string, verifiedExit: number | null = null): { command: string | null; exitCode: number | null } {
   const steps = [...text.matchAll(/^(?:=== (.+) ===\n)?\$ (.+)\n\(exit (-?\d+)[^\n]*\)$/gm)];
   if (steps.length === 0) {
     const exit = /^\(exit (-?\d+)\)$/m.exec(text)?.[1];
     return { command: /^\$ (.+)$/m.exec(text)?.[1] ?? null, exitCode: exit === undefined ? null : Number(exit) };
   }
-  const step = steps.find(one => / on its own · full check on /.test(one[1] ?? ""))
+  const step = steps.find(one => / on its own · full check on /.test(one[1] ?? "") && (Number(one[3]) !== 0 || verifiedExit === 0))
     ?? steps.find(one => !/(?:^| · )(?:checkout$|merge )|approved project setup/i.test(one[1] ?? "")) ?? [...steps].reverse().find(one => Number(one[3]) !== 0);
   return { command: step?.[2] ?? null, exitCode: step === undefined ? null : Number(step[3]) };
 }
@@ -270,7 +271,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         text = read.ok ? read.content.toString("utf8") : null;
       } catch { text = null; }
     }
-    const logged = text === null ? null : checkedCommandOf(text);
+    const logged = text === null ? null : checkedCommandOf(text, checks.exitCode);
     const logExit = logged?.exitCode ?? null;
     const recorded = checks.status === "passed" || checks.status === "failed";
     if (!recorded && text === null && checks.command === null) return { checks: null };

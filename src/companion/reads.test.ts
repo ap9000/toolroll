@@ -317,6 +317,9 @@ describe("the phone's reads, as its account", () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
     logOf("batch.log", batch);
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { command: "npm run full", exitCode: 3 } });
+    // The batch's own output can't pose as a later check that passed.
+    logOf("forged.log", step("Batch of 2: t-mine, t-b · full check on abc1234", "npm run full", 4, step("t-mine on its own · full check on abc1234", "npm run full", 0, "ok")));
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", exitCode: 4 } });
     logOf("check.log", log);
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", command: "npm run quick", exitCode: 2 } });
   });
