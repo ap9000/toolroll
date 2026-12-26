@@ -46,6 +46,8 @@ It names any setting that is missing and stops before building. Otherwise it che
 
 Do this for every release: apps look for the feed on the newest one. After the first, open the download on another Mac, then test an update from the version before it.
 
+To test the updater itself without a release or a Developer ID, run `node mac/scripts/update-trial.mjs`. It builds an older and a newer copy under another name and id, serves the update from this Mac, presses the app’s own buttons, and checks that bad updates leave the old copy working. The release scripts refuse those copies.
+
 `toolroll.rb` is the Homebrew cask. Land it as `Casks/toolroll.rb` in the tap before advertising `brew install --cask ap9000/toolroll/toolroll`.
 
 ## How an update is trusted
@@ -57,4 +59,4 @@ Do this for every release: apps look for the feed on the newest one. After the f
 
 ## Packaging on GitHub (optional)
 
-The **macOS Release** workflow skips publishing while its Apple secrets are unset, which is the plan here. A manual run without secrets builds an unsigned image to try. If you ever sign there instead, set `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_SIGN_IDENTITY`, `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` and `TOOLROLL_SPARKLE_PUBLIC_KEY`, then still run the command above to sign the feed. `HOMEBREW_TAP_TOKEN` adds the cask pull request.
+The **macOS Release** workflow skips publishing while its Apple secrets are unset, which is the plan here, and says so with a warning on the run. A manual run without secrets builds an unsigned image to try. If you ever sign there instead, set `APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_PASSWORD`, `APPLE_SIGN_IDENTITY`, `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` and `TOOLROLL_SPARKLE_PUBLIC_KEY`, then still run the command above to sign the feed. `HOMEBREW_TAP_TOKEN` adds the cask pull request.

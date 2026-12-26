@@ -131,7 +131,7 @@ export function SecretCard({ card, thread, turn, refresh, inline, typed }: { inl
     {from1Password && !picking && <div className="dc-secret-field">
       <span ref={chosen} tabIndex={-1}><bdi>{from1Password}</bdi></span>
       <KButton variant="ghost" label="Change" disabled={busy} onClick={() => { report(""); setPicking(true); }} />
-      {picked && <KButton variant="ghost" label="Clear" disabled={busy} onClick={() => { report(""); choose(undefined); setPicked(undefined); focusSource(); }} />}
+      {picked && <KButton variant="ghost" label="Clear" disabled={busy} onClick={() => { report(""); choose(card.reuse && !vaulted ? store : undefined); setPicked(undefined); focusSource(); }} />}
     </div>}
     {busy && !picking && waits && <span role="status">{waits}</span>}
     {error && <span id={id + "-error"} role="alert">{error}</span>}
