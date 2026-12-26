@@ -7,10 +7,11 @@
  * - Library indexing and detail retrieval without checkout files
  */
 import { boundCheckout, fixtureRepository } from "../test/bound-checkout.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mintCoordinator } from "./coordinator.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
@@ -158,6 +159,32 @@ describe("RM-MEMORY unified local memory", () => {
     expect(existsSync(snap)).toBe(false);
     expect(readFileSync(rule)).toEqual(Buffer.from(own + "!"));
     expect(readFileSync(other, "utf8")).toBe("Keep these notes.\n");
+  });
+
+  test.each(["unchanged", "edited"])("failed memory on preserves the original error and rolls back only untouched writes (%s)", async scenario => {
+    const rule = join(repoA, "CLAUDE.md"), other = join(repoA, "GEMINI.md");
+    writeFileSync(rule, "Original\r\n");
+    writeFileSync(other, "Other");
+    const args = ["on", "--paths", "CLAUDE.md,GEMINI.md"];
+    const preview = await cli(repoA, ...args);
+    expect(preview.preview).toBe(true);
+    const rename = fs.renameSync;
+    const fault = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to !== other) return rename(from, to);
+      if (scenario === "edited") writeFileSync(rule, "Concurrent edit");
+      unlinkSync(from); // Cleanup will also fail.
+      throw Error("Cannot replace GEMINI.md");
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await cli(repoA, ...args, "--digest", preview.digest);
+      expect.soft(result).toMatchObject({ code: 1, message: expect.stringContaining("Cannot replace GEMINI.md") });
+      if (scenario === "edited") expect(result.message).toContain("CLAUDE.md");
+      expect.soft(existsSync(join(repoA, MEMORY_SNAPSHOT_REL))).toBe(false);
+      expect.soft(readFileSync(rule, "utf8")).toBe(scenario === "edited" ? "Concurrent edit" : "Original\r\n");
+      expect(readFileSync(other, "utf8")).toBe("Other");
+      expect(store.handle.prepare("SELECT 1 FROM action_ledger WHERE action='Project memory files'").get()).toBeUndefined();
+    } finally { fault.mockRestore(); syncBuiltinESMExports(); }
   });
 
   test("memory files preserve empty, CRLF and trailing whitespace, missing files and a person's snapshot", async () => {

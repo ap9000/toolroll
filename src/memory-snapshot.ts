@@ -159,19 +159,20 @@ function checkOriginal(path: string, before: Original) {
       current?.text !== before?.text) throw Error("File changed. Review the files again.");
 }
 
-function replaceFile(path: string, before: Original, content: string): boolean {
-  if (before?.text === content) return false;
+function replaceFile(path: string, before: Original, content: string): Original {
+  if (before?.text === content) return null;
   const dir = dirname(path);
   if (realpathSync(dir) !== dir) throw Error("symlink-refused");
   const tmp = join(dir, `.toolroll-tmp-${randomBytes(16).toString("hex")}`);
   writeFileSync(tmp, content, { flag: "wx", mode: before?.mode ?? 0o600 });
   try {
-    if (original(tmp)?.text !== content) throw Error("file-changed");
+    const written = original(tmp);
+    if (written?.text !== content) throw Error("file-changed");
     checkOriginal(path, before);
     renameSync(tmp, path);
-    return true;
+    return written;
   } catch (error) {
-    if (realpathSync(dir) === dir) unlinkSync(tmp);
+    try { if (realpathSync(dir) === dir) unlinkSync(tmp); } catch { /* Preserve the write error. */ }
     throw error;
   }
 }
@@ -220,7 +221,7 @@ function refreshFile(store: Store, repo: string, name: string, before: Original,
   if (before?.text === content) return false;
   return store.transact(() => {
     if (!memoryFiles(store, repo).includes(name)) throw Error("disabled");
-    return replaceFile(join(repo, name), before, content);
+    return replaceFile(join(repo, name), before, content) !== null;
   });
 }
 
@@ -446,8 +447,28 @@ export function configureMemoryFiles(store: Store, repo: string, actor: string, 
     for (const change of profiles) checkOriginal(change.path, change.before);
     record(JSON.stringify({ identity, files }));
     if (!lstatSync(dirname(path), { throwIfNoEntry: false })) mkdirSync(dirname(path), { mode: 0o700 });
-    replaceFile(path, before, content);
-    for (const change of profiles) replaceFile(change.path, change.before, change.content);
+    const changes = [{ name: MEMORY_SNAPSHOT_REL, path, before, content }, ...profiles];
+    const applied: { change: typeof changes[number]; written: NonNullable<Original> }[] = [];
+    try {
+      for (const change of changes) {
+        const written = replaceFile(change.path, change.before, change.content);
+        if (written) applied.push({ change, written });
+      }
+    } catch (error) {
+      // SQLite rolls back the policy. Undo only our own unchanged files while we still hold the writer.
+      for (const { change, written } of applied.reverse()) {
+        try {
+          if (checkoutIdentity(repo) !== identity) throw Error("Project changed.");
+          if (change.before) replaceFile(change.path, written, change.before.text);
+          else {
+            checkOriginal(change.path, written);
+            unlinkSync(change.path);
+          }
+        } catch { skipped.push(change.name); }
+      }
+      if (skipped.length) throw Error(`${error instanceof Error ? error.message : "Could not save memory files."} Check ${skipped.join(", ")} manually.`);
+      throw error;
+    }
   });
   return { preview: false as const, files, skipped };
 }
