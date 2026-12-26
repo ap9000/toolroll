@@ -451,6 +451,7 @@ public final class WorkbenchStore {
     public private(set) var taskResult: TaskResultResponse? = nil
     private var detailRead: UUID?
     var loadingResult: Bool { detailRead != nil }
+    private(set) var isApproving = false
     public var taskOverview: TaskOverviewResponse? = nil
     public var pendingSendBackPrefill: String? = nil
     public private(set) var taskEvidenceImages: [String: Data] = [:]
@@ -5406,7 +5407,9 @@ public final class WorkbenchStore {
     }
 
     func requestApprovalFromCard(_ pressed: ShownPlan, note: String = "", password: String? = nil) async -> (noteSent: Bool, prompt: String?) {
-        guard stillShowing(pressed), busyLabel == nil else { return (false, nil) }
+        guard !isApproving, stillShowing(pressed), busyLabel == nil else { return (false, nil) }
+        isApproving = true
+        defer { isApproving = false }
         var proof = password ?? ""
         if proof.isEmpty && (requireApprovalConfirmation || approvalCard?.problem != nil) {
             let title = selectedRow?.title ?? pressed.root

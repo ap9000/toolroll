@@ -667,7 +667,7 @@ struct CardOverlayView: View {
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(actionBusy)
-                } else if action == .reviewResult, store.selectedTaskId == row.id {
+                } else if action == .reviewResult, store.selectedTaskId == row.id, store.shownResult(for: row.id) == nil {
                     ReloadResultButton(store: store, task: row.id)
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
                         .disabled(actionBusy)

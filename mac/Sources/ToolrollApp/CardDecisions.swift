@@ -26,6 +26,13 @@ extension TaskResultResponse {
     }
 }
 
+extension TaskResultResponse {
+    var summaryWords: String {
+        guard let words = reviewSummary, !words.isEmpty else { return "No summary was written. Check the changes before you accept." }
+        return words
+    }
+}
+
 enum ResultAcceptance: Equatable {
     case confirm
     case finished(String?)
@@ -48,7 +55,7 @@ extension WorkbenchStore {
               row.group == "review" || row.need?.ask == "review" || row.need?.state == "review"
                 || row.word.localizedCaseInsensitiveContains("ready")
                 || row.word.localizedCaseInsensitiveContains("review") else { return .reviewPlan }
-        guard let shown = shownResult(for: row.id) else { return .reviewResult }
+        guard let shown = shownResult(for: row.id), !shown.summary.isEmpty else { return .reviewResult }
         return .accept(shown)
     }
 
@@ -65,13 +72,13 @@ extension WorkbenchStore {
               steps.task.id == root || steps.task.root == root,
               let review = steps.review, !review.receipt.isEmpty,
               let result = taskResult, result.task == root || result.task == steps.task.id,
-              result.run == review.run, let summary = result.reviewSummary, !summary.isEmpty,
+              result.run == review.run,
               !isShowingLiveRunDiff, selectedDiffRunId == nil || selectedDiffRunId == review.run else { return nil }
         if let diff = diffResponse {
             guard diff.task == root || diff.task == steps.task.id, diff.run == review.run else { return nil }
         } else if result.deliverable != "report" { return nil }
         return ShownResult(root: root, task: steps.task.id, run: review.run,
-                           receipt: review.receipt, summary: summary, session: terminalStore.sessionGeneration)
+                           receipt: review.receipt, summary: result.reviewSummary ?? "", session: terminalStore.sessionGeneration)
     }
 
     static let resultChangedWords = "The result changed. Review it, then accept."

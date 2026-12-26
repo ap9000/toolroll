@@ -256,8 +256,11 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     let failed = await store.requestApprovalFromCard(revision, note: note, password: "typed")
     #expect(!failed.noteSent && PlanConsole.with { $0.approved } == ["b:two"])
     PlanConsole.with { $0.refuseNote = false; $0.passwordRequired = true }
-    let sent = await store.requestApprovalFromCard(revision, note: note, password: "typed")
-    try #require(sent.noteSent && sent.prompt != nil)
+    async let doubled = store.requestApprovalFromCard(revision, note: note, password: "typed")
+    async let once = store.requestApprovalFromCard(revision, note: note, password: "typed")
+    let both = await [once, doubled]
+    let sent = try #require(both.first { $0.noteSent })
+    try #require(sent.prompt != nil && both.filter { $0.noteSent }.count == 1)
     #expect(PlanConsole.with { $0.approved } == ["b:two"])
     _ = await store.requestApprovalFromCard(revision, password: "typed")
     #expect(PlanConsole.with { $0.notes } == before + ["revision:csrf=csrf&note=Include%20postage."])
@@ -287,12 +290,16 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     for read in ["failed", "empty", "old", "no diff", "old diff"] {
         PlanConsole.with { $0.read = read }
         await store.loadSelectedTaskDetails(taskId: result.id)
-        #expect(!store.loadingResult && store.shownResult(for: result.id) == nil)
+        #expect(!store.loadingResult && (store.shownResult(for: result.id) == nil) == (read != "empty"))
         #expect(store.overlayAction(for: result) == .reviewResult)
         if read != "empty" { #expect(store.diffResponse == nil) }
         await store.acceptSelectedResultFromCard(cockpit, confirmed: true)
         #expect(PlanConsole.with { $0.completions.isEmpty })
     }
+    PlanConsole.with { $0.read = "empty" }
+    await store.loadSelectedTaskDetails(taskId: result.id)
+    #expect(store.taskResult?.summaryWords == "No summary was written. Check the changes before you accept.")
+    #expect(store.shownResult(for: result.id)?.receipt == "first")
     PlanConsole.with { $0.read = "ready" }
 
     for (run, receipt) in [(8, "first"), (7, "second")] {

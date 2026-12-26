@@ -1184,7 +1184,7 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 TextField("Anything to add?", text: $approvalAddNote)
-                    .disabled(store.busyLabel != nil)
+                    .disabled(store.busyLabel != nil || store.isApproving)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1546,8 +1546,8 @@ public struct TaskCockpitView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let summary = result.reviewSummary, !summary.isEmpty {
-                    Text(summary)
+                if store.stepCards?.review != nil || result.reviewSummary?.isEmpty == false {
+                    Text(result.summaryWords)
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
                         .lineSpacing(3.5)
@@ -1762,8 +1762,8 @@ public struct TaskCockpitView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let summary = store.taskResult?.reviewSummary, !summary.isEmpty {
-                Text(summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let result = store.taskResult {
+                Text(result.summaryWords).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
 
             TaskBeforeAfterProofLoader(
