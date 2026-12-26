@@ -311,8 +311,13 @@ describe("the phone's reads, as its account", () => {
     const step = (label: string, command: string, exit: number, out: string) => `=== ${label} ===\n$ ${command}\n(exit ${exit})\n\n--- stdout ---\n${out}\n\n--- stderr ---\n`;
     const log = [step("Checkout", "git worktree add --detach <fresh folder> abc", 0, ""), step("Approved project setup", "npm ci", 0, "added 9 packages"),
       step("Quick check", "npm run quick", 2, "Error: totals are wrong")].join("\n");
-    storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from(log), "npm run quick (exit 2)", T0, { captureStatus: "failed" });
+    const batch = [step("Batch of 2: t-mine, t-b · checkout", "git worktree add --detach <temporary folder> abc", 0, ""), step("Batch of 2: t-mine, t-b · merge t-mine", "git merge --no-ff abc", 1, "CONFLICT"),
+      step("t-mine on its own · full check on abc1234", "npm run full", 3, "Error: totals are wrong")].join("\n");
+    const logOf = (text: string) => storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from(text), "check", T0, { captureStatus: "failed" });
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    logOf(batch);
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { command: "npm run full", exitCode: 3 } });
+    logOf(log);
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", command: "npm run quick", exitCode: 2 } });
   });
 

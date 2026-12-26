@@ -4,15 +4,12 @@
  * Always rendered in the tree (hidden visually when closed) so SSR HTML keeps every data-direct-chat-* attribute and
  * contract text, and clicking a file link in an answer opens the panel and jumps to that file in the diff.
  */
-import { lazy, Suspense, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
 import { KButton, KNote } from "../ui/kit/index.js";
 import type { CommentSender } from "./diff-comments.js";
 import { directDraftKey, makeHex32RequestId } from "./helpers.js";
 import { PostForm } from "../ui/index.js";
-
-// The diff reads without them: comments load the first time the panel opens, and stay for the draft being written.
-const DiffComments = lazy<typeof import("./diff-comments.js").default>(() => import("./diff-comments.js").catch(() => ({ default: ({ fold }) => <>{fold(null)}</> })));
 
 export function ChangesPanel({
   threadId,
@@ -41,19 +38,16 @@ export function ChangesPanel({
   onClose: () => void;
   onJumpToFile: (path: string, offset: number) => void;
 }) {
-  const opened = useRef(open);
-  opened.current ||= open;
-  const fold = (gutter: ReactNode) => diff.diffText !== "" && (
-    <details className="dc-diff-fold" open>
-      <summary>Diff</summary>
-      <div className="dc-patch">
-        <pre ref={diffRef} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
-          {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
-        </pre>
-        {gutter}
-      </div>
-    </details>
-  );
+  const host = useRef<HTMLDivElement>(null);
+  const [patch, setPatch] = useState<HTMLDivElement | null>(null);
+  // The diff reads without them: comments load when the panel first opens, around the same diff, so its scroll stays.
+  const [Comments, setComments] = useState<typeof import("./diff-comments.js").default | null>(null);
+  useEffect(() => {
+    if (!open || Comments !== null) return;
+    let gone = false;
+    void import("./diff-comments.js").then(module => { if (!gone) setComments(() => module.default); }).catch(() => { /* The next opening asks again. */ });
+    return () => { gone = true; };
+  }, [open, Comments]);
   return (
     <aside
       className="dc-panel"
@@ -96,9 +90,20 @@ export function ChangesPanel({
               </ul>
             </>
           )}
-          {opened.current ? <Suspense fallback={fold(null)}>
-            <DiffComments key={threadId} draft={directDraftKey(threadId) + ":comments"} newRequest={makeHex32RequestId} diff={diff} fold={fold} pre={diffRef} open={open} send={sendComments} blocked={blocked} />
-          </Suspense> : fold(null)}
+          <div ref={host} className="dc-comments">
+            {diff.diffText !== "" && (
+              <details className="dc-diff-fold" open>
+                <summary>Diff</summary>
+                <div ref={setPatch} className="dc-patch">
+                  <pre ref={diffRef} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
+                    {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
+                  </pre>
+                </div>
+              </details>
+            )}
+            {Comments !== null && <Comments key={threadId} draft={directDraftKey(threadId) + ":comments"} newRequest={makeHex32RequestId}
+              diff={diff} host={host} patch={patch} pre={diffRef} open={open} send={sendComments} blocked={blocked} />}
+          </div>
         </section>
 
         <section className="dc-panel-section dc-panel-ship">

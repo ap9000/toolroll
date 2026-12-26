@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { LineSteer, steerMessage, type SteerLine } from "../line-steer.js";
 import { patchRows } from "../quote-selection.js";
 import { KButton } from "../ui/kit/index.js";
@@ -49,10 +50,9 @@ function CommentGutter({ pre, text }: { pre: RefObject<HTMLPreElement | null>; t
   </span>;
 }
 
-export default function DiffComments({ draft: key, newRequest, diff, fold, pre, open, send, blocked }: {
-  draft: string; newRequest: () => string; diff: Diff; fold: (gutter: ReactNode) => ReactNode; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
+export default function DiffComments({ draft: key, newRequest, diff, host, patch, pre, open, send, blocked }: {
+  draft: string; newRequest: () => string; diff: Diff; host: RefObject<HTMLDivElement | null>; patch: HTMLElement | null; pre: RefObject<HTMLPreElement | null>; open: boolean; send: CommentSender | null; blocked: boolean;
 }) {
-  const host = useRef<HTMLDivElement>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
   const [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(false);
@@ -91,8 +91,8 @@ export default function DiffComments({ draft: key, newRequest, diff, fold, pre, 
       else setProblem(result);
     } finally { setBusy(false); }
   }
-  return <div ref={host} className="dc-comments">
-    {fold(send && open && !busy && !over && !diff.unread && <CommentGutter pre={pre} text={diff.diffText} />)}
+  return <>
+    {patch && send && open && !busy && !over && !diff.unread && createPortal(<CommentGutter pre={pre} text={diff.diffText} />, patch)}
     <div className="dc-editor" />
     {send && <LineSteer host={host} maxChars={20000} direct={{ snapshot, editing: setEditing, add: c => save([...comments, c]) }} />}
     {sent && !editing && <p role="status">Comments added to chat.</p>}
@@ -107,5 +107,5 @@ export default function DiffComments({ draft: key, newRequest, diff, fold, pre, 
       <KButton sm label={busy ? "Sending…" : messages.length === 1 ? "Send comment" : "Send comments"}
         disabled={editing || busy || blocked || over || diff.unread} onClick={() => void submit()} />
     </section>}
-  </div>;
+  </>;
 }
