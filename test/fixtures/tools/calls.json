@@ -224,6 +224,10 @@
     "get_roadmap_item": [{ "id": "rm-1" }],
     "file_roadmap_item": [{ "repo": "/repo/demo", "title": "Verify retry jitter", "schema": "bug@1", "fields": { "severity": "medium" }, "labels": ["area=worker"], "idempotency_key": "rm-coord-1" }],
     "search_memory": [{ "query": "sqlite" }, { "query": "atomic writes", "repo": "/repo/demo", "category": "decision", "limit": 10 }],
-    "list_memory_decisions": [{}, { "repo": "/repo/demo", "status": "active", "include_history": true, "limit": 25 }]
+    "list_memory_decisions": [{}, { "repo": "/repo/demo", "status": "active", "include_history": true, "limit": 25 }],
+    "list_threads": [{}, { "repo": "/repo/demo", "limit": 5, "cursor": "2026-12-01T10:00:00.000Z_0123456789abcdef0123456789abcdef" }],
+    "read_thread": [{ "thread": "0123456789abcdef0123456789abcdef" }, { "thread": "0123456789abcdef0123456789abcdef", "limit": 5, "cursor": 12 }],
+    "search_threads": [{ "query": "webhook retries" }, { "query": "webhook retries", "limit": 5, "cursor": 20 }],
+    "wait_thread": [{ "thread": "0123456789abcdef0123456789abcdef" }, { "thread": "0123456789abcdef0123456789abcdef", "since": "0123456789abcdef", "timeout_seconds": 30 }]
   }
 }

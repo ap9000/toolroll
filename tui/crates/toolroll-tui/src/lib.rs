@@ -5,6 +5,7 @@ pub mod app;
 pub mod bootstrap;
 pub mod chat;
 pub mod chat_providers;
+pub mod direct;
 pub mod directions;
 pub mod editor;
 pub mod fleet;

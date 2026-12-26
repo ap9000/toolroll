@@ -82,6 +82,7 @@ actions! {
     NewTask = "new-task", Global, Act, "New task", ["n"];
     NewThread = "new-thread", Global, Act, "New thread", ["T"];
     LeadChat = "lead-chat", Global, Act, "Central Lead chat (open / focus)", ["C"];
+    DirectChats = "direct-chats", Global, Act, "Direct Chats", [];
     SwitchLead = "switch-lead", Global, Act, "Switch active Coordinator (Lead provider)", [];
     DockChat = "dock-chat", Global, Layout, "Dock Lead chat beside task", ["D"];
     HandoffAgent = "handoff-agent", Global, Act, "Hand off to another agent", ["H"];
