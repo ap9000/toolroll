@@ -269,7 +269,7 @@ struct WorkflowEditor: View {
         if offline { Text("Reconnect to continue.").foregroundStyle(.secondary) }
         else if needsMac {
             Text(verbatim: problem?.said ?? "This workflow needs a full review on your Mac.").fixedSize(horizontal: false, vertical: true)
-            if onMac != nil { Button("Open on your Mac") { leave(.mac) }.workflowAction() }
+            if onMac != nil { Button("Open on your Mac") { leave(.mac) }.workflowAction().accessibilityIdentifier("workflow.mac") }
         } else if let problem, problem.step.flatMap({ draft.step($0) }) == nil {
             Text(verbatim: problem.said).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if stale {

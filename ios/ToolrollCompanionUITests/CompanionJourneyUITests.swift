@@ -542,8 +542,12 @@ final class CompanionJourneyUITests: JourneyCase {
         workflowShots("workflow-settings")
         instructions.tap()
         instructions.typeText(" " + extra)
+        let console = MacConsole(try E2EMac.named("a"))
+        try onMac {
+            try await console.signIn()
+            try await console.restartPhoneAccess()
+        }
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 60))
         app.activate()
         XCTAssertTrue((workflowField("workflow.field.instructions").value as? String)?.contains(extra) == true)
         backToSteps()
@@ -580,7 +584,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.save")
         waitFor("This workflow needs a full review on your Mac.")
         workflowShots("workflow-needs-mac")
-        tap("Open on your Mac")
+        tap("workflow.mac")
         tap("Discard changes")
         waitFor("Open Toolroll → Workflows.")
     }

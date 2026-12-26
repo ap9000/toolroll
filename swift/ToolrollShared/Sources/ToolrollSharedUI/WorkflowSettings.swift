@@ -9,6 +9,7 @@ struct WorkflowText: View {
     var identifier = ""
     @Environment(\.toolrollThemeColors) private var colors
     #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var size
     @FocusState private var focused: Bool
     #endif
 
@@ -26,7 +27,7 @@ struct WorkflowText: View {
 
     private var field: some View {
         #if os(iOS)
-        let wraps = true
+        let wraps = long || size.isAccessibilitySize
         #else
         let wraps = long
         #endif
