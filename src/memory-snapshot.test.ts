@@ -18,6 +18,7 @@ import { indexLibrary } from "./library/indexer.js";
 import { libraryDetail } from "./library/items.js";
 import { libraryList } from "./library/search.js";
 import { callCoordinatorTool } from "./mcp-core.js";
+import { readSnapshotState } from "./memory-read.js";
 import { runMemoryCommand } from "./memory-cli.js";
 import { geminiProjectDir, runMemoryPass } from "./memory-pass.js";
 import {
@@ -26,6 +27,7 @@ import {
   MANAGED_MEMORY_MAX_BYTES,
   MANAGED_MEMORY_START,
   MEMORY_SNAPSHOT_REL,
+  memoryReference,
   renderManagedMemoryBlock,
   renderMemorySnapshot,
   syncAgentProfileBlocks,
@@ -35,6 +37,7 @@ import {
 } from "./memory-snapshot.js";
 import { runOperate } from "./operate.js";
 import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
+import { learningIdentity, learningSha } from "./project-learning.js";
 import { recordDecision, retireDecision } from "./project-memory.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
@@ -313,6 +316,50 @@ describe("RM-MEMORY unified local memory", () => {
     symlinkSync(home, join(repoB, ".toolroll"));
     expect(writeMemorySnapshot(store, repoB).written).toBe(false);
     expect(existsSync(join(home, "memory.md"))).toBe(false);
+  });
+
+  test("a partial memory export keeps the newest decisions in order and warns every reader", () => {
+    recordDecision(store, { repo: repoA, actor: "reviewer", draft: { claim: "Use cents", why: "Avoid rounding" } }, T0);
+    // The digest covers the saved decision, independent of its row id.
+    const copies = store.handle.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+      INSERT INTO project_decision(repo,identity,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha)
+      SELECT repo,identity,claim,why,status,decided_by,decided_at,source_kind,recorded_by,sha FROM project_decision,n WHERE id=1`);
+    copies.run(199);
+    expect(readSnapshotState(store, repoA)?.truncated).toBe(false);
+    copies.run(801);
+    const state = readSnapshotState(store, repoA)!;
+    expect(state.decisions).toHaveLength(200);
+    expect(state.decisions[0]?.id).toBe(802);
+    expect(state.decisions.at(-1)?.id).toBe(1001);
+    expect(state.truncated).toBe(true);
+    expect(memoryReference(store, repoA)?.content).toMatch(/older entries/i);
+    expect(renderMemorySnapshot(store, repoA)).toMatch(/older entries/i);
+    expect(renderManagedMemoryBlock(store, repoA)).toMatch(/older entries/i);
+    const minted = mintCoordinator(store, { name: "reader", repos: [repoA], by: "reviewer", now: new Date() });
+    if (!minted.ok) throw Error(minted.reason);
+    expect(callToolJson(store, minted.token, [repoA], "search_memory", { query: "missing" }).payload)
+      .toMatchObject({ hits: [], truncated: true });
+  });
+
+  test("the lesson window requires a matching adoption and a current approver", () => {
+    expect(addApprover(store, "operator", T0, { name: "reviewer", token }).ok).toBe(true);
+    const run = Number(store.handle.prepare("INSERT INTO run(task_ref,lease_id,runner,branch,worktree,started_at) VALUES(?,?,'r','b','w',?)")
+      .run(store.refFor("built-in", "seed").id, "source", T0.toISOString()).lastInsertRowid);
+    const identity = learningIdentity(repoA);
+    const payload = JSON.stringify({ kind: "project", observation: "Amounts can round twice", action: "Use cents",
+      paths: ["src/money.ts"], phases: ["build"], evidence: [{ artifactId: 1, sha256: "a".repeat(64), excerpt: "Amount" }] });
+    store.handle.prepare("INSERT INTO learning_policy(repo,identity,enabled) VALUES(?,?,1)").run(repoA, identity);
+    store.handle.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<202)
+      INSERT INTO project_lesson(repo,identity,source,reviewer,finding,payload,sha,status,adopted_by)
+      SELECT ?,?,?,?,i,?,?,'adopted','reviewer' FROM n`).run(repoA, identity, run, run, payload, learningSha(payload));
+    store.handle.prepare(`INSERT INTO learning_event(repo,actor,at,action,before_state,after_state,reason,lesson,evidence)
+      SELECT repo, CASE WHEN id=202 THEN 'other' ELSE adopted_by END, ?, 'adopt','proposed','adopted','',id,'[]'
+      FROM project_lesson`).run(T0.toISOString());
+    const state = readSnapshotState(store, repoA)!;
+    expect(state.truncated).toBe(true);
+    expect(state.lessons.map(row => row.id)).toEqual(Array.from({ length: 200 }, (_, i) => i + 2));
+    expect(store.setAccountProjects("reviewer", [repoB], "reviewer", T0).ok).toBe(true);
+    expect(readSnapshotState(store, repoA)).toMatchObject({ lessons: [], truncated: false });
   });
 
   test("bounded managed-block sync preserves user prose, never creates unsolicited files, and enforces <= 2KB budget", async () => {

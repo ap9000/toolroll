@@ -363,7 +363,8 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
-  test("escalates a persistently pinned reader off-path with bounded RESTART -> TRUNCATE, cooldown, and busy_timeout restore", () => {
+  test.each([15, undefined])("escalates a pinned reader with bounded RESTART -> TRUNCATE and restores busy_timeout (%s)", wait => {
+    let restartTimeout = Infinity;
     vi.useFakeTimers();
     let nowMs = 1_000;
     const events: WalCheckpointInfo[] = [];
@@ -378,10 +379,13 @@ describe("batched WAL checkpointing", () => {
         maxAgeMs: 60_000,
         pressureFrames: 80,
         maxWalFrames: 1_200,
-        pressureRestartBusyMs: 15,
+        ...(wait === undefined ? {} : { pressureRestartBusyMs: wait }),
         pressureCooldownMs: 5_000,
         clock: () => nowMs,
-        onCheckpoint: info => events.push(info),
+        onCheckpoint: info => {
+          events.push(info);
+          if (info.mode === "RESTART") restartTimeout = Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"]);
+        },
         onPressure: info => pressures.push(info),
       },
     });
@@ -405,6 +409,7 @@ describe("batched WAL checkpointing", () => {
 
       // Next event-loop turn (off request path) runs attempt 1 (RESTART), restoring busy_timeout immediately.
       vi.advanceTimersByTime(0);
+      expect(restartTimeout).toBeLessThanOrEqual(wait ?? 5);
       expect(pressures).toHaveLength(1);
       expect(pressures[0]!.uncheckpointed).toBeGreaterThanOrEqual(80);
       expect(pressures[0]!.attempts).toBe(1);

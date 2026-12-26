@@ -29,9 +29,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { watch, type FSWatcher } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Store } from "./store.js";
-import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
+import { onlyChatReceipts, parseWorkspaceRevision, WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 
-type LiveChange = { revision: string };
+type LiveChange = { revision: string; previous?: string | null };
 
 export type LiveBus = {
   subscribe: (listener: (change: LiveChange) => void) => () => void;
@@ -94,8 +94,9 @@ export function followWorkspace(store: Store, current: () => string, bus: LiveBu
       return; /* busy: read again shortly */
     }
     if (now === last) return;
+    const previous = last;
     last = now;
-    bus.publish({ revision: now });
+    bus.publish({ revision: now, previous });
   };
   const schedule = (delay = 0): void => {
     // With no page open, nobody needs the read.
@@ -338,6 +339,8 @@ export type LiveRoomOptions<K = unknown, V extends LiveViewer = LiveViewer, W = 
   /** A room whose read is costly reads at most once per this window after a signal; every viewer is still re-proved
    * the moment a signal arrives (and again at the read). */
   readSettleMs?: number;
+  /** A settled Work summary has no chat read marks. Always re-prove viewers. */
+  skipReceipts?: Store;
   /** Told when a room's last viewer has left and the room is gone (state kept per room can go with it). */
   onEmpty?: (key: unknown) => void;
   /** What a `change` says of a fingerprint (default `{ at: fingerprint }`): a room whose fingerprint holds more than
@@ -503,11 +506,14 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
     room.sentLast = room.last;
   };
   const heard = (change: LiveChange): void => {
+    const from = options.skipReceipts && parseWorkspaceRevision(change.previous);
+    const to = options.skipReceipts && parseWorkspaceRevision(change.revision);
+    const receipt = options.skipReceipts && from != null && to != null && onlyChatReceipts(options.skipReceipts.handle, from, to);
     for (const [key, room] of [...rooms]) {
       if (readSettleMs <= 0) { refresh(key, room, change.revision); continue; }
       // Re-prove now; read once the burst settles.
       for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer);
-      if (rooms.get(key) !== room || room.reading !== null) continue;
+      if (receipt || rooms.get(key) !== room || room.reading !== null) continue;
       if (room.pending) { room.trailing = true; continue; }
       room.reading = setTimeout(() => { room.reading = null; if (rooms.get(key) === room) refresh(key, room, null); }, readSettleMs);
       room.reading.unref();

@@ -119,6 +119,7 @@ export const GATEWAY_TOOL_OUTPUTS = {
   file_roadmap_item: z.looseObject({ itemId: str, itemVersion: int, columnId: str, replayed: z.boolean(), provenance: str }),
   search_memory: z.looseObject({
     hits: rows({ kind: str, ref: str, repo: str, title: str, snippet: str }),
+    truncated: z.boolean().optional(),
     notice: str,
   }),
   list_memory_decisions: z.looseObject({

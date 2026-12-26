@@ -23,7 +23,7 @@
  * - concurrent requests for the same key share one job; a request whose revision moved past the running job waits for
  *   a newer job (started at once, never a pile-up), at most twice in all: at most two jobs per key run at a time, and
  *   a key with jobs running is never dropped from the cache;
- * - a key asked for in the last ACTIVE_MS is read again on a worker as soon as the revision moves (and before it ages
+ * - a key asked for in the last ACTIVE_MS is read again when Work may have changed (and before it ages
  *   out), so the next visit finds one ready instead of waiting.
  * A request that finds none it may take reads as before (the page computes what it lacks).
  */
@@ -157,6 +157,8 @@ export type BackgroundSnapshotFlight = {
 
 export type WorkSnapshotsOptions = {
   watchMs?: number;
+  /** Suppress speculative reads only. A real visit still checks the original revision and expiry. */
+  onlyReceipts?: (from: number, to: number) => boolean;
   /** Optional background-lane reader for proactive refreshes. Foreground take() never waits behind a background
    * flight: it promotes a queued refresh or cancels it and starts a bounded interactive flight. */
   readBackground?: (job: SnapshotJob, signal: AbortSignal) => BackgroundSnapshotFlight;
@@ -182,6 +184,7 @@ export class WorkSnapshots {
   readonly #read: (job: SnapshotJob) => Promise<WorkSnapshot>;
   readonly #readBackground: ((job: SnapshotJob, signal: AbortSignal) => BackgroundSnapshotFlight) | undefined;
   readonly #watchMs: number;
+  readonly #onlyReceipts: WorkSnapshotsOptions["onlyReceipts"];
   /** The watch outlives the request that armed it, so its own check runs as the server's work, never as that request's. */
   readonly #outside = new AsyncResource("work-snapshots");
   #watch: ReturnType<typeof setInterval> | null = null;
@@ -195,6 +198,7 @@ export class WorkSnapshots {
     this.#read = read;
     this.#readBackground = options.readBackground;
     this.#watchMs = options.watchMs ?? WATCH_MS;
+    this.#onlyReceipts = options.onlyReceipts;
   }
 
   /** Capture the probe connection's version BEFORE dispatch. A completed hit is a copy for one request.
@@ -359,9 +363,12 @@ export class WorkSnapshots {
       const wanted = revisionNumber(revision), moved = revision !== this.#seen, now = this.#clock().getTime();
       this.#seen = revision;
       // Read again when the revision moved, or before the kept one ages out (relative words, a quiet database).
-      for (const kept of active)
-        if (kept.latest === null || (moved && revisionNumber(kept.latest.revision) < wanted)
-          || now - Date.parse(kept.latest.now) >= SNAPSHOT_MAX_AGE_MS - AGE_AHEAD_MS) this.#refresh(kept, wanted);
+      for (const kept of active) {
+        const latest = kept.latest;
+        if (latest === null || now - Date.parse(latest.now) >= SNAPSHOT_MAX_AGE_MS - AGE_AHEAD_MS
+          || (moved && revisionNumber(latest.revision) < wanted
+            && (now >= latest.expiresAt || !this.#onlyReceipts?.(revisionNumber(latest.revision), wanted)))) this.#refresh(kept, wanted);
+      }
     }, this.#watchMs);
     this.#watch.unref();
   }

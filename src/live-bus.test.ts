@@ -476,6 +476,41 @@ describe("latency, on real timers and a real file", () => {
 });
 
 describe("a room whose read is costly", () => {
+  test("receipts recheck access without rebuilding Work, mixed writes still refresh it", () => {
+    let reads = 0, valid = true;
+    const rooms = createLiveRooms<string, LiveViewer>(() => String(++reads), null,
+      { bus, readSettleMs: 1_000, skipReceipts: store });
+    const page = new Page();
+    rooms.join("summary", { name: "reader", room: "summary", connection: new LiveConnection(response(page)), valid: () => valid });
+    const joined = reads;
+    const audit = (outcome: string, action = "chat thread read") => store.savepoint(() => store.recordAction({
+      actor: "reader", repo: null, taskId: null, runId: null, action, outcome, source: "request", at: now.toISOString(),
+    }));
+    const receipt = () => {
+      audit("requested");
+      store.transact(() => store.handle.prepare("INSERT OR REPLACE INTO thread_read VALUES (?,?,?,?,?)")
+        .run("lead:1", "reader", "lm:1", now.toISOString(), now.toISOString()));
+      audit("accepted");
+    };
+    receipt();
+    vi.advanceTimersByTime(1_001);
+    expect(reads - joined).toBe(0);
+    receipt();
+    audit("accepted", "another change");
+    vi.advanceTimersByTime(1_001);
+    expect(reads - joined).toBe(1);
+    store.recordRunActivity(fixture.run, "edit", now);
+    vi.advanceTimersByTime(1);
+    receipt();
+    vi.advanceTimersByTime(1_001);
+    expect(reads - joined).toBe(2);
+    valid = false;
+    receipt();
+    vi.advanceTimersByTime(1);
+    expect(page.events("gone")).toHaveLength(1);
+    rooms.close();
+  });
+
   test("reads once per settle window however many signals arrive, while every signal re-proves its viewers at once", () => {
     let reads = 0, proofs = 0, valid = true;
     const rooms = createLiveRooms<string, LiveViewer>(() => { reads += 1; return `print-${Math.floor(reads / 1000)}`; }, null, { bus, readSettleMs: 1_000 });

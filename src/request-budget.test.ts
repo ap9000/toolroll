@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { mintApiToken } from "./api-tokens.js";
 import { addApprover } from "./scope.js";
-import { effectiveLimits, parseLimit, RequestBudget, REQUEST_BUDGET_DEFAULTS, setLimitOverride, SourceAdmission, type Admission } from "./request-budget.js";
+import { FLUSH_MS, effectiveLimits, parseLimit, RequestBudget, REQUEST_BUDGET_DEFAULTS, setLimitOverride, SourceAdmission, type Admission } from "./request-budget.js";
 
 const T0 = Date.parse("2026-10-06T12:00:00.000Z");
 let dir: string, file: string, store: Store, now: number;
@@ -107,6 +107,24 @@ test("exhaustion is ledgered once per window per token, from either route, never
   times(31, () => limits.admit(id, "mcp"));
   expect(limitRows()).toHaveLength(2);
   expect(JSON.stringify(limitRows())).not.toMatch(/so_/);
+});
+
+test("an idle flush needs no writer lock and expired usage still gets removed", () => {
+  const limits = budget(), id = token("read");
+  expect(limits.admit(id, "api")).toEqual({ ok: true });
+  limits.flush();
+  const other = openStore(file);
+  try {
+    store.handle.exec("PRAGMA busy_timeout=0");
+    other.handle.exec("BEGIN IMMEDIATE");
+    now += FLUSH_MS;
+    expect(() => limits.flush()).not.toThrow();
+  } finally { other.close(); }
+  const saved = () => store.handle.prepare("SELECT 1 FROM request_budget_usage WHERE token_id=?").get(id);
+  expect(saved()).toBeDefined();
+  now += 86_400_000 + 60_000;
+  limits.flush();
+  expect(saved()).toBeUndefined();
 });
 
 test("a restart doesn't reset a client hammering the server: saved usage is restored on the next open", () => {

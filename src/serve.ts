@@ -98,7 +98,7 @@ import { createEngineHandlers } from "./server/engine-api.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
 import { enterRehearsal, inRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
-import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
+import { onlyChatReceipts, prepareWorkspaceRevision, WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
  * The web console (§7, grown per the console review): the whole built-in
  * queue, visible and operable from a phone. `toolroll serve` — node:http,
@@ -422,7 +422,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     workspaceRevision,
     clock,
     job => reads.snapshot(job),
-    { readBackground: (job, signal) => reads.snapshotBackground(job, signal) },
+    { readBackground: (job, signal) => reads.snapshotBackground(job, signal), onlyReceipts: (from, to) => onlyChatReceipts(store.handle, from, to) },
   );
   /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
   const learnedPages = new Map<string, SnapshotPage[]>();

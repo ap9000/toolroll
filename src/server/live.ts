@@ -371,7 +371,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   const summaryRooms = createLiveRooms<string, Viewer>({ read: async (key, signal) => {
     const [account, scope] = JSON.parse(key) as [string, string];
     return live.projectSummaryFor(account, scope, signal);
-  } }, null, { bus: live.bus, readSettleMs: WORKSPACE_SETTLE_MS, frame: summaryFrame });
+  } }, null, { bus: live.bus, readSettleMs: WORKSPACE_SETTLE_MS, skipReceipts: store, frame: summaryFrame });
   // A team audience is per actor (and per token): its key carries who reads, the room keeps how to read as them.
   const teamActors = new Map<string, TeamActor>();
   const teamRooms = createLiveRooms<string, Viewer>(key => {
