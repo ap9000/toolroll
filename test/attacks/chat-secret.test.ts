@@ -272,6 +272,16 @@ test.each(["local", "run", "decline", "env", "github"])("one answer, no value in
         expect([shown.reuse, shown.replaceAt, shown.replace]).toEqual([null, null, null]);
         await continueSaved(recovery);
         expect(grants).toHaveLength(4);
+        // It stopped being ignored while the card was already waiting.
+        const waiting = await again(false), ignore = readFileSync(join(repo, ".gitignore"), "utf8");
+        expect(waiting.reuse).toBe("Project .env");
+        writeFileSync(join(repo, ".gitignore"), "");
+        const live = await view();
+        expect([live.reuse, live.replaceAt, live.replace]).toEqual([null, null, null]);
+        await answerSecret(recovery, new URLSearchParams({ secretCard: waiting.id, destination: "run", secretValue: fresh }));
+        expect(grants).toHaveLength(5);
+        expect(grants.at(-1)).toBe(fresh);
+        writeFileSync(join(repo, ".gitignore"), ignore);
       }
       await again(true);
       const previous = recovery.turn;

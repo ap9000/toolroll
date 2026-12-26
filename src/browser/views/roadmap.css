@@ -631,6 +631,7 @@
   border: 1px solid transparent;
   border-radius: var(--tr-radius-group);
   background: var(--tr-surface-raised);
+  --k-tinted: var(--tr-surface-cell);
 }
 
 .rm-dirty-text {

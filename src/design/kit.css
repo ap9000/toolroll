@@ -40,7 +40,7 @@
 .k-btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
 .k-btn.k-btn-primary { background: var(--tr-tint-action); color: var(--tr-tint-on-action); }
 .k-btn.k-btn-primary.busy { background: var(--tr-tint-hover); }
-.k-btn.k-btn-tinted { background: var(--tr-surface-raised); }
+.k-btn.k-btn-tinted { background: var(--k-tinted, var(--tr-surface-raised)); }
 .k-btn.k-btn-ghost { color: var(--tr-text-muted); }
 /* An irreversible act: vermilion words on paper, never a filled red button. */
 .k-btn.k-btn-danger { color: var(--tr-text-failed); }

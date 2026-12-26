@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "../store.js";
 import { secretStorage } from "../tool-secret-store.js";
 import type { DirectChatHost, DirectChatThreadRow } from "./direct-host.js";
-import { checkValue, DestinationIssue, envReplacement, githubTarget, hasProjectSecret, savedEnv, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
+import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, savedEnv, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { readSecretRequest, type SecretRequest } from "./secret-request.js";
 
 type Request = SecretRequest & { id: string; at: string; ignored: boolean; outcome?: string; held?: string };
@@ -66,15 +66,21 @@ function reusable(store: Store, thread: DirectChatThreadRow, card: Request, own 
 
 export async function localItemFor(store: Store, thread: DirectChatThreadRow, turn: string | undefined, now: Date, root: string) {
   const row = turn && read(store, thread, turn, now);
-  if (!row || !row.open || row.card.outcome || row.card.held || !computer()) return null;
-  try { return await hasProjectSecret(root, thread.repo, row.card.name) ? row.card.id : null; }
-  catch { return undefined; }
+  if (!row || !row.open || row.card.outcome || row.card.held) return { item: null };
+  const { card } = row;
+  const [item, ignored] = await Promise.all([
+    computer() ? hasProjectSecret(root, thread.repo, card.name).then(found => found ? card.id : null, () => undefined) : null,
+    card.ignored && envIgnored(thread.repo),
+  ]);
+  return { item, ignored };
 }
 
-export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, localItem?: string | null) {
+export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean } = {}) {
   const row = read(store, thread, turn, now);
   if (!row) return {};
-  const { card, request, open } = row;
+  const { request, open } = row, localItem = live.item;
+  // .gitignore can change while a card waits, so the answer from when it was asked isn't enough.
+  const card = { ...row.card, ignored: row.card.ignored && live.ignored !== false };
   const result = card.outcome ?? (!open ? "Expired" : card.held ? "Saving…" : null);
   const replace = result || !card.ignored ? null : envReplacement(thread.repo, card.name);
   const local = result ? null : computer();
@@ -130,7 +136,8 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     const { name } = card;
     const check = () => { store.transact(() => current(claim)); };
     let known = reusable(store, thread, card);
-    // Someone may have removed it from the Keychain since.
+    // Someone may have removed it from the Keychain, or stopped ignoring .env, since.
+    if (known === "Project .env" && !(await envIgnored(thread.repo))) known = null;
     if (known && known === computer() && !(await hasProjectSecret(host.stateRoot, thread.repo, name).catch(() => true))) known = null;
     const reuse = destination === "reuse-local" ? computer() : destination === "reuse-env" ? (card.ignored ? "Project .env" : null) : known;
     const replace = form.get("replace") === "yes";
