@@ -28,7 +28,7 @@ import { skillTestResult } from "../project-skills.js";
 import { discoverTools,projectToolsOf } from "../project-tools.js";
 import { lookProjectMcp } from "../folder-look.js";
 import { publishingOf } from '../pull-request-flow.js';
-import { approveReviewCheck, listReviewChecks, reviewChecksToRenew, revokeReviewCheck, type ProjectReviewCheck } from "../review-checks.js";
+import { approveReviewCheck, listReviewChecks, revokeReviewCheck, type ProjectReviewCheck } from "../review-checks.js";
 import { labelOf, nameOf } from "../subagent-admin.js";
 import { grantTool } from "../subagent-tools.js";
 import { adapterPolicy } from "./route-policy.js";
@@ -820,7 +820,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
     const reviewChecks = listReviewChecks(store, repo);
-    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks, reviewChecksToRenew(store, repo));
+    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks);
     if (setup !== null && suggestions.length) {
       const section = sections.find(one => one.id === "quick-check")!;
       section.state = "";
@@ -1669,8 +1669,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (cleared) store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "quick check removed", outcome: "removed", source: "policy" });
       return back("said", cleared ? "Quick check removed. Quick builds run the full check." : "There was no quick check.");
     }
-    if (act === "review-check-approve") return back("problem", "Access has changed. Reload Checks before approving this command.");
-    if (act === "review-check-approve-network") {
+    if (act === "review-check-approve") {
       const commandId = (body.get("command_id") ?? "").trim();
       const kind = body.get("kind") === "files" ? "files" : "shell";
       const seconds = Number(body.get("timeout") ?? "90");
@@ -4948,7 +4947,6 @@ export function buildChecksSections(
   fast: boolean,
   needsPassword: boolean,
   reviewChecks: readonly ProjectReviewCheck[] = [],
-  renew: readonly string[] = [],
 ): SettingsSectionBlock[] {
   const shellWord = (value: string) => /^[A-Za-z0-9_./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
   const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
@@ -5056,10 +5054,9 @@ export function buildChecksSections(
     {
       id: "review-checks",
       title: "Review checks",
-      state: reviewChecks.length === 0 && !renew.length ? " · None yet" : ` · ${reviewChecks.length} approved`,
+      state: reviewChecks.length === 0 ? " · None yet" : ` · ${reviewChecks.length} approved`,
       lead: "Reviewers can run approved commands on a read-only copy of the project.",
       items: [
-        ...(renew.length ? [{ type: "note" as const, text: `To allow network access, approve ${renew.join(", ")} again.` }] : []),
         ...reviewChecks.flatMap((one): SettingsBlockItem[] => [
           {
             type: "code",
@@ -5093,9 +5090,9 @@ export function buildChecksSections(
               id: "review-check-approve-form",
               proof: "checks",
               action: "/settings/checks",
-              hidden: { repo, act: "review-check-approve-network", kind: "shell" },
+              hidden: { repo, act: "review-check-approve", kind: "shell" },
               save: { label: "Approve review check", variant: "tinted" as const },
-              note: "The command can access the network and files on this computer. Toolroll keeps its own data private.",
+              note: "Runs offline on a read-only copy of the project, without your home folder.",
               fields: [
                 { kind: "input" as const, id: "rc-id", name: "command_id", label: "Suite ID", value: "quick", required: true, layout: "inline" as const },
                 { kind: "textarea" as const, id: "rc-cmd", name: "command", label: "Command", value: "", rows: 2, required: true, mono: true, layout: "wide" as const },

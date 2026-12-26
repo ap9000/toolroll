@@ -331,6 +331,8 @@ function runtimeTerms(profile: ExecutionProfile): string {
         ? profile.approvalArgv === "yolo"
           ? "Full access: every tool is approved automatically (--approval-mode yolo)."
           : "Edits are approved automatically; other tools are refused."
+        : profile.fencePolicy === 3
+          ? `${fullAccessProfile(profile) || profile.sandboxMode === "danger-full-access" ? "Full access: tools run without asking." : "File edits and commands run without asking."} The agent can use your files and the internet. Toolroll’s own files stay private.`
         : fullAccessProfile(profile)
           ? "Full access inside the OS fence: the agent runs any tool it chooses, and nothing outside the fence is reachable."
         : profile.sandboxMode === "danger-full-access"

@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/ap9000/toolroll/main/install.sh | sh
 #
 # It checks everything it needs first (Node.js 22.20 or newer, git 2.41 or newer,
-# and on Linux the sandbox tools); if anything is missing, it lists all of it with
+# and on Linux bubblewrap); if anything is missing, it lists all of it with
 # the commands that install it, and stops. Then it installs
 # the `toolroll` command with npm (`standing-orders`, the older name, still
 # works), and opens it in this terminal on the repository you run it in.
@@ -22,18 +22,18 @@ os=$(uname -s)
 case "$os" in
   Darwin) ;;
   Linux)
-    # Toolroll's sandbox ships for 64-bit Linux only (x86_64, aarch64): said before anything is installed.
+    # Toolroll is for 64-bit Linux only (x86_64, aarch64): said before anything is installed.
     case "$(uname -m 2>/dev/null)" in
-      armv6l|armv7l|armhf|i386|i686) stop "this computer is 32-bit ($(uname -m)). Toolroll runs agents in a sandbox only on 64-bit Linux (x86_64 or aarch64): on a Raspberry Pi, install a 64-bit OS." ;;
+      armv6l|armv7l|armhf|i386|i686) stop "this computer is 32-bit ($(uname -m)). Toolroll needs 64-bit Linux (x86_64 or aarch64): on a Raspberry Pi, install a 64-bit OS." ;;
     esac ;;
-  *) stop "this installer is for macOS and Linux. Windows isn't supported: Toolroll can't run agents in a sandbox there. Use WSL 2 (Ubuntu) instead." ;;
+  *) stop "this installer is for macOS and Linux. Windows isn't supported: Toolroll can't protect its files there. Use WSL 2 (Ubuntu) instead." ;;
 esac
 
 # Everything it needs is checked before anything is installed, and whatever is missing is said once: one list, one
-# block of commands that installs all of it, then it stops (not once for Node, again for git, again for the sandbox).
+# block of commands that installs all of it, then it stops (not once for Node, again for git, again for bubblewrap).
 needs="" # what is missing, one "  - …" line each
 hows=""  # how to get each, one line each
-pkgs=""  # what the distribution's packages install, in one apt (and dnf) line: git, the sandbox tools
+pkgs=""  # what the distribution's packages install, in one apt (and dnf) line: git, bubblewrap
 count=0
 need() { needs="$needs
   - $1"; count=$((count + 1)); }
@@ -116,9 +116,9 @@ pm=""
 for one in apt-get:apt dnf:dnf zypper:zypper pacman:pacman apk:apk; do
   if command -v "${one%%:*}" >/dev/null 2>&1; then pm="${one#*:}"; break; fi
 done
-install_line() { # <manager> <package>...: one line ("which" is debianutils on Debian and Ubuntu)
+install_line() { # <manager> <package>...: one line
   m="$1"; shift; names=""
-  for p in "$@"; do if [ "$m" = apt ] && [ "$p" = which ]; then p=debianutils; fi; names="$names $p"; done
+  for p in "$@"; do names="$names $p"; done
   case "$m" in
     apt) printf '%sapt update && %sapt install%s' "$sudo" "$sudo" "$names" ;;
     dnf) printf '%sdnf install%s' "$sudo" "$names" ;;
@@ -136,19 +136,14 @@ install_lines() {
   done
 }
 
-# On Linux, agents run in a sandbox that needs these programs, each <command>:<package> (the same list as
-# LINUX_SANDBOX_TOOLS in src/sandbox-runtime.ts; src/sandbox-runtime.test.ts keeps the two the same). Toolroll starts
-# only once they are all there, so they are one of the things it needs first, unless it is only installed
-# (SO_NO_START=1), when they are named after the install instead.
-sandbox_missing=""
-if [ "$os" = "Linux" ]; then
-  for tool in bwrap:bubblewrap socat:socat rg:ripgrep bash:bash which:which; do
-    command -v "${tool%%:*}" >/dev/null 2>&1 || sandbox_missing="$sandbox_missing ${tool#*:}"
-  done
-fi
-if [ -n "$sandbox_missing" ] && [ "${SO_NO_START:-}" != "1" ]; then
-  need "the sandbox tools agents run in:$sandbox_missing"
-  pkgs="$pkgs$sandbox_missing"
+# On Linux, bubblewrap keeps Toolroll's own files away from the agents it starts. Toolroll starts only once it is there,
+# so it is one of the things needed first, unless Toolroll is only installed (SO_NO_START=1), when it is named after the
+# install instead.
+guard_missing=""
+if [ "$os" = "Linux" ] && ! command -v bwrap >/dev/null 2>&1; then guard_missing="bubblewrap"; fi
+if [ -n "$guard_missing" ] && [ "${SO_NO_START:-}" != "1" ]; then
+  need "bubblewrap, which keeps Toolroll's own files private from agents"
+  pkgs="$pkgs $guard_missing"
 fi
 
 if [ "$count" -gt 0 ]; then
@@ -235,11 +230,11 @@ if [ -z "$agents" ]; then
   say "npm install -g @anthropic-ai/claude-code (or npm install -g @openai/codex),"
   say "then sign in with claude auth login (or codex login)."
 fi
-# Installed only (SO_NO_START=1) with sandbox tools missing: they are needed before it starts.
-if [ -n "$sandbox_missing" ]; then
+# Installed only (SO_NO_START=1) without bubblewrap: it is needed before Toolroll starts.
+if [ -n "$guard_missing" ]; then
   say ""
-  say "Before you start it, install the sandbox tools agents run in:"
-  install_lines say $sandbox_missing
+  say "Before you start it, install bubblewrap, which keeps Toolroll's own files private from agents:"
+  install_lines say "$guard_missing"
 fi
 
 projects="${SO_PROJECTS:-}"

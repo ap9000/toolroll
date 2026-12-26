@@ -386,17 +386,6 @@ export type EgressProxy = {
   close: () => Promise<void>;
 };
 
-/** Every proxy setting a program might read, both cases, so none falls back to a direct connection the OS refuses. */
-export function proxyEnv(proxy: EgressProxy, loopback: LoopbackMode): Record<string, string> {
-  const local = loopback === "proxy-only" ? "" : "localhost,127.0.0.1,::1";
-  return {
-    HTTPS_PROXY: proxy.url, https_proxy: proxy.url, HTTP_PROXY: proxy.url, http_proxy: proxy.url, ALL_PROXY: proxy.url, all_proxy: proxy.url,
-    NO_PROXY: local, no_proxy: local,
-    // Node's own fetch reads the proxy variables only when told to (Node 24 and later; earlier versions ignore it).
-    NODE_USE_ENV_PROXY: "1",
-  };
-}
-
 /**
  * Plain-English refusal returned by the egress proxy (HTTP and HTTPS CONNECT 403) so an agent attempting to fetch an
  * unapproved host (such as WebFetch inside a fenced build or Direct Chat) learns why it was blocked and which project

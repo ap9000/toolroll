@@ -169,7 +169,7 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
     let passwordInstead = false;
     if (sandbox.missing.length > 0) {
       const { installLine } = await import("./linux-packages.js");
-      blockers.push([`Toolroll needs ${sandbox.missing.join(" and ")} to run agents in a sandbox on this computer.`,
+      blockers.push([`Toolroll needs ${sandbox.missing.join(" and ")} to keep its own files private on this computer.`,
         `Install ${sandbox.missing.length === 1 ? "it" : "them"}, then run toolroll again: ${installLine(sandbox.missing)}`]);
     } else if (sandbox.problem !== null) {
       // The opt-in needs a password install first (refused without one): said once, in the password road's line below.

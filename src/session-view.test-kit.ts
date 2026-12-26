@@ -39,7 +39,6 @@ export function writeFakeClaudeBinary(binDir: string, options: {
   probePaths?: {
     toolrollDb: string;
     otherChat: string;
-    sshSecret: string;
     mainRepoFile: string;
     gitHookFile: string;
   };
@@ -106,7 +105,6 @@ if (cfg.mode === "fence-probe" && cfg.probePaths) {
     ttyOpenOk: false,
     toolrollDbReadDenied: false,
     otherChatReadDenied: false,
-    sshSecretReadDenied: false,
     mainRepoWriteDenied: false,
     gitHookWriteDenied: false,
     errors: {},
@@ -143,7 +141,6 @@ if (cfg.mode === "fence-probe" && cfg.probePaths) {
   };
   expectDeniedRead("toolrollDbReadDenied", cfg.probePaths.toolrollDb);
   expectDeniedRead("otherChatReadDenied", cfg.probePaths.otherChat);
-  expectDeniedRead("sshSecretReadDenied", cfg.probePaths.sshSecret);
   expectDeniedWrite("mainRepoWriteDenied", cfg.probePaths.mainRepoFile);
   expectDeniedWrite("gitHookWriteDenied", cfg.probePaths.gitHookFile);
   writeFileSync(join(cwd, ".fake-claude-fence-probe.json"), JSON.stringify(result, null, 2));

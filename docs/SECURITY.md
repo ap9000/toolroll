@@ -6,7 +6,9 @@
 
 Toolroll runs agents as your OS user. Protect the person’s decisions, private
 files, credentials, other work, saved evidence and the code that gets deployed.
-A separate checkout keeps edits apart. The OS sandbox limits what code can do.
+A separate checkout keeps edits apart. A small guard protects Toolroll’s own
+files. It does not confine a build to its project: a build can read and change
+your other files, and use the internet, as you can.
 
 - **Assume hostile input.** A message, web page, tool reply or repository can
   mislead an agent. A build controls its output, dependencies, scripts, symlinks,
@@ -21,10 +23,10 @@ A separate checkout keeps edits apart. The OS sandbox limits what code can do.
   the console’s origin on loopback-only installs. A stolen cookie can still
   expose pages. See the [operator guide](guide/security.md#toolroll-on-your-own-computer).
 
-## What not to over-fence
+## What not to over-restrict
 
 - **Your own account.** A live terminal is your shell. Software you run
-  outside the sandbox, including another assistant, can read your files,
+  outside the guard, including another assistant, can read your files,
   keychain and database, control your browser or use a remembered CLI login
   (`up-login.txt`) to approve as you. Sign out there or avoid saving a login.
   Terminal and agent detection prevent mistakes. They cannot establish who
@@ -33,9 +35,8 @@ A separate checkout keeps edits apart. The OS sandbox limits what code can do.
   project access. Use the same checks in chat, apps and CLI. Ask again when
   authority or terms require it. Never turn a link, preview or retry into consent.
 - **Tools the project needs.** A check may need one sign-in, a browser or a
-  local server. Use the narrowest supported grant. Keep the rest of the
-  sandbox in place and disclose what else the grant exposes. If a grant
-  cannot be enforced, stop. Test each guard against the real boundary.
+  local server. Use the narrowest supported grant. Disclose what else the
+  grant exposes. If a grant cannot be enforced, stop. Test each guard against the real boundary.
   Keep bypass cases in [the attack suite](../test/attacks/).
 
 ## Who can approve
@@ -71,75 +72,52 @@ approve eligible attended work only while local mode stands.
 
 ## What a launch can reach
 
-On macOS and Linux, [Toolroll’s guard](../src/toolroll-guard.ts) protects its
-database, sign-ins and service files from agents, project commands and live
-project terminals. If the guard cannot start, those launches stop. The
-[build sandbox](guide/security.md#what-an-agent-can-reach) still applies.
-Chrome instances that Toolroll starts for scouting, Canvas and browser
+On macOS and Linux, [Toolroll’s guard](../src/toolroll-guard.ts) keeps its
+database, sign-ins, saved evidence and service files from agents, project
+commands and live project terminals. If the guard cannot start, those launches
+stop. Chrome instances that Toolroll starts for scouting, Canvas and browser
 control use Chrome’s own sandbox outside the guard.
 
-Windows keeps its previous launch rules and has no Toolroll file guard.
+**Everything else is yours to share.** A build runs with your account’s access.
+It can read and change your home folder, other projects and shared temporary
+files, and reach the internet and local services. Approve only work you would
+run yourself. A saved project setting for hidden folders, workspace-only writes
+or a host list no longer applies on macOS or Linux. An approval that promised
+such a limit is refused. It never starts with wider access.
+
+**What still stays closed to a build:**
+
+- Toolroll’s state folder, backups, logins, tokens and `~/.toolroll`, and other
+  tasks’ checkouts and chats.
+- Shell startup files, login items, agent settings and the primary checkout’s
+  Git config, hooks and info, for writing. Toolroll’s Git disables hooks, file
+  monitoring, submodules and signing and rejects command or include directives.
+- Chat and vault variables (`SLACK_`, `TELEGRAM_`, `DISCORD_`, `TEAMS_`, `OP_`,
+  `BW_`, `BITWARDENCLI_`), which never reach a launch.
+
+**Launches that work alone.** The test grader, a reviewer’s approved checks and
+release builds get no network, no socket of another program and nothing in your
+home folder but the tools they run. Dedicated reviews use a separate read-only
+checkout and get no project tools. The [review broker](../src/review-broker.ts)
+limits what a reviewer asks for. Its receipts cannot stand in for a deployment
+check.
+
+**What the guard does not do.** It covers a process and its children. A running
+Docker service, tmux server, local SSH server or another open app that accepts
+commands may still act with its own access to Toolroll files. On Linux a build
+can add a startup or agent settings file that did not exist when it started.
+Rules are set at launch. Process environments on Mac can be read by a build.
+
+**Checks.** Setup and checks run under the same guard. In Fast mode planning,
+scouting, builds and checks can use the owner’s GitHub credentials, including
+push access. Reviews never get them. [Sign-ins](../src/check-access.ts) gives
+checks specific Claude, Codex and GitHub credentials. Only an operator may
+change check access.
+
+**Windows** keeps its previous launch rules and has no Toolroll file guard.
 Codex and OpenRouter builds retain the Codex profile. An operator can still
-allow unconfined launches where supported. Local mode refuses them.
-Windows terminals start as the signed-in user.
-
-The guard covers a process and its children. A running Docker service,
-tmux server, local SSH server or another open app that accepts commands
-may still act with its own access to Toolroll files.
-
-**Reads.** Current builds can read much of your home and other tasks’
-checkouts. Project read restrictions narrow this. Deny Toolroll’s private
-state, database, logins, tokens, configuration and other runs’ private files.
-Both sandbox policies deny reads and writes to [known profile folders](../src/protected-storage.ts)
-for Slack, Telegram, Discord, Teams, WhatsApp, 1Password, Bitwarden,
-Chrome, Chromium, Brave, Edge, Arc, Firefox, Zen, Vivaldi, Opera, Orion,
-Safari and Toolroll’s shared browser. This covers checks, flows, coding
-sessions and tool servers too. Strip chat and vault variables
-(`SLACK_`, `TELEGRAM_`, `DISCORD_`, `TEAMS_`, `OP_`, `BW_`, `BITWARDENCLI_`).
-Custom browser data directories, portable apps and unlisted
-stores may fall outside that list. Rules are set at launch. Shared temp
-files, later paths and process environments on Mac can expose data.
-
-**Writes.** `project writes` defaults to `workspace` even with **Full access**.
-Allow the checkout, commit data, package caches, temporary and agent session
-files. Keep shell startup files, login items, agent settings, Git config,
-hooks and info protected. Toolroll’s Git disables hooks, file monitoring,
-submodules and signing and rejects command or include directives. Project
-tool servers keep their own network and cannot load build-written code.
-
-Full access removes provider prompts. Use it only for trusted work.
-`anywhere` and approvals predating write limits permit writes outside the
-workspace wherever the sandbox allows. A writable parent can let a build
-swap a user-owned installation and its seccomp helper. A change after
-validation stops the next launch, but a fresh validation can trust the
-replacement. Use a root-owned installation for these builds.
-
-**Network.** Read the approved [network policy](../src/egress.ts). Without a
-saved setting, Fast defaults to open internet and local services. Secure
-defaults to the provider and detected registries. Pre-network approvals
-keep the narrow default. An approver can add hosts (`project network --allow`)
-or choose `open`. A later setting cannot silently expand an approval.
-
-With a host list, the run’s proxy admits public addresses only, HTTP on 80
-and HTTPS tunnels on 443. Results record allowed and refused connections.
-The proxy cannot inspect encrypted content. Any permitted host can receive
-what the build sends. Mac blocks direct traffic, UDP, DNS and indirect
-fetches. Only the proxy and tools are reachable locally unless `--local any`
-admits **every** local service. Linux isolates loopback and blocks host
-D-Bus, container and display sockets. Linux Codex commands cannot use the
-proxy and stay offline unless both Full access and open networking apply.
-
-**Checks and reviews.** Setup and checks normally run fenced. In Fast mode
-planning, scouting, builds and checks can use the owner’s GitHub credentials,
-including push access. Reviews never get them.
-[Sign-ins](../src/check-access.ts) gives checks specific Claude, Codex and
-GitHub credentials within the allowed network. Grant files by exact name,
-never a parent folder or symlink. Unsandboxed checks have the operator’s
-access, including Toolroll itself. Only an operator may widen check access.
-Dedicated reviews require an OS sandbox and a separate read-only checkout
-even when unconfined agents are allowed. They get no project tools. The
-[review broker](../src/review-broker.ts) limits reads and any approved
-review checks. Their receipts cannot stand in for a deployment check.
+allow unconfined launches where supported. Local mode refuses them. Windows
+terminals start as the signed-in user.
 
 ## Credentials and Mac exceptions
 
@@ -155,25 +133,13 @@ supplies no provider API key.
   for sign-in. Any item open to every program may be read. Other items keep
   their app restrictions or prompts. Setup, checks, flows and tool servers
   lack that access. Toolroll can supply checks with GitHub and current,
-  nonrenewable Claude access tokens from outside the sandbox.
-- **Terminals.** Each sandboxed launch starts a separate session. It can
-  keep a terminal supplied for it or open its own, unless device reads are
-  denied. It cannot open another terminal or inject keystrokes with `TIOCSTI`.
-- **Local databases.** Fast builds and checks can use System V shared memory
-  and semaphores for Postgres. They can also attach to or remove another
-  program’s blocks, including a lock whose removal can stop a server.
-  Secure denies both.
-- **Browsers.** Saved-result checks and Fast builds, including their
-  sandboxed commands, may register or look up
-  `org.chromium.Chromium.MachPortRendezvousServer.<pid>` for headless
-  Chromium. Secure builders, their setup commands and tool servers cannot.
-  A flow needs a marked script zone and a person’s approval
-  (`toolroll flows browser <flow> on`).
-  Changes to the flow or script cancel it. No other flow launch inherits it.
-  macOS cannot bind that name to the caller’s process ID. Another launch
-  could block startup or message a browser. Chromium uses the kernel’s
-  sender process ID and may return an empty reply. Testing Playwright’s headless
-  shell 156.0.8078.4 found no port theft or escape. Other builds may differ.
+  nonrenewable Claude access tokens from outside the guard.
+- **Terminals.** Each launch starts a separate session. It can keep a terminal
+  supplied for it or open its own. It cannot open another terminal or inject
+  keystrokes with `TIOCSTI`.
+- **Browsers.** A flow’s script zone that starts a browser waits for a person’s
+  approval (`toolroll flows browser <flow> on`). Changes to the flow or script
+  cancel it. The guard itself does not stop a program from starting a browser.
 
 ## Release and deployment
 
@@ -191,15 +157,14 @@ CI settings, harnesses, helpers and fixtures. Limits are 400 changed lines,
 20 files and 800 lines of churn.
 
 Verify authority from Toolroll’s records and hash the Git objects before
-running candidate code. Compare both builds offline in the sandbox.
+running candidate code. Compare both builds offline, without the home folder.
 Recheck at every deployment
 entry. Stop if the head moves, approval expires, is revoked or superseded,
 or the approver loses access.
 
 [Targeted reruns](TESTING.md) trust test code for coverage alone. Tests can
-misreport results or change their own harness and dependencies. The check
-sandbox limits writes and network but allows broad home and repository
-reads. The nightly full run can catch omissions without a detection deadline.
+misreport results or change their own harness and dependencies. Checks run
+with broad access to your files and the network. The nightly full run can catch omissions without a detection deadline.
 A test cannot decide who may release or deploy.
 
 ## Audit and monitoring
@@ -221,5 +186,5 @@ heads to a signed webhook or folder. Events include who, what, when,
 project, task and brief detail. Exclude secrets, prompts and request bodies.
 Traces carry timing, model, tokens and cost, never prompts, diffs or files.
 Use HTTPS except on this machine. Keep signing secrets and collector headers
-in fenced `monitoring.json` (`0600`), outside the ledger. Only instance
+in guarded `monitoring.json` (`0600`), outside the ledger. Only instance
 operators may read `/metrics`.

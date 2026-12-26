@@ -21,7 +21,7 @@
  */
 import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -310,14 +310,14 @@ export type BuildRunner = (file: string, args: readonly string[], options: { cwd
 /** Runners built by `fencedBuildRunner` on Linux, where every command runs inside `bwrap --unshare-pid --die-with-parent`. */
 const LINUX_PID_NS_RUNNERS = new WeakSet<BuildRunner>();
 
-/** npm ci uses its local cache. Build scripts have network access. */
+/** The build needs neither the network nor the person's files: npm installs from its download cache, read-only here. */
 export function fencedBuildRunner(store: Store): BuildRunner {
   const runner: BuildRunner = async (file, args, options) => {
     const databaseFile = store.databaseFile();
     if (!databaseFile) return { code: 1, stdout: "", stderr: GUARD_REFUSAL, timedOut: false, notFound: false };
     return run(file, args, {
       cwd: options.cwd, envAllowlist: [], env: options.env, timeoutMs: options.timeoutMs, processGroup: true,
-      guard: { databaseFile, checkout: options.cwd, runFolders: runFolders(dirname(options.cwd)),
+      guard: { databaseFile, alone: true, checkout: options.cwd, runFolders: runFolders(dirname(options.cwd)), inputs: [options.env["npm_config_cache"]].filter((path): path is string => !!path && existsSync(path)),
         readOnly: options.writable.includes(options.cwd) ? null : options.cwd },
       confinement: "required",
     });

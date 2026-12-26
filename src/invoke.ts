@@ -2358,10 +2358,10 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
         cwd: checkout, processGroup: true, confinement: "required",
         ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
-        guard: { databaseFile, checkout, readOnly: checkout, primary: binding.main, evidenceRoot: config.evidenceRoot ?? null,
+        guard: { databaseFile, alone: true, checkout, readOnly: checkout, primary: binding.main, evidenceRoot: config.evidenceRoot ?? null,
           inputs: [join(binding.main, ".git"), ...inputs], runFolders: runFolders(own) },
         envAllowlist: ["PATH", "LANG", "LC_ALL", "TZ"],
-        env: { HOME: own, XDG_CONFIG_HOME: own, ...tempEnv(own), npm_config_cache: join(own, "npm-cache"),
+        env: { HOME: own, XDG_CONFIG_HOME: own, TOOLROLL_DB: join(own, "orders.db"), ...tempEnv(own), npm_config_cache: join(own, "npm-cache"),
           GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
         beforeSpawn: names => {
           const current = trustedWorktreeBinding(repo, checkout, roots);

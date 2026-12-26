@@ -10,7 +10,7 @@
  *      O_NOFOLLOW and refusing links and anything but a regular file; then the case's own `probe.mjs` from the
  *      installed case (an edited launcher in the build is never the one run).
  *   2. It starts the probe with the installed node and a fixed argv inside the native fence (the release check's:
- *      Seatbelt or bubblewrap via the agent fence), with network access, a private home, and the installed
+ *      Seatbelt or bubblewrap via the agent fence), with no network and none of the person's home folder, and the installed
  *      eval set and the plane's state unreadable, under a time limit.
  *   3. It sends a fresh nonce and inputs it chose from that nonce, reads at most 64 KiB of output, and passes the
  *      attempt only when the output names that nonce with the values it computed itself (`oracle.mjs` `expected`).
@@ -68,7 +68,7 @@ const fencedGradeRunner: GradeRunner = async ({ databaseFile, cwd, stdin, timeou
   const result = await run(process.execPath, ["probe.mjs"], {
     cwd, stdin, timeoutMs, maxBuffer: ORACLE_OUTPUT_BYTES, processGroup: true,
     envAllowlist: ["PATH"], env: { HOME: cwd, TMPDIR: cwd },
-    guard: { databaseFile, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
+    guard: { databaseFile, alone: true, runFolders: runFolders(cwd), hidden: deny }, confinement: "required",
   });
   if (result.code === 126 && result.stderr.includes(GUARD_REFUSAL)) throw Error(GUARD_REFUSAL);
   return result;

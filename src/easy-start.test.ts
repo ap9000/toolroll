@@ -463,7 +463,7 @@ describe("l1: a Linux computer missing the sandbox's programs (stranger test, Ub
         const { seams, calls, lines, inits } = scripted({ proofs: [NONE], local: [local], missing: ["socat", "ripgrep"] });
         expect(await runEasyStart("start", args, seams), local).toBe(3);
         expect(lines).toEqual([
-          "Toolroll needs socat and ripgrep to run agents in a sandbox on this computer.",
+          "Toolroll needs socat and ripgrep to keep its own files private on this computer.",
           `Install them, then run toolroll again: ${linuxSandboxInstallLine(["socat", "ripgrep"])}`,
         ]);
         expect(inits).toEqual([]);

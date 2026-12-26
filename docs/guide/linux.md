@@ -12,33 +12,30 @@ It checks everything it needs first and, if anything is missing, lists all of
 it with the commands that install it. It needs Node.js 22.20 or newer (22.23+, 24.21+ or 26 recommended — a distro Node linked to an older system SQLite starts with a warning), git 2.41
 or newer (`sudo apt update && sudo apt install git`; Ubuntu 22.04's and Debian
 12's are older, so get one from https://git-scm.com/downloads/linux there), and
-the sandbox tools below. Your distribution's own `nodejs`
+bubblewrap (below). Your distribution's own `nodejs`
 package is usually too old (Ubuntu 24.04's is 18): install Node from
 https://nodejs.org/en/download (choose nvm, then `nvm install 22`) or from
 [NodeSource](https://github.com/nodesource/distributions). If npm says permission denied, give it a folder
 you own: https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally
 
-## Install the sandbox tools
+## Install bubblewrap
 
 ```sh
-sudo apt update && sudo apt install bubblewrap socat ripgrep bash debianutils   # Debian, Ubuntu
-sudo dnf install bubblewrap socat ripgrep bash which                            # Fedora
-sudo zypper install bubblewrap socat ripgrep bash which                         # openSUSE
-sudo pacman -S --needed bubblewrap socat ripgrep bash which                     # Arch
-sudo apk add bubblewrap socat ripgrep bash which                                # Alpine
+sudo apt update && sudo apt install bubblewrap   # Debian, Ubuntu
+sudo dnf install bubblewrap                      # Fedora
+sudo zypper install bubblewrap                   # openSUSE
+sudo pacman -S --needed bubblewrap               # Arch
+sudo apk add bubblewrap                          # Alpine
 ```
 
-Leave out `sudo` when you are already root (a container). Toolroll runs
-Claude and Gemini agents in a sandbox where its own secrets don't exist, and
-the sandbox needs all of these (`which` is in `debianutils` on Debian and
-Ubuntu). It runs on 64-bit Linux only (x86_64, aarch64): a 32-bit system
-such as 32-bit Raspberry Pi OS has no sandbox for it. Until they're installed,
-`toolroll` says which are missing and doesn't start. See
-[Security](security.md).
+Leave out `sudo` when you are already root (a container). Toolroll uses it to
+keep its database, sign-ins and service files away from the agents it starts.
+It runs on 64-bit Linux only (x86_64, aarch64). Until bubblewrap is there,
+`toolroll` says so and doesn't start. See [Security](security.md).
 
-## When the sandbox can't start
+## When bubblewrap can't start
 
-The sandbox needs unprivileged user namespaces. When the system denies one,
+Bubblewrap needs unprivileged user namespaces. When the system denies one,
 `toolroll` and `toolroll doctor` say so and show what bubblewrap said. They
 don't guess the cause: settings that can deny it and that this machine shows
 (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns`, Debian's
@@ -50,13 +47,11 @@ turning the setting on. In a container (Docker, devcontainers, Codespaces),
 its seccomp or AppArmor profile usually denies it: allow user namespaces in
 a profile for that container. `--security-opt seccomp=unconfined
 --security-opt apparmor=unconfined` also works, but weakens the container's
-own protection. Without a sandbox, an instance operator can still let agents
-run without OS confinement with `toolroll config unconfined-agents allow`
-(their password; logged; not while Toolroll runs without a password).
+own protection.
 
 ## When Toolroll says a program "can't be trusted"
 
-Toolroll only runs its sandbox helper and your agents' sign-in checks from
+Toolroll only runs its own programs and your agents' sign-in checks from
 files nobody else can change. On Ubuntu and Fedora the default `umask` is
 0002, so `npm install -g` into a folder you own (nvm, `~/.npm-global`) makes
 those files writable by your group. `toolroll doctor` names each path that
@@ -70,7 +65,7 @@ reinstall too, after `umask 022`. The installer (`install.sh`) and
 
 ## Start over without a password
 
-If Toolroll was started before the sandbox tools were installed, it may
+If Toolroll was started before bubblewrap was installed, it may
 have set itself up with a password. When it says "This Toolroll was set up
 with a password", you can start over without one:
 

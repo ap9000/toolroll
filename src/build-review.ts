@@ -1347,7 +1347,7 @@ export function reviewBrief(
   const brokerNote = context.hasReviewBroker === true
     ? [
         context.reviewCheckIds && context.reviewCheckIds.length > 0
-          ? `You have read-only repository tools via the review broker (read_repo_file, list_repo_files, search_repo, read_review_patch) and run_review_check for these approved checks: ${JSON.stringify(context.reviewCheckIds)}. Checks run with network access on the read-only checkout. You cannot modify files or run arbitrary shell commands.`
+          ? `You have read-only repository tools via the review broker (read_repo_file, list_repo_files, search_repo, read_review_patch) and approved offline review checks via run_review_check (configured commandIds: ${context.reviewCheckIds.join(", ")}). You cannot modify files or run arbitrary shell commands.`
           : "You have read-only repository inspection tools via the review broker (read_repo_file, list_repo_files, search_repo, read_review_patch). You cannot modify files or run arbitrary shell commands.",
       ]
     : [];

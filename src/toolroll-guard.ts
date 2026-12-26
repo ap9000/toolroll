@@ -16,6 +16,9 @@ export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd
 export type GuardPaths = {
   runFolders?: { root: string; own: string | null; also?: string[]; alsoOwn?: string[] };
   keychain?: boolean;
+  /** A launch that needs neither the internet nor the person's files: no network, no other programs' sockets, and of the
+   * home folder only what the launch names and the tools a command runs from. */
+  alone?: boolean;
   /** The agent starting, which may save its own sign-in. */
   agent?: string | null;
   /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
@@ -132,6 +135,21 @@ function persistence(home: string, config: string, paths: GuardPaths): string[] 
 }
 
 const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+
+/** The tools a command runs from that live in the home folder: what is on the PATH, a Node install around it, and Rust's
+ * toolchains and downloaded packages. Never a folder that also keeps sign-ins or settings. */
+function homeTools(home: string): string[] {
+  const tools = ["rustup/toolchains", "rustup/settings.toml", "cargo/registry", "cargo/git"].map(name => join(home, "." + name));
+  for (const dir of [dirname(process.execPath), ...(process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute)]) {
+    try {
+      const bin = realpathSync.native(dir), root = dirname(bin);
+      tools.push(basename(bin) === "bin" && root !== join(home, ".local") && exists(join(root, "lib/node_modules/npm")) ? root : bin);
+    } catch { /* A folder that isn't there holds no tool. */ }
+  }
+  return distinct(tools).filter(path => path !== home && within(path, home) && exists(path)).flatMap(path => {
+    try { return [checked(path, "reserved")]; } catch { return lstatSync(path).isFile() ? [checked(path, "file")] : []; }
+  });
+}
 /** The person's login session, whose service manager would start a program outside the guard. On a server nobody has
  * signed in to it isn't there, and no launch can make it: cover the folder it would appear in. */
 function loginFolder(): string[] {
@@ -210,7 +228,9 @@ function locations(paths: GuardPaths) {
   const primary = paths.cloneGit && paths.primary ? checked(paths.primary, "directory") : null;
   if (primary) immutable.push(primary);
   const privateFolders = paths.runFolders;
-  const runRoots = distinct([tmpdir(), ...(process.platform === "darwin" ? ["/private/tmp"] : []),
+  // Another program's socket in a shared temporary folder is a way out of a launch that has no network.
+  const shared = process.platform === "darwin" ? ["/private/tmp"] : paths.alone ? ["/tmp", "/var/tmp"].filter(path => lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) : [];
+  const runRoots = distinct([tmpdir(), ...shared,
     ...(privateFolders ? [privateFolders.root, ...privateFolders.also ?? []] : [])].map(p => checked(p, "directory")));
   const own = distinct([...(privateFolders?.own ? [privateFolders.own] : []), ...privateFolders?.alsoOwn ?? []])
     .map(path => checked(path, "directory")).filter(path => runRoots.includes(dirname(path)) && RUN_FOLDER_PREFIXES.some(prefix => basename(path).startsWith(prefix)));
@@ -251,6 +271,12 @@ function locations(paths: GuardPaths) {
     if (own && !/^[a-f0-9]{16}\/checkouts\/[a-f0-9]{16}$/.test(own.slice(root.length + 1))) fail();
     mask(root, own);
   }
+  if (paths.alone) {
+    const tools = homes.flatMap(homeTools);
+    immutable.push(...tools);
+    exceptions.push(...[...work, ...inputs, ...own, ...tools].filter(path => homes.some(root => within(path, root)) && !exceptions.includes(path)));
+    hidden.push(...homes);
+  }
   if (work.some(path => within(path, program)) || within(state, program)) fail();
   const metadata = (paths.lookup ?? []).map(settled).filter(path => within(path, join(state, "worktrees")))
     .map(path => checked(path, "input"));
@@ -260,7 +286,7 @@ function locations(paths: GuardPaths) {
   return { program, pkg, hidden, exceptions, work, fixed, gits: gitFolders(paths),
     // A launch working in the project's own checkout writes its index and HEAD in the Git folder itself.
     inPlace: paths.checkout == null || paths.checkout === paths.primary,
-    entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
+    entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true && !paths.alone, alone: paths.alone === true, immutable: distinct([...immutable, ...inputs]) };
 }
 
 type Locations = Omit<ReturnType<typeof locations>, "program" | "pkg">;
@@ -275,7 +301,11 @@ export const SEATBELT_NO_KEYCHAIN = '(deny mach-lookup (with no-report) (global-
  * that can't be bracketed match any one character, so an odd name holds more, never less. */
 const plain = (text: string) => text.replace(/[\x00-\x1f\x7f"\\^\].*+?${}()|[]/g, one => /[.*+?${}()|[]/.test(one) ? "[" + one + "]" : ".");
 
-function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRoots, metadata, keychain }: Locations): string {
+/** The Mac services an ordinary command line program looks up. The rest could reach the network or another app for it. */
+const QUIET_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.bsd.dirhelper",
+  "com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership", "com.apple.PowerManagement.control"];
+
+function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRoots, metadata, keychain, alone }: Locations): string {
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
   const rules = [
     // An app opened through LaunchServices starts outside this profile.
@@ -316,10 +346,16 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRo
     rules.push('(deny file-write-unlink (regex #"' + each + '$"))', '(deny file-write-unlink file-write-create (literal ' + JSON.stringify(root) + '))');
   }
   if (!keychain) rules.push(SEATBELT_NO_KEYCHAIN);
+  if (alone) {
+    // Its own programs may still talk to each other through a socket file in its own folders.
+    const others = '(require-all ' + ['(require-not (literal "/"))', ...distinct([...own, ...work]).map(p => '(require-not ' + subpath(p) + ')')].join(" ") + ')';
+    rules.push("(deny network-inbound (local ip))", "(deny network-bind (local ip))", "(deny network-outbound (remote ip))", '(deny network-outbound network-bind ' + others + ')');
+    rules.push('(deny mach-lookup (require-all ' + QUIET_SERVICES.map(name => '(require-not (global-name ' + JSON.stringify(name) + '))').join(" ") + '))');
+  }
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, runRoots, own, work, freshRun }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, runRoots, own, work, freshRun, alone }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
@@ -330,7 +366,9 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
   // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
   // /run stay on top.
-  if (freshRun) {
+  // Without a network, nothing reaches a service's socket there either (Docker's, say).
+  if (alone) args.push("--unshare-net", "--tmpfs", "/run", "--remount-ro", "/run");
+  else if (freshRun) {
     args.push("--tmpfs", "/run");
     for (const name of readdirSync("/run")) {
       const path = join("/run", name), stat = lstatSync(path, { throwIfNoEntry: false });
@@ -363,7 +401,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   const pins = distinct([...work, ...[...roots, ...immutable, ...held, ...work].flatMap(parents)]).sort((a, b) => a.length - b.length);
   for (const p of pins) {
     checked(p, "reserved");
-    if (exists(p) && !(freshRun && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push("--bind", p, p);
+    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push("--bind", p, p);
   }
   // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
   const above = (p: string) => roots.some(root => within(root, p));
@@ -375,6 +413,8 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
     args.push("--tmpfs", root);
     for (const path of exceptions.filter(p => within(p, root)).sort((a, b) => a.length - b.length)) {
       args.push(immutable.some(p => within(path, p)) ? "--ro-bind" : "--bind", path, path);
+      // A folder given back can hold one that stays hidden: Toolroll's own program inside the Node install, say.
+      for (const inner of hidden) if (inner !== path && within(inner, path) && exists(inner)) args.push("--tmpfs", inner, "--remount-ro", inner);
     }
     args.push("--remount-ro", root);
   }
@@ -476,7 +516,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false, alone: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

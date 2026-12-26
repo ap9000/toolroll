@@ -3,7 +3,6 @@
  * `validateReviewCheckTargets`, `createRunReviewCheckTool` (shell vs files, limits, receipts, inconclusive,
  * separation from `verificationEvidence`), UI (`POST /settings/checks`), and CLI (`verify review-check`).
  */
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +13,6 @@ import {
   createRunReviewCheckTool,
   listReviewChecks,
   liveReviewCheck,
-  reviewChecksToRenew,
   reviewCheckStillApproved,
   revokeReviewCheck,
   REVIEW_CHECK_MAX_CALLS,
@@ -127,18 +125,6 @@ describe("Slice 4: approval contract, target validation & broker run_review_chec
     expect(live?.commandId).toBe("quick");
     expect(live?.purpose).toBe("review-only");
     expect(listReviewChecks(store, repo)).toHaveLength(1);
-
-    // A person who approved the former offline terms never approved an open network.
-    const { commandId, kind, command, binary, baseArgs, targetGlobs, maxFiles, setupPolicy, timeoutMs, purpose } = okShell.check;
-    const prior = createHash("sha256").update(JSON.stringify({ version: 1, repo, commandId, kind, command, binary,
-      baseArgs, targetGlobs, maxFiles, setupPolicy, timeoutMs, purpose })).digest("hex");
-    const setDigest = store.handle.prepare("UPDATE project_review_check SET digest = ? WHERE id = ?");
-    setDigest.run(prior, okShell.check.id);
-    expect(liveReviewCheck(store, repo, "quick")).toBeNull();
-    expect(listReviewChecks(store, repo)).toEqual([]);
-    expect(reviewCheckStillApproved(store, okShell.check)).toBe(false);
-    expect(reviewChecksToRenew(store, repo)).toEqual(["quick"]);
-    setDigest.run(okShell.check.digest, okShell.check.id);
 
     // Tampered DB digest fails closed!
     store.handle.prepare("UPDATE project_review_check SET command = 'echo tampered' WHERE repo = ? AND command_id = 'quick'").run(repo);

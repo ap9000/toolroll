@@ -19,8 +19,8 @@ export const actions = [{
     const form = page.locator("#review-check-approve-form");
     await form.waitFor();
     assert.match(await section.innerText(), /read-only/i);
-    assert.match(await section.innerText(), /network/i);
-    assert.doesNotMatch(await section.innerText(), /offline|zero credentials|unavailable/i);
+    assert.match(await section.innerText(), /offline/i);
+    assert.match(await section.innerText(), /without your home folder/i);
     const id = form.locator("input[name=command_id]");
     const command = form.locator("textarea[name=command]");
     await command.fill("npm test -- " + "packages/".repeat(50) + "orders.test.js");

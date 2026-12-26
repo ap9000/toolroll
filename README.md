@@ -71,7 +71,7 @@ You can route different agents or models per phase (planning, building, review) 
 
 1. **Describe the work**: Type in the composer, dictate on-device with Right `⌥` (or the mic button on iOS), or start from a GitHub or Linear issue. Choose **Just code** to start immediately or **Plan first** to review a scope before code is written.
 2. **Standing Directions**: Write durable, plain-English rules once (globally or per project). Toolroll injects active Standing Directions whole into every lead and worker prompt, so your conventions are never dropped by retrieval filtering.
-3. **Isolated execution**: Each task runs in its own git worktree inside an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux) with per-scope write and network rules.
+3. **Isolated execution**: Each task runs in its own git worktree so edits stay apart. A small guard (Seatbelt on macOS, bubblewrap on Linux) keeps Toolroll's own database, sign-ins and service files out of reach. Agents can otherwise use your files and the internet as you can.
 4. **Shared Browser + 1Password broker**: When an agent needs to inspect a running app or work behind a login, you and the agent share a browser session that you can take over from Mac, Web, or iPhone. If a page needs credentials, the host-side 1Password broker checks the page's exact origin and injects the field directly on your Mac via `op`, so plaintext secrets never pass through a model or leave the host. See [ADR 0007](docs/adr/0007-shared-browser-and-remote-takeover.md).
 5. **1-click approvals & Before/After proof**: Finished tasks return as **Ready** with the diff, actual check command output, and Before/After screenshots. Approve in one click (with a 60-second take-back undo, or opt-in Touch ID / password step-up for stricter gates), or send the task back with notes.
 
@@ -95,10 +95,10 @@ npm install -g toolroll
 
 Run `toolroll` in a repository (or any directory) to start the local daemon and open the TUI.
 
-On 64-bit Linux, install the sandbox tools first:
+On 64-bit Linux, install bubblewrap first:
 
 ```sh
-sudo apt update && sudo apt install bubblewrap socat ripgrep bash debianutils
+sudo apt update && sudo apt install bubblewrap
 ```
 
 Other Linux distributions are covered in [docs/guide/linux.md](docs/guide/linux.md). Native Windows is not supported; use WSL 2.
@@ -149,7 +149,7 @@ See [docs/agents.md](docs/agents.md) and [llms.txt](llms.txt).
 - [iOS companion app](docs/companion-app.md)
 - [Chat channels](docs/guide/chat-and-phone.md)
 - [Flows and schedules](docs/guide/flows.md)
-- [Security model and sandboxing](docs/guide/security.md)
+- [Security model](docs/guide/security.md)
 - [Shared browser and 1Password broker (ADR 0007)](docs/adr/0007-shared-browser-and-remote-takeover.md)
 - [Team server setup](docs/team-server.md)
 - [Full guide index](docs/guide/README.md)

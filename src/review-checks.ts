@@ -11,7 +11,7 @@
  *   `lstatSync` no-symlink walk, regular non-hardlinked file (`isFile() && nlink === 1`), and `realpathSync`
  *   confinement inside the detached review checkout.
  * - Executes ONLY through non-overridable `fencedReviewCheckRunner` (read-only checkout, private TMPDIR +
- *   private home, open network, no credentials in the environment, refuses when guard unavailable).
+ *   isolated TOOLROLL_DB, offline, zero credentials/keychain/sign-ins/fastGh, refuses when OS fence unavailable).
  * - Broker alone writes `review_check_receipt` (completely separate from `verificationEvidence`), bounding
  *   calls (6), timeout (90 s), and redacted+fenced output (24 KiB). Unconfigured/revoked suites, timeouts,
  *   fence failures, or write-needing tests record `status: "inconclusive"`.
@@ -99,9 +99,9 @@ function reviewCheckDigest(spec: {
   setupPolicy: ReviewCheckSetupPolicy;
   timeoutMs: number;
   purpose: "review-only";
-}, previous = false): string {
+}): string {
   return createHash("sha256").update(JSON.stringify({
-    ...(previous ? { version: 1 } : { version: 2, network: "open", checkout: "read-only" }),
+    version: 1,
     repo: spec.repo,
     commandId: spec.commandId,
     kind: spec.kind,
@@ -177,7 +177,7 @@ function matchGlob(pattern: string, path: string): boolean {
   return walk(0, 0);
 }
 
-function rowToReviewCheck(row: Record<string, unknown>, previous = false): ProjectReviewCheck | null {
+function rowToReviewCheck(row: Record<string, unknown>): ProjectReviewCheck | null {
   try {
     const kind = row["kind"] === "shell" || row["kind"] === "files" ? row["kind"] : null;
     const setupPolicy = row["setup_policy"] === "none" || row["setup_policy"] === "readonly-deps" ? row["setup_policy"] : null;
@@ -205,7 +205,7 @@ function rowToReviewCheck(row: Record<string, unknown>, previous = false): Proje
       setupPolicy,
       timeoutMs,
       purpose: "review-only",
-    }, previous);
+    });
     if (storedDigest !== expected) return null;
     return {
       id: Number(row["id"]),
@@ -408,19 +408,10 @@ export function reviewCheckStillApproved(
 }
 
 export function listReviewChecks(store: Store, repo: string): ProjectReviewCheck[] {
-  return savedChecks(store, repo, false);
-}
-
-/** For display only. Never offer the broker a command approved under the old network terms. */
-export function reviewChecksToRenew(store: Store, repo: string): string[] {
-  return savedChecks(store, repo, true).map(check => check.commandId);
-}
-
-function savedChecks(store: Store, repo: string, previous: boolean): ProjectReviewCheck[] {
   try {
     const rows = store.handle.prepare("SELECT * FROM project_review_check WHERE repo = ? AND revoked_at IS NULL ORDER BY command_id")
       .all(repo) as Record<string, unknown>[];
-    return rows.map(row => rowToReviewCheck(row, previous)).filter((one): one is ProjectReviewCheck => one !== null);
+    return rows.map(rowToReviewCheck).filter((one): one is ProjectReviewCheck => one !== null);
   } catch {
     return [];
   }
@@ -572,7 +563,7 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
   const git = hardenedGit(execRun);
   return {
     name: "run_review_check",
-    description: "Run an approved check on the read-only review checkout. The command has network access.",
+    description: "Run one approver-signed review check suite against the detached read-only review checkout (offline, zero credentials, max 6 calls, max 90s). Returns a broker-authored receipt ID.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
