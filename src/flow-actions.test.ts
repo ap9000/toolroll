@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createServer as createHttp, type IncomingMessage } from "node:http";
 import { createServer as createTcp, type Server } from "node:net";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -20,16 +20,18 @@ import { NO_OS_FENCE } from "../test/inside-fence.js";
 
 const T0 = new Date("2026-09-25T09:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
-let dir: string, repo: string, store: Store;
+let root: string, dir: string, repo: string, store: Store;
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-actions-")));
-  repo = join(dir, "shop");
+  root = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-actions-")));
+  // A tool can load its server from the project, outside the protected database folder.
+  dir = join(root, "state");
+  mkdirSync(dir);
+  repo = join(root, "shop");
   store = openStore(join(dir, "orders.db"));
   if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-  // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
-  if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
+  if (process.platform === "win32" && NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
 });
-afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const io = (extra: Partial<StepIo> = {}): StepIo => ({ gh: exec, git: exec, shell: exec, fetch, dir, scratch: join(dir, "scratch"), base: "main", toolHome: dir, ...extra });
 const flowOf = (steps: Parameters<typeof flowFromSteps>[0]) => store.createFlow({ repo, name: "Outreach", definitionJson: JSON.stringify(flowFromSteps(steps, null)), by: "alex" }, T0);
@@ -208,7 +210,8 @@ describe("an email", () => {
 
 describe("a project tool", () => {
   test("it starts the project's own MCP server, calls the tool with the card's details, and a tool's own failure takes the failure path", async () => {
-    const script = join(dir, "echo-server.mjs");
+    mkdirSync(repo);
+    const script = join(repo, "echo-server.mjs");
     writeFileSync(script, `import { createInterface } from "node:readline";
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 createInterface({ input: process.stdin }).on("line", line => {

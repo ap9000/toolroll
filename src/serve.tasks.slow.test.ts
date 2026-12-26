@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 
 import { closeServer, createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { computerAccess } from "../test/approval-terms.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -1829,7 +1830,13 @@ describe("the phase route on the console (v47): one projection on the task page,
     expect(ceremony).toMatch(/<dt>Agent<\/dt><dd><p>Claude Sonnet plans; Claude Opus builds and fixes[^<]* reviews \(large change: strongest agents plan and build\)<\/p>/);
     expect(ceremony.indexOf("<dt>Agent</dt>")).toBeLessThan(ceremony.indexOf("data-ink-approve"));
     expect(ceremony).not.toContain("High risk");
-    expect(ceremony).toMatch(/<details class="approval-details terms-usual" data-terms-usual=""><summary>Details · Your usual project settings: sandboxed, writes only its checkout, Default checks<\/summary>.*<dt>Time limit<\/dt>/s);
+    if (process.platform === "win32") {
+      expect(ceremony).toMatch(/<details class="approval-details terms-usual" data-terms-usual=""><summary>Details · Your usual project settings: sandboxed, writes only its checkout, Default checks<\/summary>.*<dt>Time limit<\/dt>/s);
+    } else {
+      expect(ceremony).toContain(`<dt>Access</dt><dd><p>${computerAccess}</p></dd>`);
+      expect(ceremony.indexOf("<dt>Access</dt>")).toBeLessThan(ceremony.indexOf("data-ink-approve"));
+      expect(ceremony).toMatch(/<details class="approval-details terms-usual" data-terms-usual=""><summary>Details · Your usual project settings: Default checks<\/summary>.*<dt>Time limit<\/dt>/s);
+    }
     expect(ceremony).not.toContain("--dangerously");
     expect(ceremony).not.toContain("unavailable");
     expect(ceremony).not.toContain("not yet checked");

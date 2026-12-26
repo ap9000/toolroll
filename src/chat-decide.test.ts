@@ -6,6 +6,7 @@
  * nothing. Fixture transport, not a phone: nothing here is a live Telegram proof.
  */
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { accessLine, computerAccess, privateSummary, usualSettingsLine } from "../test/approval-terms.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -360,9 +361,9 @@ describe("decisions finish in the chat app", () => {
       "Refuse over-limit payouts.", "Keep the public API unchanged.", "A third line the card once left out.", "",
       "Done when:", "• Over-limit payouts are refused. (runs automatically)", "",
       "Agent: Claude Sonnet plans, builds, fixes and reviews",
-      "Files: only src/guard.ts", "Network: the agent's provider", "Tools: file edits and routine commands; anything risky stops",
+      "Files: only src/guard.ts", accessLine, "Tools: file edits and routine commands; anything risky stops",
       "May cost: up to $2.00 per attempt; the agent is stopped there",
-      "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · effort medium · fixes: low · project checks sandboxed",
+      usualSettingsLine,
     ].join("\n")}\n\nApprove and start "Refuse over-limit payouts"? This approves exactly this plan.`);
     expect(script.current(BOB, card.messageId).labels).toEqual(["Approve & start", "Edit ↗", "Not now"]);
     expect(store.getScope("plan-5")!.approvedDigest).toBeNull();
@@ -406,11 +407,12 @@ describe("decisions finish in the chat app", () => {
     // Every word (scopeTermsText), then the summary's other rows: who builds, what it may touch, the usual settings.
     expect(armed.text).toContain("Goal:\nRefuse over-limit payouts.");
     expect(armed.text).toMatch(/\nAgent: Claude [^\n]+ builds/);
-    expect(armed.text).toContain("\nFiles: only src/guard.ts\nNetwork: ");
+    expect(armed.text).toContain(`\nFiles: only src/guard.ts\n${accessLine}`);
     expect(armed.text).toContain("Your usual project settings: checks Default");
     expect(armed.labels).toContain("Approve & start");
-    // Between the card and the yes, the project's usual writes widen: the card no longer says what is usual.
-    store.setProjectWrites(REPO, "anywhere", "alex", now);
+    // The card must still describe the usual settings at the second tap.
+    if (process.platform === "win32") store.setProjectWrites(REPO, "anywhere", "alex", now);
+    else store.setQualityDefault("strict", "alex", now);
     await tapIn(BOB, armed.token(/^Approve & start$/), card.messageId);
     expect(store.getScope("plan-scout")!.approvedAt).toBeNull();
     expect(script.current(BOB, card.messageId).text).toMatch(/changed/);
@@ -418,8 +420,9 @@ describe("decisions finish in the chat app", () => {
 
   test("terms diet: a machine-written plan whose summary names a folder on this computer offers no Approve in chat", async () => {
     sign("bob");
-    store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", now);
+    if (process.platform === "win32") store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", now);
     const ref = planWaiting("plan-private", "Refuse over-limit payouts", { proposedVia: "scout" });
+    if (process.platform !== "win32") privateSummary(store, "plan-private", now);
     expect(scopeTermsText(store.getScope("plan-private")!)).not.toContain("~/.ssh");
     planReady(ref, "plan-private");
     await pass();
@@ -664,18 +667,18 @@ describe("decisions finish in the chat app", () => {
       const card = script.cardWith(BOB, /^Approve all \(2\)$/);
       // Task sizing is off by default: neither request is clearly tiny, so each plans first, and its terms say why.
       const agent = "Planned first: task sizing is off (Settings → General)\n\nAgent: Claude Sonnet plans, builds, fixes and reviews (medium change: everyday agents)";
-      const usual = "Your usual project settings: checks Default · writes only its checkout, its caches and its temp folder · reads your home folder, as in Anthropic's sandbox runtime; never Toolroll's own folders; other tasks' work read, never written · time limit stops after 1000 turns or 20 min without progress · fixes on the same model, up to 4 turns and 5 min · effort medium · fixes: low · project checks sandboxed";
+      const starting = [...(process.platform === "win32" ? [] : [computerAccess]), "Starting allows: file edits and routine commands; anything risky stops · no attempt limit"];
       // One card for the pass, not one per request.
       expect(script.inChat(BOB).filter(call => call.method === "sendMessage" && String(call.params["text"]).includes("youiyoux change requests"))).toHaveLength(1);
       expect(card.text).toBe([
         "2 youiyoux change requests wait for you · alpha", "",
         "1. Calmer button", "Goal:", "From youiyoux request r-0000000001 on /flows.", "", "Make calmer button on /flows.", "", "Not this:", "- New dependencies", "",
-        "Files: src/button.tsx", "", "Done when:", "• Calmer button is done (screenshot)", "", `Starting allows: ${card.text.match(/Starting allows: (.*)/)![1]}`, "",
+        "Files: src/button.tsx", "", "Done when:", "• Calmer button is done (screenshot)", "", ...starting, "",
         // Then the approval summary's other rows, bound with the words (approval-summary.ts).
-        agent, "Files: only src/button.tsx", "Network: the agent's provider", "Tools: file edits and routine commands; anything risky stops", "May cost: No spend cap · stops at its time limit (20 min without progress)", "", usual, "",
+        agent, "Files: only src/button.tsx", accessLine, "Tools: file edits and routine commands; anything risky stops", "May cost: No spend cap · stops at its time limit (20 min without progress)", "", usualSettingsLine, "",
         "2. Wider page", "Goal:", "From youiyoux request r-0000000002 on /flows.", "", "Make wider page on /flows.", "", "Not this:", "- New dependencies", "",
-        "Files: any file (no file list)", "", "Done when:", "• Wider page is done (screenshot)", "", `Starting allows: ${card.text.match(/Starting allows: (.*)/)![1]}`, "",
-        agent, "Files: any file in the project", "Network: the agent's provider", "Tools: file edits and routine commands; anything risky stops", "May cost: No spend cap · stops at its time limit (20 min without progress)", "", usual,
+        "Files: any file (no file list)", "", "Done when:", "• Wider page is done (screenshot)", "", ...starting, "",
+        agent, "Files: any file in the project", accessLine, "Tools: file edits and routine commands; anything risky stops", "May cost: No spend cap · stops at its time limit (20 min without progress)", "", usualSettingsLine,
       ].join("\n"));
       expect(card.labels).toEqual(["Approve all (2)", "Approve 1", "Open 1 ↗", "Approve 2", "Open 2 ↗"]);
       // A plain plan card never approves a change request: only its own card, which shows every word.
@@ -752,9 +755,9 @@ describe("decisions finish in the chat app", () => {
 
     test("terms diet: a folder named only in the summary beside the words keeps that task in Toolroll", async () => {
       chatApprovalOn();
-      // The project hides a home folder from builds: its path is in the summary's reads line, never in the task's words.
-      store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", now);
+      if (process.platform === "win32") store.setProjectSandbox(REPO, { readDeny: ["~/.ssh"], machLookup: [] }, "alex", now);
       const calm = fileRequest("r-0000000012", "Calmer button");
+      if (process.platform !== "win32") privateSummary(store, calm, now);
       expect(scopeTermsText(store.getScope(calm)!)).not.toContain("~/.ssh");
       noteYouiyouxFiled(store, [calm], now);
       await pass();

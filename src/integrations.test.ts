@@ -29,18 +29,20 @@ const T0 = new Date("2026-09-30T09:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const BOT_TOKEN = `123456789:${"A".repeat(20)}bcdefghijklmnopq`;
 const TOOL_KEY = ["sk", "live", "fixture", "0123456789abcdef"].join("_");
-let dir: string, repo: string, store: Store, now: Date;
+let root: string, dir: string, repo: string, store: Store, now: Date;
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-integrations-")));
-  repo = join(dir, "shop");
+  root = realpathSync(mkdtempSync(join(tmpdir(), "so-integrations-")));
+  // A tool can load its server from the project, outside the protected database folder.
+  dir = join(root, "state");
+  mkdirSync(dir);
+  repo = join(root, "shop");
   mkdirSync(repo);
   store = openStore(join(dir, "orders.db"));
   now = T0;
-  // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
-  if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
+  if (process.platform === "win32" && NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
 });
-afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const result = (over: Partial<ExecResult>): ExecResult => ({ code: 0, stdout: "", stderr: "", timedOut: false, notFound: false, ...over });
 type Gh = NonNullable<IntegrationIo["gh"]>;
@@ -62,7 +64,7 @@ function io(over: Partial<IntegrationIo> = {}): IntegrationIo {
 const one = (list: Integration[], key: string) => list.find(row => row.key === key)!;
 
 function mcpServer(): string {
-  const server = join(dir, "shop-mcp.mjs");
+  const server = join(repo, "shop-mcp.mjs");
   writeFileSync(server, `import { createInterface } from "node:readline";
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 createInterface({ input: process.stdin }).on("line", line => {
@@ -128,7 +130,7 @@ test("an MCP server: Not set up with no tools, Connected when it starts and list
   expect(connected).toMatchObject({ state: "connected", name: "shop", account: "shop", detail: "2 tools", usedBy: ["Tasks in shop"] });
 
   now = at(2);
-  expect(addToolTo(store, repo, validateToolSpec({ name: "broken", command: join(dir, "no-such-server"), args: [], secrets: [], about: "Gone" }), "test", "alex", T0, { home: dir }).ok).toBe(true);
+  expect(addToolTo(store, repo, validateToolSpec({ name: "broken", command: join(repo, "no-such-server"), args: [], secrets: [], about: "Gone" }), "test", "alex", T0, { home: dir }).ok).toBe(true);
   const brokenKey = `mcp:${repo}:broken`;
   const broken = one(await checkIntegrations(io(), [brokenKey]), brokenKey);
   expect(broken).toMatchObject({ state: "broken", action: { kind: "fix", label: "Fix" } });

@@ -125,7 +125,7 @@ describe("per-task --builder and --reviewer", () => {
     expect(shownText.out).toContain("codex");
     expect(shownText.out).toContain("gpt-6.2-astra");
 
-    // Filing a scope seals the task's chosen builder/review, keeps fencePolicy: 2, and surfaces them under "Your pick".
+    // Filing a scope seals the task's chosen builder/review, uses the platform’s access terms, and surfaces them under "Your pick".
     store.setProjectWrites(repo, "workspace", "alex", NOW);
     const scoped = await cli([
       "task", "scope", "t-1", "--goal", "Retry transient checkout errors",
@@ -138,8 +138,9 @@ describe("per-task --builder and --reviewer", () => {
     expect(scope.profile).toMatchObject({
       provider: "antigravity",
       model: "gemini-4-neon-xhigh",
-      fencePolicy: 2,
-      writes: "workspace",
+      ...(process.platform === "win32" ? { fencePolicy: 2, writes: "workspace" } : {
+        fencePolicy: 3, writes: "anywhere", network: { version: 1, mode: "open", hosts: [], loopback: "any" },
+      }),
     });
     const summary = approvalSummaryFor(store, "t-1", NOW)!;
     const yourPick = summary.differs.find(row => row.label === "Your pick");

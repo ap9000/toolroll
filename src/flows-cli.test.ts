@@ -336,7 +336,7 @@ test("browser on previews its terms and digest, approves only the digest read wi
   });
   const preview = await flows(["browser", String(flow), "on", ...as()]);
   expect(preview.body).toMatchObject({ ok: true, command: "flows browser", applied: false, zones: [{ zone: "run", script: "journeys" }] });
-  expect(preview.body.terms.join("\n")).toContain("the same one macOS service a project check gets");
+  expect(preview.body.terms[0]).toBe("Lets the journeys script (zone run) start Chromium. The script can use this computer and the network.");
   expect(look(store => liveBrowserGrant(store, flow))).toBeNull();
   expect((await flows(["browser", String(flow), "on", "--yes", ...as()])).body).toMatchObject({ ok: false, reason: "usage" });
   expect((await flows(["browser", String(flow), "on", "--yes", "--digest", "0".repeat(32), ...as()])).body).toMatchObject({ ok: false, reason: "refused" });

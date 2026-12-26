@@ -3,6 +3,7 @@
  * password. Each case here tries a way around what makes that safe. Real store, the real confirm door.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { computerAccess } from "../test/approval-terms.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ import { executeLeadTool, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { modeDigestOf, modeTermsJson, presetTerms, type ModeTerms } from "./modes.js";
 import { fileTaskProposal } from "./proposal.js";
-import { addApprover, approve, approvalProofOf, propose } from "./scope.js";
+import { addApprover, approve, approvalProofOf, canonicalProfileJson, profileFromJson, propose } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
 const now = new Date("2026-11-07T09:00:00Z");
@@ -183,8 +184,18 @@ describe("approving from chat", () => {
     expect(sealed()).toBeNull();
     // Check access and extra services on the scope: words that leave them out prove nothing.
     expect(cardShowsScope({ ...scope, profile: { ...scope.profile!, checkAccess: "sign-ins" } as never }, whole)).toBe(false);
-    expect(cardShowsScope({ ...scope, profile: { ...scope.profile!, machLookup: ["com.apple.example"] } as never }, whole)).toBe(false);
-    expect(cardShowsScope({ ...scope, profile: { ...scope.profile!, checkAccess: "sign-ins" } as never }, `${whole}\nchecks ${checkAccessWords("sign-ins")}`)).toBe(true);
+    const historical = { ...scope, profile: { ...scope.profile!, fencePolicy: 2 as const } };
+    const oldWords = scopeTermsText(historical);
+    expect(cardShowsScope({ ...historical, profile: { ...historical.profile, machLookup: ["com.apple.example"] } }, oldWords)).toBe(false);
+    expect(cardShowsScope({ ...historical, profile: { ...historical.profile, checkAccess: "sign-ins" } }, `${oldWords}\nchecks ${checkAccessWords("sign-ins")}`)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(profileFromJson(canonicalProfileJson({ ...scope.profile!, machLookup: ["com.apple.example"] }))).toBeNull();
+      expect(whole).toContain(computerAccess);
+      expect(cardShowsScope(scope, whole.replace(computerAccess, ""))).toBe(false);
+      const wider = { ...scope, profile: { ...scope.profile!, checkAccess: "sign-ins" as const } };
+      const warning = "Project checks can use your model and GitHub sign-ins and send them to any website.";
+      expect(cardShowsScope(wider, whole.replace(computerAccess, `${computerAccess}\n${warning}`))).toBe(true);
+    }
   });
 
   test.each([["part of the terms", (whole: string) => whole.slice(0, 20)], ["terms from an earlier version", () => "earlier"], ["a matching digest over unrelated words", () => "Goal:\nSomething harmless."]])("an imported task isn't sealed by a card showing %s", (_name, words_) => {
