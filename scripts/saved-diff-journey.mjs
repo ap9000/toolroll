@@ -41,12 +41,12 @@ async function journey(browser, width, height, colorScheme) {
     writeFileSync(path, patch);
     store.handle.prepare("UPDATE artifact SET sha256=?, bytes_original=?, bytes_stored=?, redacted=1 WHERE id=?")
       .run(createHash("sha256").update(patch).digest("hex"), Buffer.byteLength(patch), Buffer.byteLength(patch), artifact.id);
-    const output = [];
+    const shown = [];
     assert.equal(runAssignmentCommand(["show", ready], new Map(), {
-      store, now, evidenceRoot, json: false, write: line => output.push(line),
+      store, now, evidenceRoot, json: false, write: line => shown.push(line),
     }), 0);
-    assert.match(output.join(""), /Math.round/);
-    assert(!output.join("").includes(body));
+    assert.match(shown.join(""), /Math.round/);
+    assert(!shown.join("").includes(body));
     await page.goto(base + server.mintSignInLink(seed.login.name));
     await page.goto(`${base}/t/${ready}?tab=result&run=${result.id}`);
     await page.locator('a[data-result-tab="changes"]').click();
