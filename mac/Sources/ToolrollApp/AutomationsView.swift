@@ -4,6 +4,13 @@ import ToolrollCore
 
 struct AutomationsView: View {
     @Bindable var store: WorkbenchStore
+    @State private var editsWorkflows = false
+    @State private var editing: Automation?
+    @State private var choosingTemplate = false
+
+    private var editorAvailable: Bool { editsWorkflows || store.activeProfile.isDemo }
+
+    private var response: AutomationsResponse? { store.automations ?? (store.activeProfile.isDemo ? .demo : nil) }
 
     private static let groups: [(key: String, title: String)] = [("needs", "Waiting on you"), ("running", "Running"), ("on", "On"), ("paused", "Paused")]
 
@@ -11,7 +18,7 @@ struct AutomationsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                if let response = store.automations {
+                if let response {
                     if response.automations.isEmpty {
                         emptyState
                     } else {
@@ -31,6 +38,18 @@ struct AutomationsView: View {
         }
         .background(ToolrollPalette.ground)
         .task { await store.refreshAll() }
+        .task(id: store.pageSessionID) {
+            editsWorkflows = false
+            guard !store.activeProfile.isDemo, let client = store.client else { return }
+            let supported = await client.supportsWorkflowEditing()
+            if !Task.isCancelled { editsWorkflows = supported }
+        }
+        .sheet(item: $editing) { item in
+            MacWorkflowSheet(store: store, project: item.project, workflowID: store.activeProfile.isDemo ? "returns" : String(item.id))
+        }
+        .sheet(isPresented: $choosingTemplate) {
+            MacWorkflowSheet(store: store, project: store.activeProject ?? store.selectedProject, templatesOnly: true)
+        }
         .confirmationDialog(
             "Resume \u{201C}\(store.automationToResume?.name ?? "")\u{201D}?",
             isPresented: Binding(get: { store.automationToResume != nil }, set: { if !$0 { store.automationToResume = nil } }),
@@ -46,16 +65,24 @@ struct AutomationsView: View {
 
     private var header: some View {
         ScreenHeader(title: "Workflows", detail: countLine) {
-            Button { store.startAutomationWithLead() } label: {
-                Label("New workflow", systemImage: "plus").font(.system(size: 12.5, weight: .medium))
+            if editorAvailable {
+                Menu {
+                    Button("Choose a template…") { choosingTemplate = true }
+                    Button("Describe to the Lead") { store.startAutomationWithLead() }
+                } label: { Label("New workflow", systemImage: "plus") }
+                .fixedSize()
+            } else {
+                Button { store.startAutomationWithLead() } label: {
+                    Label("New workflow", systemImage: "plus").font(.system(size: 12.5, weight: .medium))
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .help("Describe a workflow to the Lead")
             }
-            .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            .help("Describe a workflow to the Lead")
         }
     }
 
     private var countLine: String? {
-        guard let count = store.automations?.automations.count, count > 0 else { return nil }
+        guard let count = response?.automations.count, count > 0 else { return nil }
         return count == 1 ? "1 workflow" : "\(count) workflows"
     }
 
@@ -64,11 +91,13 @@ struct AutomationsView: View {
             Text("Nothing runs on its own yet")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
-            Text("Describe what should happen and when, like “every weekday at 9, check my-site's failing checks”.")
-                .font(.system(size: 13))
-                .foregroundStyle(ToolrollPalette.muted)
-            Button("New workflow") { store.startAutomationWithLead() }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            if !editorAvailable {
+                Text("Describe what should happen and when, like “every weekday at 9, check my-site's failing checks”.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(ToolrollPalette.muted)
+                Button("New workflow") { store.startAutomationWithLead() }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            }
         }
         .padding(.top, 12)
     }
@@ -95,7 +124,10 @@ struct AutomationsView: View {
             .padding(.bottom, 6)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            ForEach(rows) { AutomationRow(store: store, automation: $0, canAct: canAct) }
+            ForEach(rows) { row in
+                AutomationRow(store: store, automation: row, canAct: canAct,
+                              edit: editorAvailable ? { editing = row } : nil)
+            }
         }
     }
 }
@@ -104,6 +136,7 @@ struct AutomationRow: View {
     let store: WorkbenchStore
     let automation: Automation
     let canAct: Bool
+    var edit: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 14) {
@@ -123,6 +156,11 @@ struct AutomationRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
+            if let edit {
+                Button("Edit", action: edit)
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .accessibilityLabel("Edit " + automation.name)
+            }
             if canAct {
                 if automation.runNowTrigger != nil && !automation.isPaused {
                     Button("Run now") { Task { await store.runAutomationNow(automation) } }
@@ -140,6 +178,7 @@ struct AutomationRow: View {
         .contentShape(Rectangle())
         .toolrollHoverSurface(cornerRadius: 10, isSelected: false)
         .contextMenu {
+            if let edit { Button("Edit", action: edit) }
             if canAct, automation.runNowTrigger != nil, !automation.isPaused {
                 Button("Run Now") { Task { await store.runAutomationNow(automation) } }
             }

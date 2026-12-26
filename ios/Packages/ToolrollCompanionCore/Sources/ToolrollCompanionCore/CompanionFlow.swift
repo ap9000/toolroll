@@ -321,7 +321,16 @@ private struct WorkflowParams: Encodable, Sendable {
     var idempotencyKey: String?
 }
 
+extension DemoCompanionSource {
+    public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
+        try WorkflowEdit.example(id)
+    }
+}
+
 public extension CompanionDataSource {
+    func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
     func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -340,10 +349,13 @@ extension LiveCompanionSource {
     public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
         try await client.call("workflow.list", params: WorkflowQuery(project: project, offset: offset))
     }
+    public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
+        try await client.call("workflow.open", params: ["project": project, "id": id])
+    }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
         catch let error as CompanionRPCError where error.code == "invalid_params" {
-            if let issue = try? JSONDecoder().decode(WorkflowFieldError.self, from: Data(error.message.utf8)) { throw issue }
+            if input.edit == nil, let issue = try? JSONDecoder().decode(WorkflowFieldError.self, from: Data(error.message.utf8)) { throw issue }
             throw error
         }
     }

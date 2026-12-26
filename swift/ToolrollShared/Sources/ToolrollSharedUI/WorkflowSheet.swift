@@ -9,6 +9,15 @@ public struct WorkflowSheet: View {
     public typealias Load = @MainActor (String?, Int) async throws -> WorkflowList
     public typealias Preview = @MainActor (WorkflowInput) async throws -> WorkflowReview
     public typealias Confirm = @MainActor (WorkflowInput, WorkflowReview) async throws -> WorkflowResult
+    public typealias Open = @MainActor (String, String) async throws -> WorkflowEdit
+    public typealias Save = @MainActor (WorkflowInput) async throws -> WorkflowResult
+    private let openEdit: Open?
+    private let save: Save?
+    private let workflowID: String?
+    private let templatesOnly: Bool
+    @State private var editor: WorkflowEdit?
+    @State private var editingRow: WorkflowList.Row?
+    @State private var pendingEdit: String?
     private let load: Load
     private let preview: Preview
     private let confirm: Confirm
@@ -42,7 +51,12 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
+                openEdit: Open? = nil, save: Save? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+        self.openEdit = openEdit
+        self.save = save
+        self.workflowID = workflowID
+        self.templatesOnly = templatesOnly
         self.signIn = signIn
         self.close = close
         initialProject = project
@@ -60,6 +74,54 @@ public struct WorkflowSheet: View {
     }
 
     public var body: some View {
+        Group {
+            if let editor, let openEdit {
+                WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
+                               save: save, onMac: onMac, start: startAction, close: leaveEditor) { saved in
+                    self.editor = nil
+                    result = saved
+                }
+            } else {
+                picker
+            }
+        }
+        .sheet(isPresented: $signingIn) {
+            if let signIn {
+                signIn { success in
+                    guard signingIn else { return }
+                    signingIn = false
+                    if success {
+                        signedInHere = true
+                        if let id = pendingEdit {
+                            pendingEdit = nil
+                            Task { await edit(id) }
+                        } else if let target { Task { await fetchReview(target) } }
+                    } else {
+                        pendingEdit = nil
+                        if proposal != nil || workflowID != nil { finish() }
+                    }
+                }
+            }
+        }
+    }
+
+    private var startAction: (() -> Void)? {
+        guard let editingRow, !editingRow.template, canChoose else { return nil }
+        return {
+            editor = nil
+            choose(editingRow)
+        }
+    }
+
+    private func leaveEditor() {
+        if workflowID != nil { finish() }
+        else {
+            editor = nil
+            editingRow = nil
+        }
+    }
+
+    private var picker: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 content
@@ -99,19 +161,7 @@ public struct WorkflowSheet: View {
             }
         }
         .task(id: offline) {
-            if !offline && review == nil && list == nil && result == nil { await open() }
-        }
-        .sheet(isPresented: $signingIn) {
-            if let signIn {
-                signIn { success in
-                    guard signingIn else { return }
-                    signingIn = false
-                    if success, let target {
-                        signedInHere = true
-                        Task { await fetchReview(target) }
-                    } else if proposal != nil { finish() }
-                }
-            }
+            if !offline && review == nil && list == nil && result == nil && row == nil { await open() }
         }
         .interactiveDismissDisabled(busy || signingIn)
         #if os(macOS)
@@ -142,17 +192,17 @@ public struct WorkflowSheet: View {
             Text(verbatim: result.said).font(.headline).padding().accessibilityIdentifier("workflow.success")
         } else if needsMac {
             VStack {
-                Text("This workflow needs a full review.")
+                Text(verbatim: problem ?? "This workflow needs a full review.")
                 if row == nil { Button("Open on your Mac") { finish(); onMac?() }.frame(minHeight: 44) }
             }
         } else if let review {
             grouped {
-                reviewContent(review)
+                Self.reviewContent(review)
                 feedback
             }
         } else if let row {
             questions(row)
-        } else if let list {
+        } else if let list, workflowID == nil {
             catalog(list)
         } else {
             VStack {
@@ -163,13 +213,16 @@ public struct WorkflowSheet: View {
     }
 
     private var hasActions: Bool {
-        result == nil && (row != nil || !needsMac && (review != nil || retrying || (list == nil && problem != nil)))
+        result == nil && (row != nil || !needsMac && (review != nil || retrying || ((list == nil || workflowID != nil) && problem != nil)))
     }
 
     @ViewBuilder private var secondary: some View {
         if row != nil {
             Button("Back") {
-                if review == nil || row?.questions.isEmpty == true { row = nil }
+                if review == nil || row?.questions.isEmpty == true {
+                    row = nil
+                    if let workflowID { Task { await edit(workflowID) } }
+                }
                 review = nil
                 needsMac = false
                 issue = nil
@@ -206,7 +259,7 @@ public struct WorkflowSheet: View {
         .disabled(busy || offline || review?.nonce.isEmpty == true || (row != nil && !canChoose))
     }
 
-    @ViewBuilder private func reviewContent(_ review: WorkflowReview) -> some View {
+    @ViewBuilder static func reviewContent(_ review: WorkflowReview) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: review.title).font(.headline).accessibilityAddTraits(.isHeader)
@@ -214,9 +267,9 @@ public struct WorkflowSheet: View {
             }.fixedSize(horizontal: false, vertical: true)
         }
         if let rows = review.rows, !rows.isEmpty, rows.allSatisfy({
-            ["fact", "note", "step"].contains($0.kind) || ($0.kind == "branch" && $0.routes != nil && $0.after != nil)
+            ["fact", "note", "step", "change"].contains($0.kind) || ($0.kind == "branch" && $0.routes != nil && $0.after != nil)
         }) {
-            let facts = rows.filter { $0.kind == "fact" || $0.kind == "note" }
+            let facts = rows.filter { $0.kind == "fact" || $0.kind == "note" || $0.kind == "change" }
             let steps = rows.filter { $0.kind == "step" || $0.kind == "branch" }
             Section {
                 ForEach(facts.indices, id: \.self) { i in
@@ -311,22 +364,29 @@ public struct WorkflowSheet: View {
     }
 
     private func catalog(_ list: WorkflowList) -> some View {
-        let rows = list.rows.filter { search.isEmpty || ([$0.name, $0.summary] + $0.questions).joined(separator: " ").localizedCaseInsensitiveContains(search) }
+        let candidates = templatesOnly ? list.rows.filter { $0.template && $0.id.hasPrefix("t-") } : list.rows
+        let rows = candidates.filter { search.isEmpty || ([$0.name, $0.summary] + $0.questions).joined(separator: " ").localizedCaseInsensitiveContains(search) }
         return grouped {
             if list.projects.count > 1 {
                 Picker("Project", selection: Binding(get: { list.project }, set: { project in
-                    Task { await perform { self.list = try await load(project, 0) } }
+                    Task { await perform { self.list = try await firstPage(project) } }
                 })) {
                     ForEach(list.projects) { project in Text(verbatim: project.name).tag(project.id) }
                 }
             }
-            if rows.isEmpty { Text(search.isEmpty ? "No workflows yet. Describe one to the Lead." : "No matching workflows.") }
+            if rows.isEmpty && (!templatesOnly || !list.more) { Text(search.isEmpty ? "No workflows yet. Describe one to the Lead." : "No matching workflows.") }
             ForEach([false, true], id: \.self) { template in
                 let group = rows.filter { $0.template == template }
                 if !group.isEmpty {
                     Section {
                         ForEach(group) { item in
-                            Button { choose(item) } label: {
+                            let edits = openEdit != nil && !item.id.hasPrefix("w-") && (!item.template || item.id.hasPrefix("t-"))
+                            Button {
+                                if edits {
+                                    editingRow = item
+                                    Task { await edit(item.workflowID) }
+                                } else { choose(item) }
+                            } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(verbatim: item.name).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
@@ -335,7 +395,7 @@ public struct WorkflowSheet: View {
                                     Spacer()
                                     Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
                                 }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(offline || !canChoose)
+                            }.buttonStyle(.plain).disabled(offline || (!edits && !canChoose))
                                 .accessibilityLabel(Text(verbatim: item.name + ", " + item.summary))
                         }
                     } header: { if template { Text("Templates") } }
@@ -352,6 +412,20 @@ public struct WorkflowSheet: View {
         .searchable(text: $search, prompt: "Search workflows")
         #endif
         .disabled(busy)
+    }
+
+    private func edit(_ id: String) async {
+        guard let openEdit, let list else { return }
+        if signIn != nil && !signedInHere {
+            pendingEdit = id
+            signingIn = true
+            return
+        }
+        await perform {
+            let opened = try await openEdit(list.project, id)
+            guard opened.project == list.project, opened.id == id else { throw WorkflowProblem.unavailable }
+            editor = opened
+        }
     }
 
     private func choose(_ item: WorkflowList.Row) {
@@ -378,9 +452,26 @@ public struct WorkflowSheet: View {
         await perform { review = try await preview(input) }
     }
 
+    private func firstPage(_ project: String?) async throws -> WorkflowList {
+        var page = try await load(project, 0)
+        var previous = 0
+        while templatesOnly && page.more, let offset = page.offset, offset > previous {
+            try Task.checkCancellation()
+            page = try await load(page.project, offset)
+            previous = offset
+        }
+        return page
+    }
+
     private func open() async {
         if let proposal { await requestReview(WorkflowInput(proposal: proposal)) }
-        else { await perform { list = try await load(initialProject, 0) } }
+        else {
+            await perform { list = try await firstPage(initialProject) }
+            if let workflowID, let list {
+                editingRow = list.rows.first { $0.workflowID == workflowID }
+                await edit(workflowID)
+            }
+        }
     }
 
     private func perform(_ work: @MainActor () async throws -> Void) async {
@@ -391,6 +482,7 @@ public struct WorkflowSheet: View {
         defer { busy = false }
         do { try await work() }
         catch let error as WorkflowFieldError where answers.indices.contains(error.field) { issue = error }
+        catch let error as WorkflowEditError { problem = error.said; needsMac = error.onMac }
         catch WorkflowProblem.mac { needsMac = true }
         catch WorkflowProblem.hiddenText { problem = "Remove hidden characters before reviewing this workflow." }
         catch { problem = proposal == nil ? "Couldn’t verify this workflow. Check your answers and connection." : "Couldn’t verify this draft." }

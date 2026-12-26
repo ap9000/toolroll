@@ -14,6 +14,7 @@ import struct ToolrollShared.TurboRequest
 import struct ToolrollShared.DirectChatStepsResponse
 import struct ToolrollShared.TurboStep
 import struct ToolrollShared.WhatsNew
+import struct ToolrollShared.WorkflowEdit
 @testable import ToolrollApp
 import ToolrollRoadmapUI
 
@@ -53,6 +54,14 @@ func renderWindowsForReview() async throws {
         ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("workflows", CGSize(width: 460, height: 560), { AnyView(MacWorkflowSheet(store: $0)) }, { _ in }),
+        ("workflow-editor", CGSize(width: 860, height: 660), { AnyView(MacWorkflowSheet(store: $0, workflowID: "returns")) }, { _ in }),
+        ("workflow-steps", CGSize(width: 380, height: 480), { _ in
+            let edit = try! WorkflowEdit.example("returns")
+            return AnyView(WorkflowStepLibrary(source: edit, spots: edit.spots(in: edit.draft),
+                                               spot: edit.spot(after: "receipt", in: edit.draft),
+                                               close: {}, choose: { _, _ in })
+                .background(ToolrollPalette.paper))
+        }, { _ in }),
         ("workflow-review", CGSize(width: 460, height: 560), { store in
             AnyView(MacWorkflowSheet(store: store, card: LeadChatCard(id: 154, kind: "action", label: "Create workflow", workflow: true)))
         }, { _ in }),
