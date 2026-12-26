@@ -2105,7 +2105,9 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       await waitFor(undo, "Undo on this reply");
       await undo.scrollIntoViewIfNeeded();
       if (await slot.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("Undo overflows its card");
-      const checkAction = () => slot.locator(".lc-undo").evaluate(el => {
+      // Measured from the slot: a finished undo is drawn again as a new element, so a held one can already be gone.
+      const checkAction = () => slot.evaluate(row => {
+        const el = row.querySelector(".lc-undo");
         const card = el.previousElementSibling.getBoundingClientRect(), action = el.getBoundingClientRect();
         const style = getComputedStyle(el), label = document.createRange();
         label.selectNodeContents(el);
