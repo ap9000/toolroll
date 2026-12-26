@@ -1,6 +1,6 @@
 /** Shared source for project exports. Callers establish the audience first. Never take
  * instructions, permissions or index text from a checkout's editable memory.md. */
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
 import { scanForSecrets } from "./evidence.js";
 import { accountReachesSql, projectAccessAllows, readProjectAccess } from "./project-access.js";
 import { currentKnowledge } from "./project-knowledge.js";
@@ -93,6 +93,8 @@ export function searchProjectMemoryScoped(store: Store, args: { repos: readonly 
   const match = ftsQuery(args.query);
   let truncated = false;
   if (!match || !args.repos.length) return { hits: [], truncated };
+  // Loaded here, as store.ts does: Node 22's browser-like tests can't load a module that imports it at the top.
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
   const db = new DatabaseSync(":memory:");
   try {
     db.exec("CREATE VIRTUAL TABLE hits USING fts5(kind UNINDEXED,ref UNINDEXED,repo UNINDEXED,title,body)");
