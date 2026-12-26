@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyTag } from "../../scripts/release-verify.mjs";
-import { verifyUpdateSettings } from "./verify-update.mjs";
+import { refuseTrial, verifyUpdateSettings } from "./verify-update.mjs";
 import { signFeed } from "./appcast.mjs";
 import { renderHomebrewCask } from "./render-homebrew-cask.mjs";
 
@@ -124,6 +124,7 @@ function macTools(tag, directory) {
       run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg]);
       try {
         const app = join(mount, "Toolroll.app");
+        refuseTrial(app);
         run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", req + ' and identifier "com.toolroll.mac"', app]);
         run("/usr/sbin/spctl", ["--assess", "--type", "execute", app]);
         const plist = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(app, "Contents/Info.plist")]));

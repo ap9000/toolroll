@@ -38,7 +38,11 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
         var code: SecStaticCode?
         var requirement: SecRequirement?
         let flags = SecCSFlags()
+        #if UPDATE_TRIAL
+        let developerID = "anchor apple generic and identifier \"com.toolroll.mac.trial\""
+        #else
         let developerID = "anchor apple generic and identifier \"com.toolroll.mac\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        #endif
         guard SecStaticCodeCreateWithPath(bundle.bundleURL as CFURL, flags, &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(developerID as CFString, flags, &requirement) == errSecSuccess, let requirement,
               SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else { return nil }
@@ -71,6 +75,10 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        finishedCycle()
+    }
+
+    func updater(_ updater: SPUUpdater, willScheduleUpdateCheckAfterDelay delay: TimeInterval) {
         finishedCycle()
     }
 

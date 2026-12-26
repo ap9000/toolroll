@@ -20,7 +20,11 @@ public final class AutoUpdater {
     }
 
     public static let shared = AutoUpdater()
+    #if UPDATE_TRIAL
+    public static let releases = Bundle.main.object(forInfoDictionaryKey: "ToolrollUpdateTrial") as? String ?? ""
+    #else
     public static let releases = "https://github.com/ap9000/toolroll/releases"
+    #endif
     public static let feed = releases + "/latest/download/appcast.xml"
     public static let unchecked = "Couldn’t check for updates."
     static let interrupted = "The update was interrupted."
@@ -31,6 +35,7 @@ public final class AutoUpdater {
     public private(set) var version = ""
     public private(set) var notes: [String] = []
     public private(set) var automatic = false
+    public private(set) var newerService: String?
     @ObservationIgnored private var driver: UpdateDriver?
     @ObservationIgnored private var pending: Action?
     @ObservationIgnored private var cancelSession: (() -> Void)?
@@ -59,6 +64,15 @@ public final class AutoUpdater {
             driver?.check()
         default: break
         }
+    }
+
+    public func connected(to service: String?) {
+        guard let service, Self.valid(service), Self.valid(installed),
+              installed.compare(service, options: .numeric) == .orderedAscending else {
+            newerService = nil
+            return
+        }
+        newerService = service
     }
 
     public func download() {
@@ -230,13 +244,23 @@ public final class AutoUpdater {
         }
     }
 
+    public var mismatch: String? {
+        guard let newerService else { return nil }
+        let fact = "This app is older than the Toolroll it’s connected to (\(newerService))."
+        switch phase {
+        case .off: return fact + " Build and install the app again."
+        case .current: return fact + " Its Mac download isn’t out yet."
+        default: return fact
+        }
+    }
+
     public var hasUpdate: Bool { phase == .available || phase == .ready }
 
     public var menuTitle: String {
         switch phase {
         case .available: "Update to \(version)…"
         case .ready: "Restart to Update…"
-        default: "Check for Updates…"
+        default: phase == .off ? "This App Is Out of Date…" : "Check for Updates…"
         }
     }
 }
