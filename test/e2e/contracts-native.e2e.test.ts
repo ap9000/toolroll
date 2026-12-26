@@ -25,6 +25,7 @@ const FIXTURE_MAP: Record<string, EngineResponseName> = {
   "live-threads.json": "liveThreads",
   "work-rows.json": "workRows",
   "work-rows-every-kind.json": "workRows",
+  "work-rows-for-you.json": "workRows",
   "step-cards-just-code.json": "stepCards",
   "step-cards-plan-first.json": "stepCards",
   "step-cards-sent-back.json": "stepCards",

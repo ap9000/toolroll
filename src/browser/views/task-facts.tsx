@@ -1,6 +1,7 @@
 /** A task's read-only facts as every view shows them: a fact's parts, the vitals strip under a title, the Details
  * drawer's groups and a sentence whose `backticked` parts are commands. Their own module, so the Work screen draws them
  * without the task page (its own chunk, lazy-views.tsx "task"). */
+import type { LinkedWords as Words } from "../../for-you.js";
 import type { ReactNode } from "react";
 import type { BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskView } from "../../browser-workspace.js";
 import type { StatusDetail } from "../../task-status.js";
@@ -50,6 +51,11 @@ export function TaskDetails({ view }: { view: BrowserTaskView }) {
     </section>)}
   </div>;
 }
+
+/** A sentence whose names are links ("Waits for Service listings"), usable in a row that is itself a link's target. */
+export const LinkedWords = ({ words }: { words: Words }) => <span className="so-waits">
+  {words.map((one, index) => one.href ? <a key={index} className="k-link" href={one.href}>{one.text}</a> : one.text)}
+</span>;
 
 /** A sentence whose `backticked` parts are commands to type (a sign-in's `claude auth login`): those parts as code.
  * The Work screen's rows and panel use it too, so a command never shows its backticks. */

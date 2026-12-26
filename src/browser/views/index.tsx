@@ -28,6 +28,7 @@ import {
   EvidenceView,
   FastStartView,
   FlakyTestsView,
+  ForYou,
   FlowImportView,
   FlowsListView,
   FlowView,
@@ -67,7 +68,6 @@ import {
   TaskHistoryProblemView,
   TaskLandView,
   TaskResumeView,
-  TasksView,
   TaskView,
   WelcomeView,
   WorkView,
@@ -110,8 +110,9 @@ function renderView(
   if (appearance) return <AppearanceView {...appearance} />;
   if (view.kind === "settings-area" && view.group === "general") return <GeneralView view={view} />;
   switch (view.kind) {
+    // Work's own list and board, never a page of its own.
     case "tasks":
-      return <TasksView view={view} />;
+      return null;
     case "task":
       return <TaskView view={view} chat={taskChat} details={taskDetails} csrf={csrf} result={taskResult} />;
     case "library":
@@ -129,7 +130,7 @@ function renderView(
     case "agents":
       return <AgentsView view={view} LiveGrid={LiveGrid} leadsHref={workspace?.sharedThreadsHref} />;
     case "work":
-      return <WorkView view={view} workspace={workspace} DecideDeck={DecideDeckView} />;
+      return <WorkView view={view} workspace={workspace} DecideDeck={DecideDeckView} ForYou={ForYou} />;
     case "roadmap":
       return <RoadmapView view={view} csrf={csrf} onBoard={onBoard} />;
     case "roadmap-item":

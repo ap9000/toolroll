@@ -46,8 +46,9 @@ import { baseStoreOf } from './sqlite-telemetry.js';
 import { WORK_HEARTBEAT_MS } from "./workspace-revision.js";
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
-import { limitWorkReuse, prefetchedPage, withWorkReads, workReadsOf, type WorkReads } from './work-reads.js';
+import { limitWorkReuse, pageKey, prefetchedPage, withWorkReads, workReadsOf, type WorkReads } from './work-reads.js';
 import { forDisplay } from './evidence.js';
+import { forYouOf, type ForYou } from './for-you.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
 /** A Complete row's check since acceptance, when it holds the work back (WorkIndexItem.check). */
@@ -927,7 +928,19 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
 }
 
+/** Each project's figures, with a group of linked tasks counted as one item that needs you (for-you.ts). */
 export function workCountsByProject(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
+  return groupedCounts(projectCounts(store, now, access), workForYou(store, now, access));
+}
+export function groupedCounts(counts: WorkProjectCounts[], read: ForYou): WorkProjectCounts[] {
+  return read.delta.size === 0 ? counts : counts.map(one => ({ ...one, totals: { ...one.totals, 'needs-you': one.totals['needs-you'] + (read.delta.get(one.repo) ?? 0) } }));
+}
+/** For you's groups for this person, read once per request while nothing changes. */
+export function workForYou(store: Store, now: Date, access: WorkSummaryAccess): ForYou {
+  const compute = () => forYouOf(store, now, access, () => workStateRows(store, now, access));
+  return workReadsOf(store)?.value(`for-you\u0000${pageKey(access, {}, 'states')}`, compute) ?? compute();
+}
+function projectCounts(store: Store, now: Date, access: WorkSummaryAccess): WorkProjectCounts[] {
   const reads = workReadsOf(store);
   return projectionRows(store, now, access, {}, custodyOf(store, reads), reads, () => ({ cached: true, sql: ` SELECT repo,${TOTALS},SUM(state='queued' AND family_running=0 AND archived=0) queued,
     SUM(state='done' AND family_running=0 AND archived=0 AND sent_back_to IS NULL AND updated_at>=$recent) done_recently FROM ranked GROUP BY repo ORDER BY repo`,

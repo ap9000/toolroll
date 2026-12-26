@@ -33,6 +33,7 @@ const loaders = {
   roadmap: () => import("./views/roadmap-view.js"),
   "roadmap-item": () => import("./views/roadmap-detail.js"),
   "decide-deck": () => import("./views/decide-deck.js"),
+  "for-you": () => import("./needs-list.js"),
   "kit-gallery": () => import("./views/kit-gallery.js"),
   library: () => import("./views/library-view.js"),
   "library-item": () => import("./views/library-item.js"),
@@ -142,12 +143,12 @@ function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K
 
 export const WorkView = lazily("views", "WorkView");
 export const DecideDeckView = lazily("decide-deck", "DecideDeckView");
+export const ForYou = lazily("for-you", "ForYou");
 export const RoadmapView = lazily("roadmap", "RoadmapView");
 export const RoadmapItemView = lazily("roadmap-item", "RoadmapItemView");
 export const LibraryView = lazily("library", "LibraryView");
 export const LibraryItem = lazily("library-item", "LibraryItem");
 export const ArchiveView = lazily("archive", "ArchiveView");
-export const TasksView = lazily("views", "TasksView");
 export const TaskView = lazily("task", "TaskView");
 export const TaskDetails = lazily("task", "TaskDetails");
 export const ResultView = lazily("result", "ResultView");

@@ -168,6 +168,40 @@ test("search finds tasks by title and id, and strips control characters from the
   expect(none.tasks).toEqual([]);
 });
 
+test("linked tasks count once everywhere, and the same on every view; the plain rows and their figure stay for older apps", async () => {
+  const plan = (id: string, title: string, repo: string, after: string[] = []) => {
+    task(id, title, repo);
+    store.saveScope({ taskId: id, goal: title, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: `digest-${id}`, approvedAt: null, approvedBy: null, approvedDigest: null });
+    for (const one of after) expect(store.addEdge(id, one)).toEqual({ ok: true });
+  };
+  plan("listing", "Listing page", repoA);
+  plan("search", "Search", repoA, ["listing"]);
+  plan("export", "Export orders", repoB, ["listing"]);
+  plan("vault", "Vault rebuild", "/somewhere/else");
+  plan("receipts", "Emailed receipts", repoA, ["vault"]);
+  store.setTaskState("listing", "failed", new Date());
+  const cookie = await login();
+  const read = async (path: string) => { const found = await page(path, cookie); return { found, work: found.view as BrowserWorkView }; };
+  const { found, work } = await read("/");
+  expect(work.forYou!.groups.map(one => [one.id, one.kind, one.waiting?.count])).toEqual([["listing", "failed", 2], ["receipts", "approve", undefined]]);
+  expect(work.forYou!.groups[1]!.before!.line).toBe("Waits for a task in another project");
+  expect(JSON.stringify(found)).not.toMatch(/vault/i);
+  // The failure and the row that only repeats it are one item; the plan behind the hidden task is one more.
+  expect(work.needsCount).toBeGreaterThan(0);
+  for (const path of ["/", "/?view=needs-you", "/?view=queued", "/?view=ready"]) {
+    const one = await read(path);
+    expect(one.work.forYou!.count, path).toBe(work.forYou!.count);
+    expect(one.found.needsYou!.count, path).toBe(work.forYou!.count);
+    expect(one.work.needsCount, path).toBe(work.needsCount);
+  }
+  const scoped = await read(`/?project=${encodeURIComponent(repoB)}`);
+  expect(scoped.work.forYou).toBeUndefined();
+  const rows = await (await fetch(url("/work/rows"), { headers: { cookie } })).json() as { needsCount: number; forYou: { count: number }; rows: { id: string; detail: string; waitsFor?: { text: string }[] }[] };
+  expect(rows.forYou.count).toBe(work.forYou!.count);
+  expect(rows.needsCount).toBe(work.needsCount);
+  expect(rows.rows.find(row => row.id === "receipts")!.detail).toBe("Waits for a task in another project");
+});
+
 test("a flow card waiting on this person is a Decide row in Work that opens the card; a project they can't see adds none", async () => {
   task("ship-webhooks", "Harden webhook delivery", repoA);
   const stage = (id: string, kind: string, rest: Record<string, unknown> = {}) => ({ id, title: id, kind, zone: {}, next: null, onFail: null, ...rest });

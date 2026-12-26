@@ -53,6 +53,7 @@ import { starterForWork } from "../flow-starters.js";
 import type { Gap } from "../gaps.js";
 import { handoffBriefForTask, taskHandoffLines } from "../agent-handoff.js";
 import { passwordlessRendering } from "../html.js";
+import { taskWaits } from "../for-you.js";
 import { failedAttemptSentence, retryNoteOf, START_BUILDER_COMMAND, startBuilderHref, STORAGE_HOLD_PREFIX, type FailureExplanation } from "../needs-you.js";
 import { PHASES as ROUTE_PHASES, TASK_SIZES } from "../phase-routing.js";
 import { oneLineOf } from "../plain-words.js";
@@ -1368,6 +1369,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   }
   if (data.family != null && data.family.root.id !== task.id) links.push({ label: "Parent", parts: [{ label: data.family.root.title, href: `${taskHref(data.family.root.id)}?version=${encodeURIComponent(data.family.root.id)}` }] });
   const blockers = data.waitsFor ?? [];
+  const waitsForWords = data.dispatch?.code === "waiting-dependency" ? taskWaits(blockers) : null;
   // A task it waited for that has finished (and landed, where it waited for that) holds nothing up any more.
   const cleared = (one: (typeof blockers)[number]) => one.state === "done" && one.untilLanded !== true;
   const named = (some: typeof blockers) => some.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]);
@@ -1809,6 +1811,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       { label: "Overview", href: taskHref(data.rootId ?? task.id), active: true },
       { label: "Ask", href: taskChatHref(data.rootId ?? task.id), active: false },
     ],
+    ...(waitsForWords === null ? {} : { waitsFor: waitsForWords }),
     version: data.versionLabel == null ? null : { label: data.versionLabel, current: { label: "Current work", href: taskHref(data.rootId ?? task.id) } },
     archived: data.archived == null ? null : { words: archivedWords(data.archived), at: data.archived.at,
       restore: data.canPutAway === true && data.csrf !== "" ? { action: `${taskHref(task.id)}/restore`, returnTo: taskHref(task.id) } : null },

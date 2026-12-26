@@ -64,6 +64,8 @@ func allEngineAPIFixturesDecode() throws {
     _ = try decoder.decode(TermStateResponse.self, from: engineFixture("term-state"))
     _ = try decoder.decode(WorkRows.self, from: engineFixture("work-rows-every-kind"))
     _ = try decoder.decode(WorkRows.self, from: engineFixture("work-rows"))
+    let linked = try decoder.decode(WorkRows.self, from: engineFixture("work-rows-for-you"))
+    #expect(linked.forYou?.groups.first?.waiting?.rows.map(\.line).first == "Approved, starts next")
     _ = try decoder.decode(RoadmapBoardResponse.self, from: engineFixture("roadmap-board"))
     _ = try decoder.decode(RoadmapColumnPageResponse.self, from: engineFixture("roadmap-column-page"))
     _ = try decoder.decode(RoadmapItemDetailResponse.self, from: engineFixture("roadmap-item-detail"))
