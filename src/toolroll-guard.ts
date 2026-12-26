@@ -1,7 +1,7 @@
 /** Paths supplied by the supervisor, before changing HOME or TOOLROLL_DB for a child.
  * Never take one from the command line, checkout metadata or child environment. */
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,12 +109,12 @@ function ownEntry(dir: string): string | null {
   } catch { return null; }
 }
 
-/** Where the project's Git data keeps each linked worktree's own part. */
-function worktreeFolders(paths: GuardPaths): string[] {
+/** The project's own Git data, by its binding and as its checkout names it. */
+function gitFolders(paths: GuardPaths): string[] {
   const own = paths.primary ? join(paths.primary, ".git") : null;
   const stat = own === null ? null : lstatSync(own, { throwIfNoEntry: false });
   const git = distinct([paths.git, own === null || !stat ? null : stat.isFile() ? sharedGit(own) : own].filter((p): p is string => !!p));
-  return git.map(dir => checked(join(dir, "worktrees"), "reserved")).filter(exists);
+  return git.map(dir => checked(dir, "reserved")).filter(exists);
 }
 
 function persistence(home: string, config: string, paths: GuardPaths): string[] {
@@ -237,13 +237,17 @@ function locations(paths: GuardPaths) {
     immutable.push(objects);
   }
   // Compare the same names even when HOME or the launch cache uses /var on macOS.
-  const cache = paths.cache ? checked(resolvedPath(paths.cache), "directory") : null;
-  for (const root of distinct(homes.map(dir => {
+  // The folder all caches are in may be reached through a link. A checkout's own cache may not: it would lead to another's.
+  const cache = paths.cache ? settled(paths.cache) : null;
+  const builds = homes.map(dir => {
     const xdg = process.env["XDG_CACHE_HOME"];
     const base = process.platform === "darwin" ? join(dir, "Library/Caches") : xdg && isAbsolute(xdg) ? xdg : join(dir, ".cache");
-    return checked(follow(join(base, "toolroll-builds")), "reserved");
-  }))) {
-    const own = cache && within(cache, root) ? cache : undefined;
+    const named = settled(join(base, "toolroll-builds"));
+    return { named, root: checked(follow(named), "reserved") };
+  });
+  for (const root of distinct(builds.map(one => one.root))) {
+    const via = cache === null ? undefined : builds.find(one => one.root === root && [one.named, root].some(from => within(cache, from)));
+    const own = cache === null || via === undefined ? undefined : checked(root + cache.slice((within(cache, via.named) ? via.named : root).length), "directory");
     if (own && !/^[a-f0-9]{16}\/checkouts\/[a-f0-9]{16}$/.test(own.slice(root.length + 1))) fail();
     mask(root, own);
   }
@@ -253,7 +257,9 @@ function locations(paths: GuardPaths) {
   const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)
     // Never the folder this launch works in: that one stays writable, and only the command's own file is held.
     .filter(p => process.platform === "darwin" || ![...work, ...own, ...runRoots, home].some(q => within(q, p)))]);
-  return { program, pkg, hidden, exceptions, work, fixed, worktrees: worktreeFolders(paths),
+  return { program, pkg, hidden, exceptions, work, fixed, gits: gitFolders(paths),
+    // A launch working in the project's own checkout writes its index and HEAD in the Git folder itself.
+    inPlace: paths.checkout == null || paths.checkout === paths.primary,
     entry: paths.checkout && paths.readOnly == null ? ownEntry(paths.checkout) : null, own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
 }
 
@@ -269,7 +275,7 @@ export const SEATBELT_NO_KEYCHAIN = '(deny mach-lookup (with no-report) (global-
  * that can't be bracketed match any one character, so an odd name holds more, never less. */
 const plain = (text: string) => text.replace(/[\x00-\x1f\x7f"\\^\].*+?${}()|[]/g, one => /[.*+?${}()|[]/.test(one) ? "[" + one + "]" : ".");
 
-function seatbelt({ hidden, exceptions, immutable, work, fixed, worktrees, own, runRoots, metadata, keychain }: Locations): string {
+function seatbelt({ hidden, exceptions, immutable, work, fixed, gits, own, runRoots, metadata, keychain }: Locations): string {
   const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
   const rules = [
     // An app opened through LaunchServices starts outside this profile.
@@ -304,7 +310,7 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, worktrees, own, 
   }
   // One rule for all of a project's worktrees: a rule for each made every start slower, by a third of a second at 200.
   // An agent may add a worktree. It can't change or replace one, whose `commondir` says which settings and hooks Git runs.
-  for (const root of worktrees) {
+  for (const root of gits.map(dir => join(dir, "worktrees"))) {
     const each = "^" + plain(root) + "/[^/]+";
     rules.push('(deny file-write-data file-write-unlink file-link (regex #"' + each + '/commondir$"))', '(deny file-write* (regex #"' + each + '/config[.]worktree$"))');
     rules.push('(deny file-write-unlink (regex #"' + each + '$"))', '(deny file-write-unlink file-write-create (literal ' + JSON.stringify(root) + '))');
@@ -313,13 +319,13 @@ function seatbelt({ hidden, exceptions, immutable, work, fixed, worktrees, own, 
   return rules.join("\n");
 }
 
-function mounts({ hidden, exceptions, immutable, fixed, worktrees, entry, runRoots, own, work, freshRun }: Locations): string[] {
+function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, runRoots, own, work, freshRun }: Locations): string[] {
   const args: string[] = [];
   const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
   // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
-  const held = fixed.filter(p => exists(p) ? realpathSync.native(p) === p
-    : basename(dirname(p)) === ".git" && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
+  const held = fixed.filter(p => !inPlace && gits.some(dir => within(p, dir)) ? false : exists(p) ? realpathSync.native(p) === p
+    : [".git", ...gits.map(dir => basename(dir))].includes(basename(dirname(p))) && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
       || basename(dirname(p)) === ".config" && basename(p) === "git");
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
   // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
@@ -373,13 +379,18 @@ function mounts({ hidden, exceptions, immutable, fixed, worktrees, entry, runRoo
     args.push("--remount-ro", root);
   }
   const masked = (path: string) => roots.some(root => within(path, root)) && !exceptions.some(p => within(path, p));
-  // Every worktree's part of the project's Git data but the launch's own is read-only, in two mounts however many there are.
-  // One for each took fifteen seconds at 1,000. Before what is held, which stays shut inside the launch's own part too.
-  for (const root of worktrees) {
-    if (masked(root) || immutable.some(p => within(root, p))) continue;
-    if (above(root)) fail();
-    args.push("--ro-bind", root, root);
-    if (entry === null || dirname(entry) !== root) continue;
+  // A commit writes objects, refs, logs and its own worktree's part. Everything else in the project's Git data is
+  // read-only as one folder, so nothing can appear there either: a `commondir` would send Git to other settings and hooks.
+  for (const git of inPlace ? gits.map(dir => join(dir, "worktrees")).filter(exists) : gits) {
+    if (masked(git) || immutable.some(p => within(git, p))) continue;
+    if (above(git)) fail();
+    args.push("--ro-bind", git, git);
+    if (inPlace) continue;
+    for (const name of ["objects/info", "refs", "logs"]) mkdirSync(join(git, name), { recursive: true });
+    for (const name of ["objects", "refs", "logs"]) args.push("--bind", checked(join(git, name), "directory"), join(git, name));
+    args.push("--ro-bind", join(git, "objects/info"), join(git, "objects/info"));
+    for (const p of work) if (p !== git && within(p, git)) args.push("--bind", p, p);
+    if (entry === null || !within(entry, git)) continue;
     args.push("--bind", entry, entry);
     for (const name of ["commondir", "config.worktree"]) if (exists(join(entry, name))) args.push("--ro-bind", join(entry, name), join(entry, name));
   }
@@ -465,7 +476,7 @@ export function guardAvailable(): boolean {
     const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
     const target = realpathSync.native("/etc/hosts");
     const args = binary === sandbox
-      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], worktrees: [], entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], gits: [], inPlace: false, entry: null, own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
       : [...namespace, "--tmpfs", "/etc", "--", ...check];
     return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
   } catch { return false; }

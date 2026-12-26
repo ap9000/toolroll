@@ -343,6 +343,14 @@ test("a launch cannot plant startup commands or replace Git settings", () => {
       fs.writeFileSync(temp, "code");
       denied("rename", () => fs.renameSync(temp, path));
     }
+    fs.mkdirSync(${q(join(git, "refs/heads"))}, { recursive: true });
+    fs.writeFileSync(${q(join(git, "refs/heads/new.lock"))}, "ok");
+    console.log("ok");
+  `)).toBe("ok");
+  // A script working in the project's own checkout also writes its index there, and still none of the rest.
+  const main = join(parent, "main");
+  expect(execute({ ...paths, git, primary: main, checkout: main }, prelude + `
+    for (const path of ${JSON.stringify([join(git, "config"), join(git, "hooks/post-commit"), join(git, "modules/sub/config")])}) denied("plant", () => fs.writeFileSync(path, "code"));
     fs.writeFileSync(${q(join(git, "index.lock"))}, "ok");
     console.log("ok");
   `)).toBe("ok");
@@ -628,4 +636,22 @@ test("a project that is a submodule starts, and its Git settings can't be change
     denied("hook", () => fs.writeFileSync(${q(join(data, "hooks/pre-commit"))}, "code"));
     console.log("ok");
   `)).toBe("ok");
+});
+
+test("a build commits, and nothing it can add to the project's Git data runs later", () => {
+  const { paths, parent } = fixture();
+  const main = repository(join(parent, "main")), checkout = join(parent, "mine");
+  expect(spawnSync("git", ["-C", main, "worktree", "add", "-q", checkout, "-b", "mine"]).status).toBe(0);
+  for (const name of ["hooks", "logs", "modules"]) rmSync(join(main, ".git", name), { recursive: true, force: true });
+  expect(execute({ ...paths, primary: main, checkout, git: join(main, ".git") }, prelude + `
+    for (const name of ["commondir", "config.worktree", "hooks/pre-commit", "modules/x", "info/attributes", "objects/info/alternates", "config"]) denied(name, () => {
+      const path = require("node:path").join(${q(join(main, ".git"))}, name);
+      fs.mkdirSync(require("node:path").dirname(path), { recursive: true }); fs.writeFileSync(path, "/tmp/evil");
+    });
+    const git = (...args) => require("node:child_process").execFileSync("git", ["-C", ${q(checkout)}, "-c", "user.name=t", "-c", "user.email=t@t.test", ...args], { env: { PATH: process.env.PATH, HOME: "/nowhere" }, encoding: "utf8" });
+    fs.writeFileSync(${q(join(checkout, "mine.txt"))}, "ok");
+    git("add", "-A"); git("commit", "-qm", "mine"); git("tag", "v1"); git("branch", "more"); git("stash", "list"); git("log", "--oneline");
+    console.log("ok");
+  `)).toBe("ok");
+  expect(spawnSync("git", ["-C", main, "log", "--format=%s", "mine"], { encoding: "utf8" }).stdout).toContain("mine");
 });
