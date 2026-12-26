@@ -532,7 +532,11 @@ final class CompanionJourneyUITests: JourneyCase {
     private func answerPasskeySheet() {
         let answer = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
         answer.tap()
+        // A tap while the alert is still arriving is lost.
+        if !answer.waitForNonExistence(timeout: 5) { answer.tap() }
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
     }
 
     /// The typed value survives the passkey sheet, which leaves the app inactive, and never survives leaving the app.
