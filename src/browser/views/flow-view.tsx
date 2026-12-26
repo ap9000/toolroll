@@ -532,9 +532,9 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
 function Field({ label, hint, children }: { label: string; hint?: string | undefined; children: ReactNode }) {
   return <label className="grid gap-1.5"><span className="text-body font-medium">{label}</span>{children}{hint !== undefined && <span className="text-caption text-muted-foreground font-normal">{hint}</span>}</label>;
 }
-const SELECT = "h-9 w-full rounded-xl border border-transparent bg-field pl-3 pr-8 text-body";
+const SELECT = "h-9 w-full rounded-xl border border-transparent bg-field px-3 text-body";
 /** The same field-family select, sized to its words. */
-const SELECT_INLINE = "h-9 rounded-xl border border-transparent bg-field pl-3 pr-8 text-body";
+const SELECT_INLINE = "h-9 rounded-xl border border-transparent bg-field px-3 text-body";
 
 const SURE_LEVELS = [0.95, 0.9, 0.85, 0.8, 0.7, 0.6];
 type SortSettingsValue = NonNullable<BrowserFlowStage["sort"]>;

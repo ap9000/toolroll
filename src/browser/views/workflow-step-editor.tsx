@@ -78,11 +78,7 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
   const starts = view.triggers.filter(t => t.state !== "removed").map(t => (t.state === "paused" ? "Paused · " : "") + t.words);
   return createPortal(<dialog ref={sheet} data-kit-page="" data-view="flow-drawer" data-workflow-editor=""
     aria-labelledby="edit-heading" onCancel={event => { event.preventDefault(); if (library) closeLibrary(); else if (selected) select(null); else if (!busy) discard(); }}
-    className="fixed inset-x-0 mx-auto my-0 flex max-h-none w-full desk:max-w-xl phone:max-w-none border-0 flex-col overflow-hidden bg-background p-0 text-foreground
-      [&_button]:min-h-[44px] [&_button]:min-w-[44px] [&_.k-btn]:whitespace-nowrap [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full
-      [&_textarea]:min-w-0 [&_textarea]:max-h-[35dvh] [&_textarea]:text-[16px]! [&_input]:text-[16px]! [&_.fl-kind]:text-[16px]! [&_select]:text-[16px]!
-      [&_input:not([type=checkbox])]:min-h-[44px] [&_select]:min-h-[44px] [&_label:has(input[type=checkbox])]:min-h-[44px] [&_summary]:min-h-[44px]
-      [&_.grid]:grid-cols-[minmax(0,1fr)] [&_.grid.grid-cols-2]:grid-cols-2 [&_.border]:border-0">
+    className="fixed inset-x-0 mx-auto my-0 flex max-h-none w-full desk:max-w-xl phone:max-w-none border-0 flex-col overflow-hidden bg-background p-0 text-foreground">
     <header className="flex min-h-14 shrink-0 items-center gap-3 px-4 pt-[env(safe-area-inset-top)]">
       <h2 id="edit-heading" tabIndex={-1} className="flex-1 text-title font-semibold outline-none">{library ? changing ? "What happens here" : "Add step" : selected ? "Edit step" : view.template ? "New workflow" : "Edit workflow"}</h2>
       {library ? <KButton variant="ghost" label="Cancel" onClick={closeLibrary} /> : selected && <KButton variant="ghost" label="Done" onClick={() => select(null)} />}
