@@ -8,7 +8,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
   const folder = join(w.out.includes("/evidence/") ? w.out : join("evidence", basename(w.out)), "secret-entry");
   mkdirSync(folder, { recursive: true });
   const mirrored = head => { const half = randomBytes(16).toString("hex"); return head + half + half.split("").reverse().join(""); };
-  const key = () => mirrored("sk_" + "live_");
+  const key = () => mirrored(["sk", "live", ""].join("_"));
   const card = on.locator(".dc-secret"), field = card.locator("input[type=password]"), composer = on.locator("#direct-chat-reply"), line = on.locator(".dc-pasted");
   const button = (at, name) => at.getByRole("button", { name, exact: true });
   const hidden = [], posts = [];
@@ -18,7 +18,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
     const page = await on.evaluate(() => {
       const all = document.documentElement.cloneNode(true);
       for (const one of all.querySelectorAll("textarea")) one.remove();
-      return JSON.stringify([all.outerHTML, location.href, document.title, { ...sessionStorage }, { ...localStorage }]);
+      return JSON.stringify([all.outerHTML, location.href, document.title, Object.entries(sessionStorage), Object.entries(localStorage)]);
     });
     if (hidden.some(one => page.includes(one))) throw Error("The key is on the page or in its storage " + where);
   };
@@ -124,12 +124,26 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
     await composer.fill("Never mind");
     if (await line.count()) throw Error("Changing the message kept the choice");
 
-    // A new chat has nowhere to keep the key yet, so its card opens before anything else.
-    const first = key();
-    hidden.push(first);
+    // A comment can quote a key too, on any line of it.
+    const noted = key();
+    hidden.push(noted);
+    if (width > 390) {
+      await on.locator("[data-direct-chat-changes-toggle]").click();
+      await on.locator(".dc-pins button").first().click();
+      await on.locator(".diff-steer textarea").fill("Line one\n\t" + noted);
+      await on.locator(".diff-steer-row").getByRole("button").last().click();
+      await waitFor(on.locator(".dc-pending").getByText(noted), "the comment, waiting to be sent");
+      if (await on.evaluate(one => JSON.stringify(Object.entries(sessionStorage)).includes(one), noted)) throw Error("A key in a comment was stored");
+      await on.locator(".dc-pending").getByRole("button", { name: "Remove comment" }).click();
+      await on.locator("[data-direct-chat-changes-toggle]").click();
+    }
+
+    // A new chat has nowhere to keep the key yet, so its card opens before anything else. A second key gets its own.
+    const first = key(), second = key();
+    hidden.push(first, second);
     await on.goto(install.base + "/direct-chats");
     await untilHydrated(on);
-    await on.fill("#dc-new-prompt", "Use " + first + " to list customers");
+    await on.fill("#dc-new-prompt", "Use " + first + " to list customers\n\t" + second);
     await until("the agent to be ready", () => on.locator(".dc-start-btn").isEnabled(), { everyMs: 100 });
     await on.locator(".dc-start-btn").click();
     await waitFor(line.locator("button:focus"), "the choice in a new chat");
@@ -139,10 +153,20 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
     if (await field.inputValue() !== first) throw Error("The new chat's card lost the key");
     await picture(card, "7-new-card");
     await nowhere("in a new chat");
+    await field.press("Enter");
+    await waitFor(line.locator("button:focus"), "the choice for the second key");
+    await nowhere("between two keys");
+    const save = button(line, "Save it safely");
+    await until("the second card, once the first reply finishes", async () => {
+      if (await field.isVisible()) return true;
+      if (await save.isEnabled({ timeout: 100 }).catch(() => false)) await save.click({ timeout: 1000 }).catch(() => undefined);
+      return false;
+    }, { everyMs: 300, timeoutMs: 30_000, seen: () => on.locator("main").innerText() });
+    if (await field.inputValue() !== second) throw Error("The second card lost its key");
     await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/), field.press("Enter")]);
     await untilHydrated(on);
     await verified();
-    if (await composer.inputValue() !== "Use STRIPE_KEY to list customers") throw Error("The rest of the message didn't follow into the chat");
+    if (await composer.inputValue() !== "Use STRIPE_KEY to list customers\n\tSTRIPE_KEY_2") throw Error("The rest of the message didn't follow into the chat");
     await nowhere("in the chat it began");
   }
 

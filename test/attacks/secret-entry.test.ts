@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanTempDirs, FakeCustody, listenLocal, makeGitRepo, mkTempDir } from "../../src/agent-thread/_test-kit.js";
 import { DirectChatHost } from "../../src/agent-thread/direct-host.js";
 import { secretName } from "../../src/agent-thread/secret-entry.js";
@@ -16,6 +16,7 @@ import { directChatDetailSchema, directChatStartedSchema } from "../../src/contr
 import { mintCoordinator } from "../../src/coordinator.js";
 import { declareNewInstallSolo } from "../../src/install-mode.js";
 import { addApprover } from "../../src/scope.js";
+import { keepText, keptText } from "../../src/browser/kept-text.js";
 import { findSecret } from "../../src/secret-shapes.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { openStore } from "../../src/store.js";
@@ -24,15 +25,16 @@ import { fakePid } from "../fake-pid.js";
 const id = () => randomBytes(16).toString("hex");
 // Made while the test runs, so no key shape is ever committed.
 const letters = (n: number) => "a1B2" + randomBytes(n).toString("base64").replace(/[^A-Za-z0-9]/g, "k").slice(0, n - 4);
-const stripe = () => "sk_" + "live_" + letters(28);
+const cut = (...parts: string[]) => parts.join("");
+const stripe = () => cut("sk_", "live_") + letters(28);
 const pem = (kind: string) => ["-----BEGIN " + kind + "-----", letters(64), letters(64), letters(20) + "==", "-----END " + kind + "-----"].join("\n");
 
 test("a key is found exactly where it sits, whatever is around it", () => {
   const keys: [string, string][] = [
-    [stripe(), "STRIPE_KEY"], ["rk_" + "test_" + letters(30), "STRIPE_KEY"], ["whsec_" + letters(32), "STRIPE_WEBHOOK_SECRET"],
-    ["gh" + "p_" + letters(36), "REPO_TOKEN"], ["github" + "_pat_" + letters(40), "REPO_TOKEN"], ["AK" + "IA" + "Q3EGRZ7TWYDL2MNB", "AWS_ACCESS_KEY_ID"],
-    ["xox" + "b-" + "7391" + letters(24), "SLACK_TOKEN"], ["sk" + "-proj-" + letters(48), "AI_API_KEY"], ["AI" + "za" + letters(35), "API_KEY"],
-    ["glpat" + "-" + letters(20), "GITLAB_TOKEN"], ["postgres://shop:" + letters(12) + "@db.internal:5432/orders?ssl=1", "DATABASE_URL"],
+    [stripe(), "STRIPE_KEY"], [cut("rk_", "test_") + letters(30), "STRIPE_KEY"], ["whsec_" + letters(32), "STRIPE_WEBHOOK_SECRET"],
+    [cut("gh", "p_") + letters(36), "REPO_TOKEN"], [cut("github", "_pat_") + letters(40), "REPO_TOKEN"], [cut("AK", "IA", "Q3EGRZ7TWYDL2MNB"), "AWS_ACCESS_KEY_ID"],
+    [cut("xox", "b-", "7391") + letters(24), "SLACK_TOKEN"], [cut("sk", "-proj-") + letters(48), "AI_API_KEY"], [cut("AI", "za") + letters(35), "API_KEY"],
+    [cut("glpat", "-") + letters(20), "GITLAB_TOKEN"], ["postgres://shop:" + letters(12) + "@db.internal:5432/orders?ssl=1", "DATABASE_URL"],
     ["https://deploy:" + letters(12) + "@builds.internal/x", "SERVICE_URL"], [pem("RSA PRIVATE KEY"), "PRIVATE_KEY"], [pem("OPENSSH PRIVATE KEY"), "PRIVATE_KEY"],
   ];
   for (const [key, name] of keys) for (const [before, after] of [["", ""], ["Use ", " to list customers.\nThen stop."], ["{\"key\": \"", "\"}"], ["one\ntwo `", "` three"]] as const) {
@@ -66,9 +68,36 @@ test("nothing typed after the name is read as anything but a value to drop", () 
   for (const [text, name, extra] of [
     ["/secret", null, false], ["  /SECRET  ", null, false], ["/secret STRIPE_KEY", "STRIPE_KEY", false], ["/secret STRIPE_KEY " + value, "STRIPE_KEY", true], ["/secret STRIPE_KEY=" + value, "STRIPE_KEY", true],
     ["/secret STRIPE_KEY\n" + value, "STRIPE_KEY", true], ["/secret " + value, null, true], ["/secret: " + value, null, true], ["/secret=" + value, null, true],
-    ["/secret " + "AK" + "IA" + "Q3EGRZ7TWYDL2MNB", null, true], ["/secret JBSWY3DPEHPK3PXPJBSWY3DP", null, true], ["/secret stripe_key", null, true],
+    [cut("/secret ", "AK", "IA", "Q3EGRZ7TWYDL2MNB"), null, true], ["/secret JBSWY3DPEHPK3PXPJBSWY3DP", null, true], ["/secret stripe_key", null, true],
   ] as const) expect(secretCommand(text), text).toEqual({ name, extra });
   for (const text of ["/secrets", "/secret-manager x", "/src/secret", "say /secret STRIPE_KEY", "/model x"]) expect(secretCommand(text), text).toBeNull();
+});
+
+test("a tab never keeps a key a person typed, however it sits in what is saved", () => {
+  const saved = new Map<string, string>(), key = stripe();
+  vi.stubGlobal("sessionStorage", { getItem: (at: string) => saved.get(at) ?? null, setItem: (at: string, text: string) => saved.set(at, text), removeItem: (at: string) => saved.delete(at) });
+  const none = () => expect([...saved.values()].join().includes(key)).toBe(false);
+  try {
+    for (const text of [key, "\t" + key, "Line one\n" + key, JSON.stringify({ token: key }), "/secret PAYMENTS_KEY " + key]) {
+      for (const value of [{ text }, { comments: [{ path: "a.ts", code: text, note: "" }] }, { comments: [{ path: text, code: "", note: "" }] }, { comments: [{ path: "", code: "", note: text }] }]) {
+        keepText("one", { text: "before" });
+        expect(keepText("one", value), JSON.stringify(Object.keys(value))).toBe(false);
+        expect(saved.has("one")).toBe(false);
+        // Kept by an older version: this page may show it, the tab forgets it.
+        saved.set("one", JSON.stringify(value));
+        expect(keptText("one")).toEqual(value);
+        none();
+      }
+    }
+    // Parts that only make a key together.
+    expect(keepText("one", { comments: [{ note: key.slice(0, 12) }, { note: key.slice(12) }] }, "Use " + key)).toBe(false);
+    expect(keepText("one", { text: "Use STRIPE_KEY", undo: ["Use", "Use\n" + key], redo: ["\t" + key] })).toBe(true);
+    expect(keptText("one")).toEqual({ text: "Use STRIPE_KEY", undo: ["Use"], redo: [] });
+    none();
+  } finally { vi.unstubAllGlobals(); }
+  // One helper keeps it all, so a new composer can't forget. These read and write the tab nowhere else.
+  const files = [...readdirSync("src/browser/direct-chat").map(name => "direct-chat/" + name), "views/steer-composer.tsx", "team-chat.tsx"];
+  for (const file of files.filter(name => !name.includes(".test."))) expect(readFileSync("src/browser/" + file, "utf8"), file).not.toMatch(/(?:session|local)Storage\s*[.[]/);
 });
 
 const dirs: string[] = [], servers: Server[] = [];
@@ -232,7 +261,7 @@ test("a card without a name takes a name, never a value, and then answers like a
   const first = await card(), ask = { turn: first.id, secretCard: first.secretCard!.id };
   expect(first.secretCard).toMatchObject({ name: "", askName: true, result: null });
   for (const form of [{ destination: "run", secretValue: value }, { destination: "local", secretValue: value }, { destination: "reuse" },
-    ...[value, stripe(), "AK" + "IA" + "Q3EGRZ7TWYDL2MNB", "NODE_OPTIONS", "", "a b", "X".repeat(41)].map(secretName => ({ secretName })),
+    ...[value, stripe(), cut("AK", "IA", "Q3EGRZ7TWYDL2MNB"), "NODE_OPTIONS", "", "a b", "X".repeat(41)].map(secretName => ({ secretName })),
     { secretName: "PAYMENTS_KEY", secretValue: value }, { secretName: "PAYMENTS_KEY", secretCard: "0".repeat(32) }] as Record<string, string>[]) {
     const refused = await post(path, { ...ask, ...form });
     expect(refused.status, JSON.stringify(Object.keys(form))).toBe(409);

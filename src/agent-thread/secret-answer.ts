@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "../store.js";
 import { secretStorage } from "../tool-secret-store.js";
 import type { DirectChatHost, DirectChatThreadRow } from "./direct-host.js";
-import type { DirectChatSecretChoices } from "../contracts/engine-api.js";
+import type { DirectChatDetail, DirectChatSecretChoices } from "../contracts/engine-api.js";
 import { fieldRef, onePasswordFields, onePasswordItems, onePasswordTool, onePasswordValue } from "./onepassword.js";
 import { checkValue, DestinationIssue, envIgnored, envReplacement, githubTarget, hasProjectSecret, hasServiceAccount, savedEnv, projectReference, projectSecret, sendGithub, writeProjectEnv } from "./secret-destinations.js";
 import { permittedSecret, readSecretRequest, type SecretRequest } from "./secret-request.js";
@@ -86,7 +86,7 @@ export async function localItemFor(store: Store, thread: DirectChatThreadRow, tu
   return { item, ignored, onePassword };
 }
 
-export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean; onePassword?: string | undefined } = {}) {
+export function secretView(store: Store, thread: DirectChatThreadRow, turn: string, now: Date, live: { item?: string | null | undefined; ignored?: boolean; onePassword?: string | undefined } = {}): Pick<DirectChatDetail["turns"][number], "secretCard"> {
   const row = read(store, thread, turn, now);
   if (!row) return {};
   const { request, open } = row, localItem = live.item;

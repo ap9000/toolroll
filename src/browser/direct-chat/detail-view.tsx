@@ -1,6 +1,7 @@
 import { secretCommand } from "../../agent-thread/slash-commands.js";
+import { keepText, keptText, mayHoldSecret } from "../kept-text.js";
 import { SecretCard, type Card } from "./secret-card.js";
-import { cutSecret, draftWithout, mayHoldSecret, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
+import { cutSecret, PastedSecret, postChat, SecretName, type Pasted } from "./secret-entry.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -480,7 +481,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [terminalHint, setTerminalHint] = useState<DirectChatSlashCommand | null>(null);
-  const privateText = useRef("");
+  const placed = useRef<string[]>([]);
   const [pasted, setPasted] = useState<{ found: Pasted; sent: string; request: string } | null>(null);
   const [opened, setOpened] = useState<{ turn: string; value: string } | null>(null);
   const commentYes = useRef<{ request: string; sendAnyway: string }>(null);
@@ -534,13 +535,13 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   // Restore draft from sessionStorage and clear once the submitted request appears in turns.
   useEffect(() => {
     try {
-      const row = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      const row = keptText(draftKey) as (TextDraft & { submitted?: string; submittedPrompt?: string }) | null;
       if (typeof row?.text !== "string" || row.text.length > 20000) return;
       if (row.submitted && state.turns.some(t => t.requestId === row.submitted && (
         directPrompt(t.userPrompt) === directPrompt(row.text)
         || (typeof row.submittedPrompt === "string" && directPrompt(t.userPrompt) === directPrompt(row.submittedPrompt))
       ))) {
-        sessionStorage.removeItem(draftKey);
+        keepText(draftKey, null);
         setDraft({ text: "" });
       } else {
         setDraft({ text: row.text, ...restoreHistory(row, 20000) });
@@ -548,15 +549,11 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     } catch { /* Keep the in-memory draft. */ }
   }, [draftKey, state.turns]);
 
-  const saveDraft = useCallback((edited: TextDraft) => {
-    const next = draftWithout(edited, privateText.current);
-    privateText.current = mayHoldSecret(next.text) ? next.text : "";
+  const saveDraft = useCallback((next: TextDraft) => {
     setDraft(next);
     setPasted(null);
-    try {
-      if (privateText.current) sessionStorage.removeItem(draftKey);
-      else sessionStorage.setItem(draftKey, JSON.stringify(next));
-    } catch { /* Keep the in-memory draft. */ }
+    if (next.text === "") placed.current = [];
+    try { keepText(draftKey, next); } catch { /* Keep the in-memory draft. */ }
   }, [draftKey]);
 
   // Slash-command menu: opens while the draft is just "/" plus a command name being typed.
@@ -1196,8 +1193,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const inDraft = pasted !== null && pastedAt + pasted.found.start + pasted.found.length <= draft.text.trimEnd().length;
   function savePasted() {
     if (!pasted) return;
-    const { value, rest } = cutSecret(draft.text, { ...pasted.found, start: pastedAt + pasted.found.start });
-    if (pasted.found.name) return void openSecret(pasted.found.name, value, rest).then(setSendError);
+    const { name, value, rest } = cutSecret(draft.text, { ...pasted.found, start: pastedAt + pasted.found.start }, placed.current);
+    if (name) return void openSecret(name, value, rest).then(problem => { if (problem === null && rest) placed.current.push(name); setSendError(problem); });
     saveDraft({ text: rest });
     textareaRef.current?.focus();
   }
@@ -1227,13 +1224,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       return;
     }
     try {
-      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      const saved = keptText(draftKey) as TextDraft | null;
       if (saved && typeof saved.text === "string" && (saved.text === formPrompt || saved.text === draft.text)) {
-        sessionStorage.setItem(draftKey, JSON.stringify({
-          ...saved,
-          submitted: state.requestId,
-          ...(typeof formPrompt === "string" && formPrompt !== saved.text ? { submittedPrompt: formPrompt } : {}),
-        }));
+        const submitted = { ...saved, submitted: state.requestId, ...(typeof formPrompt === "string" && formPrompt !== saved.text ? { submittedPrompt: formPrompt } : {}) };
+        keepText(draftKey, submitted);
       }
     } catch { /* A failed submission still leaves the original draft. */ }
   }

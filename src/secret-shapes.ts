@@ -97,6 +97,8 @@ function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot |
 export function findSecret(text: string): SecretSpot | null {
   let first: SecretSpot | null = null;
   for (const { name, pattern } of SECRET_PATTERNS) {
+    // The slowest pattern, and most messages have no address with a password.
+    if (name === "password-in-url" && !/:\/\/[^\s@]*@/.test(text)) continue;
     for (const match of text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
       const spot = keyIn(name, text, match);
       if (spot && (!first || spot.start < first.start)) first = spot;

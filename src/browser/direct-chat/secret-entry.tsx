@@ -1,20 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { secretCommand } from "../../agent-thread/slash-commands.js";
 import type { DirectChatStarted } from "../../contracts/engine-api.js";
-import { findSecret } from "../../secret-shapes.js";
-import type { TextDraft } from "../draft-history.js";
 import { keyed } from "../mutation-key.js";
 import { KButton, KInput } from "../ui/kit/index.js";
 import type { Card } from "./secret-card.js";
 
 export type Pasted = NonNullable<Extract<DirectChatStarted, { ok: false }>["pastedSecret"]> & { words: string };
-
-/** Text that may hold a key stays on this page: never in a saved draft or its undo history. */
-export const mayHoldSecret = (text: string): boolean => findSecret(text) !== null || secretCommand(text)?.extra === true;
-export function draftWithout(draft: TextDraft, secret: string): TextDraft {
-  const kept = (all: string[] | undefined) => all?.filter(one => one !== secret) ?? [];
-  return secret === "" ? draft : { text: draft.text, undo: kept(draft.undo), redo: kept(draft.redo) };
-}
 
 export async function postChat(path: string, fields: Record<string, string>): Promise<DirectChatStarted> {
   try {
@@ -27,12 +17,14 @@ export async function postChat(path: string, fields: Record<string, string>): Pr
   } catch { return { ok: false, error: "Couldn’t reach Toolroll. Check your connection and try again." }; }
 }
 
-/** The message with its key taken out, and what goes on the card. `text` is what the engine was sent. */
-export function cutSecret(text: string, { start, length, name }: Pasted) {
-  let before = text.slice(0, start);
+/** The message with its key taken out, and what goes on the card. `placed`: the names this message was given before, so
+ * a second key of the same kind never replaces the first. */
+export function cutSecret(text: string, { start, length, name: suggested }: Pasted, placed: string[]) {
+  let before = text.slice(0, start), name = suggested;
   const after = text.slice(start + length);
   if (name && before.endsWith(name + "=")) before = before.slice(0, -name.length - 1);
-  return { value: text.slice(start, start + length), rest: (before + after).trim() ? before + (name ?? "") + after : "" };
+  else for (let n = 2; name && placed.includes(name); n++) name = suggested + "_" + n;
+  return { name, value: text.slice(start, start + length), rest: (before + after).trim() ? before + (name ?? "") + after : "" };
 }
 
 /** One line over the composer. Return takes the first choice, Escape goes back to the message. */

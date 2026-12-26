@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { findSecret } from "../../secret-shapes.js";
+import { keepText, keptText } from "../kept-text.js";
 import { LineSteer, steerMessage, type SteerLine } from "../line-steer.js";
 import { patchRows } from "../quote-selection.js";
 import { KButton } from "../ui/kit/index.js";
@@ -62,10 +62,13 @@ export default function DiffComments({ draft: key, newRequest, diff, host, patch
   const snapshot = useMemo(() => snapshotOf(diff), [diff]);
   useEffect(() => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+      const saved = keptText(key) as Batch | null;
       if (saved && Array.isArray(saved.comments) && saved.comments.length && saved.comments.every((c: Comment) =>
         typeof c.path === "string" && typeof c.note === "string" && typeof c.code === "string" &&
-        typeof c.snapshot === "string" && Number.isSafeInteger(c.line) && c.line > 0 && (c.side === "old" || c.side === "new")) && /^[a-f0-9]{32}$/.test(saved.request)) setBatch(saved);
+        typeof c.snapshot === "string" && Number.isSafeInteger(c.line) && c.line > 0 && (c.side === "old" || c.side === "new")) && /^[a-f0-9]{32}$/.test(saved.request)) {
+        setBatch(saved);
+        keepText(key, saved, commentMessages(saved.comments, snapshot).join("\n\n"));
+      }
     } catch { /* Storage unavailable. */ }
   }, [key]);
   function save(comments: Comment[]) {
@@ -74,9 +77,7 @@ export default function DiffComments({ draft: key, newRequest, diff, host, patch
     setSent(false);
     setProblem("");
     try {
-      // A comment can quote a key. It stays on this page then.
-      if (next && !findSecret(JSON.stringify(next))) sessionStorage.setItem(key, JSON.stringify(next));
-      else sessionStorage.removeItem(key);
+      keepText(key, next, commentMessages(comments, snapshot).join("\n\n"));
     } catch { setProblem("Keep this page open. The comments couldn’t be saved."); }
   }
   const comments = batch?.comments ?? [];
