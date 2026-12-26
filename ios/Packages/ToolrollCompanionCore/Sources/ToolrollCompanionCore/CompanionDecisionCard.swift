@@ -375,6 +375,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let task: StepTask
     public let chain: StepChain
     public let headline: String?
+    public private(set) var fileOverlap: String?
     public let liveRun: Int?
     public let latestRun: Int?
     public let familyBuilds: [Int]?

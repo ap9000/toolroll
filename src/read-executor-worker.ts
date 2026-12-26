@@ -1,3 +1,4 @@
+import { dashboardRows } from "./page-dashboard.js";
 import { parentPort, workerData } from 'node:worker_threads';
 import type { Store } from './store.js';
 import { openReadWorkerStore } from './read-worker-connection.js';
@@ -37,6 +38,7 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
   try {
     const now = new Date(job.now);
     const value = job.kind === 'work-index-page' ? workIndexPage(connection(), now, job.access, job.options)
+      : job.kind === 'page-dashboard' ? dashboardRows(connection(), job)
       : job.kind === 'page-task-status' ? workIndexHeadlines(connection(), now, job.ids, job.repo, job.viewer, job.root)
       : job.kind === 'work-counts' ? workCountsByProject(connection(), now, job.access)
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)

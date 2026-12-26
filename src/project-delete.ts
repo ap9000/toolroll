@@ -461,6 +461,7 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("installation_fact", "key = ?", projectLeadKey(repo));
   // Settings, knowledge and the project itself.
   del("operating_mode_event", "mode IN (SELECT id FROM operating_mode WHERE repo = ?)", repo);
+  del("installation_fact", "key IN (SELECT 'page-decision:' || source_ref FROM project_decision WHERE repo = ?)", repo);
   del("decision_change", "decision IN (SELECT id FROM project_decision WHERE repo = ?)", repo);
   // Its learning-loops rows (v149), by repo; a check's results, a note's tallies and a merge of its decisions go with
   // the rows they hang off (the deleted runs, notes and decisions), below.

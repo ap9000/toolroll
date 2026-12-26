@@ -43,6 +43,8 @@ export type CliHttpOptions = {
   /** The token's request budget (request-budget.ts), charged once per request before its body is read. */
   admit?: ((principal: Principal) => Admission) | undefined;
   canvasRepos?: () => readonly string[] | null;
+  consoleAccess?: import("./observe-cli.js").ConsoleAccess;
+  shutdown?: AbortSignal;
   store: Store;
 };
 /** What a missing or unusable token hears: how to get one, and how to save it. */
@@ -91,11 +93,10 @@ export function cliRequest(value: unknown): CliRequest | { problem: string; tooL
 
 /** The longest one request may hold the server: the client polls again for longer waits. */
 export const CLI_WAIT_SECONDS = 25;
-function longPollBounded(argv: readonly string[]): boolean {
-  const words = argv.filter(one => !one.startsWith('-'));
-  if (words[0] !== 'task' || words[1] !== 'wait') return true;
+function longPollBounded(invocation: string, argv: readonly string[]): boolean {
+  if (invocation !== 'wait' && invocation !== 'task wait') return true;
   const at = argv.indexOf('--timeout'), given = at < 0 ? NaN : Number(argv[at + 1]);
-  return argv.filter(one => one === '--timeout').length === 1 && Number.isFinite(given) && given >= 0 && given <= CLI_WAIT_SECONDS;
+  return argv.filter(one => one === '--timeout' || one.startsWith('--timeout=')).length === 1 && Number.isFinite(given) && given >= 0 && given <= CLI_WAIT_SECONDS;
 }
 
 /** Handles exactly `/api/cli`; false for any other path. */
@@ -140,7 +141,7 @@ export async function handleCliHttp(request: IncomingMessage, response: ServerRe
   const missing = paths.find(path => !Object.hasOwn(parsed.files, path));
   if (missing !== undefined) return reject(403, 'missing-file', 'Send every input file\'s contents in files; remote commands cannot read a server file.');
   if (Object.keys(parsed.files).some(path => !paths.includes(path))) return reject(400, 'invalid-request', 'Each file must name a declared input file argument.');
-  if (!longPollBounded(parsed.argv)) return reject(400, 'wait-too-long', `A remote task wait holds the server for at most ${CLI_WAIT_SECONDS} seconds; give --timeout ${CLI_WAIT_SECONDS} or less.`);
+  if (!longPollBounded(row.invocation, parsed.argv)) return reject(400, 'wait-too-long', `A remote wait holds the server for at most ${CLI_WAIT_SECONDS} seconds; give --timeout ${CLI_WAIT_SECONDS} or less.`);
   // runOperateAs proves the token and project again before reading the audit.
   const writer = options.store.requestWriter;
   if (row.invocation === "audit" && writer?.pending && !await writer.waitForSave()) {
@@ -152,9 +153,18 @@ export async function handleCliHttp(request: IncomingMessage, response: ServerRe
   // Files stay in memory: runOperateAs reads them by their argument, so nothing is written to disk here.
   const out: string[] = [];
   let exitCode: number;
+  const wait = row.invocation === 'wait' || row.invocation === 'task wait' ? new AbortController() : null;
+  const disconnect = () => wait?.abort();
+  if (wait) {
+    if (response.destroyed) return true;
+    response.once('close', disconnect);
+  }
   try { exitCode = await run([...parsed.argv], { principal, store: options.store, write: line => { out.push(`${line}\n`); }, files: parsed.files, source: 'api',
+    ...(wait && { options: { waitSignal: options.shutdown ? AbortSignal.any([wait.signal, options.shutdown]) : wait.signal } }),
+    ...(['read', 'wait', 'task wait'].includes(row.invocation) && options.consoleAccess ? { consoleAccess: options.consoleAccess } : {}),
     ...(parsed.argv[0] === 'canvas' && options.canvasRepos !== undefined ? { canvasRepos: options.canvasRepos } : {}) }); }
   catch { return reject(500, 'command-failed', 'The command stopped unexpectedly on the server. Check its state before running it again.'); }
+  finally { if (wait) response.off('close', disconnect); }
   send(response, 200, { exitCode, stdout: out.join(''), stderr: '' });
   return true;
 }

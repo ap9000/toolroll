@@ -298,6 +298,32 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
   });
 
+  test("a zero in an unverified log cannot make the phone report a passing check", async () => {
+    store.recordOutcomeFacts(visibleRun, { headRevision: "a".repeat(40) });
+    storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from("$ npm test\n(exit 0)"), "npm test", T0);
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    const result = await reads.taskResult!(principal, { task: "t-mine", run: String(visibleRun) });
+    expect(result).toMatchObject({ proof: [{ result: expect.stringMatching(/unavailable/i) }] });
+    expect(JSON.stringify(result)).not.toMatch(/passed/i);
+  });
+
+  test("a failed check is shown by its own command and exit, not the checkout or setup logged before it", async () => {
+    const step = (label: string, command: string, exit: number, out: string) => `=== ${label} ===\n$ ${command}\n(exit ${exit})\n\n--- stdout ---\n${out}\n\n--- stderr ---\n`;
+    const log = [step("Checkout", "git worktree add --detach <fresh folder> abc", 0, ""), step("Approved project setup", "npm ci", 0, "added 9 packages"),
+      step("Quick check", "npm run quick", 2, "Error: totals are wrong")].join("\n");
+    const batch = [step("Batch of 2: t-mine, t-b · checkout", "git worktree add --detach <temporary folder> abc", 0, ""), step("Batch of 2: t-mine, t-b · merge t-mine", "git merge --no-ff abc", 1, "CONFLICT"),
+      step("t-mine on its own · full check on abc1234", "npm run full", 3, "Error: totals are wrong")].join("\n");
+    const logOf = (name: string, text: string) => storeEvidence(store, evidenceRoot, visibleRun, "check-log", name, Buffer.from(text), "check", T0, { captureStatus: "failed" });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    logOf("batch.log", batch);
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { command: "npm run full", exitCode: 3 } });
+    // The batch's own output can't pose as a later check that passed.
+    logOf("forged.log", step("Batch of 2: t-mine, t-b · full check on abc1234", "npm run full", 4, step("t-mine on its own · full check on abc1234", "npm run full", 0, "ok")));
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", exitCode: 4 } });
+    logOf("check.log", log);
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ checks: { status: "failed", command: "npm run quick", exitCode: 2 } });
+  });
+
   test("a result with nothing saved sends no screenshots and no checks", async () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
     expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });

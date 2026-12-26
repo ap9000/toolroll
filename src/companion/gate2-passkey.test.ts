@@ -559,6 +559,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         verb: string;
       };
       expect(ch.verb).toBe("approve");
+      const other = await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-1", digest, forceFresh: true }) as { challenge: string };
       const assertion = buildAssertionPayload(key, ch.challenge, userHandle);
 
       const res = (await actions.taskApprove(principal, {
@@ -583,6 +584,13 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(detail).toMatchObject({ dev: principal.deviceId, verb: "approve", digest });
       expect(proofRow!.detail.toLowerCase()).not.toContain("face id");
       expect(proofDetailOf(proofRow!.detail)).toEqual({ at: now.toISOString(), digest });
+
+      // A second, independently issued challenge can't repeat the first approval or attach another note.
+      await expect(actions.taskApprove(principal, {
+        task: "t-approve-1", digest, note: "Also change the chart", challenge: other.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, other.challenge, userHandle),
+      })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/already approved/i) });
+      expect(store.listSteerNotes(store.lookupRef("t-approve-1")!.id)).toHaveLength(0);
 
       // Replaying the same consumed challenge with a new idempotencyKey is refused.
       const { digest: digest2 } = createTaskWithScope("t-approve-2");

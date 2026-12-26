@@ -10,7 +10,7 @@ const TOKEN = `so_abcdefabcdef_${'y'.repeat(43)}`;
 let dir: string, profileFile: string, sent: { url: string; init: RequestInit }[], out: string[], err: string[];
 let reply: () => Response;
 
-const MODES: Record<string, RemoteMode> = { status: 'yes', 'task add': 'yes', 'task show': 'yes', 'task wait': 'yes', 'task approve': 'step-up', 'repos add': 'no', 'flows create': 'yes', 'flows script save': 'yes' };
+const MODES: Record<string, RemoteMode> = { status: 'yes', 'task add': 'yes', 'task show': 'yes', 'task wait': 'yes', wait: 'yes', 'task approve': 'step-up', 'repos add': 'no', 'flows create': 'yes', 'flows script save': 'yes' };
 const modeOf = (argv: readonly string[]) => {
   const row = contractRow(argv);
   return row === null ? null : { ...row, mode: MODES[row.invocation] ?? 'no' as const };
@@ -206,6 +206,19 @@ test('task wait polls in slices of at most 25 seconds and prints the settled ans
   expect(argvs.slice(0, 3)).toEqual(Array(3).fill(['task', 'wait', 'T-1', '--json', '--timeout', '25']));
   expect(argvs[3]).toEqual(['task', 'wait', 'T-1', '--timeout', '0']);
   expect(out.join('')).toBe('T-1 is Ready.\n');
+});
+
+test('wait sends a bounded condition and keeps the matching snapshot', async () => {
+  saveProfile(TOKEN);
+  reply = answer(0, '{"ok":true,"command":"wait","state":"running"}\n');
+  const argv = ['wait', '--for', 'task:labels:running', '--json'];
+  expect(await maybeRunRemoteCommand(argv, options())).toBe(0);
+  expect(sent.map(one => JSON.parse(String(one.init.body)).argv)).toEqual([[...argv, '--timeout', '25']]);
+  expect(JSON.parse(out.join(''))).toMatchObject({ state: 'running' });
+  reply = answer(0, JSON.stringify({ ok: true, line: 'task labels — running' }));
+  expect(await maybeRunRemoteCommand(['wait', '--for', 'task:labels:running', '--timeout=0'], options())).toBe(0);
+  expect(sent).toHaveLength(2);
+  expect(out.at(-1)).toBe('task labels — running\n');
 });
 
 test('the contract decides: rows without a remote mark run here', () => {

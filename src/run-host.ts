@@ -38,6 +38,7 @@ import { LiveInput } from "./live-input.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { carryBackPiRenewal, runPiStreamJsonl } from "./pi-build.js";
 import { keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
+import { keepGeminiChat, type GeminiHome } from "./gemini-home.js";
 import { ensurePrivateStateFolder, processGone, processStart, realProcessProbe, type ProcessProbe } from "./runner-process.js";
 
 export const RUN_HOST_PROTOCOL_VERSION = 1 as const;
@@ -118,6 +119,7 @@ export type RunHostSpec = {
   acp?: RunHostAcpSpec;
   /** Private directories/files owned by the host and removed after the agent exits. */
   ownedPaths?: string[];
+  geminiHome?: GeminiHome;
   /** Codex sessions directory copy-back on clean exit (kept only once the agent group is gone). */
   codexSessions?: { dir: string; keepTo: string } | null;
   /** Pi renewal carry-back on clean exit (kept only once the agent group is gone). */
@@ -2181,10 +2183,14 @@ export async function runHostProcess(
         }
       }
       if (spec.piSessions != null) keepHostSessions(spec.piSessions, PI_SESSION_NAME);
+      if (spec.geminiHome) keepGeminiChat(spec.geminiHome);
     }
     // Remove host-owned temp folders (isolatedDb, tools privateDir, codexHome, piHome).
     for (const owned of spec.ownedPaths ?? []) {
       try { rmSync(owned, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    if (spec.geminiHome?.marker && !existsSync(spec.geminiHome.dir)) {
+      try { rmSync(spec.geminiHome.marker, { force: true }); } catch { /* retried on startup */ }
     }
     return counts;
   };

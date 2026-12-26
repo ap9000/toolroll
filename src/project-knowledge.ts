@@ -3,6 +3,7 @@ import { codeMapAdmission } from './code-map-admission.js';
 import { checkoutGitSync } from './teardown-git.js';
 import { acceptedIdentities, carryProject, learningIdentity, learningSha } from './project-learning.js';
 import { currentActor } from './actor.js';
+import { syncProjectMemoryFiles } from './memory-snapshot.js';
 import { decisionLines, getDecision, listDecisions } from './project-memory.js';
 import { scanForSecrets } from './evidence.js';
 import { repositoryContextRead } from './repository-context.js';
@@ -47,7 +48,7 @@ function encode(schema: typeof knowledgeSchema | typeof knowledgeSelectionSchema
   return JSON.stringify(read.data);
 }
 /** Saved knowledge under another identity is stale: it is returned for review, never applied. */
-function current(store: Store, repo: string, accepted: ReadonlySet<string>): { revision: number; knowledge: Knowledge; stale: boolean } {
+export function currentKnowledge(store: Store, repo: string, accepted: ReadonlySet<string>): { revision: number; knowledge: Knowledge; stale: boolean } {
   const row = store.handle.prepare('SELECT * FROM project_knowledge WHERE repo=?').get(repo);
   if (!row) return { revision:0, knowledge:structuredClone(EMPTY), stale:false };
   const history = store.handle.prepare('SELECT sha FROM knowledge_change WHERE repo=? AND identity=? AND revision=?').get(repo,row['identity']!,row['revision']!);
@@ -65,7 +66,7 @@ function document(repo: string, revision: string, path: string): { content: stri
   return { content:clean(git(repo,['cat-file','blob',sha]),TEXT_LIMITS.knowledgeReferenceBytes), sha };
 }
 export function knowledgeView(store: Store, repo: string, actor: string) {
-  const { identity, accepted } = admission(store,repo,actor), { stale, ...value } = current(store,repo,accepted);
+  const { identity, accepted } = admission(store,repo,actor), { stale, ...value } = currentKnowledge(store,repo,accepted);
   const history = store.handle.prepare(`SELECT revision,actor,at FROM knowledge_change WHERE repo=? AND ${IN_ACCEPTED} ORDER BY revision DESC LIMIT 20`).all(repo,JSON.stringify([...accepted])).map(r=>({revision:Number(r['revision']),actor:String(r['actor']),at:String(r['at'])}));
   // Stale knowledge is shown for review only: nothing current until an approver applies it.
   if (stale) return { repo,identity,revision:value.revision,knowledge:structuredClone(EMPTY),history,stale:value as { revision:number; knowledge:Knowledge } | null };
@@ -102,7 +103,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
   const { identity, accepted } = admission(store,args.repo,args.actor,true);
   if (identity !== args.identity || !Number.isSafeInteger(args.revision)) throw Error('The project changed. Reload Knowledge.');
   store.transact(()=>{
-    const existing = current(store,args.repo,accepted);
+    const existing = currentKnowledge(store,args.repo,accepted);
     if (existing.stale) throw Error(`${STALE_KNOWLEDGE} first.`);
     if (existing.revision !== args.revision) throw Error('Knowledge changed in another window. Review your draft below before saving again.');
     let knowledge = existing.knowledge;
@@ -141,6 +142,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
     store.handle.prepare('INSERT INTO knowledge_change(repo,identity,revision,actor,at,payload,sha) VALUES (?,?,?,?,?,?,?)').run(args.repo,identity,revision,args.actor,now.toISOString(),payload,sha);
     store.handle.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,revision=excluded.revision,payload=excluded.payload,sha=excluded.sha').run(args.repo,identity,revision,payload,sha);
   });
+  syncProjectMemoryFiles(store, args.repo);
 }
 /**
  * An approver carries the latest saved knowledge forward under the current
@@ -151,16 +153,18 @@ export function applySavedKnowledge(store: Store, repo: string, actor: string, n
   if (currentActor()?.lead === true) throw Error('Saved knowledge is applied by a person, not the lead.');
   if (currentActor()?.grok === true) throw Error('Saved knowledge is applied by a person, not Grok Bot.');
   const { identity } = admission(store,repo,actor,true);
-  return store.transact(()=>{
+  const revision = store.transact(()=>{
     const row = store.handle.prepare('SELECT identity FROM project_knowledge WHERE repo=?').get(repo);
     if (!row || acceptedIdentities(store,repo).has(String(row['identity']))) return null;
     return carryProject(store,repo,{from:String(row['identity']),to:identity,actor,how:'approver'},now);
   });
+  if (revision !== null) syncProjectMemoryFiles(store, repo);
+  return revision;
 }
 const COMMON_WORDS = new Set(['the','and','for','with','this','that','from','have','should','will','into','our','use']);
 const tokens = (s:string) => new Set((s.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []).filter(t=>!COMMON_WORDS.has(t)));
 function select(store:Store,repo:string,accepted:ReadonlySet<string>,query:string,head:string): KnowledgeSelection {
-  const saved = current(store,repo,accepted);
+  const saved = currentKnowledge(store,repo,accepted);
   // A build never fails on stale knowledge: it runs without it and says so.
   const {revision,knowledge} = saved.stale ? {revision:0,knowledge:structuredClone(EMPTY)} : saved;
   const q = tokens(query), omitted:KnowledgeSelection['omitted'] = saved.stale ? [{...STALE_OMITTED}] : [];

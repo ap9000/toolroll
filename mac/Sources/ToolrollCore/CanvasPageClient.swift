@@ -81,7 +81,7 @@ extension ToolrollClient {
 
     public func canvasPageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
-              reference.wholeMatch(of: /capabilities|[0-5](?:,[0-5]){0,5}/) != nil
+              reference.wholeMatch(of: /capabilities|(?:dashboard:)?[0-5](?:,[0-5]){0,5}/) != nil
         else { throw PageBlocksReply.Failure.invalid }
         guard transport.isLocalSession else { return PageBlocksReply(supported: false) }
         do { return try await pageRead(detail, field: "blocks", reference: reference) }
@@ -182,5 +182,34 @@ public extension ComposerDraft {
     mutating func appendCanvasLine(_ line: String) {
         cancelQueue()
         text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + line
+    }
+}
+
+extension ToolrollClient {
+    public func pageCaptures(project: String) async throws -> [(caption: String, path: String)] {
+        struct ListReply: Decodable {
+            struct Row: Decodable { let kind, id: String }
+            let items: [Row]
+        }
+        struct ItemReply: Decodable {
+            struct Detail: Decodable { let listing: CanvasListing }
+            let detail: Detail
+        }
+        guard project.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw CanvasImageError.malformed }
+        let root = "/engine/library/items"
+        let list = try await send(makeRequest(path: root + "?kind=canvas&project=" + project), as: ListReply.self, allowRedirects: false)
+        guard let item = list.items.first(where: { $0.kind == "canvas" }) else { return [] }
+        guard item.id.wholeMatch(of: /[a-zA-Z0-9_-]{1,100}/) != nil else { throw CanvasImageError.malformed }
+        let path = root + "/" + item.id
+        let reply = try await send(makeRequest(path: path), as: ItemReply.self, allowRedirects: false)
+        return reply.detail.listing.sections.flatMap(\.screens).flatMap { screen in
+            screen.variants.map { entry in
+                var url = URLComponents()
+                url.path = path + "/image"
+                url.queryItems = [.init(name: "screen", value: screen.id), .init(name: "variant", value: entry.variant.rawValue),
+                                  .init(name: "key", value: entry.key)]
+                return (screen.title + " · " + entry.variant.label, url.string!)
+            }
+        }
     }
 }

@@ -4,7 +4,8 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { runObservation, type ConsoleAccess } from "./observe-cli.js";
+import { CARD_HELP, READ_HELP, WAIT_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
 import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
@@ -31,7 +32,9 @@ import { formatLeadCacheLines, leadCacheReport } from "./lead-cache.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
 import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
-import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
+import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel } from "./check-levels.js";
+import { suggestQuickChecks } from "./quick-checks.js";
+import { quickCheckLines } from "./quick-checks-cli.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, warmCheckRequests } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
@@ -170,6 +173,7 @@ import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke
 import { AbortedHostLaunch, confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, pruneStartupRunHosts, readRunAdoptionContext, removeVerifiedRunHostRecord, runHostsRoot, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
+import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
@@ -385,6 +389,7 @@ import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODEL
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, holdForQuota, outOfQuotaWords, quotaStallWords, reconcileWalks, sealedBaseAuthModeOf, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
+import { displayRuns, modelChanges } from "./run-model.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
 import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
@@ -417,7 +422,8 @@ import {
   type Runner as CommandRunner,
 } from "./builder.js";
 import { plan as planTask } from "./planner.js";
-import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
+import { withSessionUsage } from "./session-usage.js";
+import { attachTmux, elapsedWords, peekUsage, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
 import { checksOnlyRelease, profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
@@ -444,7 +450,7 @@ import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
 import { beads } from "./beads.js";
 import { githubIssues } from "./issues.js";
-import { installationStatus, renderInstallationStatus, renderTaskWait, repairStaleStatuses, taskWaitSnapshot } from "./lead-status.js";
+import { installationStatus, renderInstallationStatus, repairStaleStatuses } from "./lead-status.js";
 import { latestRelease, newerRelease, notifySecurityRelease, notifyVersionLive, recordRunnerVersion, startUpdateChecks, updateLine, type ReleaseIo } from "./releases.js";
 import { installMethod } from "./install-method.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -545,6 +551,8 @@ export type OperateOptions = {
   leadSeams?: LeadCliSeams;
   /** Test seam for the short indexed wait loop. */
   waitSleep?: (milliseconds: number) => Promise<void>;
+  /** Ends a remote wait when its client leaves or the console closes. */
+  waitSignal?: AbortSignal;
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
@@ -640,6 +648,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll task tidy --apply --digest <d> [--except <id,...>]   put away exactly that list
   toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]
                                         move non-running tasks to the Roadmap (preview-first; a person's act)
+  toolroll read <kind>:<id> [--json]
+  toolroll wait --for <kind>:<id>:<state> [--timeout <seconds>]
   toolroll task show <id>
   toolroll task wait <id> [--timeout <seconds>]
                                         wait for this attempt to finish or need a person
@@ -1016,11 +1026,10 @@ Agents — which provider and model each phase runs on
   Pass flags still win for one pass: --provider/--model,
   --plan-provider/--plan-model, --repair-model. A task a schedule files
   under an approval moved from a routine is pinned and ignores all of them.
-  toolroll peek [<run-id>] [--tmux]  watch live agents: one pane per
-                                        open run — stage, clock, and what
-                                        the agent is saying; digits focus,
-                                        q leaves; --tmux opens a window per
-                                        run in a real tmux session
+  toolroll peek [<run-id>] [--tmux]  watch live agents, elapsed time,
+                                        local CPU and memory. Digits focus,
+                                        q leaves. --tmux opens one window
+                                        per run. --json takes one snapshot.
   toolroll brief [--repo <path>] [--local] [--since <iso>]
                                         the report: recent runs, gaps,
                                         PRs (--local skips the network and
@@ -1340,6 +1349,7 @@ async function runOperateLocal(
     const helpText =
       command === "task" && (positional.length === 0 || positional[0] === "add")
         ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
+        : command === "read" ? READ_HELP : command === "wait" ? WAIT_HELP
         : command === "canvas" ? CANVAS_HELP
         : command === "plugin"
           ? `toolroll plugin list | install <github-url|folder|name> | update [id] | rollback <id> | remove <id> | validate <folder>\nRecommended: ${RECOMMENDED_PLUGINS.map(plugin => plugin.name).join(", ")} (toolroll plugin install <name>).\nAdd --json for a machine-readable envelope.`
@@ -1608,7 +1618,7 @@ export type { Principal };
  */
 export async function runOperateAs(
   argv: string[],
-  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null },
+  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null; consoleAccess?: ConsoleAccess },
 ): Promise<number> {
   const { principal, store, write } = opts;
   const source: RemoteSource = opts.source === "mcp" ? "mcp" : "api";
@@ -1680,6 +1690,17 @@ export async function runOperateAs(
   // The task a `task add` filed is only known once it runs; the final history line names it.
   let filed: string | null = null;
   const run: RemoteRun = Object.freeze({ account: principal.account, scope: proved.scope, tokenName: proved.tokenName, source, secret: remoteSecret(), allows,
+    reader: () => {
+      const at = options.clock?.() ?? options.now ?? new Date();
+      if (!reproveRemote(store, principal, at).ok || !oauthTokenAllowed(store, principal.tokenId, source === "mcp" ? RESOURCE_PATH : "/api/cli", at)) return null;
+      const grant = oauthProjects(store, principal.tokenId);
+      const limitedTo = grant === null ? principal.projects : grant.filter(repo => allows(repo));
+      const enrolled = opts.consoleAccess?.managedRepos ?? (() => canvasEnrollment(store));
+      return { viewer: { name: principal.account, generation: principal.generation }, limitedTo, enrolled,
+        ...(opts.consoleAccess && { consoleRepos: opts.consoleAccess.admissionList }),
+        allows: repo => allows(repo) && (grant === null || repo !== null && grant.includes(repo))
+          && (opts.consoleAccess === undefined || opts.consoleAccess.visible(repo)) };
+    },
     lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...opts.files }) });
   record("requested", project.repo, project.taskId, null);
   let code: number;
@@ -1701,13 +1722,13 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
-  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
+  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "waitSignal", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
 type Seam = typeof SEAMS[number];
@@ -6624,19 +6645,23 @@ async function verifyCommand(
     const live = store.liveVerifyCommand(repo);
     const quick = liveQuickCommand(store, repo);
     const level = projectCheckLevel(store, repo);
-    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const quickSuggestions = quick === null && (activeRemote() === null || store.listProjects().some(one => one.path === repo)) ? await suggestQuickChecks(repo) : [];
+    const suggestion = quickSuggestions[0]?.command;
     if (json) {
-      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === null ? {} : { suggestedQuick: suggestion }) }));
+      write(envelopeJson({ ok: true, command: "verify show", repo, verify: live, quick, level: level.level, ...(suggestion === undefined ? {} : { suggestedQuick: suggestion, quickSuggestions }) }));
       return EXIT.ok;
     }
     write(
       live === null
-        ? `No verification command for ${repo}. A build's proof lands "attested" at best — nothing re-runs it.`
+        ? `No full check for ${repo}.`
         : `${repo} re-runs after every commit:\n  ${live.command}\n  timeout ${Math.round(live.timeoutMs / 1000)}s · digest ${live.digest} · approved by ${live.approvedBy} at ${live.approvedAt}${live.recoverySetupDigest === null ? "" : `\n  self-healing on · approved setup ${live.recoverySetupDigest}`}`,
     );
     write(`Check level: ${CHECK_LEVEL_WORDS[level.level]}${level.setBy === null ? " (not set; projects from before levels keep the full check)" : ` · set by ${level.setBy}`}`);
     if (quick !== null) write(`Quick check:\n  ${quick.command}\n  timeout ${Math.round(quick.timeoutMs / 1000)}s · digest ${quick.digest} · approved by ${quick.approvedBy}`);
-    else if (level.level === "quick") write(`No quick command yet, so Quick runs the full check.${suggestion === null ? "" : ` Suggested from the project's scripts:\n  toolroll verify set --repo ${repo} --quick "${suggestion}"`}`);
+    else {
+      if (level.level === "quick" && live !== null) write("Quick runs the full check until you approve a quick command.");
+      quickCheckLines(repo, quickSuggestions, write);
+    }
     return EXIT.ok;
   }
 
@@ -10797,12 +10822,13 @@ async function peekCommand(
 
   if (!interactive) {
     const panes = snapshotLiveRuns(store, context.evidenceRoot, clock()).filter(one => runId === undefined || one.runId === runId);
-    const body = panes.map(one => ({ ...one, lines: one.lines.slice(-lines) }));
+    const changes = modelChanges(store, (await withSessionUsage(store, panes)).map(one => one.runId));
+    const body = (await withSessionUsage(store, panes)).map(one => ({ ...one, modelChange: changes.get(one.runId), lines: one.lines.slice(-lines) }));
     return succeed(write, json, "peek", { runs: body }, () =>
       body.length === 0
         ? ["No agent is working right now."]
         : body.flatMap(one => [
-            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}`,
+            `#${one.runId} ${one.title} — ${one.runner} · ${one.role} · ${one.phase} · ${elapsedWords(one.startedAt, clock())}${peekUsage(one)}`,
             ...(one.lines.length === 0 ? ["    (no transcript yet)"] : one.lines.map(line => `    ${line}`)),
             "",
           ]),
@@ -11219,52 +11245,38 @@ async function integrationsCommand(positional: readonly string[], flags: Map<str
   return succeed(context.write, context.json, command, { integrations: list, counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
 }
 
-async function waitTask(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): Promise<number> {
-  const command = "task wait";
-  const allowed = new Set(["db", "json", "timeout"]);
-  for (const name of flags.keys()) {
-    if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a task wait option.`, EXIT.usage);
-  }
-  if (positional.length !== 1) return fail(context.write, context.json, command, "usage", "Use `toolroll task wait <id> [--timeout <seconds>]`.", EXIT.usage);
-  const givenTimeout = text(flags, "timeout");
-  const timeoutSeconds = givenTimeout === undefined ? null : Number(givenTimeout);
-  if (timeoutSeconds !== null && (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 0)) return fail(context.write, context.json, command, "usage", "--timeout must be zero or a positive number of seconds.", EXIT.usage);
-
-  const task = positional[0]!;
-  const startedAt = Date.now();
-  const timeoutMs = timeoutSeconds === null ? null : timeoutSeconds * 1_000;
-  const sleep = context.waitSleep ?? ((milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds)));
-  let watchedRun: number | undefined;
-  while (true) {
-    const snapshot = taskWaitSnapshot(context.store, task, context.clock(), watchedRun);
-    if (snapshot === null) return fail(context.write, context.json, command, "unknown-task", `No task named ${task}.`, EXIT.failed, { task });
-    if (watchedRun === undefined && snapshot.outcome === "Running" && snapshot.run !== null) watchedRun = snapshot.run;
-    const data = {
-      task: snapshot.task,
-      outcome: snapshot.outcome,
-      run: snapshot.run,
-      replacedRun: snapshot.replacedRun,
-      phase: snapshot.phase,
-      check: snapshot.check,
-      next: snapshot.next,
+function observation(command: "read" | "wait" | "task wait"): Handler {
+  return (args, flags, context) => runObservation(command, args, flags, context, () => {
+    const { store, principal, leadToken } = context;
+    if (principal) return principal.reader ?? (() => null);
+    const enrolled = () => canvasEnrollment(store);
+    const actor = currentActor();
+    const local = currentLocalOwner();
+    // The original local task wait is a database read. A named caller always keeps its own limits.
+    if (command === "task wait" && !actor && !local) return () => ({ viewer: null, allows: () => true, enrolled });
+    if (actor?.grok || envValue(process.env, "COORDINATOR") || process.env["TOOLROLL_REMOTE_TOKEN"]) return () => null;
+    const credentials = credentialsFrom(flags, context);
+    const solo = credentials.name === undefined && credentials.token === undefined && !actor && !local ? soloOperatorOf(store) : null;
+    let name = actor?.account ?? local?.account ?? solo;
+    let generation = name ? store.accountOf(name)?.generation : undefined;
+    if (name === null) {
+      if (credentials.name === undefined && credentials.token === undefined && !store.accountFacts().length) {
+        return () => store.accountFacts().length ? null : { viewer: null, allows: () => true, enrolled };
+      }
+      if (!credentials.name || !credentials.token) return () => null;
+      // Use the same verified sign-in for explicit and saved credentials. Never trust the saved name alone.
+      generation = noteActingPerson(new Map([["as", credentials.name], ["token", credentials.token]]), context);
+      name = currentActor()?.account ?? null;
+    }
+    if (!name || generation === undefined) return () => null;
+    return () => {
+      const account = store.accountOf(name);
+      if (!account || account.revokedAt !== null || account.generation !== generation) return null;
+      if (solo && soloOperatorOf(store) !== name || leadToken && store.leadFor(leadToken)?.owner !== name) return null;
+      if (local && localOwnerBinding(store)?.localGeneration !== local.localGeneration) return null;
+      return { viewer: actor?.lead || solo ? null : { name, generation }, allows: repo => store.accountCanAccess(name, repo), enrolled };
     };
-    if (snapshot.terminal) {
-      const line = renderTaskWait(snapshot);
-      if (snapshot.exitCode === EXIT.ok) return succeed(context.write, context.json, command, data, () => [line]);
-      return fail(context.write, context.json, command, snapshot.reason ?? "failed", line, EXIT.failed, data);
-    }
-    const elapsed = Date.now() - startedAt;
-    if (timeoutMs !== null && elapsed >= timeoutMs) {
-      const line = renderTaskWait(snapshot, "Timed out");
-      return fail(context.write, context.json, command, "timeout", line, EXIT.usage, { ...data, outcome: "Timed out" });
-    }
-    const remaining = timeoutMs === null ? 250 : Math.max(1, Math.min(250, timeoutMs - elapsed));
-    await sleep(remaining);
-  }
+  });
 }
 
 function taskCommand(
@@ -11351,7 +11363,7 @@ function taskAction(
     case "attach":
       return attachTaskCommand(rest, flags, context);
     case "wait":
-      return waitTask(rest, flags, context);
+      return observation("task wait")(rest, flags, context);
     case "evidence":
       return taskEvidenceCommand(rest, flags, context);
     case "state":
@@ -11977,7 +11989,7 @@ function listTasks(flags: Map<string, string | true>, context: Context): number 
       const said = [...('landed' in task ? [`${task.landed.charAt(0).toLowerCase()}${task.landed.slice(1)}`] : []), ...(task.check === undefined ? [] : [AFTER[task.check]!])];
       return said.length === 0 ? '' : ` · ${said.join(' · ')}`;
     };
-    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}`
+    for (const task of tasks) write(task.archived === undefined ? `  ${task.id.padEnd(width)}  ${task.status.label.padEnd(16)}  ${task.title}${marks(task)}${task.fileOverlap ? `\n    ${task.fileOverlap}` : ""}`
       : `  ${task.id.padEnd(width)}  ${'Archived'.padEnd(16)}  ${task.title} — by ${task.archived.byKind === 'tidy' ? 'tidy' : task.archived.by}: ${task.archived.reason}`);
     if (page.nextCursor !== null) write(`Next page: --cursor ${page.nextCursor}`);
     return EXIT.ok;
@@ -12075,7 +12087,7 @@ function showTask(positional: readonly string[], context: Context): number {
     base,
     // Its landing history when its work is on the branch ("Landed on main (abc1234)"); null otherwise.
     landing: landedNow,
-    runs: runs.map(one => ({ ...one, route: store.runRoute(one.id) })),
+    runs: displayRuns(store, runs).map(one => ({ ...one, route: store.runRoute(one.id) })),
     deliverable: ref.deliverable,
     report: readVerifiedReport(store, context.evidenceRoot, ref.id),
     proofVerdict: proofVerdict?.verdict ?? null,
@@ -12119,6 +12131,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // One status word, the one every surface says (the raw lifecycle state stays in --json as `state`).
     `${task.id}  ${moved !== null ? movedToRoadmapLabel(moved.itemId) : shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
     `  ${task.title}`,
+    ...(listed?.fileOverlap ? [`  ${listed.fileOverlap}`] : []),
     ...(moved === null ? [] : [`  roadmap: ${movedToRoadmapWords({ roadmapItemId: moved.itemId, by: moved.by, reason: moved.reason })}`]),
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
@@ -12208,9 +12221,13 @@ function showTask(positional: readonly string[], context: Context): number {
     // Each build said as the task's attempt, with the console's id beside it ("attempt 3 (build #4)"), as the workbench,
     // the task page and the lead say it; a run that isn't a build (a plan, a review) keeps its id alone.
     ...detail.runs
-      .filter(one => one.route !== null)
+      .filter(one => one.route !== null || one.modelChange)
       .slice(0, 8)
-      .map(one => `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.route!.provider}${one.route!.model === null ? "" : ` · ${one.route!.model}`}  [${one.route!.chosen}]`),
+      .map(one => {
+        const model = one.modelChange?.line ?? one.model;
+        const source = one.modelChange ? "" : `  [${one.route!.chosen}]`;
+        return `  ${runWords(detail.runs, one.id)}  ${one.role.padEnd(8)} ${one.provider}${model === null ? "" : ` · ${model}`}${source}`;
+      }),
   ]);
 }
 
@@ -12456,12 +12473,15 @@ async function stateTask(
 }
 
 /** Who acts in this command, for pings: a lead is already known; a person only by a sign-in that verifies here (never asked for). */
-function noteActingPerson(flags: Map<string, string | true>, context: Context): void {
+function noteActingPerson(flags: Map<string, string | true>, context: Context): number | undefined {
   if (currentActor() !== null) return;
   const name = text(flags, "as"), token = text(flags, "token");
   // A typed password is checked (a success names the person); the remembered login was checked when it was saved.
   if (token !== undefined) {
-    if (name !== undefined && name !== "" && token !== "") authenticateAccount(context.store, name, token);
+    if (name !== undefined && name !== "" && token !== "") {
+      const verified = authenticateAccount(context.store, name, token);
+      if (verified.ok) return verified.generation;
+    }
     return;
   }
   const remembered = readLoginFile(savedLoginFile(dirname(context.databaseFile)));
@@ -17473,7 +17493,7 @@ export function upLaptopPortCandidates(store: Store, fromSeam?: readonly number[
 
 /** The memory verbs that change project memory (memory-cli.ts), and `propose`, which files the proposals a person then
  * applies: a person's act, never the lead's. The reads stay as they are. */
-const MEMORY_WRITE_VERBS: ReadonlySet<string> = new Set(["decide", "retire", "apply", "propose", "tidy", "restore", "unmerge"]);
+const MEMORY_WRITE_VERBS: ReadonlySet<string> = new Set(["decide", "retire", "apply", "propose", "tidy", "restore", "unmerge", "on", "off"]);
 function memoryWriteVerb(positional: readonly string[]): boolean {
   return MEMORY_WRITE_VERBS.has(positional[0] ?? "");
 }
@@ -19272,6 +19292,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   grok: grokCommand,
   plugin: pluginCommand,
   status: statusCommand,
+  read: observation("read"), wait: observation("wait"),
   needs: needsCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
@@ -19360,8 +19381,13 @@ async function memoryCommand(positional: readonly string[], flags: Map<string, s
   if (memoryWriteVerb(positional) && (currentActor()?.lead === true || currentActor()?.grok === true)) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
   const acting = await askCredentials(flags, context);
   if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  const repos = context.store.knownRepos();
+  if (positional[0] === "on" || positional[0] === "off") {
+    const repo = text(flags, "repo");
+    if (repo && !repos.includes(repo) && context.store.handle.prepare("SELECT 1 FROM project WHERE path=?").get(repo)) repos.push(repo);
+  }
   // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
-  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
+  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, repos.filter(repo => context.store.accountCanAccess(acting.name, repo)));
   const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
   return runMemoryCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: who?.name ?? null, repos: who?.repos ?? [], configDir: dirname(context.databaseFile), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }) });
 }
@@ -19510,6 +19536,7 @@ async function logTaskCommand(
       runId: run.id,
       agent: run.provider,
       model: run.model,
+      modelChange: modelChanges(store, [run.id]).get(run.id),
       sub,
       live: run.outcome === null,
       lines: snap.lines,
@@ -19669,6 +19696,8 @@ async function attachTaskCommand(
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
   const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
   const live = run !== null && run.outcome === null;
+  const modelChange = run && modelChanges(store, [run.id]).get(run.id);
+  const model = modelChange ? ` · ${modelChange.line}` : run?.model ? ` (${run.model})` : "";
 
   // A remote caller gets the snapshot: following would hold its request open until the run ends.
   if (json || !live || activeRemote() !== null) {
@@ -19679,20 +19708,21 @@ async function attachTaskCommand(
       runId: run?.id ?? null,
       agent: run?.provider ?? ref.agentProvider ?? null,
       model: run?.model ?? ref.agentModel ?? null,
+      ...(modelChange && { modelChange }),
       live,
       branch: run?.branch ?? null,
       worktree,
       lines: snap.lines,
     }, () => [
       `${id} (${task.state}) · ${task.title}`,
-      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${model} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
       ...(run?.branch ? [`  branch   ${run.branch}`] : []),
       ...(worktree ? [`  worktree ${worktree}`] : []),
       ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
     ]);
   }
 
-  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${model}${run.branch ? ` · ${run.branch}` : ""}`);
   if (worktree) write(`worktree: ${worktree}`);
   const followFlags = new Map(flags);
   followFlags.set("follow", true);
@@ -20158,6 +20188,7 @@ export async function adoptStartupRunsForRepo(
       }
       if (!updateActivationGated(args.stateDir) && store.getRun(runId)?.outcome !== null) {
         try { pruneClosedRunHostRecords(args.stateDir, store, args.clock()); } catch { /* next pass retries */ }
+        if (row.provider === "gemini") await pruneGeminiHomes(store, runHostsRoot(args.stateDir), args.clock());
       }
     };
 
@@ -20487,6 +20518,9 @@ export async function adoptStartupRunsForRepo(
         carried.retired++;
         if (crashed) removeVerifiedRunHostRecord(args.stateDir, crashed.record);
         else if (!updateActivationGated(args.stateDir)) pruneClosedRunHostRecords(args.stateDir, store, now);
+        if (ids.some(id => rows.get(id)?.provider === "gemini") && !updateActivationGated(args.stateDir)) {
+          await pruneGeminiHomes(store, runHostsRoot(args.stateDir), now);
+        }
       }
       return true;
     };
@@ -21301,6 +21335,7 @@ function startupSweep(store: Store, stateDir: string, clock: () => Date, settleC
       // Claimed runs that never started a process go back to the queue with no strike.
       try { settleProcesslessClaims(store, clock(), { underHold: true, graceMs: 0 }); } catch { /* best effort on startup */ }
     }
+    if (!stopped() && !updateActivationGated(stateDir)) await pruneGeminiHomes(store, runHostsRoot(stateDir), clock());
   })().finally(() => {
     // A cleanup every watch abandoned is not done: the next watch runs it.
     if (stopped()) startupSweeps.delete(store); else startupSweeps.set(store, { done });

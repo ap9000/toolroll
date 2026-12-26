@@ -7,15 +7,12 @@
  * and the shard count, so every shard job of a run computes the same plan; the shards' join still checks that together
  * they ran every file once (scripts/ci-shards.mjs), so a plan that went wrong fails, it never drops a file.
  *
- *   node scripts/ci-timings.mjs refresh [--run <ci.yml run id>]... [--from <downloaded artifacts folder>] [--repo <owner/name>]
+ *   node scripts/ci-timings.mjs refresh --from <downloaded artifacts folder> | --run <nightly run id>... [--repo <owner/name>]
  *   node <trusted copy>/scripts/ci-timings.mjs plan-macos-pr <candidate checkout> <base checkout>
  *   node scripts/ci-timings.mjs plan [--platform linux|darwin] [--shards <K>] [--lane all|macos|macos-pr]
  *
- * `refresh` reads the shard reports a CI run uploaded (Vitest's JSON, one per shard, Linux and macOS) and writes
- * test/timings.json: each file's own time in seconds, per platform. Run it on recent green runs of main or pull
- * requests when the shards drift apart (`plan` prints what each shard would take). Several `--run`s give each file the
- * median of its times: one Mac runner can take half as long as another on the same files, so a single run's times are
- * noisy.
+ * `refresh` prints per-file seconds from Node 22's nightly reports (medians for several runs). Only nightly saves
+ * the snapshot. Each CI build restores it once into its shared dist artifact so all shards see the same weights.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,7 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const TIMINGS_FILE = join(ROOT, "test", "timings.json");
+const SNAPSHOT = join(ROOT, "dist", "test", "timings.json");
 /** Keep the plan independent of the runner's reported core count. Only the short Mac lane uses all three cores. */
 export function planWorkers(lane = "all") {
   return { linux: 3, darwin: lane === "macos-pr" ? 3 : 2 };
@@ -41,8 +38,8 @@ const UNKNOWN_SLOW_SECONDS = 20;
  */
 export const FILE_OVERHEAD_SECONDS = 1.8;
 
-/** test/timings.json, or empty timings when it is missing or unreadable (the plan then weighs every file alike). */
-export function readTimings(file = TIMINGS_FILE) {
+/** Fall back to the checked-in estimates on a cache miss, then to the defaults for untimed files. */
+export function readTimings(file = existsSync(SNAPSHOT) ? SNAPSHOT : join(ROOT, "test", "timings.json")) {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
     const clean = table => Object.fromEntries(Object.entries(table ?? {}).filter(([, value]) => typeof value === "number" && Number.isFinite(value) && value >= 0));
@@ -103,7 +100,8 @@ function timesFromReports(reports) {
       const name = String(one?.name ?? "");
       const at = name.search(/\/(src|test)\//);
       if (at === -1 || typeof one.startTime !== "number" || typeof one.endTime !== "number") continue;
-      times[name.slice(at + 1)] = Math.round((one.endTime - one.startTime) / 100) / 10;
+      const seconds = Math.round((one.endTime - one.startTime) / 100) / 10;
+      if (Number.isFinite(seconds) && seconds >= 0) times[name.slice(at + 1)] = seconds;
     }
   }
   return times;
@@ -127,7 +125,7 @@ function reportsIn(folder) {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const match = /^(macos-)?shard-(\d+)-(\d+)(?:-a([1-9]\d*))?$/.exec(entry.name);
-    if (match === null) continue;
+    if (match === null || match[2] !== "22") continue;
     const file = join(folder, entry.name, "shard-report.json");
     if (!existsSync(file)) continue;
     const platform = match[1] ? "darwin" : "linux";
@@ -142,7 +140,6 @@ function reportsIn(folder) {
   };
 }
 
-const sorted = table => Object.fromEntries(Object.entries(table).sort(([a], [b]) => (a < b ? -1 : 1)));
 const flag = (args, name) => { const at = args.indexOf(`--${name}`); return at === -1 ? undefined : args[at + 1]; };
 const flags = (args, name) => args.flatMap((arg, at) => (arg === `--${name}` && at + 1 < args.length ? [args[at + 1]] : []));
 
@@ -158,17 +155,19 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       if (given !== undefined) sets.push(reportsIn(folder));
       else for (const run of runs) {
         const into = join(folder, run);
-        execFileSync("gh", ["run", "download", run, "-R", repo, "-D", into], { stdio: "inherit" });
+        execFileSync("gh", ["run", "download", run, "-R", repo, "-D", into, "--pattern", "*shard-22-*"], { stdio: ["ignore", 2, 2] });
         sets.push(reportsIn(into));
       }
-      const previous = readTimings();
-      // A lane that ran only some files (macOS runs its platform lane) keeps the earlier times of the rest.
-      const measured = platform => medianTimes(sets.map(set => timesFromReports(set[platform])));
-      const linux = { ...previous.linux, ...measured("linux") }, darwin = { ...previous.darwin, ...measured("darwin") };
-      if (Object.keys(linux).length === 0) throw new Error("no Linux shard reports found");
-      const source = runs.length === 0 ? "local reports" : `ci.yml run${runs.length === 1 ? "" : "s"} ${runs.join(", ")}${runs.length === 1 ? "" : " (each file's median)"}`;
-      writeFileSync(TIMINGS_FILE, JSON.stringify({ source, linux: sorted(linux), darwin: sorted(darwin) }, null, 2) + "\n");
-      console.log(`test/timings.json: ${Object.keys(linux).length} Linux and ${Object.keys(darwin).length} macOS files`);
+      const { inventory } = await import("./ci-shards.mjs");
+      const all = inventory(ROOT);
+      const measured = platform => {
+        const times = medianTimes(sets.map(set => timesFromReports(set[platform])));
+        const timed = all.filter(file => times[file] !== undefined);
+        if (timed.length <= all.length * 0.9) throw new Error(`Node 22 ${platform}: only ${timed.length}/${all.length} files timed`);
+        return Object.fromEntries(timed.map(file => [file, times[file]]));
+      };
+      const source = `Node 22 nightly ${runs.join(", ") || process.env.GITHUB_RUN_ID || "reports"}`;
+      console.log(JSON.stringify({ source, linux: measured("linux"), darwin: measured("darwin") }, null, 2));
     } finally { if (given === undefined) rmSync(folder, { recursive: true, force: true }); }
   } else if (command === "plan-macos-pr") {
     // The runner copies this manifest into the isolated checkout. Never overwrite a candidate path or follow a link.
@@ -182,5 +181,5 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     const PLAN_WORKERS = planWorkers(lane);
     const { shards } = planShards(files, readTimings(), count, { platform, workers: PLAN_WORKERS[platform] });
     shards.forEach((one, at) => console.log(`shard ${at + 1}/${count}: ${one.total.toFixed(0)} s of files, about ${one.estimate.toFixed(0)} s on ${PLAN_WORKERS[platform]} workers (longest file ${one.longest.toFixed(0)} s)`));
-  } else { console.error("usage: ci-timings.mjs refresh --run <id> [--run <id>]... | plan [--platform linux|darwin] [--shards <K>] [--lane all|macos|macos-pr]"); process.exit(2); }
+  } else { console.error("usage: ci-timings.mjs refresh (--from <folder> | --run <id> [--run <id>]...) | plan [--platform linux|darwin] [--shards <K>] [--lane all|macos|macos-pr]"); process.exit(2); }
 }

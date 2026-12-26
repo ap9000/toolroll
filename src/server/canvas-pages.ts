@@ -169,7 +169,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (write && body.draftScope !== undefined && body.draftScope !== rights.draftScope) {
       return json(403, { ok: false, error: "session", message: "Reopen this page to check your access." });
     }
-    const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body),
+    const detail = (page: PageRecord) => ({ ...found, ...rights, options: pageOptions(page.body, page.frontmatter.genre),
       returns: pageReturns(store, project, page, who.person, who.includeUnscoped) });
     function writableProjects() {
       const again = reader(ctx, true, { path: project, name: found!.project.name });
@@ -189,6 +189,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
       const threadIds = body["threadIds"], taskIds = body["taskIds"], chosen = body["chosenOption"];
       if (threadIds !== undefined && strings(threadIds) === undefined) return { bad: "threadIds must be a list of thread ids." };
       if (taskIds !== undefined && strings(taskIds) === undefined) return { bad: "taskIds must be a list of task ids." };
+      if (chosen !== undefined && ctx.who.via !== "cookie") return { bad: "Sign in to choose an option." };
       if (chosen !== undefined && chosen !== null && typeof chosen !== "string") return { bad: "chosenOption must be a letter or null." };
       if (body.expectedDigest !== undefined && typeof body.expectedDigest !== "string") return { bad: "Read this page again before saving." };
       return {
@@ -201,6 +202,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(taskIds !== undefined ? { taskIds: strings(taskIds)! } : {}),
         ...(chosen !== undefined ? { chosenOption: chosen as string | null } : {}),
         ...(typeof body["expectedDigest"] === "string" ? { expectedDigest: body["expectedDigest"] } : {}),
+        decision: { store, repo: project, project: found.project.id },
         allowed: () => writableProjects().includes(project),
         actor: who.person, rationale: typeof body["rationale"] === "string" ? body["rationale"] : "", now: ctx.now,
       };

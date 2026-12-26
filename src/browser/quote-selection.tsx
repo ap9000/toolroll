@@ -24,22 +24,27 @@ function patchLines(pre: HTMLElement, range: Range) {
   prefix.setEnd(range.startContainer, range.startOffset);
   const start = prefix.toString().split("\n").length - 1;
   const end = start + range.toString().replace(/\n$/, "").split("\n").length;
-  const lines: Source[] = [];
+  const lines = patchRows(pre.textContent ?? "", end).slice(start);
+  return lines.every((row): row is Source => row !== null) ? quoteLines(lines) : null;
+}
+
+// Keep the raw patch's row offsets for both the selection and the comment gutter.
+export function patchRows(text: string, end?: number): (Source | null)[] {
   let path = "", old = 0, next = 0;
-  for (const [i, line] of (pre.textContent ?? "").split("\n").slice(0, end).entries()) {
+  return text.split("\n", end).map(line => {
     const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (line.startsWith("diff --git ")) { path = ""; old = next = 0; }
     else if (header) { old = Number(header[1]); next = Number(header[2]); }
-    else if (!old && !next && line.startsWith("--- a/")) path = line.slice(6);
-    else if (!old && !next && line.startsWith("+++ b/")) path = line.slice(6);
+    else if (!old && !next && /^(--- |\+\+\+ )/.test(line)) {
+      const name = line.slice(4).split("\t", 1)[0]!;
+      if (name !== "/dev/null") path = name.replace(/^"?[ab]\//, "").replace(/"$/, "");
+    }
     else if ((old || next) && /^[+ -]/.test(line)) {
       const row = { path, text: line.slice(1), old: line.startsWith("+") ? 0 : old++, next: line.startsWith("-") ? 0 : next++ };
-      if (i >= start) lines.push(row);
-      continue;
+      return path ? row : null;
     }
-    if (i >= start) return null;
-  }
-  return quoteLines(lines);
+    return null;
+  });
 }
 
 function selectedQuote() {

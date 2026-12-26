@@ -25,6 +25,16 @@ func diffReviewEngineUnifiedParse() {
     #expect(comment.lineRangeLabel == "11-12")
     let prompt = DiffReviewEngine.formatBatchPrompt(comments: [comment])
     #expect(prompt.contains("src/auth.ts:11-12"))
+
+    let lines = files[0].hunks[0].lines
+    let removed = DiffReviewEngine.messageQuote(path: files[0].path, range: 11...11, old: true, lines: lines)
+    let added = DiffReviewEngine.messageQuote(path: files[0].path, range: 11...11, old: false, lines: lines)
+    let batch = DiffReviewEngine.formatBatchPrompt(comments: [
+        InlineDiffComment(path: files[0].path, line: 11, snippet: removed, text: "Keep this.", old: true, scope: .branch, patch: patch),
+        InlineDiffComment(path: files[0].path, line: 11, snippet: added, text: "Explain this.", scope: .branch, patch: "later")
+    ]) { $0.patch != "later" }
+    #expect(batch.contains("The diff changed since this comment.\nsrc/auth.ts:11 (old)\n```\nreturn oldToken();\n```\nKeep this."))
+    #expect(batch.contains("\n\nsrc/auth.ts:11\n```\nif (!token) return null;\n```\nExplain this."))
 }
 
 @Test("DiffReviewLayout folds unchanged runs, SyntaxHighlighter tracks block comments, and DiffWords pairs edits")

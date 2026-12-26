@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 /// A snapshot for one project or the installation. Project IDs are opaque and specific to the paired Mac.
 public struct AgentSettings: Decodable, Sendable {
@@ -33,6 +34,7 @@ public struct AgentSettings: Decodable, Sendable {
     public let projects: [Project]
     public let agents: [Agent]
     public let canChange: Bool
+    public let reviewSuggestion: ToolrollShared.ReviewSuggestion?
     public let roles: [Choice]
     public let catalog: [Group]
     public let notice: String?
@@ -157,7 +159,7 @@ extension DemoCompanionSource {
     public func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
         guard !check else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Checks need a paired Mac.") }
         let projects = try await workProjects().projects.map { AgentSettings.Project(id: $0.id, name: $0.name) }
-        let settings = AgentSettings(version: 1, project: project, digest: "demo", projects: projects, agents: [], canChange: false,
+        let settings = AgentSettings(version: 1, project: project, digest: "demo", projects: projects, agents: [], canChange: false, reviewSuggestion: nil,
             roles: [
                 .init(role: "plan", provider: "claude", model: "Opus", overridden: false),
                 .init(role: "build", provider: "codex", model: nil, overridden: false),

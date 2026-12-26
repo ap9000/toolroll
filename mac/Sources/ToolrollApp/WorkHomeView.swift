@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
@@ -815,7 +816,7 @@ struct WorkHomeView: View {
         let key = deckKey + [current?.id ?? ""]
         return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
             switch item {
-            case .task(let row): decisionCard(row, detailsKey: key)
+            case .task(let row): decisionCard(row, detailsKey: key, visible: item.id == current?.id)
             case .ask(let need):
                 if let id = need.turboThreadId {
                     Button { store.openTurboChat(id) } label: {
@@ -873,7 +874,7 @@ struct WorkHomeView: View {
         row.group == "review" || row.need?.ask == "review"
     }
 
-    private func decisionCard(_ row: WorkRow, detailsKey: [String]) -> some View {
+    private func decisionCard(_ row: WorkRow, detailsKey: [String], visible: Bool) -> some View {
         let review = isReview(row)
         let action = row.need?.question != nil ? "Answer" : review ? Vocabulary.Verbs.openResult :
             row.need?.ask == "approve" || row.chip == "Plan ready" ? Vocabulary.Verbs.reviewPlan : "Open task"
@@ -904,17 +905,29 @@ struct WorkHomeView: View {
                                     pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
         let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
         let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
-        return Button {
-            Task { await store.selectTask(row.id) }
-        } label: {
-            HomeDecisionLabel(title: row.title, decision: decision, action: action,
-                              metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
-                              tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
-                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
-                              paper: ToolrollPalette.paper)
+        let inline = store.isLocalSession && store.client != nil && (row.need?.ask == "approve" || row.need?.ask == "answer")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Task { await store.selectTask(row.id) }
+            } label: {
+                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action,
+                                  metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
+                                  tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
+                                  ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
+                                  paper: .clear)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { TaskRowMenuItems(store: store, row: row) }
+            if inline, let client = store.client {
+                HomeTaskActions(store: store, client: client, row: row, visible: visible)
+                    .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.at ?? "", row.need?.action?.href ?? ""])
+            }
+            if review, let run, let client = store.client {
+                ResultProofLine(client: client, task: row.id, run: run)
+                    .padding([.horizontal, .bottom], 16)
+            }
         }
-        .buttonStyle(.plain)
-        .contextMenu { TaskRowMenuItems(store: store, row: row) }
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
     }
 
     private var activeRunsSection: some View {
@@ -984,6 +997,9 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     metadata(row).foregroundStyle(ToolrollPalette.muted)
+                    if let overlap = row.fileOverlap {
+                        Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 10)
                 if row.check != nil {

@@ -1,7 +1,7 @@
 /**
  * The Agents board on the build's existing minute pulse (agent-board.ts):
  * the agent's status file, the live transcript's size, the changed-file
- * count and the four-minute Stuck mark. No model and no tokens: files the
+ * count, shared files and the four-minute Stuck mark. No model and no tokens: files the
  * plane already owns, read with the same discipline as every protocol file.
  *
  * The status file is the agent's: one JSON object per line, appended.
@@ -22,6 +22,7 @@ import { readVerifiedArtifact } from "./evidence.js";
 import { ACTIVITY_WORDS, shorten, stepLine } from "./activity-line.js";
 import { createLiveRecorder, type LiveRecorderOptions, type LiveRecord, CHECKLIST_CAP, safeProgress, validKeyTail, type KeyState, type LiveChecklistItem } from "./live-records.js";
 import { LIVE_FILE_CAP, openLiveLog, type LiveLog, legacyLiveLogPath, liveLogPath, liveWindowRecords, readLiveWindow } from "./live.js";
+import { noteBranchFiles } from "./file-overlap.js";
 import { observeWorktree, parseBaseTreeSnapshot, PEEK_LIMITS, type BaseTreeEntry } from "./peek.js";
 import type { Store } from "./store.js";
 
@@ -149,20 +150,23 @@ export function statusBrief(name: string, steerFolder: string | null): string {
 type BaseEntries = readonly BaseTreeEntry[];
 
 /** The run's verified base snapshot, as the live peek reads it; null when it was not captured cleanly. */
-function baseEntriesOf(store: Store, root: string, run: number): BaseEntries | null {
+function baseEntriesOf(store: Store, root: string, run: number, expected?: { repo: string; base: string }): BaseEntries | null {
   const artifact = store.artifactsFor(run).find(one => one.kind === "base-tree");
   if (artifact === undefined || artifact.captureStatus !== "ok" || artifact.truncated) return null;
   const read = readVerifiedArtifact(root, artifact);
   if (!read.ok) return null;
   const snapshot = parseBaseTreeSnapshot(read.content.toString("utf8"));
-  return snapshot === null || snapshot.run !== run ? null : snapshot.entries;
+  if (!snapshot || snapshot.run !== run || (expected && (snapshot.repo !== expected.repo || snapshot.base !== expected.base))) return null;
+  return snapshot.entries;
 }
 
 /** What a look at the checkout found: changed, deleted and new files together; null when it could not look. */
-async function changedFileCount(worktree: string, base: BaseEntries): Promise<number | null> {
+async function changedFiles(worktree: string, base: BaseEntries) {
   const seen = await observeWorktree(worktree, base, { ...PEEK_LIMITS, deadlineMs: 1_500 });
   if (!seen.ok) return null;
-  return seen.rows.filter(one => one.kind === "changed" || one.kind === "deleted").length + seen.newPaths.length;
+  const tracked = seen.rows.filter(one => one.kind === "changed" || one.kind === "deleted");
+  return { count: tracked.length + seen.newPaths.length,
+    files: [...tracked.filter(one => one.detail !== "could not be read just now").map(one => one.path), ...seen.newPaths] };
 }
 
 export type AgentPulseState = {
@@ -171,9 +175,28 @@ export type AgentPulseState = {
   status: string | null;
   base: BaseEntries | null | undefined;
   looking: boolean;
+  earlierBase?: { task: string; repo: string; base: string };
   tasks?: LiveRecorderOptions["tasks"];
   flush?: () => void;
 };
+
+/** A resumed branch may already contain changes. Reuse its family's verified starting tree when available. */
+export function startBranchWatch(store: Store, state: AgentPulseState, task: string, repo: string, base: string, head: string, now: Date): void {
+  if (base !== head) state.earlierBase = { task, repo, base };
+  try { noteBranchFiles(store, state.run, state.attemptKey, [], now); } catch { /* advisory, retry on the first pulse */ }
+}
+
+function earlierEntries(store: Store, state: AgentPulseState): BaseEntries | null {
+  const earlier = state.earlierBase;
+  if (!earlier) return null;
+  const family = store.revisionAncestryStatus(earlier.task);
+  if (family.problem) return null;
+  const prior = store.handle.prepare(`SELECT r.id FROM task_ref t JOIN run r ON r.task_ref=t.id
+    WHERE t.backend='built-in' AND t.repo=? AND t.external_id IN (SELECT value FROM json_each(?))
+      AND r.role='builder' AND r.base_revision=? AND r.id<? ORDER BY r.id LIMIT 1`)
+    .get(earlier.repo, JSON.stringify(family.chain), earlier.base, state.run);
+  return prior ? baseEntriesOf(store, state.root, Number(prior["id"]), earlier) : null;
+}
 
 type LiveCursor = { gen: string; keys: KeyState; ids?: [string, number][] };
 type Step = Extract<LiveRecord, { k: "step" }>;
@@ -375,13 +398,15 @@ export function pulseAgentBoard(store: Store, state: AgentPulseState, now: Date,
   try { markStuck(store, state.run, state.attemptKey, now); } catch { /* the next beat */ }
   if (state.looking) return;
   if (state.base === undefined) {
-    try { state.base = baseEntriesOf(store, state.root, state.run); } catch { state.base = null; }
+    try { state.base = earlierEntries(store, state) ?? baseEntriesOf(store, state.root, state.run); } catch { state.base = null; }
   }
   const base = state.base;
-  if (base === null) return;
   state.looking = true;
-  void changedFileCount(state.worktree, base)
-    .then(count => { if (count !== null) noteDiff(store, state.run, state.attemptKey, count, now); })
+  void (base === null ? Promise.resolve(null) : changedFiles(state.worktree, base))
+    .then(result => {
+      if (result) noteDiff(store, state.run, state.attemptKey, result.count, now);
+      noteBranchFiles(store, state.run, state.attemptKey, result?.files ?? [], now);
+    })
     .catch(() => { /* the next beat looks again */ })
     .finally(() => { state.looking = false; });
 }

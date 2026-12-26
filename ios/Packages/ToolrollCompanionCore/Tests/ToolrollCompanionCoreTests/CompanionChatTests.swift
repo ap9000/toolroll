@@ -808,6 +808,20 @@ func directCardDecoding() throws {
     #expect(try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"threadId":"chat"}}"#).direct?.threadId == "chat")
     let diff = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[{"file":0,"path":"a","meta":[],"hunks":[]}],"truncated":false}"#.utf8))
     #expect(diff.files.first?.path == "a")
+    let later = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[],"truncated":false}"#.utf8))
+    var book = CompanionChatBook(machineId: "test", deviceId: "phone")
+    let quote = "a:4\n```\nold\n```\n"
+    let message = quote + "Keep this."
+    book.setDraft(message, for: "direct:chat")
+    book.rememberQuote(quote, diff: diff, thread: "chat")
+    let restored = try JSONDecoder().decode(CompanionChatBook.self, from: JSONEncoder().encode(book))
+    #expect(restored.checkingQuotes(in: message, thread: "chat", latest: diff) == message)
+    #expect(restored.checkingQuotes(in: message, thread: "another", latest: later) == message)
+    let marked = restored.checkingQuotes(in: message, thread: "chat", latest: later)
+    #expect(marked != message && marked.hasSuffix(message))
+    #expect(restored.checkingQuotes(in: marked, thread: "chat", latest: later) == marked)
+    book.setDraft("", for: "direct:chat")
+    #expect(book.directQuotes?["chat"] == nil)
 }
 
 @Test("Only visible running chats poll, using the latest version through unchanged replies")

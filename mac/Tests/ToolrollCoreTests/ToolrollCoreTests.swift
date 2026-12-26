@@ -1142,6 +1142,12 @@ struct ToolrollCoreTests {
         #expect(thread.ships.count == 1)
         #expect(thread.ships[0].canCancel == true)
         #expect(thread.room == "direct-chat:a1b2c3d4e5f64789abcd0123456789ab")
+
+        let failed = DirectChatTurnDTO(id: String(repeating: "b", count: 32), seq: 2, userPrompt: "Check totals",
+                                       status: "failed", assistantText: "", failedPatch: "+Round once", createdAt: "now")
+        let reply = try #require(AgentChatThread.messagesFromTurns([failed]).last)
+        #expect(reply.isError && !reply.text.isEmpty)
+        #expect(reply.failedPatch == failed.failedPatch)
     }
 
     @Test("A cancel names the newest run, not the live one: a queued task with a finished run has no live run")

@@ -196,6 +196,7 @@ const PATH_TYPE_NAMES = {
   "responses.taskResult.report#ok=true.followUps[]": { rust: "TaskResultReportFollowUp", swift: "TaskResultReportFollowUp" },
   "responses.taskResult.report#ok=true.shots[]": { rust: "TaskResultReportShot", swift: "TaskResultReportShot" },
   "responses.taskResult.handoff": { rust: "TaskResultHandoff", swift: "TaskResultHandoff" },
+  "responses.taskResult.proof[]": { rust: "ResultCheckRow", swift: "ResultCheckRow" },
   "responses.taskResult.screenshots[]": { rust: "TaskResultScreenshot", swift: "TaskResultScreenshot" },
 
   // Sign-in, refusals, handshake
@@ -218,6 +219,7 @@ const PATH_TYPE_NAMES = {
   "responses.agents.agents[].build": { rust: "AgentBuildUse", swift: "AgentBuildUse" },
   "responses.agents.firstTask": { rust: "FirstTask", swift: "FirstTaskAgent" },
   "responses.models": { rust: "ModelsRead", swift: "ModelsReadResponse" },
+  "responses.models.reviewSuggestion": { rust: "ReviewSuggestion", swift: "ReviewSuggestion" },
   "responses.models.roles[]": { rust: "ModelRole", swift: "ModelRoleSummary" },
   "responses.models.roles[].choices[]": { rust: "ModelChoice", swift: "ModelChoice" },
   "responses.models.roles[].choices[].models[]": { rust: "ModelOption", swift: "ModelOption" },
@@ -299,6 +301,10 @@ const PATH_TYPE_NAMES = {
   "responses.termStarted#ok=true.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatStarted": { rust: "DirectChatStarted", swift: "DirectChatStartedResponse", kind: "ok_union" },
   "responses.directChatStarted#ok=true.queuedFollowUp": { rust: "DirectChatQueuedFollowUp", swift: "DirectChatQueuedFollowUp" },
+  "responses.directChatDetail.providerCapabilities": { rust: "DirectChatProviderCapabilities", swift: "DirectChatProviderCapabilities" },
+  "responses.directChatDetail.providerCapabilities.commands[]": { rust: "ProviderCommandCapability", swift: "ProviderCommandCapability" },
+  "responses.directChatDetail.providerCapabilities.skills[]": { rust: "ProviderCommandCapability", swift: "ProviderCommandCapability" },
+  "responses.directChatDetail.providerCapabilities.models[]": { rust: "ProviderModelCapability", swift: "ProviderModelCapability" },
   "responses.directChatDetail.slashCommands[]": { rust: "DirectChatSlashCommand", swift: "DirectChatSlashCommand" },
   "responses.directChatStarted#ok=true.slashCommand": { rust: "DirectChatSlashReceipt", swift: "DirectChatSlashReceipt" },
   "responses.directChatMutated": { rust: "DirectChatMutated", swift: "DirectChatMutatedResponse", kind: "ok_union" },

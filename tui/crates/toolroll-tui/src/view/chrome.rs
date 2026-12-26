@@ -552,6 +552,11 @@ pub(super) fn card_lines(
             dim(),
         )),
     ];
+    if let Some(line) = &item.file_overlap {
+        for piece in wrap(line, w.saturating_sub(2).max(10)) {
+            out.push(Line::from(Span::styled(format!("  {piece}"), dim())));
+        }
+    }
     // Waiting to try again: why, and when, wrapped whole under the card.
     if let Some(wait) = &item.waiting {
         for piece in wrap(&waiting_words(wait, app.now), w.saturating_sub(2).max(10)) {

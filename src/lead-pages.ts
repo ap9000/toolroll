@@ -39,7 +39,7 @@ export function recordReplyPage(store: Store, turn: number, repo: string, projec
     ON CONFLICT(turn, project, slug) DO UPDATE SET
       action=CASE WHEN action='Created' OR (excluded.action='Attached' AND action LIKE 'Updated%') THEN action ELSE excluded.action END,
       at=excluded.at, digest=excluded.digest, options=excluded.options, revision=revision+1 RETURNING id`)
-    .get(repo, project, page.slug, action, "Lead", at, pending ? "pending:" + page.digest : page.digest, Number(pageOptions(page.body).length > 0), turn);
+    .get(repo, project, page.slug, action, "Lead", at, pending ? "pending:" + page.digest : page.digest, Number(pageOptions(page.body, page.frontmatter.genre).length > 0), turn);
   return row && Number(row["id"]);
 }
 
@@ -125,7 +125,7 @@ export function replyPages(store: Store, person: string, repos: readonly string[
     seen.set(key, read);
     if (!read.ok) return { id, deleted: read.status === 404 };
     const { frontmatter: meta, body, digest } = read.page;
-    const options = pageOptions(body).map(o => ({ key: o.key, title: clean(o.title, 48) }));
+    const options = pageOptions(body, meta.genre).map(o => ({ key: o.key, title: clean(o.title, 48) }));
     const entry = now && journal(store, id, now, digest);
     return { id, project, slug, actor, at, undo: entry?.undo ? undefined : entry?.token,
       undone: entry?.undo ? true : undefined, latest: !!row.latest, digest, genre: meta.genre, status: meta.status,

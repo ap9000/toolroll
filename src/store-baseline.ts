@@ -42,10 +42,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 238;
+export const BASELINE_SCHEMA_VERSION = 239;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "65b7b205db074e6a46bb777318a895586c08c620012f276405875844fe93223f";
+export const BASELINE_SHAPE_SHA256 = "32e090ea1fac42024b6ace5a8650a68c6d34936016e5fd36771185a162b31086";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -1540,7 +1540,7 @@ CREATE TRIGGER decision_change_no_delete BEFORE DELETE ON decision_change BEGIN 
 CREATE TRIGGER project_decision_no_delete BEFORE DELETE ON project_decision BEGIN SELECT RAISE(ABORT,'Decisions are retired, never deleted'); END;
 CREATE VIRTUAL TABLE memory_search USING fts5(kind UNINDEXED, ref UNINDEXED, repo UNINDEXED, scope UNINDEXED, title, body, tokenize='unicode61');
 CREATE TABLE memory_session (
- id TEXT PRIMARY KEY, repo TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('claude','codex','lead','crew')),
+ id TEXT PRIMARY KEY, repo TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('claude','codex','gemini','lead','crew')),
  source TEXT NOT NULL, seen_at TEXT NOT NULL, surface TEXT NOT NULL, trace_sha TEXT NOT NULL,
  analyzed_at TEXT, verdict TEXT, problem TEXT
 );

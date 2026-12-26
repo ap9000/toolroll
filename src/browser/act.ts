@@ -118,7 +118,20 @@ const OUTCOMES: readonly ApprovalOutcome[] = ["approved", "vote", "approved-not-
  */
 export async function postInPlace(snapshot: Pick<ApprovalSnapshot, "action" | "digest" | "rebuild"> & { note?: string }, csrf: string, nonce: string,
   fetcher: typeof fetch = fetch): Promise<InPlaceAnswer> {
+  return sendApproval(snapshot, csrf, nonce, null, fetcher);
+}
+
+/** Only the isolated confirmation document can submit a typed proof. Never send it to a supplied URL. */
+export function postConfirmedPlan(snapshot: ApprovalSnapshot, csrf: string, nonce: string, token: string): Promise<InPlaceAnswer> {
+  if (!token || snapshot.action !== `/t/${encodeURIComponent(snapshot.taskId)}/approve` || snapshot.sheet?.digest !== snapshot.digest
+    || approvalAsk(snapshot.kind, snapshot.facts) !== "password") return Promise.resolve({ kind: "elsewhere" });
+  return sendApproval(snapshot, csrf, nonce, token, fetch);
+}
+
+async function sendApproval(snapshot: Pick<ApprovalSnapshot, "action" | "digest" | "rebuild"> & { note?: string }, csrf: string, nonce: string,
+  token: string | null, fetcher: typeof fetch): Promise<InPlaceAnswer> {
   const body = new URLSearchParams({ csrf, nonce, digest: snapshot.digest });
+  if (token !== null) body.set("token", token);
   if (snapshot.rebuild !== null) body.set("rebuild", snapshot.rebuild);
   const note = snapshot.note?.trim() ?? "";
   if (note !== "") body.set("note", note);

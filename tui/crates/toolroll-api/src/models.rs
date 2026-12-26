@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "8e02743e9660bda63d340e036a15729a31fc57b4e5c2e734d117bef778c1b737";
+    "cdba59d8fde7deb7a8d347592717608eda29f1501a3b87786adbadae5f4d6cc9";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -492,6 +492,8 @@ pub struct WorkRowMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub id: String,
     pub title: String,
     pub href: String,
@@ -584,10 +586,12 @@ pub struct TaskStepModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Agent {
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_change: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -847,6 +851,8 @@ pub struct StepMovedToRoadmap {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_overlap: Option<String>,
     pub version: u32,
     pub task: StepTask,
     pub chain: String,
@@ -1076,6 +1082,14 @@ pub struct TaskResultScreenshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ResultCheckRow {
+    pub label: String,
+    pub result: String,
+    pub artifact: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskResult {
     pub version: u32,
     pub task: String,
@@ -1088,6 +1102,12 @@ pub struct TaskResult {
     pub report: Option<TaskResultReport>,
     pub handoff: Option<TaskResultHandoff>,
     pub screenshots: Vec<TaskResultScreenshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Vec<ResultCheckRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_screens: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1224,6 +1244,15 @@ pub struct AgentsRead {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReviewSuggestion {
+    pub provider: String,
+    pub model: String,
+    pub words: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelOption {
     pub value: String,
     pub label: String,
@@ -1261,6 +1290,8 @@ pub struct AgentPreset {
 pub struct ModelsRead {
     pub version: u32,
     pub can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_suggestion: Option<ReviewSuggestion>,
     pub digest: String,
     pub problem: Option<String>,
     pub roles: Vec<ModelRole>,
@@ -1831,6 +1862,8 @@ pub struct DirectChatTurn {
     pub status: String,
     pub assistant_text: String,
     pub error_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_patch: Option<String>,
     pub created_at: String,
     pub finished_at: Option<String>,
     pub usage: Option<DirectChatUsage>,
@@ -1890,6 +1923,43 @@ pub struct DirectChatSlashCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderCommandCapability {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in_terminal: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderModelCapability {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatProviderCapabilities {
+    pub provider: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<ProviderModelCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<ProviderCommandCapability>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurboScope {
     pub id: String,
@@ -1939,6 +2009,8 @@ pub struct DirectChatDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<Vec<DirectChatSlashCommand>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_capabilities: Option<DirectChatProviderCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardrails: Option<DirectChatGuardrails>,
 }
 
@@ -1952,6 +2024,8 @@ pub struct DirectChatSlashReceipt {
     pub opens_in_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

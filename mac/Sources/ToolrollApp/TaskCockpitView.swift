@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import struct ToolrollRoadmapUI.ResultProofLine
 import ToolrollSharedUI
 
 private struct TaskEvidenceShotPreview: Identifiable, Equatable {
@@ -225,6 +226,9 @@ public struct TaskCockpitView: View {
                     HairlineDivider()
                 }
 
+                if let overlap = store.stepCards?.fileOverlap ?? row.fileOverlap {
+                    Text(verbatim: overlap).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let overview = store.taskOverview,
                    overview.taskId == row.id,
                    question(of: row) == nil,
@@ -259,6 +263,9 @@ public struct TaskCockpitView: View {
                                 .id("living-overview-card")
                         }
 
+                        if let client = store.client, let run = store.stepCards?.review?.run ?? store.taskResult?.run {
+                            ResultProofLine(client: client, task: row.id, run: run)
+                        }
                         if let result = store.taskResult, let report = result.report {
                             scoutReportSection(row: row, result: result, report: report)
                                 .id("review-card")
@@ -2475,7 +2482,7 @@ public struct TaskCockpitView: View {
                             Text("· \(step.label)\(step.agent.map { " · \($0.displayLabel)" } ?? "")")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
+                                .lineLimit(step.agent?.modelChange == nil ? 1 : nil)
                         }
                         if let runId = selectedRunId {
                             Text("Run #\(runId)")
@@ -2674,6 +2681,7 @@ public struct TaskCockpitView: View {
     }
 
     private func stepAgentName(_ agent: StepAgent) -> String {
+        if let change = agent.modelChange { return change }
         let provider = AgentChatProvider(rawValue: agent.provider)
         guard let model = agent.model, !model.isEmpty else { return store.agentName(for: provider) }
         return store.directChatModelLabel(provider: provider, modelId: model)

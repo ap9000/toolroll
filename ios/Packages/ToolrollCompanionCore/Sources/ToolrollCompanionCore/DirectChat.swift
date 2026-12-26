@@ -65,6 +65,7 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
     public let receipt: String?
     public let prompt: String
     public let reply: String
+    public let failedPatch: String?
     public let problem: String?
     public let retryable: Bool?
     public let status: String
@@ -77,6 +78,7 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
         receipt: String? = nil,
         prompt: String,
         reply: String,
+        failedPatch: String? = nil,
         problem: String? = nil,
         retryable: Bool? = nil,
         status: String = "completed",
@@ -88,6 +90,7 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
         self.receipt = receipt
         self.prompt = prompt
         self.reply = reply
+        self.failedPatch = failedPatch
         self.problem = problem
         self.retryable = retryable
         self.status = status

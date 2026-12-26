@@ -8,6 +8,8 @@
  * task's facts, never the whole Work projection or the task page); the diff reads the sealed patch and parses only the
  * file asked for, so the 2 MB result document is never built for a terminal.
  */
+import { fileOverlapOf } from "./file-overlap.js";
+import { displayRuns, type DisplayRun } from "./run-model.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { agentSaidOf, movedToRoadmapOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
@@ -31,6 +33,7 @@ import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { prefetchResultRuns } from "./work-index.js";
 import { workReadsOf } from "./work-reads.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
+import { resultProof } from "./result-proof.js";
 import { parseReviewDiff, proofBundleView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -38,7 +41,7 @@ import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff,
 import { agentSetupOf, agentUsesOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection, type AgentUseFacts } from "./agent-detect.js";
 import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
-import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
+import { cleanLiveText, HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
@@ -84,7 +87,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   const reads = workReadsOf(store), reader = reads?.store ?? store;
   const ref = reader.lookupRef(current.id);
   const scope = reader.getScope(current.id);
-  const runs = ref === null ? [] : reader.runsFor(ref.id);
+  const runs = ref === null ? [] : displayRuns(store, reader.runsFor(ref.id));
   // Each version contributes one result to the assignment. Read their ledger entries in one
   // pass, as on Work, instead of scanning the ledger separately for every check and follow-up.
   if (reads) prefetchResultRuns(store, family.versions.flatMap(version => {
@@ -165,6 +168,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     chain: justCode ? "just-code" : "plan-first",
     // A moved or cancelled task keeps its own headline.
     headline: movedMeta !== null ? movedToRoadmapLabel(movedMeta.itemId) : current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
+    ...(live && !movedMeta ? fileOverlapOf(store, live.id) : {}),
     liveRun: movedMeta !== null ? null : live?.id ?? null,
     // The newest run of this task, live or finished: what a cancel names as the build it showed (store.cancelTask).
     latestRun: runs.reduce<number | null>((max, run) => max === null || run.id > max ? run.id : max, null),
@@ -382,11 +386,12 @@ export function waitingForTasks(store: Store, taskIds: readonly string[], now: D
 }
 
 /** Who ran a step's latest run, when its runs started and ended, and their cost together (an API-key run's priced spend, reported-usage.ts shownRunCostUsd). Runs are newest first. */
-export function runFacts(runs: readonly Run[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
+export function runFacts(runs: readonly DisplayRun[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
   const latest = runs[0] ?? null;
   const costs = runs.map(shownRunCostUsd).filter((one): one is number => typeof one === "number" && Number.isFinite(one));
   return {
-    agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null },
+    agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null,
+      ...(latest.modelChange && { modelChange: latest.modelChange.line }) },
     startedAt: runs.at(-1)?.startedAt ?? null,
     latestStartedAt: latest?.startedAt ?? null,
     finishedAt: latest?.finishedAt ?? null,
@@ -545,7 +550,7 @@ const CONTEXT_LINE_CHARS = 2_000;
  * ("d" alongside "kty", "crv" or "n": a JWK is often spread over many lines, so this looks at the whole file).
  */
 function keyMaterialIn(content: string): boolean {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content) || /PuTTY-User-Key-File-\d+:/.test(content)) return true;
+  if (holdsPrivateKey(content)) return true;
   if (/\b(?:aws_secret_access_key|SecretAccessKey)\b["']?\s*[=:]/i.test(content)) return true;
   return /"d"\s*:\s*"[^"]{8,}"/.test(content) && /"(?:kty|crv|n)"\s*:/.test(content);
 }
@@ -620,7 +625,7 @@ export function resultDiffContextOf(store: Store, evidenceRoot: string, taskId: 
 }
 
 /** `GET /t/<task>/result[?run=<id>]`: the task's human-readable verified deliverable (scout report, builder handoff, and verified screenshots). */
-export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFamily, run: Run | null): TaskResult {
+export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFamily, run: Run | null, now = new Date()): TaskResult {
   const ref = store.lookupRef(family.current.id);
   const deliverable: "code" | "report" = ref?.deliverable === "report" || run?.role === "scout" ? "report" : "code";
   if (run === null) return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: null, role: null, outcome: null, verdict: null, summary: null, report: null, handoff: null, screenshots: [] };
@@ -677,17 +682,19 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
     notDone: handoffView.report.notDone,
     risks: handoffView.report.risks,
   };
-  const proof = proofBundleView(store, run, artifacts, evidenceRoot);
+  const proof = proofBundleView(store, run, artifacts, evidenceRoot, false);
   const screenshots = (proof?.screenshots ?? [])
-    .filter(one => one.problem === null)
+    .filter(one => one.problem === null && artifacts.some(file => file.id === one.artifactId && !file.truncated && file.captureStatus !== "failed"))
     .map(one => ({
       caption: one.caption,
       path: one.path,
       url: `/r/${run.id}/evidence/${one.artifactId}`,
     }));
+  const unavailableScreens = (proof?.uncapturedScreenshots.length ?? 0) + (proof?.screenshots.length ?? 0) - screenshots.length;
   const verdictRow = store.proofVerdictFor(run.id);
   const summary = (report !== null && report.ok ? report.summary : null) ?? handoff?.conclusion ?? null;
-  return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots };
+  return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots,
+    ...resultProof(store, evidenceRoot, run, artifacts, now), ...(unavailableScreens ? { unavailableScreens } : {}) };
 }
 
 /** An agent's setup as the agents read says it: Toolroll's own commands (agent-detect.ts AGENT_SETUP). */
@@ -850,17 +857,32 @@ function agentChoicesOf(store: Store, taskId: string, ref: ReturnType<Store["loo
  * it couldn't be read, in words. */
 export type ThreadChanges = { ok: true; patch: string; truncated: boolean } | { ok: true; none: true } | { ok: false; message: string };
 
-/** A thread's patch as shown: every line cleaned (controls, escapes, bidi out) and anything that looks like a key hidden,
- * as the live view hides one: a changed or context line (inside a private key block every line), a hunk header's
- * function context (git copies a line of the file there; the header keeps only its numbers), and any other metadata
- * line. A file's own header lines (`diff --git`, `---`, `+++`) are read by position, never mistaken for a hunk's
- * `---`/`+++` lines. */
-export function shownPatch(text: string): string {
-  let inKey = false, inHunk = false;
-  return text.replace(/\r\n/g, "\n").split("\n").map(line => {
+// Either end can be the only marker in a partial diff. PuTTY has no END line.
+const KEY_MARK = /(?:-----|---- )(?:BEGIN|END)[ \t][A-Z0-9 \t]*PRIVATE[ \t]KEY|PuTTY-User-Key-File|Private-(?:Lines|MAC):|\[redacted: (?:putty-)?private-key detected/i;
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/u;
+// Old caches erased the diff sign along with the marker. A signed hidden line still identifies just one line.
+const holdsPrivateKey = (text: string) => KEY_MARK.test(text) || text.includes(HIDDEN_KEY_BLOCK)
+  || (text.includes(HIDDEN_LINE) && text.split(/\r?\n/).includes(HIDDEN_LINE));
+
+/** Check complete sections before either the display limit or hunk cleanup can remove the only marker. */
+function hideKeyFiles(raw: string): string {
+  if (!holdsPrivateKey(raw) && !CONTROLS.test(raw)) return raw;
+  return raw.split(/(?<=\n)(?=diff --git )/).map(file => {
+    const hidden = holdsPrivateKey(file) || (CONTROLS.test(file) && file.split("\n").some(line => CONTROLS.test(line) && holdsPrivateKey(cleanLiveText(line))));
+    return hidden ? "diff --git a/[key hidden] b/[key hidden]\n" : file;
+  }).join("");
+}
+
+// A change entirely inside a key may include neither marker.
+const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
+
+/** Hide key files before any limit, then clean the remaining lines, preserving diff signs and hunk numbers. */
+export function shownPatch(text: string, bound: (patch: string) => string = patch => patch): string {
+  let inHunk = false;
+  return bound(hideKeyFiles(text)).replace(/\r\n/g, "\n").split("\n").map(line => {
     // A file's own header names its paths: one that looks like a key is replaced by a marker, the line kept whole.
     if (line.startsWith("diff --git ")) {
-      inHunk = false; inKey = false;
+      inHunk = false;
       return keyShaped(line) ? `diff --git a/${HIDDEN_NAME} b/${HIDDEN_NAME}` : cleanLiveText(line);
     }
     const named = inHunk ? null : /^(---|\+\+\+) (.*)$/.exec(line);
@@ -869,20 +891,15 @@ export function shownPatch(text: string): string {
     if (hunk !== null) {
       inHunk = true;
       const context = hunk[2]!;
-      return PRIVATE_KEY_MARK.test(context) || PRIVATE_KEY_MARK.test(cleanLiveText(context)) || keyShaped(context) ? hunk[1]! : cleanLiveText(line);
+      return keyShaped(context) || keyBody(cleanLiveText(context)) ? hunk[1]! : cleanLiveText(line);
     }
     const marker = inHunk && /^[-+ ]/.test(line) ? line[0]! : "";
     const body = marker === "" ? line : line.slice(1);
     const seen = cleanLiveText(body);
-    if (marker !== "" && (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(body) || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(seen))) inKey = true;
-    const hide = (marker !== "" && inKey) || keyShaped(body);
-    if (marker !== "" && (/-----END [A-Z ]*PRIVATE KEY-----/.test(body) || /-----END [A-Z ]*PRIVATE KEY-----/.test(seen))) inKey = false;
-    return hide ? `${marker}${HIDDEN_LINE}` : `${marker}${seen}`;
+    return keyShaped(body) || keyBody(seen) ? `${marker}${HIDDEN_LINE}` : `${marker}${seen}`;
   }).join("\n");
 }
 
-/** A private key block's first or last line. */
-const PRIVATE_KEY_MARK = /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/;
 /** Said in place of a file name that looks like a key. */
 const HIDDEN_NAME = "[a name was hidden]";
 /** A thread's file name as shown: cleaned, or hidden when it looks like a key. */
@@ -898,7 +915,7 @@ export function threadDiffOf(thread: string, turn: number, changes: ThreadChange
   // branch commits what the agent left once its agent has stopped (stranger 17).
   if ("none" in changes && seen.edited === true) return empty("The agent has uncommitted edits. Ask it to commit them, or end the thread and save it as a branch: that saves them too.");
   if ("none" in changes) return empty("No committed changes yet. Ask the agent to commit its work: Ship sends committed work only.");
-  const files = patchFiles(changes.patch).map((text, index) => changedFile(text, index, shownName));
+  const files = patchFiles(hideKeyFiles(changes.patch)).map((text, index) => changedFile(text, index, shownName));
   if (files.length === 0) return empty("No committed changes yet. Ask the agent to commit its work: Ship sends committed work only.");
   return { version: ENGINE_API_VERSION, task: thread, run: turn, totals: null, files, patchTruncated: changes.truncated, problem: null };
 }
@@ -947,8 +964,8 @@ const isSafeRelPath = (rel: string): boolean =>
     && !rel.split("/").some(part => part === ".." || part === "." || part === "");
 
 /** Redact every line flagged by `scanPatchForSecrets` on top of `shownPatch`'s key-block & keyShaped filter. */
-function redactLivePatch(rawPatch: string): string {
-  const cleaned = shownPatch(rawPatch);
+export function redactLivePatch(rawPatch: string, bound?: (patch: string) => string): string {
+  const cleaned = shownPatch(rawPatch, bound);
   const hits = scanPatchForSecrets(cleaned);
   if (hits.length === 0) return cleaned;
   const byLine = new Map(hits.map(hit => [hit.line - 1, hit.name] as const));
@@ -974,7 +991,9 @@ function untrackedFilePatch(worktreeReal: string, rel: string, remainingBytes: n
     if (!stats.isFile()) return null;
     const cap = Math.min(LIVE_DIFF_UNTRACKED_FILE_CAP, Math.max(0, remainingBytes));
     if (cap <= 0) return null;
-    const toRead = Math.min(stats.size, cap + 1);
+    // A prefix cannot rule out a key marker in the unread tail.
+    if (stats.size > cap) return { patch: "", truncated: true };
+    const toRead = stats.size;
     const buf = Buffer.alloc(toRead);
     let got = 0;
     while (got < toRead) {
@@ -982,16 +1001,14 @@ function untrackedFilePatch(worktreeReal: string, rel: string, remainingBytes: n
       if (n <= 0) break;
       got += n;
     }
-    const slice = buf.subarray(0, got);
-    if (slice.includes(0)) return null; // binary file skipped
-    const truncated = stats.size > cap || got > cap;
-    const bounded = truncated ? slice.subarray(0, cap) : slice;
+    if (got !== toRead || fstatSync(fd).size !== got) return { patch: "", truncated: true };
+    if (buf.includes(0)) return null; // binary file skipped
     let text: string;
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bounded); } catch { return null; }
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { return null; }
     const normalized = text.replace(/\r\n/g, "\n");
     const lines = normalized === "" ? [] : normalized.endsWith("\n") ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
     if (lines.length === 0) {
-      return { patch: `diff --git a/${rel} b/${rel}\nnew file mode 100644\n--- /dev/null\n+++ b/${rel}`, truncated };
+      return { patch: `diff --git a/${rel} b/${rel}\nnew file mode 100644\n--- /dev/null\n+++ b/${rel}`, truncated: false };
     }
     return {
       patch: [
@@ -1002,7 +1019,7 @@ function untrackedFilePatch(worktreeReal: string, rel: string, remainingBytes: n
         `@@ -0,0 +1,${lines.length} @@`,
         ...lines.map(line => `+${line}`),
       ].join("\n"),
-      truncated,
+      truncated: false,
     };
   } catch {
     return null;
@@ -1063,24 +1080,14 @@ function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number): LiveDiff
         timeoutMs: LIVE_DIFF_TIMEOUT_MS, deadline, maxBuffer: LIVE_DIFF_PATCH_CAP + 65_536, binding: { repo },
       });
     }
-    let truncated = false;
-    let trackedPatch = "";
-    if (diffRes.status === 0) {
-      trackedPatch = diffRes.stdout;
-      if (Buffer.byteLength(trackedPatch, "utf8") > LIVE_DIFF_PATCH_CAP) {
-        truncated = true;
-        trackedPatch = Buffer.from(trackedPatch, "utf8").subarray(0, LIVE_DIFF_PATCH_CAP).toString("utf8");
-        const lastNl = trackedPatch.lastIndexOf("\n");
-        if (lastNl > 0) trackedPatch = trackedPatch.slice(0, lastNl);
-      }
-    } else if (diffRes.stdout.length > 0) {
-      truncated = true;
-      trackedPatch = diffRes.stdout.slice(0, LIVE_DIFF_PATCH_CAP);
-    } else {
+    let truncated = diffRes.status !== 0;
+    if (truncated && !diffRes.stdout) {
       return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "Couldn't read the run's live diff." });
     }
+    // When git itself stopped early, only the sections before the last one are complete.
+    const trackedPatch = truncated ? diffRes.stdout.slice(0, diffRes.stdout.lastIndexOf("\ndiff --git ") + 1) : diffRes.stdout;
     const untracked = untrackedPathsFromStatus(status.stdout);
-    let filesTruncated = untracked.length > LIVE_DIFF_UNTRACKED_MAX_FILES;
+    let filesTruncated = truncated || untracked.length > LIVE_DIFF_UNTRACKED_MAX_FILES;
     const parts: string[] = trackedPatch.trim() === "" ? [] : [trackedPatch.replace(/\n$/, "")];
     let usedBytes = Buffer.byteLength(trackedPatch, "utf8");
     for (const rel of untracked.slice(0, LIVE_DIFF_UNTRACKED_MAX_FILES)) {
@@ -1088,12 +1095,16 @@ function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number): LiveDiff
       if (remaining < 256) { truncated = true; filesTruncated = true; break; }
       const added = untrackedFilePatch(worktreeReal, rel, remaining);
       if (added === null) continue;
-      if (added.truncated) truncated = true;
+      if (added.truncated) { truncated = true; filesTruncated = true; continue; }
       parts.push(added.patch);
       usedBytes += Buffer.byteLength(added.patch, "utf8") + 1;
     }
-    const combined = parts.join("\n");
-    const redacted = combined === "" ? "" : redactLivePatch(combined);
+    let redacted = redactLivePatch(parts.join("\n"));
+    if (Buffer.byteLength(redacted) > LIVE_DIFF_PATCH_CAP) {
+      truncated = true;
+      const prefix = Buffer.from(redacted).subarray(0, LIVE_DIFF_PATCH_CAP);
+      redacted = prefix.subarray(0, prefix.lastIndexOf(10) + 1).toString("utf8");
+    }
     return storeCache({ at: nowMs, worktree, patch: redacted, truncated, filesTruncated, problem: null });
   } catch {
     return storeCache({ at: nowMs, worktree, patch: "", truncated: false, filesTruncated: false, problem: "Couldn't read the run's live changes right now." });

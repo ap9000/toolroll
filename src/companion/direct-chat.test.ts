@@ -212,6 +212,35 @@ test("ordinary session and pid instructions start and retry without revealing id
   const read = await call("read", { threadId });
   expect(read).toMatchObject({ turns: [{ prompt, retryable: true, reply: expect.stringContaining(prompt) }] });
   for (const id of ids) expect(JSON.stringify(read)).not.toContain(id.split(/[ =]/).at(-1));
+  store.handle.prepare("UPDATE direct_chat_thread SET provider='claude' WHERE id=?").run(String(threadId));
+  store.handle.prepare("UPDATE direct_chat_turn SET status='interrupted' WHERE thread_id=?").run(String(threadId));
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
+});
+
+test("Direct Chat on a paired phone keeps the interrupted Claude reply after switching agents", async () => {
+  const owner = phone.accountName;
+  const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: who.generation, requestId: "a".repeat(32),
+    repo, provider: "claude", modelId: "sonnet", prompt: "Check the rounding on refund totals" });
+  if (!made.ok) throw Error(made.error);
+  const threadId = made.thread.id;
+  writeDirectChatLogFixture(made.turn.logPath, [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Checking refunds." }] } })]);
+  custody.kill(made.turn.pid!);
+  host.reconcileRunningTurns();
+  const before = await call("read", { threadId });
+  expect(before).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
+  expect(host.switchModel({ owner, threadId, provider: "codex", modelId: "gpt-6-astra" })).toMatchObject({ ok: true, queued: false });
+  const live = { state: "interrupted", problem: expect.stringMatching(/safely/) };
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId, version: before["version"] })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
+  host.close();
+  host = new DirectChatHost(store, { stateRoot: host.stateRoot, custody });
+  direct = connect();
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
 });
 
 test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {
@@ -301,6 +330,10 @@ test("a private key in a changed file never reaches the phone", async () => {
     await show(["+PuTTY-User-Key-File-2: ssh-rsa", "+Private-Lines: 2", `+${body}`, `+${short}`]),
     await show([` ${body}`, `-${short}`, ` ${dashes}END OPENSSH PRIVATE KEY${dashes}`]),
     await show([`+${body}`], ` ${dashes}BEGIN PRIVATE KEY${dashes}`),
+    await show([`+${short}`], " PuTTY-User-Key-File-2: ssh-rsa"),
+    await show([`+${short}`, `-${dashes}END PGP PRIVATE KEY BLOCK${dashes}`]),
+    await show(["[a line was hidden]", `+${short}`]),
+    await show([`+${short}`, "+" + "word ".repeat(8100), "+Private-MAC: hidden"]),
     await show([` ${body}`, `+${body}`]),
   ]) {
     expect(shown).not.toContain("MIIEowIBAAK");
@@ -315,6 +348,21 @@ test("a private key in a changed file never reaches the phone", async () => {
   expect(cut).toContain('"truncated":true');
   expect(cut).toContain("word word");
   expect(cut).not.toContain("ghp_");
+
+  const chat = host.getThread(who.name, String(threadId))!;
+  const turn = chat.turns[0]!;
+  writeFileSync(join(chat.thread.clonePath, "notes.txt"), [
+    "Round once", "/private/notes", "pid 9876", ...Array(4400).fill("pid 1"),
+  ].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.txt"), [short, dashes + "END OPENSSH PRIVATE KEY" + dashes].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.pem"), [dashes + "BEGIN PRIVATE KEY" + dashes, short, dashes + "END PRIVATE KEY" + dashes].join("\n"));
+  writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "turn.failed", message: "Connection lost" })]);
+  custody.kill(turn.pid!);
+  host.reconcileRunningTurns();
+  const failed = await call("read", { threadId });
+  expect(failed).toMatchObject({ turns: [{ problem: expect.any(String), failedPatch: expect.stringContaining("+Round once") }] });
+  expect(JSON.stringify(failed)).not.toMatch(/shortLastKeyLine|private\/notes|pid 9876/);
+  expect(failed).toMatchObject({ turns: [{ truncated: true, failedPatch: expect.stringMatching(/\+\[private\]\n… \(diff truncated\)$/) }] });
 });
 
 test("cached changes, ownership, project visibility, secrets, normal send and six writes a minute", async () => {

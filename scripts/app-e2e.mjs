@@ -39,8 +39,8 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
-  watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 20, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  watch: { journeys: 7, about: "Follow the current step and plan on a running build" },
+  console: { journeys: 21, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 13, about: "What’s new, every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -270,6 +270,13 @@ const post = async (path, form, on = page) => {
   const answer = await on.request.post(`${base}${path}`, { form: { csrf: await csrfOf(on), ...form }, headers: await keyedHeaders(on, { accept: "application/json", origin: base }), maxRedirects: 0 });
   return { status: answer.status(), body: await answer.text() };
 };
+async function remoteCli(token, argv, expectedExit) {
+  const response = await fetch(`${base}/api/cli`, { method: "POST", redirect: "manual",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ argv: [...argv, "--json"] }) });
+  const reply = await response.json();
+  if (reply.exitCode !== expectedExit) throw new Error(`Remote ${argv[0]} exited with ${reply.exitCode}, expected ${expectedExit}.`);
+  return JSON.parse(reply.stdout);
+}
 /** A flow drawn from steps the way the canvas saves one. */
 async function newFlow(name, stages, start) {
   // Flows → New → a template's page: name it, then create what it previews.
@@ -707,6 +714,11 @@ await journey("console", SCRIPTED, "Sessions and API tokens: a read token made i
   const headers = { authorization: `Bearer ${token}` };
   const reads = await fetch(`${base}/ledger?format=json`, { headers, redirect: "manual" });
   if (reads.status !== 200) throw new Error(`a read with the token: ${reads.status}`);
+  // The console serves only the shop. Even an all-projects token cannot inspect its parent.
+  const outside = `thread:project:${w.root}`;
+  for (const argv of [["read", outside], ["wait", "--for", outside + ":idle", "--timeout", "0"]]) {
+    if ((await remoteCli(token, argv, 1)).reason !== "not-found") throw new Error(`Remote ${argv[0]} did not hide an outside thread.`);
+  }
   const writes = await fetch(`${base}/tasks/add`, { method: "POST", headers, body: new URLSearchParams({ title: "from a read token", repo }), redirect: "manual" });
   if (writes.status !== 403) throw new Error(`a read token filed work: ${writes.status}`);
   await page.goto(`${base}/settings/sessions`);
@@ -902,6 +914,20 @@ await journey("console", SCRIPTED, "Spend: API dollars, plan usage and unknown c
   // Leave nothing that could hold later checks' work back.
   cli(["budget", "remove", "--all", ...auth]);
   return { budget: "$500 a month" };
+});
+
+await journey("console", SCRIPTED, "Read a task and wait for its cancellation from the command line", [], async () => {
+  const id = "read-receipt-labels", title = "Clarify receipt labels";
+  cli(["task", "add", title, "--id", id, "--repo", repo, ...auth]);
+  cli(["task", "hold", id, "--reason", "Review the sample receipt first", ...auth]);
+  const text = cli(["read", "task", id, ...auth], { json: false });
+  if (!text.includes(title)) throw new Error("The task title is missing.");
+  const pending = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth], { ok: [2] });
+  if (pending.reason !== "timeout") throw new Error("A held task was reported as cancelled.");
+  cli(["task", "state", id, "cancelled", "--reason", "The receipt wording is already clear."]);
+  const settled = cli(["wait", "--for", `task:${id}:cancelled`, "--timeout", "0", ...auth]);
+  const saved = cli(["read", `task:${id}`, ...auth]);
+  if (settled.state !== "cancelled" || saved.task.id !== id || saved.state !== settled.state) throw new Error("The saved task and wait disagree.");
 });
 
 await journey("console", SCRIPTED, "The command line answers: the task list, the approvers, the project's check, and help", [], async () => {
@@ -1172,9 +1198,43 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   return { task: firstTask, plan: planned.plan, goal: scope.goal.slice(0, 160) };
 });
 
+// Scripted journey: Requested and reported model in the run record. The builder receives an
+// effort flag, but its init reports only a model. The CLI, native step and web must agree.
+async function checkRunModel(id, runId) {
+  const run = cli(["task", "show", id]).runs.find(one => one.id === runId);
+  const change = run?.modelChange;
+  if (!change?.reason || change.requestedModel !== run.model || change.requestedEffort !== buildEffort ||
+      change.reportedModel !== "claude-scripted" || "reportedEffort" in change) throw Error("Incorrect request or provider report");
+  const steps = await json(`/t/${encodeURIComponent(id)}/steps`);
+  const build = steps.cards.find(card => card.key === "build");
+  if (build.runs[0] !== runId || build.agent.modelChange !== change.line) throw Error("Build step shows a different run or model");
+  const record = page.locator("[data-task-outcome] #run-record").first();
+  const summary = record.locator("summary");
+  const original = page.viewportSize();
+  await summary.click();
+  try {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const agent = record.locator("dd").filter({ hasText: change.line });
+      await agent.waitFor();
+      const text = await agent.innerText();
+      if (![run.model, change.reportedModel, buildEffort, change.reason].every(part => text.includes(part))) throw Error("Incomplete model comparison");
+      if (await agent.evaluate(el => el.scrollWidth > el.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw Error("Run record overflows");
+      await agent.scrollIntoViewIfNeeded();
+      await shot(`scripted-run-model-${width}`);
+    }
+  } finally {
+    if (original) await page.setViewportSize(original);
+    await summary.click();
+  }
+}
+
 await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, and the result shows what changed on the task's own page; mark it complete", ["File a task in the console; the planner (Claude) drafts its scope; approve it with your password"], async () => {
   const run = await builtAndChecked(firstTask);
   if (w.scripted) {
+    const { inspectResultProof } = await import("./result-proof-journey.mjs");
+    try { await inspectResultProof(w, await alexPhone("dark"), firstTask, run.id); }
+    finally { await putPhoneDown(); }
     const call = w.provider.journal().find(entry => entry.role === "builder" && entry.rule === buildRule);
     if (!call || call.provider !== "claude" || call.effort !== buildEffort) throw Error(`The scripted builder received --effort ${call?.effort ?? "(missing)"}, expected ${buildEffort}`);
   }
@@ -1210,6 +1270,7 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   });
   if (!layout.titleClear || (!layout.tabsVisible && !layout.warnings)) throw new Error(`Result header: ${JSON.stringify(layout)}`);
   if (layout.phone && (!layout.sideBySide || layout.tap < 44)) throw new Error(`Phone check fact: ${JSON.stringify(layout)}`);
+  if (w.scripted) await checkRunModel(firstTask, run.id);
   const status = (await page.locator('[data-task-outcome] [data-task-status] [data-status-detail="checks"]').first().textContent()) ?? "";
   if (!/Passed/.test(status)) throw new Error(`the task's checks say: ${status.slice(0, 200)}`);
   const checks = "passed";
@@ -1532,6 +1593,39 @@ await journey("watch", SCRIPTED, "A blocker reaches the tile, task and push prev
     } finally { store.close(); }
     if (!bodies.some(body => body.startsWith("Blocked: waiting on CI token · ")) || bodies.some(body => /Work in progress/.test(body))) throw new Error(JSON.stringify(bodies));
     return { bodies };
+  }));
+
+await journey("watch", SCRIPTED, "CPU and memory follow a running agent", [], async () =>
+  watchBuild("watch-usage", [watchPlan(2), { status: JSON.stringify({ status: "working", intent: "Checking whether the refresh timer still runs after the last viewer leaves", item: 2 }) }, watchCommand], async (run, release) => {
+    const pane = cli(["peek", String(run)]).runs[0];
+    if (pane?.runId !== run || !Number.isFinite(pane.cpuPercent) || pane.cpuPercent < 0 || !(pane.rssBytes > 0)) throw new Error("Missing peek --json usage");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: width === 390 ? "dark" : "light", reducedMotion: "reduce" });
+      await page.goto(base + "/agents?view=live");
+      const usage = page.locator(`[data-live-tile="${run}"] [data-live-usage]`);
+      await usage.waitFor();
+      if (!/^\d+\.\d% CPU\s+\d+ MB$/.test(await usage.innerText()) ||
+          await usage.evaluate(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth)) throw new Error("Unreadable usage at " + width);
+      await shot(`watch-usage-${width}`);
+      // An older console can still supply the run without either measurement.
+      const plain = route => route.continue({ url: base + "/agents/live" });
+      const sampled = /\/agents\/live\?usage=1$/;
+      await page.route(sampled, plain);
+      try {
+        await page.reload();
+        await page.locator(`[data-live-tile="${run}"] [data-live-now]`).first().waitFor();
+        if (await usage.count()) throw new Error("Usage shown without a reading");
+      } finally { await page.unroute(sampled, plain); }
+      await page.reload();
+      await usage.waitFor();
+    }
+    release("end");
+    await until("the agent to finish", () => latestBuild("watch-usage")?.finished_at);
+    const tile = page.locator(`[data-live-tile="${run}"]:not([data-live-state="working"])`);
+    await tile.waitFor();
+    if (await tile.locator("[data-live-usage]").count() || cli(["peek", String(run)]).runs.length) throw new Error("Usage survived the run");
+    return { run };
   }));
 
 await journey("watch", SCRIPTED, "A builder command reaches the live tile", [], async () =>
@@ -2958,6 +3052,11 @@ await journey("console", SCRIPTED, "Knowledge: instructions saved for a project 
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
   if (!/Every function gets a test/.test(await page.locator("body").innerText())) throw new Error("the instructions aren't shown back");
+  // Library covers the projects a person has opened.
+  const opened = await post("/projects/open", { path: repo });
+  if (opened.status !== 303) throw new Error("opening the project returned " + opened.status);
+  try { await (await import("./project-memory-journey.mjs")).checkProjectMemory(w, await alexPhone("dark")); }
+  finally { await putPhoneDown(); }
 });
 
 await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's public https address, then used to sign in from the button and from the Username field; removed, it stops working and signs its browser out", [], async () => {
@@ -3328,6 +3427,49 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
           candidates: resolved.candidates, size: { size: "large", risky: false, source: "heuristic", reason: "" } });
         const planner = legOf(route, "plan");
         if (planner.model !== exact || planner.effort !== pick.efforts.at(-1)) throw Error("Large tasks still use the old planner");
+        // Two signed-in agents. Merely reading the suggestion leaves the saved route alone.
+        const prior = await saved();
+        const check = await on.request.post(fixture.base + "/engine/agents/check", {
+          headers: await keyedHeaders(on, { origin: fixture.base }), form: { csrf: prior.csrf },
+        });
+        if (!check.ok()) throw Error("Could not check the fixture agents");
+        await on.goto(url);
+        await untilHydrated(on);
+        const offered = await saved();
+        if (prior.scope.digest !== offered.scope.digest || offered.reviewSuggestion?.provider !== "codex") throw Error("Expected a Codex offer without a model change");
+        const use = mode(offered.reviewSuggestion.action);
+        await use.scrollIntoViewIfNeeded();
+        await inspectModels(on, name + "-review-offer");
+        if (colorScheme === "dark") {
+          await mode("Dismiss").click();
+          await use.waitFor({ state: "hidden" });
+          await on.goto(url);
+          await untilHydrated(on);
+          if (await use.count() || (await saved()).scope.digest !== prior.scope.digest) throw Error("Dismissal failed or changed models");
+        } else {
+          if (viewport.width === 390) {
+            // Only the owner's Fast mode lets a signed-in session stand in for the password.
+            const { setOwnerMode } = await import("../dist/owner-mode.js");
+            setOwnerMode(fixture.store, "fast", OWNER.name, new Date());
+            await on.reload();
+            await untilHydrated(on);
+            await Promise.all([on.waitForEvent("load"), use.click()]);
+            await untilHydrated(on);
+          } else {
+            await use.press("Enter");
+            await saveModels(on, "wrong-password", true);
+            if ((await saved()).scope.digest !== prior.scope.digest) throw Error("A refused review choice was saved");
+            await inspectModels(on, name + "-review-refused");
+            await saveModels(on, OWNER.password);
+          }
+          const accepted = await saved();
+          const review = accepted.steps.find(step => step.key === "review");
+          if (accepted.reviewSuggestion || review.own?.provider !== "codex" || review.own.model !== offered.reviewSuggestion.model ||
+              review.slots[0].own?.provider !== "claude" || accepted.steps.find(step => step.key === "build").effective.provider !== "claude") {
+            throw Error("Only the default reviewer should have changed");
+          }
+          await inspectModels(on, name + "-review-saved");
+        }
         if (errors.length) throw Error(errors.join("\n"));
         results.push({ colorScheme, models: shown.length, build: pick.label, effort: word, largePlan: planner.model });
       } finally {
@@ -4236,7 +4378,7 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   };
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-  const firstTurn = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+  const { id: firstTurn, thread } = rows("SELECT id, thread FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0];
   // The composer stays usable while the lead answers; each message is saved and waits, with Remove.
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
@@ -4260,6 +4402,19 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
     (await waiting.first().innerText()).includes("Check which refunds are overdue."));
   // Nothing joined before the step ended: both still wait, and the running turn is the first one alone.
   if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
+  const busy = cli(["wait", "--for", `thread:lead:${thread}:idle`, "--timeout", "0", ...auth], { ok: [2] });
+  if (busy.reason !== "timeout" || busy.state !== "running") throw new Error("A waiting message hid the active reply.");
+  // A remote read token sees the same personal conversation and live reply as the browser.
+  const made = await post("/settings/sessions", { action: "create-token", name: "queue-reader", access: "read", days: "30", password: w.passwords.alex });
+  const token = made.body.match(/so_([a-f0-9]{12})_[A-Za-z0-9_-]{43}/);
+  if (!token) throw new Error("Could not create a read token for the conversation.");
+  try {
+    const key = `thread:lead:${thread}`;
+    const read = await remoteCli(token[0], ["read", key], 0);
+    if (read.state !== "running" || !read.items.some(item => item.text === "Check which refunds are overdue.")) throw new Error("Remote read missed the queued message.");
+    const wait = await remoteCli(token[0], ["wait", "--for", key + ":idle", "--timeout", "0"], 2);
+    if (wait.state !== "running" || wait.reason !== "timeout") throw new Error("Remote wait missed the active reply.");
+  } finally { await post("/settings/sessions", { action: "revoke-token", token: token[1], password: w.passwords.alex }); }
   const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
   const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");
@@ -6297,12 +6452,33 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (prompt.includes("Run the long audit")) {
+if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
+  if (prompt.includes("Draft the rounding note")) {
+    const fence = "-".repeat(5);
+    fs.writeFileSync("example.txt", "shortTail==\\n" + fence + "END OPENSSH PRIVATE KEY" + fence + "\\n");
+    fs.writeFileSync("rounding.md", "Round the final price once.\\nKeep the original precision while applying each discount. Round to the nearest cent only after applying the last discount so the receipt matches the checkout total.\\n");
+  }
+  say({ type: "result", subtype: "error_during_execution", is_error: true, result: "The model connection closed.", session_id: session, usage });
+} else if (prompt.includes("Save the rounding note")) {
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: "save", name: "Edit", input: { file_path: "README.md" } }] } });
+  fs.appendFileSync("README.md", "Round totals once.\\n");
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "save" }] } });
+  say({ type: "assistant", message: { content: [{ type: "text", text: "I saved the note." }] } });
+  process.exitCode = 1;
+} else if (prompt.includes("Check the saved note")) {
+  const once = fs.readFileSync("README.md", "utf8").split("Round totals once.").length === 2;
+  const resumed = args.includes("--resume") && args[args.indexOf("--resume") + 1] === session;
+  say({ type: "result", session_id: session, is_error: !once || !resumed, result: once && resumed ? "The note appears once." : "Could not verify the original session and edit.", usage });
+} else if (prompt.includes("Run the long audit")) {
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "scan", description: "Find discount rules" }] });
+  say({ type: "result", result: "I started the scan.", total_cost_usd: 0.01, usage });
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  say({ type: "stream_event", event: { type: "message_start" } });
   const readId = "toolu_long_read";
   const bashId = "toolu_long_bash";
   say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
   say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_l2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "# Shop\\n", is_error: false }] } });
-  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }], usage } });
   say({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checked README.md and started the full audit..." } } });
   const stopNow = () => process.exit(143);
   process.on("SIGTERM", stopNow);
@@ -6704,6 +6880,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await waitFor(secondTurn.locator("[data-stopped-answer]"), "the stopped turn notice", { timeoutMs: 30_000, seen: () => saysNow(on) });
     const stoppedNotice = (await secondTurn.locator("[data-stopped-answer]").innerText()).trim();
     if (!stoppedNotice.includes("You stopped this answer.")) throw new Error(`stopped notice reads: ${stoppedNotice}`);
+    await waitFor(secondTurn.getByText(/started the full audit/), "the second reply kept after Stop");
     await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
 
     // 3. Continue with a follow-up turn after stopping, live without reload.
@@ -6714,14 +6891,63 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
     if (!thirdWords.includes("Continued after stopping:")) throw new Error(`continued answer missing words: ${thirdWords}`);
 
+    // A failure keeps just its own edits, even after another failure and a reload.
+    const failed = on.locator("[data-turn]").nth(3);
+    const unchanged = on.locator("[data-turn]").nth(4);
+    for (const [message, turn] of [["Draft the rounding note", failed], ["Check the note without editing", unchanged]]) {
+      await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the previous turn to finish");
+      await on.fill("#direct-chat-reply", message);
+      await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+      await waitFor(turn.getByText("The model connection closed."), "the reason the reply failed", { seen: () => saysNow(on) });
+      if (turn === failed) await waitFor(failed.locator("[data-failed-patch] summary"), "this turn's changes");
+    }
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the unchanged turn to finish");
+    // Simulate a saved turn from before key markers kept their diff signs.
+    const turnId = await failed.getAttribute("data-turn");
+    const threadId = new URL(on.url()).pathname.split("/").pop();
+    if (![threadId, turnId].every(id => /^[a-f0-9]{32}$/.test(id))) throw new Error("Missing saved turn");
+    const savedPath = join(install.state, "direct-chat", "turns", threadId, turnId + ".diff.json");
+    const saved = JSON.parse(readFileSync(savedPath, "utf8"));
+    saved.diffText += "\ndiff --git a/old.txt b/old.txt\n@@ -1 +1 @@\n[a line was hidden]\n+shortTail==\n";
+    writeFileSync(savedPath, JSON.stringify(saved));
+    await on.reload();
+    const changes = failed.locator("[data-failed-patch]");
+    await changes.locator("summary").click();
+    const patch = await changes.locator("pre").innerText();
+    if (!patch.includes("+Round the final price once.") || patch.includes("README.md")) throw new Error("The failed turn showed the wrong changes");
+    if (/shortTail|example\.txt|old\.txt|PRIVATE KEY/.test(patch)) throw new Error("The failed turn exposed a private-key file");
+    if (await unchanged.locator("[data-failed-patch]").count()) throw new Error("The unchanged failure repeated earlier edits");
+
     // Verify no horizontal overflow on desktop and phone.
     for (const [width, height] of [[1440, 900], [390, 844]]) {
       await on.setViewportSize({ width, height });
       await settle(on);
+      await changes.locator("summary").scrollIntoViewIfNeeded();
+      await on.screenshot({ path: join(w.out, `direct-chat-failed-turn-${width}.png`) });
       const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
     }
-    return { turns: 3, stopped: true, continued: true };
+    await (await import("./direct-chat-comments.mjs")).reviewThreadDiff(on, w.out, settle);
+    // A lost result must survive a refresh as an interruption. Only a new message resumes the session.
+    await waitFor(on.locator('.dc-send-btn[aria-label="Send"]'), "the review's reply to finish");
+    const earlier = await on.locator("[data-turn]").count();
+    await on.fill("#direct-chat-reply", "Save the rounding note");
+    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    const partial = on.locator("[data-turn]").nth(earlier);
+    await waitFor(partial.getByText(/resume safely/), "the interruption after an edit");
+    await on.reload();
+    await waitFor(partial.getByText("I saved the note."), "the saved partial reply");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      await waitFor(partial.getByText(/resume safely/), "how to continue after an interruption");
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
+    }
+    await on.fill("#direct-chat-reply", "Check the saved note");
+    await Promise.all([on.waitForNavigation(), on.locator("#direct-chat-reply").press("Enter")]);
+    await waitFor(on.locator("[data-turn]").nth(earlier + 1).getByText("The note appears once."), "a continuation without a second edit");
+    return { stopped: true, continued: true, commentBatches: 2, failedPatch: true, interrupted: true };
   } finally {
     await install.stop();
   }
@@ -6781,6 +7007,8 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       build = citationRun(fixture, project, root, now, id, storeEvidence, sealVerificationReceipt, {
         extraPatch: "diff --git a/receipt b/receipt\nnew file mode 100644\n",
       });
+      storeEvidence(fixture, root, build, "screenshot", "discounts.png", await on.screenshot(),
+        "agent-claimed screenshot at evidence/discounts.png (validated png)", now);
       const followup = "receipt-formatting";
       fixture.createTask({ id: followup, title: "Check receipt formatting" }, now);
       fixture.placeTask(fixture.lookupRef(followup).id, project, {}, now);
@@ -6956,6 +7184,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
         if (await versions.locator("option").count() !== 3) throw Error("Expected exactly three committed versions");
         await versions.selectOption({ index: 2 });
         await waitFor(history.locator(".cv-added", { hasText: "beside its item" }), "current file");
+        if (name === "library-history" && await button(history, "Restore as draft").count()) throw Error("Read-only restore offered");
         await history.getByLabel("Compare with", { exact: true }).selectOption({ index: 2 });
         await waitFor(history.locator(".cv-removed", { hasText: "Receipt plan" }), "earlier title");
         await waitFor(history.locator(".cv-added", { hasText: "Show tax after discounts." }), "unselected option");
@@ -7022,6 +7251,7 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await button(pane, "Apply to thread").click();
       await until("the choice appended", async () => await box.inputValue() === expected);
       if (!readFileSync(file, "utf8").includes('chosen_option: "B"')) throw new Error("Choice not saved");
+      await card.getByText("Chose B", { exact: true }).waitFor();
       await capture("applied");
       await open();
       await button(pane, "More").click();
@@ -7139,6 +7369,8 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
       await capture("read-failed");
       await button(pane, "Try again").click();
       await waitFor(pane.getByRole("heading", { name: "Receipt details" }), "recovery after a failed read");
+      await (await import("../test/page-restore.mjs")).restorePageDraft({ on, pane, button, capture, file, original, git });
+      await (await import("../test/page-presentation.mjs")).presentPages({ on, file, url, button, capture, width, orders, build });
     }
     // Turbo mode's own line stays in the chat's header, and opens, with a Page beside it.
     await on.setViewportSize({ width: 1280, height: 800 });

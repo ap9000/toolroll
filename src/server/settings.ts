@@ -140,7 +140,8 @@ import { BATCH_HINT, projectBatchChecks,setProjectBatchChecks } from '../batch-p
 import { fastStartOn,setFastStart } from '../fast-start.js';
 import { ALL_PROJECTS as CHAT_APPROVAL_ALL,chatApprovalWords,setChatApproval } from "../chat-approval.js";
 import { ChatState } from "../chat-delivery-state.js";
-import { CHECK_LEVELS, CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel,suggestQuickCommand, type CheckLevel } from '../check-levels.js';
+import { CHECK_LEVELS, CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel, type CheckLevel } from '../check-levels.js';
+import type { QuickSuggestion } from "../quick-checks.js";
 import { checkoutPlan,cleanCheckouts,discardCheckout,previewDigest,whyWords, type CheckoutItem, type CheckoutPlan } from "../checkout-cleanup.js";
 import { approveSetup,previewSetup,type SetupInputs } from "../control-setup.js";
 import { connectionWords } from "../provider-connection.js";
@@ -168,6 +169,7 @@ import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleCh
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { customStepAgents, stepModels, stepRows } from "./step-models.js";
+import { dismissReviewSuggestion, reviewSuggestion } from "./review-suggestion.js";
 import { isEffortLevel } from "../contracts/provider.js";
 import { ALL_SLOTS,STARTER_ROUTES,applyModelChoices,browserWords,checkScope,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,newerModels,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
@@ -206,6 +208,7 @@ import { removeRepos,updateRepos } from "../repos.js";
 import { repositoryContext,repositoryContextRead } from '../repository-context.js';
 import { parseLimit,PER_DAY_MAX as REQUEST_BUDGET_PER_DAY_MAX,PER_MINUTE_MAX as REQUEST_BUDGET_PER_MINUTE_MAX,setLimitOverride,type LimitOverride } from "../request-budget.js";
 import { countWords as retentionCountWords, lastSweepAt,parsePeriod,periodChoices,periodLabel,RETENTION_KINDS,retentionPlan,type RetentionCount, type RetentionKind, type RetentionPeriods } from "../retention.js";
+import { modelChanges } from "../run-model.js";
 import { addProjectInstructions,ASSISTANTS,detectPreparation,modelChoices,previewProjectInstructions } from "../setup-guide.js";
 import { checkSlackCredentials,clearSlackCredentials,loadSlackCredentials,saveSlackCredentials,SLACK_MANIFEST,SlackError } from "../slack-api.js";
 import { ACK_REFUSED_META } from "../chat-live.js";
@@ -310,6 +313,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const limitRows = [...savedRows.filter(one => limitNeedsYou(one.budget!)), ...savedRows.filter(one => !limitNeedsYou(one.budget!)), ...unlimited];
     const view = { month: month.name, previous: shift(-1), next: month.name === current.name ? null : shift(1), current: current.name, report: spendReport(rows),
       budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(), savings, limitRows };
+    const changes = modelChanges(store, view.report.topRuns.map(run => run.runId));
+    for (const run of view.report.topRuns) run.model = changes.get(run.runId)?.line ?? run.model;
     // A refusal for the open form shows in the form; anything else under the limits' heading.
     const said = { said: url.searchParams.get("said"), problem: edit === null ? url.searchParams.get("problem") : null };
     const spendData: SpendViewData = {
@@ -459,7 +464,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     });
     return sendScreen(response, 200, settingsViewScreen("Models", {
       kind: "settings-models",
-      view: { ...view, facts: approvalFactsNow() },
+      view: { ...view, facts: approvalFactsNow(), reviewSuggestion: view.canManage && !view.preview
+        ? reviewSuggestion(runtime, who.name, view.scope.value === INSTALLATION_SCOPE ? null : view.scope.value, now) : undefined },
       projects: consoleProjects().map(repo => ({ repo, name: projectName(repo) })),
       repo: view.scope.value,
       providerKeys,
@@ -855,13 +861,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const canChange = who.role === "approver" && !store.isDemo();
     const level = projectCheckLevel(store, repo).level;
     const full = store.liveVerifyCommand(repo);
-    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const suggestions = quick === null && canChange ? lastChecks.known<QuickSuggestion[]>(`quick-checks:${repo}`)?.value ?? [] : [];
+    const setup = ctx.url.searchParams.get("setup");
     const review = store.reviewSwitch(repo, clock());
     const batch = projectBatchChecks(store, repo).on;
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
     const reviewChecks = listReviewChecks(store, repo);
-    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword, reviewChecks) }, "projects");
+    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks);
+    if (setup !== null && suggestions.length) {
+      const section = sections.find(one => one.id === "quick-check")!;
+      section.state = "";
+      section.right = { items: [{ type: "actions", actions: [{ label: "Skip", variant: "ghost", href: safeReturn(setup) }] }] };
+      return areaScreen(ctx, "Project setup", { group: "projects", lead: projectName(repo), sections: [section] }, "projects");
+    }
+    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections }, "projects");
   }
   // Sprint 8: Settings → Backups, how the last backup went and the schedule. An instance operator's page.
   async function backupsPage(ctx: HandlerContext): Promise<void> {
@@ -2981,6 +2995,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
    * or one project and what it inherits). */
   function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
     const { scope, repo, projects } = modelScope(query);
+    const recent = recentRuns(store);
+    const changes = modelChanges(store, recent.map(run => run.runId));
     const { steps, marks, savedEfforts } = stepRows(store, scope);
     const checked = checkScope(store, repo);
     // A switch, previewed: the exact rows it moves, with what a change of provider brings along.
@@ -3031,7 +3047,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       sizing: { small: capital(SIZE_MEANS.small), routine: capital(SIZE_MEANS.medium), large: SIZE_MEANS.large, risky: RISKY_MEANS,
         classifier: readProviderKey("openrouter", providerHome) !== null ? "A quick AI check (Jev, through your OpenRouter key) reads its title and description." : `A quick AI check (${SIZING_CLAUDE_MODEL}, on this computer's Claude sign-in) reads its title and description.` },
       routing: `When a task is filed and Claude has used over ${HEADROOM_FIVE_HOUR_LIMIT}% of its 5-hour window or ${HEADROOM_WEEKLY_LIMIT}% of its week, ${alsoSet ? "the other provider you set for that size is preferred if it has more room" : "an alternate provider with more room would be preferred, but none is set"}; with no room anywhere, the first choice is kept. This is a preference at filing time, not a limit.`,
-      recent: recentRuns(store).map(one => ({ taskId: one.taskId, runId: one.runId, role: one.role,
+      recent: recent.map(one => ({ change: changes.get(one.runId)?.line, taskId: one.taskId, runId: one.runId, role: one.role,
         chosen: one.chosen === null ? "its default" : /^(opus|sonnet|haiku|fable)$/.test(one.chosen) ? `${one.chosen} (CLI default)` : one.chosen,
         ranOn: one.ranOn ?? "not reported" })),
       waiting: canManage ? store.scopesAwaitingApproval(null, 10, admissionList()).map(one => ({ taskId: one.taskId, title: one.title })) : [],
@@ -3484,6 +3500,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("models", {
       version: ENGINE_API_VERSION, canChange, digest: stateDigest(store, INSTALLATION_SCOPE), problem: checked.kind === "ok" ? null : browserWords(checked.problem),
       roles, defaultAgent: build?.provider ?? null, presets,
+      // Older terminal clients reject unknown fields.
+      ...(canChange && ctx.url.searchParams.get("reviewSuggestion") === "1"
+        ? { reviewSuggestion: reviewSuggestion(runtime, who.name, null, now) } : {}),
     })));
   }
   /** One save of the whole editor: every role at the scope, sets and clears, as one change. */
@@ -3707,6 +3726,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const repo = body.get("scope") ?? "";
     const back = (key: "said" | "problem", words: string) => redirect(response, `/settings/models?scope=${encodeURIComponent(repo)}&${key}=${encodeURIComponent(words)}#models-suggested`);
     if (["scope", "password", "id", "rule"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    if (kind === "not-now" && body.get("id") === "review-default" && !repo) {
+      const door: RuleDoor = who.authority === "local-owner" ? { kind: "local-owner", actor: who.name } : { kind: "person", person: modelsAuthority(who, "session") };
+      const done = dismissReviewSuggestion(store, door);
+      return modelsBack(response, INSTALLATION_SCOPE)(done ? "said" : "problem", done ? "Suggestion dismissed." : "Couldn’t dismiss the suggestion. Reload and try again.");
+    }
     if (!consoleProjects().includes(repo) || !store.accountCanAccess(who.name, repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/models");
     let door: RuleDoor;
     if (kind === "accept" || kind === "keep" || kind === "suggest-on" || kind === "try") {
@@ -4961,7 +4985,7 @@ export function buildChecksSections(
   level: CheckLevel,
   full: VerifyCommand | null,
   quick: VerifyCommand | null,
-  suggestion: string | null,
+  suggestions: readonly QuickSuggestion[] | null,
   reviewOn: boolean,
   batch: boolean,
   fast: boolean,
@@ -4972,7 +4996,7 @@ export function buildChecksSections(
   const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
   const fallsBack = level === "quick" && quick === null;
   const levelItems: SettingsBlockItem[] = [
-    ...(fallsBack ? [{ type: "note", text: "No quick command yet, so builds run the full check." } satisfies SettingsBlockItem] : []),
+    ...(fallsBack ? [{ type: "note", text: full ? "No quick command yet, so builds run the full check." : "No check is set." } satisfies SettingsBlockItem] : []),
     ...(level !== "full" && full !== null ? [{ type: "note", text: "The full check still runs when a pull request opens, and Merge waits for it." } satisfies SettingsBlockItem] : []),
     ...(!canChange ? [] : [{
       type: "form",
@@ -4995,6 +5019,7 @@ export function buildChecksSections(
       },
     } satisfies SettingsBlockItem]),
   ];
+  const choices = suggestions?.map(one => one.command) ?? [];
   const quickForm = (id: string, value: string, submit: string): SettingsBlockItem => ({
     type: "form",
     form: {
@@ -5003,9 +5028,9 @@ export function buildChecksSections(
       action: "/settings/checks",
       hidden: { repo, act: "quick" },
       save: { label: submit, variant: "tinted" },
-      note: "Runs unattended right after every Quick build, in that build's checkout. Plain environment: no credentials.",
+      note: "Runs automatically in the build folder after each Quick build, without credentials.",
       fields: [
-        { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, rows: 2, required: true, mono: true, layout: "wide" },
+        { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, ...(choices.length && quick === null ? { suggestions: choices } : {}), rows: 2, required: true, mono: true, layout: "wide" },
         { kind: "input", id: `${id}-timeout`, name: "timeout", type: "number", label: "Time limit", hint: "Seconds, up to 3600.", value: String(quick === null ? 180 : Math.round(quick.timeoutMs / 1000)), min: 1, max: 3600, required: true, layout: "inline" },
       ],
     },
@@ -5047,9 +5072,9 @@ export function buildChecksSections(
       id: "quick-check",
       title: "Quick check",
       state: quick === null ? " · None yet" : "",
-      ...(quick === null && canChange ? { lead: suggestion === null ? "Typecheck and the tests near the change, ideally under 2 minutes." : "Suggested from the project's scripts. Edit it before approving." } : {}),
+      ...(quick === null && canChange ? { lead: choices.length ? "Review the project scripts before approving a command." : "Typecheck and the tests near the change, ideally under 2 minutes." } : {}),
       items: quick === null
-        ? (canChange ? [quickForm("quick-form", suggestion ?? "", "Approve quick check")] : [])
+        ? (canChange ? [quickForm("quick-form", "", "Approve quick check")] : [])
         : [
             ...cmdItems(quick),
             ...(canChange ? [

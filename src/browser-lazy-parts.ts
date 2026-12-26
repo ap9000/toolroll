@@ -48,7 +48,7 @@ export function appearanceOf(view: NonNullable<BrowserWorkspace["view"]>) {
  * The parts a page the server drew is taken over without: their markup stays on screen as the server drew it, and their
  * code is asked for once the page is interactive (lazy-views.tsx DeferredPart), so the phone's first visit doesn't wait
  * on it. A page with a view (a task, a result) shows the Lead chat's code beside it: the docked chat, the task card,
- * line notes and a thread's cards. The chat page itself, where the chat is the page, still loads it up front.
+ * and a thread's cards. The chat page itself, where the chat is the page, still loads it up front.
  */
 export function deferredPartsOf(page: Parameters<typeof lazyPartsOf>[0]): LazyPart[] {
   return page.view != null && !page.team && lazyPartsOf(page).includes("chat") ? ["chat"] : [];
@@ -72,7 +72,7 @@ export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & Part
   }
   if (page.result != null && !parts.includes("result")) parts.push("result");
   if (page.team) parts.push("team-chat");
-  // The lead chat, a conversation's cards and line notes, the first-run steps, the focused task's card (chat-parts.tsx):
+  // The lead chat, a conversation's cards, the first-run steps, the focused task's card (chat-parts.tsx):
   // only where they're drawn.
   if (page.conversation != null || page.firstRun != null || page.focus != null) parts.push("chat");
   return parts;

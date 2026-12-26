@@ -56,7 +56,7 @@ export function predecessorUnchangedByLaterTurns(db: TurnReader, threadId: strin
 
 export const DIRECT_CHAT_TERMINAL_URL = "/term";
 
-const SLASH_COMMAND_RE = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})(?:[ \t]+([\s\S]*))?$/;
+const SLASH_COMMAND_RE = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,63})(?:\s+([\s\S]*))?$/;
 
 const BUILTIN_COMMANDS: readonly DirectChatSlashCommand[] = [
   {
@@ -80,6 +80,9 @@ const BUILTIN_COMMANDS: readonly DirectChatSlashCommand[] = [
     kind: "builtin",
     argsHint: "[low|medium|high|xhigh|max]",
   },
+  { name: "swarm", usage: "/swarm <brief> | <item> | <item>", description: "Propose 2 to 20 tasks with a shared brief", kind: "builtin", argsHint: "<brief> | <item> | <item>" },
+  { name: "goal", usage: "/goal <objective>", description: "Propose a task with a plan", kind: "builtin", argsHint: "<objective>" },
+  { name: "loop", usage: "/loop <schedule> | <prompt>", description: "Propose a recurring flow", kind: "builtin", argsHint: "<schedule> | <prompt>" },
 ];
 
 const TERMINAL_ONLY_COMMANDS: readonly DirectChatSlashCommand[] = [
@@ -131,7 +134,7 @@ export function isTerminalOnlySlashCommand(name: string): boolean {
 export function buildDirectChatSlashCatalog(input: {
   provider: DirectChatProvider;
   skills?: readonly { name: string; description?: string | null }[];
-  providerCommands?: readonly { name: string; description?: string | null; usage?: string | null }[];
+  providerCommands?: readonly { name: string; description?: string | null; usage?: string | null; argsHint?: string | null | undefined }[];
 }): DirectChatSlashCommand[] {
   const out: DirectChatSlashCommand[] = [];
   const seen = new Set<string>();
@@ -146,7 +149,7 @@ export function buildDirectChatSlashCatalog(input: {
 
   for (const skill of input.skills ?? []) {
     const key = skill.name.trim().toLowerCase();
-    if (!key || seen.has(key)) continue;
+    if (!key || seen.has(key) || TERMINAL_COMMAND_NAMES.has(key)) continue;
     const desc = (skill.description ?? "").trim().replace(/\s+/g, " ");
     add({
       name: key,
@@ -159,13 +162,15 @@ export function buildDirectChatSlashCatalog(input: {
 
   for (const cmd of input.providerCommands ?? []) {
     const key = cmd.name.replace(/^\//, "").trim().toLowerCase();
-    if (!key || seen.has(key)) continue;
+    const first = key.split(" ", 1)[0]!;
+    if (!key || seen.has(key) || TERMINAL_COMMAND_NAMES.has(first) || BUILTIN_COMMANDS.some(one => one.name === first)) continue;
     const desc = (cmd.description ?? "").trim().replace(/\s+/g, " ");
     add({
       name: key,
       usage: (cmd.usage ?? `/${key}`).trim() || `/${key}`,
       description: desc || `Run ${input.provider} command /${key}`,
       kind: "provider",
+      ...(cmd.argsHint ? { argsHint: cmd.argsHint } : {}),
     });
   }
 

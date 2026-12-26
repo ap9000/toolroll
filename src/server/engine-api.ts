@@ -582,7 +582,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (family === null) return refusal(response, 404, "task");
     const run = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam))?.run;
     if (run === undefined) return refusal(response, 404, "run");
-    const payload = taskResultOf(store, evidenceRoot, family, run);
+    const payload = taskResultOf(store, evidenceRoot, family, run, ctx.now);
     return remoteStillSees(ctx, "result") ? sendChecked(response, 200, "taskResult", payload) : undefined;
   }
 

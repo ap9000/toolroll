@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     requests.push({ url, method: init?.method ?? "GET" });
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles, leads });
+    if (url === "/agents/live?usage=1") return json({ tiles, leads });
     if (url === "/term/state") return json({ sessions: [{ endedAt: null }, { endedAt: null }, { endedAt: iso(5) }] });
     const run = Number(/\/agents\/live\/(\d+)/.exec(url)?.[1]);
     if (url.includes("file=main")) return json({ records: [{ k: "say", at: iso(30), t: [`main words of ${run}`] }], cursor: "c", more: false });
@@ -177,7 +177,7 @@ test("#7 one streamed set: the newest 24 local runs are read and shown live; the
 test("#8 an older answer to the tile list never replaces a newer one", async () => {
   const held: ((value: unknown) => void)[] = [];
   vi.stubGlobal("fetch", vi.fn((url: string) => {
-    if (url === "/agents/live") return new Promise(resolve => held.push(resolve));
+    if (url === "/agents/live?usage=1") return new Promise(resolve => held.push(resolve));
     return Promise.resolve({ ok: true, status: 200, json: async () => ({ records: [], more: false }) });
   }));
   await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
@@ -223,7 +223,7 @@ test("#13 #14 the well keeps every retained line (scrollable); chips print ink t
   tiles = [tile(1), tile(2, { state: "done", endedAt: iso(2) })];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles });
+    if (url === "/agents/live?usage=1") return json({ tiles });
     if (url.includes("file=main")) return json({ records: Array.from({ length: 40 }, (_, i) => ({ k: "say", t: [`line ${i}`] })), more: false });
     return json({ records: [], more: false });
   }));
@@ -325,7 +325,7 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
   sub[4] = [{ k: "child", s: 1, at: iso(50), desc: "helper one" }, { k: "child", s: 2, at: iso(40), desc: "helper two" }];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles });
+    if (url === "/agents/live?usage=1") return json({ tiles });
     if (url.includes("file=main")) return json({ records: Array.from({ length: 900 }, (_, i) => ({ k: "say", t: [`line ${i}`] })), more: false });
     return json({ records: sub[4], more: false });
   }));
@@ -352,15 +352,6 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(location.search).toBe("?view=live");
   expect(document.activeElement).toBe(host.querySelector('[data-live-open="4"]'));
-});
-
-test("reloading ?view=live&run= opens that agent straight away", async () => {
-  tiles = [tile(5, { taskId: "t-5", title: "Reloaded one" })];
-  history.replaceState(null, "", "/agents?view=live&run=5");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
-  await flush();
-  expect(document.querySelector('[role="dialog"] [data-live-full-title]')?.textContent).toBe("Reloaded one");
-  history.replaceState(null, "", "/agents?view=live");
 });
 
 // ---- Codex av7, round 1 ----------------------------------------------------------------------------------------------
@@ -392,7 +383,7 @@ test("av7 #2 a reloaded open run is read even past the 24 shown live", async () 
 test("av7 #3 full screen shows the same output states as the tile", async () => {
   tiles = [tile(3)];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/agents/live") return { ok: true, status: 200, json: async () => ({ tiles }) };
+    if (url === "/agents/live?usage=1") return { ok: true, status: 200, json: async () => ({ tiles }) };
     if (url.includes("file=main")) return { ok: false, status: 404, headers: new Headers(), json: async () => ({ error: "run" }) };
     return { ok: true, status: 200, json: async () => ({ records: [], more: false }) };
   }));
@@ -421,7 +412,7 @@ test("av7 #4 #5 Back closes it and focus returns to the tile; a double open leav
 test("av7 #6 closing gives the run back its tile's 200 lines", async () => {
   tiles = [tile(6)];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/agents/live") return { ok: true, status: 200, json: async () => ({ tiles }) };
+    if (url === "/agents/live?usage=1") return { ok: true, status: 200, json: async () => ({ tiles }) };
     if (url.includes("file=main")) return { ok: true, status: 200, json: async () => ({ records: Array.from({ length: 900 }, (_, i) => ({ k: "say", t: [`line ${i}`] })), more: false }) };
     return { ok: true, status: 200, json: async () => ({ records: [], more: false }) };
   }));
@@ -462,7 +453,7 @@ test("av7 r2: the dialog is named by its title; opening a run already shown live
 test("av7 r2: subagent and connection notices show even when the run's own output is unavailable", async () => {
   tiles = [tile(9)];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/agents/live") return { ok: true, status: 200, json: async () => ({ tiles }) };
+    if (url === "/agents/live?usage=1") return { ok: true, status: 200, json: async () => ({ tiles }) };
     if (url.includes("file=main")) return { ok: false, status: 404, headers: new Headers(), json: async () => ({}) };
     return { ok: false, status: 500, headers: new Headers(), json: async () => ({}) };
   }));
@@ -516,12 +507,12 @@ test("Codex av8 #6: a lost connection is said inside the lead dialog too", async
 });
 
 test("Codex av8 #7: an address naming both a run and a lead opens one dialog, the run's", async () => {
-  tiles = [tile(1)];
+  tiles = [tile(1, { title: "Reloaded one" })];
   leads = [leadOf(9)];
   history.replaceState(null, "", "/agents?view=live&run=1&lead=9");
   await render7();
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-  expect(document.querySelector("[data-live-full-title]")?.textContent).toBe("Task 1");
+  expect(document.querySelector("[data-live-full-title]")?.textContent).toBe("Reloaded one");
   history.replaceState(null, "", "/agents?view=live");
 });
 
@@ -626,7 +617,7 @@ test("a thread opens read-only: the person's messages marked You before the agen
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     requests.push({ url, method: init?.method ?? "GET" });
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles: [], leads: [] });
+    if (url === "/agents/live?usage=1") return json({ tiles: [], leads: [] });
     if (url === "/agents/live/threads") return json({ threads: [{ id: T, title: "Fix it", project: "shop", live: false, waiting: 0, turn: "finished", ended: false, stopPending: false, ship: null }] });
     if (url === `/agents/live/thread/${T}?file=main`) return json({ live: false, window: { ok: true, records: [
       { k: "you", at: iso(60), t: ["<img src=x onerror=alert(1)>please fix it"] }, { k: "say", at: iso(60), t: ["Done <b>now</b>"] }] } });
@@ -670,7 +661,7 @@ test("P3b: active tiles show Now line, helper badge, touched-files pill, and inl
       return { ok: true, status: 200, type: "basic", json: async () => ({ ok: true }) };
     }
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles, leads: [] });
+    if (url === "/agents/live?usage=1") return json({ tiles, leads: [] });
     if (url.includes("file=main")) return json({ records: [{ k: "say", at: iso(10), t: ["working on it"] }], cursor: "c", more: false });
     if (url.includes("file=sub")) return json({ records: sub[10], cursor: "c", more: false });
     return json({ sessions: [] });
@@ -717,7 +708,7 @@ test("P3b: slide-over inspector switches Live (with Steer), Diff (live worktree 
       return { ok: true, status: 200, type: "basic", json: async () => ({ ok: true }) };
     }
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-    if (url === "/agents/live") return json({ tiles, leads: [] });
+    if (url === "/agents/live?usage=1") return json({ tiles, leads: [] });
     if (url === "/agents/live/run/11/diff") {
       diffCalls += 1;
       return json({
@@ -803,7 +794,7 @@ test("P3b: slide-over inspector switches Live (with Steer), Diff (live worktree 
 test("P3b: Diff tab gracefully shows 'No changes yet' on 404 or empty file list", async () => {
   tiles = [tile(12, { taskId: "t-12" })];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/agents/live") return { ok: true, status: 200, json: async () => ({ tiles, leads: [] }) };
+    if (url === "/agents/live?usage=1") return { ok: true, status: 200, json: async () => ({ tiles, leads: [] }) };
     if (url === "/agents/live/run/12/diff") return { ok: false, status: 404, json: async () => ({ error: "not_found" }) };
     return { ok: true, status: 200, json: async () => ({ records: [], more: false }) };
   }));

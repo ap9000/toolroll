@@ -1,3 +1,4 @@
+import type { DisplayRun } from "./run-model.js";
 import { phaseOf } from "./activity-line.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 /**
@@ -533,7 +534,7 @@ function sharedResultFactsOf(
   };
 }
 
-export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string): ProofBundleView | null {
+export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string, includeChecks = true): ProofBundleView | null {
   const verdictRow = store.proofVerdictFor(run.id);
   const acceptanceRow = store.proofAcceptance(run.id);
   const proofView = readVerifiedProofForRun(store, root, run.id);
@@ -564,7 +565,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   const uncapturedScreenshots = (proof?.screenshots ?? []).map(one => one.path).filter(path => !stored.has(path));
 
   let checkLog: ProofBundleView["checkLog"] = null;
-  if (checkLogArtifact !== null) {
+  if (includeChecks && checkLogArtifact !== null) {
     let read: ReturnType<typeof readVerifiedArtifact>;
     try {
       read = readVerifiedArtifact(root, checkLogArtifact);
@@ -578,7 +579,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   }
 
   return {
-    ...(run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: savedChecksOf(store, root, run, new Date()) } : {}),
+    ...(includeChecks && run.finishedAt !== null && run.role !== "scout" && run.role !== "reviewer" && run.role !== "planner" ? { checks: savedChecksOf(store, root, run, new Date()) } : {}),
     verdict: verdictRow?.verdict ?? null,
     reasons: verdictRow?.reasons ?? [],
     accepted: acceptanceRow === null ? null : { by: acceptanceRow.approver, note: acceptanceRow.note, at: acceptanceRow.acceptedAt },
@@ -848,7 +849,8 @@ function conciseOutcomeOf(conclusion: string): string {
   return bounded.trim();
 }
 
-export function runAgentWords(route: RouteStamp | null | undefined): string | null {
+export function runAgentWords(route: RouteStamp | null | undefined, run: DisplayRun): string | null {
+  if (run.modelChange) return `${run.provider} · ${run.modelChange.line}`;
   if (route === null || route === undefined) return null;
   const role = route.phase === "plan" ? "planner" : route.phase === "build" ? "builder" : route.phase === "repair" ? "repair" : "reviewer";
   const how =
@@ -948,7 +950,7 @@ export type ResultDetail = {
   rootId?: string;
   historyData?: BrowserFamilyHistory | null;
   taskId: string;
-  run: Run;
+  run: DisplayRun;
   receipt: CompletionReceiptView;
   assignment?: AssignmentSnapshot | null;
   completeRefusal?: string | null;
@@ -1086,7 +1088,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     ...(proof?.checkLog !== null && proof?.checkLog !== undefined ? [proof.checkLog.problem !== null ? "check log (unverifiable)" : `check log${proof.checkLog.truncated ? " (shortened)" : ""}`] : []),
     ...(shots.length > 0 ? [`${shown.length} validated screenshot${shown.length === 1 ? "" : "s"}${unavailableShots.length > 0 ? `, ${unavailableShots.length} unavailable` : ""}`] : []),
   ];
-  const agent = runAgentWords(detail.route);
+  const agent = runAgentWords(detail.route, run);
   const tabCounts: Record<ResultTab, string> = {
     summary: "",
     changes: statOk ? (stat.fileCount === 0 ? "none" : `${stat.fileCount} file${stat.fileCount === 1 ? "" : "s"}`) : terminal === null ? "none" : "",
@@ -1605,7 +1607,9 @@ export function reviewCockpitDetailData(
       note: quotedNoteOf(one.note),
       question: one.question === null ? null : quotedNoteOf(one.question),
     })),
-    efficiency: view.efficiency ?? null,
+    efficiency: view.efficiency && view.detail?.run.modelChange
+      ? { ...view.efficiency, usage: { ...view.efficiency.usage, model: view.detail.run.modelChange.reportedModel ?? null } }
+      : view.efficiency ?? null,
     network: view.network ?? null,
     timing: view.timing ?? null,
     acts: { primary: null, secondary: null, line: null },
@@ -1615,7 +1619,7 @@ export function reviewCockpitDetailData(
       build: run.id,
       href: `/r/${run.id}?record=1`,
       facts: [
-        { label: "Agent", value: [run.provider, run.model].filter(Boolean).join(" · ") },
+        { label: "Agent", value: [run.provider, view.detail?.run.modelChange?.line ?? run.model].filter(Boolean).join(" · ") },
         { label: "Builder", value: run.runner },
         ...(view.checkRan === undefined || view.checkRan === null ? [] : [{ label: "Checks", value: view.checkRan }]),
         ...(run.branch === null ? [] : [{ label: "Branch", value: run.branch }]),

@@ -6,10 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { runFacts, stepCardsOf } from "./engine-reads.js";
+import { storeEvidence } from "./evidence.js";
+import { sealVerificationReceipt } from "./verification-evidence.js";
+import { checkScreenshotCapture } from "./check-screenshots.js";
+import { runFacts, stepCardsOf, taskResultOf } from "./engine-reads.js";
 import { withWorkReads } from "./work-reads.js";
 import { RUN_LEVEL_ACTION } from "./check-levels.js";
-import { CHECKS_STARTED } from "./result-follow-ups.js";
+import { CHECKS_STARTED, CHECKS_FINISHED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, requestFollowUpChecks } from "./result-follow-ups.js";
 import { providerSpendRows, runSpendWords } from "./server/task-view-data.js";
 import { NO_USAGE_WORDS, runCostWords } from "./summary.js";
 
@@ -152,3 +155,51 @@ test("subscription wording is unchanged, and an unpriced API-key build beside it
   const subTokens = store.runsFor(build({ authMode: "subscription", costUsd: null, spend: null, tokens: [2_000, 0] }));
   expect(runSpendWords(subTokens, null)).toBe("unmeasured — 2k tokens, no dollar figure reported");
 });
+
+test.each(["complete", "other commit", "stopped", "skipped", "short log", "partial", "with skips", "failed"] as const)(
+  "result evidence binds check output and screens to the selected build (%s)", scenario => {
+    const ref = build({ authMode: "subscription", costUsd: null, spend: null });
+    const repo = join(dir, "project"), head = "a".repeat(40), other = "a".repeat(39) + "b";
+    store.placeTask(ref, repo, {}, AT);
+    const run = store.runsFor(ref)[0]!.id;
+    store.recordOutcomeFacts(run, { headRevision: head });
+    store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 60000, approvedBy: "operator" }, AT);
+    const log = storeEvidence(store, dir, run, "check-log", "check.txt", Buffer.from("(exit 0)"), "npm test", AT,
+      { captureStatus: "ok", ...(scenario === "short log" ? { sourceBytesOriginal: 100 } : {}) });
+    const exitCode = scenario === "failed" ? 1 : 0;
+    sealVerificationReceipt(store, dir, run, scenario === "other commit" ? other : head, store.liveVerifyCommand(repo)!,
+      scenario === "stopped" ? { configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" }
+        : { configured: true, ran: true, exitCode }, AT);
+    const status = scenario === "skipped" ? "not-run" : exitCode ? "failed" : "passed";
+    store.recordRunCheck(run, { status, exitCode, suites: [{ name: "Project check", status, exitCode }] }, AT);
+    if (scenario === "partial" || scenario === "with skips") {
+      const empty = { state: "unknown" as const, passed: 0, skipped: 0, failed: 0, total: null };
+      store.saveCheckProgress(run, { version: 1, final: true, line: `unit ✓ ${scenario === "partial" ? "1" : "1/2"} · flows ? · app ?`, suites: { flows: empty, app: empty,
+        unit: { ...empty, state: "passed", passed: 1, skipped: scenario === "with skips" ? 1 : 0, total: 2 } } }, AT);
+    }
+    for (const [name, revision] of [["phone", head], ["old", other]] as const) {
+      storeEvidence(store, dir, run, "screenshot", name + ".png", Buffer.from("89504e470d0a1a0a", "hex"),
+        checkScreenshotCapture("evidence/checks/" + name + ".png", revision, "png"), AT, { captureStatus: "ok" });
+    }
+    const result = taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run));
+    expect(result.screenshots.map(one => one.path)).toEqual(["evidence/checks/phone.png"]);
+    const state = { complete: /passed/i, "other commit": /another version/i, stopped: /cut short/i, skipped: /skipped/i,
+      "short log": /shortened/i, partial: /incomplete/i, "with skips": /incomplete/i, failed: /failed/i }[scenario];
+    expect(result.proof?.[0]).toMatchObject({ artifact: log, result: expect.stringMatching(state) });
+    if (scenario === "partial" || scenario === "with skips") expect(result.proof?.[1]?.result).toMatch(scenario === "partial" ? /cut short/i : /skipped/i);
+    if (scenario !== "complete") expect(JSON.stringify(result.proof)).not.toMatch(/passed/i);
+    if (scenario === "complete") {
+      const requested = requestFollowUpChecks(store, { runId: run, actor: "operator", level: "full" }, AT);
+      if (!requested.ok) throw Error(requested.message);
+      const request = requested.request;
+      const id = storeEvidence(store, dir, run, "structured-output", "again.log", Buffer.from("done"), FOLLOW_UP_LOG, AT);
+      const receipt = { version: 1, run, request, head, tested: other, level: "full", command: store.liveVerifyCommand(repo),
+        result: { ran: true, exitCode: 0 }, log: { artifactId: id, sha256: store.getArtifact(id)!.sha256 } };
+      storeEvidence(store, dir, run, "structured-output", "again.json", Buffer.from(JSON.stringify(receipt)), FOLLOW_UP_RECEIPT, AT);
+      store.recordAction({ at: AT.toISOString(), actor: "system", repo, taskId: `t-${serial}`, runId: run,
+        action: CHECKS_FINISHED, outcome: `${request}:passed`, source: "work", detail: "exit 0" });
+      expect(taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run)).proof)
+        .toMatchObject([{ artifact: log, result: expect.stringMatching(/passed/i) }, { artifact: id, result: expect.stringMatching(/another version/i) }]);
+    }
+  },
+);

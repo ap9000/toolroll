@@ -62,6 +62,7 @@ import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
 import { adoptPhaseEffort, phaseEffortShapeProblem, V236_STEPS } from "./phase-effort-schema.js";
 import type { EffortLevel } from "./contracts/provider.js";
 import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
+import { adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, V239_STEPS } from "./memory-session-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
 import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
@@ -330,7 +331,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 238;
+export const SCHEMA_VERSION = 239;
 
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
@@ -358,10 +359,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239]);
 /** v201, v202, v204, v207, v208, v211, v222 and v235 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1713,7 +1714,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1790,6 +1791,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("phase-effort", adoptPhaseEffort, phaseEffortShapeProblem);
   runStep("turbo", adoptTurbo, turboShapeProblem);
   runStep("lead-pages", adoptLeadPages, leadPagesShapeProblem);
+  runStep("gemini-memory-sessions", adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -2982,6 +2984,7 @@ export class Store {
     const budget = briefBudgets.get(this.db) ?? ownWait(this.db);
     beginWriteWithin(this.db, backgroundWriter.getStore() === this.db ? Math.min(budget, BACKGROUND_WRITE_MS) : budget, budget);
     this.transacting = true;
+    let deferred: Map<string, () => void> | undefined;
     let result: T;
     try {
       // Easy-start C1, the write-time re-check: a local owner's chain writes only while it still stands (local mode on
@@ -2990,15 +2993,26 @@ export class Store {
       if (local !== null && localOwnerInFlight(local) && !localOwnerStandsNow(this, local)) throw new Error(LOCAL_OWNER_LAPSED);
       result = body();
       this.db.exec("COMMIT");
+      deferred = this.deferredReads;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     } finally {
+      this.deferredReads = undefined;
       this.transacting = false;
     }
     // Only after the outer COMMIT: a rolled-back or nested body tells no one.
+    if (deferred) for (const read of deferred.values()) { try { read(); } catch { /* Best effort after commit. */ } }
     for (const listener of this.commitListeners) { try { listener(); } catch { /* a listener never fails the write */ } }
     return result;
+  }
+
+  private deferredReads: Map<string, () => void> | undefined;
+
+  /** Coalesce a projection within this outer transaction only. Drop it on rollback. */
+  afterCommit(key: string, read: () => void): void {
+    if (this.transacting) (this.deferredReads ??= new Map()).set(key, read);
+    else read();
   }
 
   private readonly commitListeners = new Set<() => void>();
@@ -9967,6 +9981,10 @@ export class Store {
     this.recordRunProcessExits(id, result.now);
     // An ended attempt's open questions close unanswered: a reply would reach no one.
     closeRunQuestions(this, id, result.now);
+    if (prior?.["role"] === "builder") {
+      try { this.runSql("DELETE FROM housekeeping_cursor WHERE key IN (?, ?)", `lane-files:${id}`, `lane-overlap:${id}`); }
+      catch { /* Display cache only. Reads already exclude ended runs. */ }
+    }
     // Use the existing reconciliation proof now, while exits are fresh. In
     // particular, a returned --candidate check need not await the next scan.
     this.settleUnspawnedWitnesses(result.now, id);

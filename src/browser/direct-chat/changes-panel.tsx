@@ -4,9 +4,11 @@
  * Always rendered in the tree (hidden visually when closed) so SSR HTML keeps every data-direct-chat-* attribute and
  * contract text, and clicking a file link in an answer opens the panel and jumps to that file in the diff.
  */
-import type { RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { BrowserDirectChatDetailView } from "../views/extra-types.js";
 import { KButton, KNote } from "../ui/kit/index.js";
+import type { CommentSender } from "./diff-comments.js";
+import { directDraftKey, makeHex32RequestId } from "./helpers.js";
 import { PostForm } from "../ui/index.js";
 
 export function ChangesPanel({
@@ -18,6 +20,8 @@ export function ChangesPanel({
   reviewAgain,
   paths,
   diffRef,
+  sendComments,
+  blocked,
   onClose,
   onJumpToFile,
 }: {
@@ -28,10 +32,22 @@ export function ChangesPanel({
   ships: BrowserDirectChatDetailView["ships"];
   reviewAgain: boolean;
   paths: Map<string, number>;
+  sendComments: CommentSender | null;
+  blocked: boolean;
   diffRef: RefObject<HTMLPreElement | null>;
   onClose: () => void;
   onJumpToFile: (path: string, offset: number) => void;
 }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [patch, setPatch] = useState<HTMLDivElement | null>(null);
+  // The diff reads without them: comments load when the panel first opens, around the same diff, so its scroll stays.
+  const [Comments, setComments] = useState<typeof import("./diff-comments.js").default | null>(null);
+  useEffect(() => {
+    if (!open || Comments !== null) return;
+    let gone = false;
+    void import("./diff-comments.js").then(module => { if (!gone) setComments(() => module.default); }).catch(() => { /* The next opening asks again. */ });
+    return () => { gone = true; };
+  }, [open, Comments]);
   return (
     <aside
       className="dc-panel"
@@ -42,7 +58,6 @@ export function ChangesPanel({
     >
       <header className="dc-panel-head">
         <h2>Changes</h2>
-        {diff.changedFiles.length > 0 && <span className="dc-panel-count">{diff.changedFiles.length}</span>}
         <KButton variant="ghost" sm iconOnly="x" label="Close changes" onClick={onClose} />
       </header>
       <div className="dc-panel-body">
@@ -56,9 +71,7 @@ export function ChangesPanel({
             !diff.unread && <KNote>No changes in its copy of the project.</KNote>
           ) : (
             <>
-              <KNote>
-                {diff.changedFiles.length} {diff.changedFiles.length === 1 ? "file" : "files"} changed in its own copy of the project, as of its last turn{running ? " (it's still working)" : ""}.
-              </KNote>
+              {running && <KNote>The agent is still working. These changes may be out of date.</KNote>}
               <ul className="dc-changed-files">
                 {diff.changedFiles.map(file => {
                   const offset = paths.get(file);
@@ -75,16 +88,22 @@ export function ChangesPanel({
                   );
                 })}
               </ul>
-              {diff.diffText !== "" && (
-                <details className="dc-diff-fold" open>
-                  <summary>The changes</summary>
+            </>
+          )}
+          <div ref={host} className="dc-comments">
+            {diff.diffText !== "" && (
+              <details className="dc-diff-fold" open>
+                <summary>Diff</summary>
+                <div ref={setPatch} className="dc-patch">
                   <pre ref={diffRef} className="k-mono dc-diff-pre" data-direct-chat-diff="" tabIndex={0} aria-label="Current diff">
                     {diff.diffText}{diff.truncated ? "\n… (shortened)" : ""}
                   </pre>
-                </details>
-              )}
-            </>
-          )}
+                </div>
+              </details>
+            )}
+            {Comments !== null && <Comments key={threadId} draft={directDraftKey(threadId) + ":comments"} newRequest={makeHex32RequestId}
+              diff={diff} host={host} patch={patch} pre={diffRef} open={open} send={sendComments} blocked={blocked} />}
+          </div>
         </section>
 
         <section className="dc-panel-section dc-panel-ship">

@@ -14,7 +14,7 @@ import { CHAT_CONTROLS } from "./chat-controls.js";
 import { register } from "./runner.js";
 import { addToolTo } from "./project-tools.js";
 import { changeSkills, importSkill, skillsView } from "./project-skills.js";
-import { setProjectCheckLevel } from "./check-levels.js";
+import { quickVerifyKey, setProjectCheckLevel } from "./check-levels.js";
 import { compactCapabilitiesOf } from "./lead-capabilities.js";
 import { pauseForAuth } from "./provider-auth.js";
 import type { Integration } from "./integrations.js";
@@ -206,6 +206,11 @@ describe("the lead checks a capability before it claims it", () => {
     expect(LEAD_TOOLS.find(one => one.name === "propose_task")!.inputSchema).toMatchObject({ properties: { goal: { maxLength: 8_000, description: expect.stringContaining("At most 8,000 characters") } } });
     expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_000) })).toMatchObject({ ok: true });
     expect(executeLeadTool(ctx(1), "propose_task", { repo: "r1", ...TASK_ARGS, goal: "g".repeat(8_001) })).toEqual({ ok: false, message: "goal: over 8,000 characters (it is 8,001): shorten it and call again" });
+
+    // Approving a quick command is enough for Quick builds. It never sets a release check.
+    setProjectCheckLevel(store, OTHER, "quick", "fixture", T0);
+    store.setVerifyCommand({ repo: quickVerifyKey(OTHER), command: "make check", timeoutMs: 60_000, approvedBy: "fixture" }, T0);
+    expect(read(T0, "r2").projects[0]!.checks).toMatchObject({ quickCheck: true, releaseCheck: false, ok: true });
   });
 
   test("c2: get_capabilities without a project lists the first 8 and names the cap for projects past 8", () => {

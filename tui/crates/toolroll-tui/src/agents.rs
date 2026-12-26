@@ -368,11 +368,11 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Tab | KeyCode::BackTab => {
             if let Some(s) = app.agents_screen.as_mut() {
-                s.focus = if s.focus == Focus::Agents {
-                    Focus::Models
-                } else {
-                    Focus::Agents
-                };
+                if s.focus == Focus::Agents {
+                    s.focus = Focus::Models;
+                    return vec![Effect::FetchModels];
+                }
+                s.focus = Focus::Agents;
             }
             vec![]
         }
@@ -381,9 +381,39 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 s.focus = Focus::Models;
                 s.row = 1;
             }
-            vec![]
+            vec![Effect::FetchModels]
         }
         KeyCode::Char('r') if focus == Some(Focus::Models) => vec![Effect::FetchModels],
+        KeyCode::Char('u' | 'd') if focus == Some(Focus::Models) => {
+            let Some(offer) = app
+                .agents_screen
+                .as_ref()
+                .and_then(|s| s.models.as_ref())
+                .filter(|m| m.can_change)
+                .and_then(|m| m.review_suggestion.as_ref())
+            else {
+                return vec![];
+            };
+            if key.code == KeyCode::Char('d') {
+                return vec![Effect::Act {
+                    path: "/settings/models/not-now".into(),
+                    fields: vec![("id".into(), "review-default".into())],
+                    done: "Suggestion dismissed.".into(),
+                }];
+            }
+            let value = format!("{}|{}", offer.provider, offer.model);
+            let pick = Pick {
+                role: "review".into(),
+                title: clean(&offer.words),
+                options: vec![(value, clean(&offer.model))],
+                selected: 0,
+                filter: None,
+            };
+            if let Some(change) = change_of(app, &pick, true) {
+                app.mode = Mode::ConfirmModels(change);
+            }
+            vec![]
+        }
         KeyCode::Char('r') => check_again(app),
         KeyCode::Char('w') => vec![Effect::OpenBrowser],
         KeyCode::Char('q') => app.run_action(crate::keys::Action::Quit),
@@ -605,7 +635,7 @@ pub fn mode_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
             KeyCode::Enter if p.matches().is_empty() => vec![],
             KeyCode::Enter => {
-                app.mode = match change_of(app, &p) {
+                app.mode = match change_of(app, &p, false) {
                     Some(c) => Mode::ConfirmModels(c),
                     None => Mode::Normal,
                 };
@@ -650,7 +680,7 @@ pub fn mode_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 }
 
 /// The change a pick makes, shown before → after, with the exact fields Settings → Models' write takes.
-fn change_of(app: &App, p: &Pick) -> Option<ModelsChange> {
+fn change_of(app: &App, p: &Pick, suggested: bool) -> Option<ModelsChange> {
     let models = app.agents_screen.as_ref()?.models.as_ref()?;
     let matches = p.matches();
     let &(value, label) = matches.get(p.selected)?;
@@ -696,9 +726,14 @@ fn change_of(app: &App, p: &Pick) -> Option<ModelsChange> {
         }
         fields.push((p.role.clone(), value.clone()));
     }
-    lines.push(
-        "It applies to tasks filed from now on; approved and waiting tasks keep theirs.".into(),
-    );
+    if suggested {
+        lines.insert(0, p.title.clone());
+        lines.push("In Fast mode, waiting tasks may need approval again.".into());
+    } else {
+        lines.push(
+            "It applies to tasks filed from now on; approved and waiting tasks keep theirs.".into(),
+        );
+    }
     Some(ModelsChange {
         title: p.title.clone(),
         lines,
@@ -1360,6 +1395,19 @@ fn draw_models(f: &mut Frame, screen: &Screen, area: Rect) {
             ),
         ]);
         lines.push(if on { sheet::band(l, w, selected()) } else { l });
+    }
+    if let Some(offer) = models
+        .review_suggestion
+        .as_ref()
+        .filter(|_| models.can_change && screen.focus == Focus::Models)
+    {
+        for piece in wrap(&clean(&offer.words), w) {
+            lines.push(Line::from(Span::styled(piece, dim())));
+        }
+        lines.push(Line::from(format!(
+            "u {}    d Dismiss",
+            clean(&offer.action)
+        )));
     }
     let said = if !models.can_change {
         Some(MODELS_LOCKED.to_string())

@@ -8,6 +8,7 @@ import { canvasReads } from "./canvas.js";
 import { canvasProjectId, savedCanvas } from "../canvas-reads.js";
 import { AttachmentFiles, attachmentRow, attachmentTextOf, chatAttachmentsRootFor } from "../companion/attachments.js";
 import { readKnowledge } from "../contracts/project-knowledge.js";
+import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
 import { readVerifiedReport } from "../evidence.js";
 import { acceptedIdentities, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
@@ -112,14 +113,18 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     if (k && learningSha(String(k["payload"])) === k["sha"]) {
       const source = String(k["identity"]);
       try {
-        if (!asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source)) continue;
-        const read = readKnowledge(JSON.parse(String(k["payload"])));
-        if (read.ok) for (const ref of read.value.references) {
+        // Knowledge saved for another checkout is left out. The project's own memory below is still indexed.
+        const accepted = asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source);
+        const read = accepted ? readKnowledge(JSON.parse(String(k["payload"]))) : null;
+        if (read?.ok) for (const ref of read.value.references) {
           emit({kind:"reference",repo,identity,addedAt,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
             policy:source,creator:String(k["actor"]),title:ref.title,body:ref.content,at:String(k["at"])});
         }
       } catch { /* Unreadable knowledge is never imported. */ }
     }
+    const memory = memoryReference(store, repo);
+    if (memory) emit({kind:"reference",repo,identity,addedAt,native:MEMORY_REFERENCE,version:String(memory.revision),
+      digest:memory.digest,policy:identity,creator:null,title:`${name} — Project Memory`,body:memory.content,at:memory.at});
   }
   for (const row of db.prepare(`SELECT DISTINCT t.id,t.repo,t.external_id FROM artifact a JOIN run r ON r.id=a.run
     JOIN task_ref t ON t.id=r.task_ref WHERE r.role='scout' AND a.kind='report'`).all()) {

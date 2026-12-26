@@ -288,6 +288,13 @@ jobs:
             if (!fs.lstatSync(path.join(dstRoot, req)).isFile()) throw new Error("missing required dist file: " + req);
           }
           EOF
+      # Shards merge all attempts' dist artifacts. Only the first can supply timings, even across a nightly refresh.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: ${{ github.run_attempt == '1' }}
+        with:
+          path: ${{ runner.temp }}/dist-out/test/timings.json
+          key: shard-timings-22-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: shard-timings-22-v1-
       - uses: actions/upload-artifact@v4
         with:
           name: dist-24-a${{ github.run_attempt }}

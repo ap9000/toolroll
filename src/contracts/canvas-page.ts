@@ -2,7 +2,7 @@
 export const MAX_PAGE_BYTES = 256 * 1024;
 export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including page details.";
 
-export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"] as const;
+export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"] as const;
 export type PageGenre = (typeof PAGE_GENRES)[number];
 export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
 export type PageStatus = (typeof PAGE_STATUSES)[number];
@@ -48,19 +48,20 @@ export type PageHistoryRequest = { history: string; digest: string };
  * block indexes in document order. Match the reply to the same reader and request.
  * GET /engine/canvas/pages/<slug>?project=<id>&digest=<digest>&blocks=0,1
  * canvas.page.read takes the same strings with slug in the parameters.
+ * When dashboard is advertised, prefix the ordered selection with "dashboard:" to count the extra sources.
  * Line numbers are zero-based in the saved body, with CRLF counting as one break.
  * Only standalone valid blocks count. Keep text for unsupported or excess blocks.
  * An empty result has state "ok" and no rows. Check truncated before saying it is empty. */
 export type PageBlocksRequest = { project: string; slug: string; digest: string; blocks: string };
 export type PageBlockRow = { id: string; title: string; status: string };
 type PageBlockResult = {
-  index: number; line: number; source: "tasks" | "roadmap";
+  index: number; line: number; source: "tasks" | "roadmap" | "pr-ci" | "spend" | "memory"; restricted?: true;
   state: "ok" | "unavailable"; rows: PageBlockRow[]; truncated: boolean;
 };
 export type PageBlocks = Omit<PageBlocksRequest, "blocks"> & {
   requested: string; readAt: string; truncated: boolean; blocks: PageBlockResult[];
 };
-export type PageBlockCapabilities = { state: "supported"; sources: ["tasks", "roadmap"] };
+export type PageBlockCapabilities = { state: "supported"; sources: ["tasks", "roadmap"]; dashboard?: true };
 export type PageBase =
   | { state: "ok"; body: string; commit: string; committedAt: string }
   | { state: "edit"; body: string }
@@ -76,7 +77,7 @@ export type PageList = PageResponse & {
   truncated?: true;
   invalid: { slug: string; message: string }[];
 };
-type PageChoice = PageResponse & { page: PageRecord; options: PageOption[]; returns: PageReturn[] };
+type PageChoice = PageResponse & { canvasProject?: string; page: PageRecord; options: PageOption[]; returns: PageReturn[] };
 export type PageRead = PageChoice & { links: ResolvedLink[]; truncated?: true; backlinks: Backlink[]; base?: PageBase };
 export type PageSection = PageOption & { body: string };
 

@@ -38,7 +38,8 @@ import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { parseApiToken,tokenLive } from "../api-tokens.js";
 import { classify } from "../board.js";
 import { retainBrowserAssets, serveBrowserAsset, WORKSPACE_STYLE } from '../browser-shell.js';
-import { projectCheckLevel } from '../check-levels.js';
+import { liveQuickCommand, projectCheckLevel } from '../check-levels.js';
+import { suggestQuickChecks } from "../quick-checks.js";
 import { checkResponse,CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { hasForbiddenControls } from "../decision.js";
 import { exportDay,ledgerExportChunks } from "../evidence-pack.js";
@@ -47,6 +48,7 @@ import { computeGaps } from "../gaps.js";
 import { LEDGER_CSV_HEADER, ledgerCsvRows } from "../ledger-csv.js";
 import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents-board.js";
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
+import { withSessionUsage } from "../session-usage.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
 import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserCheckingProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../browser-workspace.js";
@@ -237,7 +239,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       const stepWaits = built.view.needs.some(group => group.rows.some(row => row.id.startsWith("turbo:")));
       if (who.via === "cookie" && url.search === "" && built.view.setup !== null && !stepWaits && !store.hasAnyWork()) return redirect(response, "/chat");
       const chrome = chromeFor(ctx.project, "work", undefined, ctx.project === null && !unscopedMode ? "all" : undefined);
-      sendScreen(response, 200, viewScreen("Work", built.view, { chrome }));
+      sendScreen(response, 200, viewScreen("Work", built.view, { chrome, ...(url.searchParams.get("confirm") === "plan" ? { sensitive: true } : {}) }));
     });
   }
 
@@ -730,6 +732,26 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     return redirect(response, back);
   }
 
+  // Read only after admission, outside its transaction. Opening a known project can
+  // refresh the choices in Settings, but never interrupts the project switcher.
+  async function offerQuickCheck(ctx: HandlerContext, project: { repo: string; added: boolean }, back: string): Promise<boolean> {
+    const { repo, added } = project;
+    if (ctx.who.role !== "approver" || store.isDemo() || liveQuickCommand(store, repo)) return false;
+    const key = `quick-checks:${repo}`;
+    if (!added && !lastChecks.due(key, 60_000, clock().getTime())) return false;
+    const choices = await lastChecks.run(key, () => suggestQuickChecks(repo));
+    if (!added || !choices.length || !visible(repo) || liveQuickCommand(store, repo)) return false;
+    if (answersInPlace(ctx.request)) {
+      // The Mac's existing add notice. A person reviews and approves in the same browser form.
+      const commands = choices.map(one => one.best ? one.command + " (best)" : one.command).join(", ");
+      const words = `Project added. Suggested quick checks include ${commands}. Review them in the browser under Projects → Setup → Checks.`;
+      respond(ctx.response, 200, "application/json", JSON.stringify({ outcome: "done", words }));
+    } else {
+      redirect(ctx.response, `/settings/checks?${new URLSearchParams({ repo, setup: back })}`);
+    }
+    return true;
+  }
+
   async function projectsOpen(ctx: HandlerContext): Promise<void> {
     const { who, response, posted, now } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectsOpen);
@@ -836,6 +858,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     sessions.persist(who.session);
     // The switcher (board pass) opens a project from any screen and
     // returns there — a same-site path only, never an off-site road.
+    if (await offerQuickCheck(ctx, admitted, back)) return;
     return redirect(response, back);
   }
 
@@ -1026,6 +1049,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     who.session.project = admitted;
     who.session.projectRevision += 1;
     sessions.persist(who.session);
+    if (await offerQuickCheck(ctx, joined, "/projects")) return;
     return projectsScreen(
       response,
       who,
@@ -1302,6 +1326,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   async function agentsLive(ctx: HandlerContext): Promise<void> {
     const { who, request, response } = ctx;
     response.setHeader("cache-control", "no-store");
+    const readTiles = async (canSee: (run: { taskRef: number }) => boolean) => {
+      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      return ctx.url.searchParams.get("usage") === "1" ? withSessionUsage(store, tiles) : tiles;
+    };
     const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
     if (who.via !== "cookie" && !remote) return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     if (remote && who.via === "bearer" && who.principal !== undefined) {
@@ -1309,7 +1337,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       if (!before.ok) return sendTerminalConnectionRefusal(request, response, before.status, before.error);
       const principal = who.principal;
       const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && remoteAllows(store, principal, repo); };
-      const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+      const tiles = await readTiles(canSee);
       const after = admitRemoteTerminalRequest(request, store, principal, clock);
       if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
       const shown = tiles.filter(tile => { const run = store.getRun(tile.runId); return run !== null && canSee(run); });
@@ -1319,7 +1347,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     }
     const browser = who as typeof who & { via: "cookie" };
     const canSee = (run: { taskRef: number }) => { const repo = taskRepoOf(run.taskRef); return repo !== null && visible(repo) && store.accountCanAccess(who.name, repo); };
-    const tiles = agentsLiveOf(store, clock(), { canSee, localRunner: options.localRunner, evidenceRoot: runtime.evidenceRoot });
+    const tiles = await readTiles(canSee);
     // The viewer's own lead turns, admitted as their chat is, from the session as it is saved now.
     const current = rereadBrowser(runtime, request, browser);
     const leads = current === null ? [] : leadTilesFor(runtime, current);
@@ -1675,6 +1703,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
         return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
           // For a manual check the engine reports Ready with the exact requirement in detail.
           word: raw?.manual && row.chip !== null ? { word: row.chip, tone: "ask" } : row.word, ask: row.ask,
+          ...(row.fileOverlap ? { fileOverlap: row.fileOverlap } : {}),
           chip: row.chip, group: row.group, rank: row.rank, ...(row.check === undefined ? {} : { check: row.check }),
           ...(landed.has(row.id) ? { landed: landed.get(row.id)! } : {}), detail: row.detail, problem: row.problem, need: row.need === undefined ? null : needOf(row.need),
           waiting: waiting.get(row.id) ?? null,

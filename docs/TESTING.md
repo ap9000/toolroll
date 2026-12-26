@@ -163,12 +163,13 @@ independently. The required `node 24 · ubuntu-latest` and `node 24 · macos-lat
 checks verify exact file inventories with the base revision's policy
 (`scripts/ci-shards.mjs`). Any file with a Linux skip must also run on Mac.
 Land policy additions before switching lanes. Nightly runs every file on
-Mac in five shards per Node version (24 and 22). Shards are balanced by each file's
-measured time (`test/timings.json`; refresh it with `node scripts/ci-timings.mjs
-refresh --run <ci run id> [--run <id>]...`, each file's median over the runs,
-see what each shard would take with `node
-scripts/ci-timings.mjs plan`), and a newer push to a pull request cancels the
-older run. `journeys.yml` runs the scripted
+Mac in five shards per Node version (24 and 22). Only the scheduled Nightly on
+main saves shard timings, after both Node 22 suites pass. Each CI build restores
+one snapshot for all its shards. On a cache miss they use the checked-in
+`test/timings.json` and estimate any untimed files. Leave that fallback alone
+during releases. `node scripts/ci-timings.mjs plan` shows the estimates and
+`refresh --from <reports>` prints JSON without editing the checkout.
+A newer push to a pull request cancels the older run. `journeys.yml` runs the scripted
 journeys on every pull request as three required checks:
 `journeys · core (scripted)` (app-e2e's task, console, onboarding, easy-start
 and flows groups), `journeys · flows (scripted)` (flows-e2e) and

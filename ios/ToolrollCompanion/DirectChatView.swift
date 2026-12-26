@@ -158,7 +158,12 @@ struct DirectChatView: View {
                 requestOpenTerminal()
             }
         }
-        .navigationDestination(isPresented: $changes) { DirectChanges(app: app, chat: chat, id: id, scope: scope) }
+        .navigationDestination(isPresented: $changes) {
+            DirectChanges(app: app, chat: chat, id: id, scope: scope, readOnly: snapshot?.chat.readOnly != false) {
+                changes = false
+                focusRequest += 1
+            }
+        }
         .onAppear {
             visible = true
             hydrateCachedIfNeeded()
@@ -595,6 +600,15 @@ struct DirectChatView: View {
                                     Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
                                 } else if let problem = turn.problem {
                                     Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                                    if let patch = turn.failedPatch {
+                                        DisclosureGroup("Changes before the error") {
+                                            ScrollView([.horizontal, .vertical]) {
+                                                Text(verbatim: patch).font(.footnote.monospaced()).textSelection(.enabled)
+                                            }
+                                            .frame(minHeight: 140, maxHeight: 320)
+                                        }
+                                        .frame(minHeight: 44)
+                                    }
                                     if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                         Button("Try again") { write(turn.prompt, retry: true) }
                                             .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(!canAct(on: value) || value.running || value.held)
@@ -850,6 +864,17 @@ struct DirectChatView: View {
             defer { busy = false }
             do {
                 if let message {
+                    if !retry, let quotes = chat.book.directQuotes?[id], !quotes.isEmpty {
+                        let latest = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) }
+                        try validateBeforeDispatch()
+                        guard chat.book.drafts["direct:" + id] == message else { return }
+                        let checked = chat.book.checkingQuotes(in: message, thread: id, latest: latest)
+                        if checked != message {
+                            chat.setDirectDraft(checked, thread: id)
+                            writeError = "The diff changed. Review your message before sending."
+                            return
+                        }
+                    }
                     try await chat.sendDirect(
                         message,
                         thread: id,
@@ -1162,6 +1187,9 @@ private struct DirectChanges: View {
     let chat: LeadChatModel
     let id: String
     let scope: String?
+    let readOnly: Bool
+    let reviewMessage: () -> Void
+    @State private var pairing: CompanionSessionFence.Ticket?
     @State private var diff: DirectDiff?
     @State private var problem: String?
     @State private var retry = 0
@@ -1172,7 +1200,15 @@ private struct DirectChanges: View {
                 if let diff {
                     Section {
                         ForEach(diff.files, id: \.file) { file in
-                            NavigationLink(file.path) { DiffFileView(appState: app, direct: file) }
+                            NavigationLink(file.path) {
+                                DiffFileView(appState: app, direct: file, addToThread: readOnly ? nil : { quote, note in
+                                    guard scope == app.chatScope, chat.admits(pairing) else { return false }
+                                    let draft = chat.book.drafts["direct:" + id] ?? ""
+                                    let text = draft + (draft.isEmpty ? "" : "\n\n") + quote + note
+                                    chat.setDirectDraft(text, thread: id, quote: quote, diff: diff)
+                                    return true
+                                }, reviewMessage: reviewMessage)
+                            }
                         }
                         if diff.files.isEmpty { Text("No preview available.") }
                         if diff.truncated { Text("Only part of the changes could be shown.") }
@@ -1196,6 +1232,7 @@ private struct DirectChanges: View {
             do {
                 let fetched = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) }
                 guard !Task.isCancelled, chat.admits(pairingTicket), scope == app.chatScope else { return }
+                pairing = pairingTicket
                 diff = fetched
                 problem = nil
             } catch {

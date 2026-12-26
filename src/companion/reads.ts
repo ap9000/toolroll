@@ -20,13 +20,15 @@ import { directChatProviderLabel, isDirectChatProvider } from "../agent-thread/d
 import type { SessionViewState } from "../contracts/session-view.js";
 import { directThreadRoom, phoneChatText } from "./direct-chat.js";
 import { ACTIVITY_WORDS } from "../activity-line.js";
+import { withSessionUsage } from "../session-usage.js";
 import { agentsLiveOf } from "../agents-live.js";
-import type { WorkRows } from "../contracts/engine-api.js";
+import type { TaskResult, WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { readWhatsNew } from "../server/whats-new.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { releaseCheckScope } from "../scope.js";
 import { createHash } from "node:crypto";
+import { FOLLOW_UP_LOG } from "../result-follow-ups.js";
 import { assignmentChecksForRun } from "../assignment.js";
 import { readVerifiedArtifact } from "../evidence.js";
 import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
@@ -132,6 +134,21 @@ const liveFileParam = (params: Record<string, unknown>): "main" | "sub" => {
   refuse("invalid_params", "file must be main or sub");
 };
 
+/** The check a saved log is about, and how it ended. The checkout, a batch's merges and the project's setup are logged
+ * before it, so they count only when they failed and no check followed. A result checked again on its own after its
+ * batch failed is shown by that check. A check's own output can imitate a heading, so a later exit 0 counts only when
+ * the verified receipt says the same. Older logs have no step headings. */
+function checkedCommandOf(text: string, verifiedExit: number | null = null): { command: string | null; exitCode: number | null } {
+  const steps = [...text.matchAll(/^(?:=== (.+) ===\n)?\$ (.+)\n\(exit (-?\d+)[^\n]*\)$/gm)];
+  if (steps.length === 0) {
+    const exit = /^\(exit (-?\d+)\)$/m.exec(text)?.[1];
+    return { command: /^\$ (.+)$/m.exec(text)?.[1] ?? null, exitCode: exit === undefined ? null : Number(exit) };
+  }
+  const step = steps.find(one => / on its own · full check on /.test(one[1] ?? "") && (Number(one[3]) !== 0 || verifiedExit === 0))
+    ?? steps.find(one => !/(?:^| · )(?:checkout$|merge )|approved project setup/i.test(one[1] ?? "")) ?? [...steps].reverse().find(one => Number(one[3]) !== 0);
+  return { command: step?.[2] ?? null, exitCode: step === undefined ? null : Number(step[3]) };
+}
+
 export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHandlers {
   const { runtime } = deps;
   const store: Store = runtime.store;
@@ -228,9 +245,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
   /** The screenshots the web's result shows for this run (taskResultOf: verified proof screenshots), with their
    * artifact rows. Only these artifacts are ever served by task.result.image. */
-  function resultScreenshotsOf(family: TaskFamily, run: Run): Array<{ caption: string; path: string; artifact: Artifact }> {
+  function resultScreenshotsOf(family: TaskFamily, run: Run, screens = taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()).screenshots): Array<{ caption: string; path: string; artifact: Artifact }> {
     const artifacts = store.artifactsFor(run.id);
-    return taskResultOf(store, runtime.evidenceRoot, family, run).screenshots.flatMap(shot => {
+    return screens.flatMap(shot => {
       const match = RESULT_SCREENSHOT_URL.exec(shot.url);
       if (match === null || Number(match[1]) !== run.id) return [];
       const artifact = artifacts.find(one => one.id === Number(match[2]) && one.run === run.id && one.kind === "screenshot");
@@ -241,11 +258,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   /** The run's check as the result's Checks section reads it (status, exit and command from its receipt), with the
    * saved check log's failing lines: a bounded block ending at the line the check failed on (lastErrorLineOf), the line
    * the result page's failure links to. Null when the run saved no check at all. */
-  function resultChecksOf(run: Run) {
+  function resultChecksOf(run: Run, proof: TaskResult["proof"]) {
     const checks = assignmentChecksForRun(store, runtime.evidenceRoot, run.id, runtime.clock());
     const artifacts = store.artifactsFor(run.id);
     const logArtifact = checks.logArtifactId !== null
-      ? artifacts.find(one => one.id === checks.logArtifactId && one.kind === "check-log") ?? null
+      ? artifacts.find(one => one.id === checks.logArtifactId && (one.kind === "check-log" || (one.kind === "structured-output" && one.capture === FOLLOW_UP_LOG))) ?? null
       : [...artifacts].reverse().find(one => one.kind === "check-log") ?? null;
     let text: string | null = null;
     if (logArtifact !== null) {
@@ -254,14 +271,19 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         text = read.ok ? read.content.toString("utf8") : null;
       } catch { text = null; }
     }
-    const exitMatch = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
-    const logExit = exitMatch === null ? null : Number(exitMatch[1]);
+    const logged = text === null ? null : checkedCommandOf(text, checks.exitCode);
+    const logExit = logged?.exitCode ?? null;
     const recorded = checks.status === "passed" || checks.status === "failed";
-    if (!recorded && text === null && checks.command === null) return null;
+    if (!recorded && text === null && checks.command === null) return { checks: null };
     // As explainAttempt reads a failure: the receipt's, else the saved log's own exit line.
-    const status = recorded ? checks.status : logExit === null ? checks.status : logExit === 0 ? "passed" : "failed";
+    // An exit line alone cannot prove success. A temporary merge or a shortened log
+    // must not turn into a pass in an older phone's summary either.
+    const matching = proof?.filter(row => row.artifact !== null && row.artifact === checks.logArtifactId);
+    const exact = matching?.length && matching.every(row => row.result === "Passed");
+    const status = checks.status === "passed" && !exact ? "unavailable"
+      : !recorded && logExit !== null && logExit !== 0 ? "failed" : checks.status;
     const exitCode = checks.exitCode ?? logExit;
-    const command = checks.command ?? (text === null ? null : /^\$ (.+)$/m.exec(text)?.[1] ?? null);
+    const command = logArtifact?.capture === FOLLOW_UP_LOG ? logged?.command ?? null : checks.command ?? logged?.command ?? null;
     let lines: Array<{ line: number; text: string }> = [];
     let cut = false;
     const found = text !== null && status === "failed" ? lastErrorLineOf(text) : null;
@@ -277,7 +299,28 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       while (bytes > RESULT_CHECK_BYTES && lines.length > 1) { bytes -= Buffer.byteLength(lines.shift()!.text, "utf8") + 1; cut = true; }
       while (lines.length > 1 && lines[0]!.text.trim() === "") lines.shift();
     }
-    return { status, exitCode, command, detail: recorded ? checks.detail ?? null : null, failingLine: found?.line ?? null, lines, cut };
+    const output = { status, exitCode, command, detail: recorded && status === checks.status ? checks.detail ?? null : null, failingLine: found?.line ?? null, lines, cut };
+    return { checks: output, outputArtifact: text !== null ? logArtifact?.id : undefined };
+  }
+
+  // Only the saved command and exit for other attempts. Never attach the latest
+  // attempt's failure excerpt to an earlier log or send the phone a raw log.
+  function otherOutputs(run: Run, proof: TaskResult["proof"], selected?: number) {
+    const ids = new Set(proof?.map(row => row.artifact));
+    const outputs: Record<string, unknown> = {};
+    let remaining = RESULT_CHECK_BYTES;
+    for (const file of store.artifactsFor(run.id)) {
+      if (!ids.has(file.id) || selected === file.id || !(file.kind === "check-log" || (file.kind === "structured-output" && file.capture === FOLLOW_UP_LOG))) continue;
+      const read = readVerifiedArtifact(runtime.evidenceRoot, file);
+      if (!read.ok) continue;
+      const logged = checkedCommandOf(read.content.toString("utf8"));
+      if (logged?.command == null || logged.exitCode === null) continue;
+      const output = { status: "unavailable", command: logged.command.slice(0, RESULT_CHECK_LINE_CHARS), exitCode: logged.exitCode, lines: [], cut: true };
+      remaining -= Buffer.byteLength(JSON.stringify(output));
+      if (remaining < 0) break;
+      outputs[file.id] = output;
+    }
+    return outputs;
   }
 
   return {
@@ -539,7 +582,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskResult: (principal, params) => asDevice(principal, () => {
       onlyKeys(params, ["task", "run"]);
       const { family, run } = resultRunInView(params);
-      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run));
+      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()));
+      const selected = run === null ? null : resultChecksOf(run, readable?.proof);
       const report = readable === null || readable.report === null || !readable.report.ok
         ? (readable?.report ?? null)
         : { ...readable.report, shots: readable.report.shots.map(shot => ({ ...shot, artifactUrl: null })) };
@@ -563,14 +607,16 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           summary: readable?.summary ?? null,
           report,
           handoff: readable?.handoff ?? null,
-          screenshots: resultScreenshotsOf(family, run).map(one => ({
+          screenshots: resultScreenshotsOf(family, run, readable?.screenshots).map(one => ({
             artifact: one.artifact.id,
             caption: one.caption,
             path: one.path,
             mime: /validated jpeg\)/.test(one.artifact.capture) ? "image/jpeg" : "image/png",
             size: one.artifact.bytesStored,
           })),
-          checks: resultChecksOf(run),
+          checks: selected?.checks ?? null,
+          ...(readable?.revision ? { revision: readable.revision, proof: readable.proof, unavailableScreens: readable.unavailableScreens,
+            outputArtifact: selected?.outputArtifact, otherOutputs: otherOutputs(run, readable.proof, selected?.outputArtifact) } : {}),
         };
       // Re-proved after the read: a task or run gone from view sends nothing it read.
       resultRunInView(params);
@@ -626,8 +672,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { version: ENGINE_API_VERSION, card: releaseCardView(built.card) };
     }),
 
-    agentsLive: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, []);
+    agentsLive: (principal, params) => asDevice(principal, async () => {
+      onlyKeys(params, ["usage"]);
+      if (params["usage"] !== undefined && typeof params["usage"] !== "boolean") refuse("invalid_params", "usage must be a boolean");
       const canSee = (run: { taskRef: number; repo: string | null }) =>
         run.repo !== null && runtime.visible(run.repo) && store.accountCanAccess(principal.accountName, run.repo);
       const tiles = agentsLiveOf(store, runtime.clock(), {
@@ -635,7 +682,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         localRunner: runtime.options.localRunner,
         evidenceRoot: runtime.evidenceRoot,
       });
-      const shown = tiles.filter(tile => {
+      const sampled = params["usage"] === true ? await withSessionUsage(store, tiles) : tiles;
+      const shown = sampled.filter(tile => {
         const run = store.getRun(tile.runId);
         const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
         return run !== null && repo !== null && runtime.runVisible(run) && runtime.visible(repo) && store.accountCanAccess(principal.accountName, repo);
@@ -654,6 +702,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         version: ENGINE_API_VERSION,
         tiles: shown.map(tile => ({
           ...activity.get(tile.runId),
+          ...(tile.cpuPercent !== undefined ? { cpuPercent: tile.cpuPercent, rssBytes: tile.rssBytes } : {}),
           runId: tile.runId,
           taskId: tile.taskId,
           role: tile.role,
@@ -670,6 +719,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           local: tile.local,
           parentRun: tile.parentRun,
           now: tile.now ?? null,
+          ...(tile.current?.fileOverlap ? { fileOverlap: tile.current.fileOverlap } : {}),
           ...(tile.current && tile.current.text !== tile.now ? { current: { text: tile.current.text } } : {}),
           ...(tile.current?.plan ? { plan: tile.current.plan } : {}),
           ...(tile.subagentCount !== undefined ? { subagentCount: tile.subagentCount } : {}),

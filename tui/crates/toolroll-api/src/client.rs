@@ -728,7 +728,7 @@ impl Client {
     /// The installation's planner, builder and reviewer and what each may be (GET /engine/models).
     pub async fn models(&self) -> Result<ModelsRead, ApiError> {
         versioned(
-            self.get::<ModelsRead>("/engine/models", "the models")
+            self.get::<ModelsRead>("/engine/models?reviewSuggestion=1", "the models")
                 .await?,
             |r| r.version,
         )
@@ -1807,7 +1807,7 @@ impl Client {
     /// Live Fleet overview of currently running and recently ended agents (`GET /agents/live`).
     pub async fn agents_live(&self) -> Result<crate::LiveFleetResponse, ApiError> {
         versioned(
-            self.get::<crate::LiveFleetResponse>("/agents/live", "the live fleet")
+            self.get::<crate::LiveFleetResponse>("/agents/live?usage=1", "the live fleet")
                 .await?,
             |r| r.version,
         )

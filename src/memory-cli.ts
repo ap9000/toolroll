@@ -1,6 +1,7 @@
 /** `toolroll memory …`: the project's decisions and one search over its
  * memory, from the terminal. Reads use the remembered local login; writes
  * record who did them. Nothing here starts a model. */
+import { configureMemoryFiles } from './memory-snapshot.js';
 import { envelopeJson } from './envelope.js';
 import { decisionHistory, getDecision, listDecisions, recordDecision, retireDecision, searchMemory, type Decision } from './project-memory.js';
 import { decideProposal, defaultAnalyzer, defaultTidyAnalyzer, listProposals, memoryStatus, runMemoryPass, type MemoryAnalyzer, type MemoryProposal } from './memory-pass.js';
@@ -22,9 +23,14 @@ const flags = [
   { name: 'choice', takesValue: true, meaning: 'what a clean-up does: keep:<id>, both or new; rewrite or retire; for a restore, retire or keep' },
   { name: 'revision', takesValue: true, meaning: 'the saved knowledge version a reference comes back from, for memory restore' },
   { name: 'sessions', takesValue: true, meaning: 'at most this many newest sessions for one pass (default 100)' },
-  { name: 'no-local', takesValue: false, meaning: 'read only the plane\'s own transcripts, not local Claude Code or Codex session files' },
+  { name: 'no-local', takesValue: false, meaning: 'read only the plane\'s own transcripts, exclude local Claude Code, Codex and Gemini CLI sessions' },
 ] as const;
+const fileFlags = flags.filter(flag => ['repo', 'json', 'db'].includes(flag.name));
 export const MEMORY_DESCRIPTORS = [
+  { action: 'on', synopsis: 'preview project memory files and confirm with --digest', mutation: 'unkeyed', takesQuery: false, audience: 'operator', flags: [...fileFlags,
+    { name: 'paths', takesValue: true, meaning: 'existing rule files to update, e.g. AGENTS.md,CLAUDE.md' },
+    { name: 'digest', takesValue: true, meaning: 'confirm the previewed files' }] },
+  { action: 'off', synopsis: 'remove the project memory snapshot and Toolroll blocks', mutation: 'unkeyed', takesQuery: false, flags: fileFlags, audience: 'operator' },
   { action: 'search', synopsis: 'search decisions, instructions, references, lessons and your conversations', mutation: 'none', takesQuery: true, flags },
   { action: 'decisions', synopsis: "list a project's active decisions (--all for history)", mutation: 'none', takesQuery: false, flags },
   { action: 'show', synopsis: 'read one decision with its reason and history', mutation: 'none', takesQuery: true, flags },
@@ -52,7 +58,7 @@ export async function runMemoryCommand(positional: readonly string[], options: M
   const command = action ? `memory ${action}` : 'memory';
   const fail = (reason: 'usage' | 'unauthenticated' | 'not-found' | 'refused', message: string) => { context.write(context.json ? envelopeJson({ ok: false, command, reason, message }) : message); return reason === 'usage' ? 2 : 1; };
   const ok = (result: Record<string, unknown>, lines: string[]) => { context.write(context.json ? envelopeJson({ ok: true, command, ...result }) : lines.join('\n')); return 0; };
-  if (!MEMORY_DESCRIPTORS.some(d => d.action === action)) return fail('usage', 'Use memory search <query> | decisions | show <id> | decide "<choice>" --why "<reason>" | retire <id> --reason "<why>" | tidy | restore <id> | unmerge <id> | propose | review | apply <id> --decision accept|reject | status, with --repo PATH.');
+  if (!MEMORY_DESCRIPTORS.some(d => d.action === action)) return fail('usage', 'Use memory search <query> | decisions | show <id> | decide "<choice>" --why "<reason>" | retire <id> --reason "<why>" | tidy | restore <id> | unmerge <id> | propose | review | apply <id> --decision accept|reject | status | on [--paths AGENTS.md,CLAUDE.md,GEMINI.md] | off, with --repo PATH.');
   if (context.actor === null) return fail('unauthenticated', 'Sign in first: the remembered local login drives memory commands.');
   const text = (key: string): string | null => { const v = options.get(key); return typeof v === 'string' ? v : null; };
   const repo = text('repo') ?? (context.repos.length === 1 ? context.repos[0]! : null);
@@ -67,6 +73,24 @@ export async function runMemoryCommand(positional: readonly string[], options: M
   const expanded = (done: { restored: true } | ExpandedChange, words: string): number => done.restored ? ok({ done }, [words]) : ok({ done },
     [`Nothing changed yet: this reaches past what replaced it. Review t${done.proposal} (memory review) and apply it with --choice retire or --choice keep.`]);
   try {
+    if (action === 'on' || action === 'off') {
+      for (const flag of ['paths', 'digest']) {
+        if (options.has(flag) && !text(flag)?.trim()) return fail('usage', `--${flag} needs a value.`);
+      }
+      if (positional.length !== 1 || !text('repo') || (action === 'off' && (options.has('paths') || options.has('digest'))))
+        return fail('usage', 'Use memory on --repo PATH [--paths AGENTS.md,CLAUDE.md,GEMINI.md] or memory off --repo PATH.');
+      const names = text('paths')?.split(',') ?? [];
+      const result = configureMemoryFiles(context.store, repo, context.actor, action, names, text('digest'), context.now);
+      const warnings = result.skipped.map(file => `Check ${file} manually. Toolroll left it unchanged.`);
+      if (result.preview) return ok(result, [
+        'These files will share decisions and lessons with anyone who can read the checkout.',
+        'The snapshot also includes instructions and reference titles.',
+        ...result.files.map(file => '  ' + file),
+        ...warnings,
+        `To confirm, repeat the command with --digest ${result.digest}`,
+      ]);
+      return ok(result, [`Project memory files are ${action}.`, ...result.files, ...warnings]);
+    }
     if (action === 'decisions') {
       const decisions = listDecisions(context.store, repo, context.actor, { status: options.has('all') ? 'all' : 'active', limit: 100 });
       return ok({ decisions }, decisions.length === 0 ? ['No decisions recorded for this project.'] : decisions.map(line));

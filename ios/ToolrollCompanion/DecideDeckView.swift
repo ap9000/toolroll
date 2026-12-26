@@ -455,6 +455,9 @@ struct DecideDeckView: View {
                 .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
+            if card.kind == "result", let task = card.taskId, let run = card.mainChoice?.runId {
+                ResultEvidenceSection(appState: appState, task: task, run: run, latestRun: run, onDemand: true).id(run)
+            }
             if !card.facts.isEmpty {
                 FlowFactsRow(facts: card.facts)
             }

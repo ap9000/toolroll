@@ -211,7 +211,7 @@ export const DirectChatShipView = lazily("pages", "DirectChatShipView");
 export const TeamChat = lazily("team-chat", "TeamChat");
 export const LeadChat = lazily("chat", "LeadChat");
 export const ActionCards = lazily("chat", "ActionCards");
-export const LineSteer = lazily("chat", "LineSteer");
+export const LineSteer = lazily("result", "LineSteer");
 export const FirstRun = lazily("chat", "FirstRun");
 export const FocusTaskCard = lazily("chat", "FocusTaskCard");
 

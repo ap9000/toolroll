@@ -500,6 +500,7 @@ impl Threads {
                     waiting: None,
                     check: None,
                     landed: None,
+                    file_overlap: None,
                 }
             })
             .collect()

@@ -987,13 +987,9 @@ const geminiArgv = (invocation: Invocation): string[] => {
     // because gemini is dispatched ONLY on EXPLICIT operator selection (a
     // phase-config row, a task pin, or a flag — never a default or fallback;
     // the resolver's default is always claude), so trusting the workspace is
-    // the operator's own deliberate choice, not an ambient grant. A per-run
-    // config-isolation boundary (isolated GEMINI_DIR) is the tracked
-    // follow-up if gemini ever becomes a default. Until that lands, gemini
-    // has no fail-closed equivalent of the claude/codex review isolation
-    // above — `resolvePhaseAgent` (agentconfig.ts) refuses gemini for the
-    // review phase outright rather than let a documented, untracked leak
-    // pose as a confined reviewer.
+    // the operator's own deliberate choice. The private GEMINI_CLI_HOME
+    // (gemini-home.ts) isolates mutable state but leaves workspace hooks
+    // and trust unchanged. The review phase still refuses Gemini.
     "--skip-trust",
     "--output-format",
     "stream-json",

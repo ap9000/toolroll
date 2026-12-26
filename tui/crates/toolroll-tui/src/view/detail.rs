@@ -900,7 +900,13 @@ pub fn situation_lines(app: &App, room: Room) -> Vec<Line<'static>> {
             .map(Line::raw)
             .collect();
     }
-    waiting_lines(app, room)
+    let mut lines = waiting_lines(app, room);
+    if let Some(line) = app.steps_here().and_then(|s| s.file_overlap.as_deref()) {
+        for piece in wrap(&clean(line), room.w) {
+            lines.push(Line::from(Span::styled(piece, dim())));
+        }
+    }
+    lines
 }
 
 /// Active live checklist from `overview.checklist`, or extracted from the latest `LiveRecord::Step.checklist`.

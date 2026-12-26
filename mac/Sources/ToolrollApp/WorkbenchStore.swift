@@ -10,6 +10,7 @@ import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
+import struct ToolrollShared.ReviewSuggestion
 import struct ToolrollShared.WorkActivity
 import struct ToolrollShared.TurboStep
 import enum ToolrollShared.WorkStatusKind
@@ -556,7 +557,7 @@ public final class WorkbenchStore {
     public var modelPasswordPrompt: String?
     public var modelChangeError: String?
     public var isCheckingModelCatalog: Bool = false
-    private var pendingModelFields: [String: String]?
+    private var pendingModelFields: (fields: [String: String], digest: String?)?
     public private(set) var candidatesResponse: CandidatesListResponse?
     public private(set) var diffResponse: ResultDiffResponse?
     public private(set) var selectedDiffPath: String?
@@ -4023,11 +4024,27 @@ public final class WorkbenchStore {
     }
 
     public func retryPendingModelChange(password: String) async {
-        guard let fields = pendingModelFields else { return }
-        await submitModelFields(fields, friendlyLabel: "model selection", password: password)
+        guard let pending = pendingModelFields else { return }
+        await submitModelFields(pending.fields, friendlyLabel: "model selection", password: password, digest: pending.digest)
     }
 
-    private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "") async {
+    func respondToReviewSuggestion(_ offer: ToolrollShared.ReviewSuggestion, digest: String, dismiss: Bool) async {
+        guard let client, modelsRead.digest == digest, modelsRead.canChange,
+              offer == modelsRead.reviewSuggestion, busyLabel == nil else { return }
+        if !dismiss {
+            await submitModelFields(["review": "\(offer.provider)|\(offer.model)"], friendlyLabel: offer.model, digest: modelsRead.digest)
+            return
+        }
+        busyLabel = "Dismissing…"
+        defer { busyLabel = nil }
+        modelChangeError = nil
+        do {
+            try await client.dismissReviewSuggestion()
+            modelsRead = try await client.fetchModels()
+        } catch { modelChangeError = error.localizedDescription }
+    }
+
+    private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "", digest: String? = nil) async {
         busyLabel = "Switching to \(friendlyLabel)…"
         modelChangeError = nil
         defer { busyLabel = nil }
@@ -4051,9 +4068,8 @@ public final class WorkbenchStore {
 
         guard let client else { return }
         do {
-            let latest = (try? await client.fetchModels()) ?? modelsRead
-            modelsRead = latest
-            let reply = try await client.updateModels(digest: latest.digest, fields: fields, password: password)
+            if digest == nil { modelsRead = (try? await client.fetchModels()) ?? modelsRead }
+            let reply = try await client.updateModels(digest: digest ?? modelsRead.digest, fields: fields, password: password)
             modelPasswordPrompt = nil
             modelChangeError = nil
             pendingModelFields = nil
@@ -4063,7 +4079,7 @@ public final class WorkbenchStore {
             }
         } catch let error as ToolrollClientError where handleSignInRefusal(error) {
         } catch ToolrollClientError.passwordRequired(let msg) {
-            pendingModelFields = fields
+            pendingModelFields = (fields, digest)
             modelPasswordPrompt = msg
             modelChangeError = nil
         } catch {
@@ -5155,19 +5171,13 @@ public final class WorkbenchStore {
         }
     }
 
-    public func queueChatReviewComment(
-        threadId: String,
-        path: String,
-        startLine: Int,
-        endLine: Int? = nil,
-        snippet: String? = nil,
-        text: String
-    ) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var list = pendingChatReviewComments[threadId] ?? []
-        list.append(InlineDiffComment(path: path, line: startLine, endLine: endLine, snippet: snippet, text: trimmed))
-        pendingChatReviewComments[threadId] = list
+    func queueChatReviewComment(threadId: String, comment: InlineDiffComment) {
+        pendingChatReviewComments[threadId, default: []].append(comment)
+    }
+
+    func chatCommentChanged(_ comment: InlineDiffComment, threadId: String) -> Bool {
+        let diff = comment.scope == .turn ? chatTurnDiffs[threadId] : chatThreadDiffs[threadId]
+        return comment.patch != diff?.diffText
     }
 
     public func removeChatReviewComment(threadId: String, id: UUID) {
@@ -5187,12 +5197,35 @@ public final class WorkbenchStore {
     public func sendQueuedChatReviewBatch(threadId: String) async {
         let queued = pendingChatReviewComments[threadId] ?? []
         guard !queued.isEmpty else { return }
-        let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
-        guard chatReplyDrafts[threadId]?.isEmpty != false else {
+        let preview = DiffReviewEngine.formatBatchPrompt(comments: queued) { chatCommentChanged($0, threadId: threadId) }
+        if !activeProfile.isDemo {
+            guard let client, isLocalSession else {
+                notice = WorkbenchNotice(kind: .info, message: "Reconnect to send your comments.")
+                return
+            }
+            for scope in DiffScopeMode.allCases where queued.contains(where: { $0.scope == scope }) {
+                let latest = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: scope)
+                guard self.client === client, pendingChatReviewComments[threadId] == queued else { return }
+                guard let latest, latest.thread.id == threadId, latest.diff.unread != true else {
+                    notice = WorkbenchNotice(kind: .info, message: "Couldn’t check the latest changes. Try again.")
+                    return
+                }
+                if scope == .turn { chatTurnDiffs[threadId] = AgentChatGitDiff(dto: latest.diff) }
+                else { chatThreadDiffs[threadId] = AgentChatGitDiff(dto: latest.diff) }
+            }
+        }
+        let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued) { chatCommentChanged($0, threadId: threadId) }
+        guard preview == prompt else {
+            notice = WorkbenchNotice(kind: .info, message: "The diff changed. Review your comments before sending.")
+            return
+        }
+        guard let thread = chatThreads.first(where: { $0.id == threadId }), !thread.running,
+              !runningChatThreadIds.contains(threadId) else { return }
+        if let draft = chatReplyDrafts[threadId], !draft.isEmpty || draft.isSending || draft.isQueued {
             notice = WorkbenchNotice(kind: .info, message: "Send or clear your draft before sending comments.")
             return
         }
-        chatReplyDrafts[threadId] = ComposerDraft(text: prompt)
+        chatReplyDrafts[threadId, default: ComposerDraft()].text = prompt
         pendingChatReviewComments.removeValue(forKey: threadId)
         sendChatMessage(threadId: threadId)
     }

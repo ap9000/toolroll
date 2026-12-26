@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageHistory, PageRead, PageVersion } from "../../contracts/canvas-page.js";
 import { KButton } from "../ui/kit/index.js";
-import { pageReader } from "./read.js";
+import { pageReader, stageVersion } from "./read.js";
 import type { Changes } from "./changes.js";
 
 const messages: Record<string, string> = {
+  draft: "You have an unsaved draft. Go back and open Edit to finish it first.",
+  storage: "Couldn’t keep a draft in this tab. Check browser storage and try again.",
   "no-git": "This project doesn’t use Git.",
   unborn: "This project has no commits yet.",
   expired: "History expired. Load it again.",
@@ -17,8 +19,8 @@ const messages: Record<string, string> = {
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
-export default function History({ detail, unavailable, render: Diff }: {
-  detail: PageRead; unavailable: () => void; render: typeof Changes;
+export default function History({ detail, unavailable, edit, render: Diff }: {
+  detail: PageRead; edit: (() => void) | undefined; unavailable: () => void; render: typeof Changes;
 }) {
   const [entries, setEntries] = useState<PageVersion[]>([]);
   const [next, setNext] = useState("");
@@ -30,7 +32,7 @@ export default function History({ detail, unavailable, render: Diff }: {
   const [loading, setLoading] = useState(true);
   const pending = useRef<AbortController | null>(null);
   const { page } = detail;
-  async function load(cursor: string, left = "", right = "") {
+  async function load(cursor: string, left = "", right = "", restore = false) {
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
@@ -64,7 +66,13 @@ export default function History({ detail, unavailable, render: Diff }: {
         }
         listing = false;
       }
-      if (left) {
+      if (restore && edit && left && !right) {
+        const version = await read(left);
+        signal.throwIfAborted();
+        if (version.state !== "version") throw Error(version.state);
+        stageVersion(detail, left, version);
+        edit();
+      } else if (left) {
         const before = await text(left);
         signal.throwIfAborted();
         const after = await text(right);
@@ -115,11 +123,13 @@ export default function History({ detail, unavailable, render: Diff }: {
       })}</details>
     </>}
     {loading ? <p role="status">Reading history…</p> : problem ? <div role="status">{messages[problem]}{" "}
-      {["expired","moved","unreadable"].includes(problem) &&
+      {["expired","moved","unreadable","storage"].includes(problem) &&
         <KButton label="Try again" onClick={() => void (from ? load("", from, to) : load("list"))} />}</div> :
       !from && <p>{next || limited ? "No Page versions found so far." : "No earlier version of this Page."}</p>}
     {next && <KButton variant="ghost" disabled={loading} label="Look further back" onClick={() => void load(next,from,to)} />}
     {limited && <p>History stops at 1,000 commits.</p>}
+    {edit && !to && diff && diff[0] !== diff[1] &&
+      <KButton label="Restore as draft" onClick={() => void load("", from, "", true)} />}
     {diff && <Diff paged key={from + to} option="" base={{state:"edit",body:diff[0]}} current={diff[1]} />}
   </div></div>;
 }

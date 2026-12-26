@@ -343,7 +343,7 @@ export const LEAD_TOOL_INPUTS = {
   page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
-    genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
+    genre: z.enum(["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]).optional(),
     body: z.string().max(64_000).optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), rationale: z.string().min(1).max(500),
   }),
   page_edit: z.strictObject({
@@ -353,7 +353,7 @@ export const LEAD_TOOL_INPUTS = {
   }),
   page_write: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
-    genre: z.enum(["note", "spec", "roadmap", "user-journey", "ab-decision", "deck"]).optional(),
+    genre: z.enum(["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"]).optional(),
     status: z.enum(["draft", "active", "decided", "archived"]).optional(), body: z.string().max(64_000).optional(),
     expected_digest: pageDigest, chosen_option: z.string().regex(/^[A-Z]$/).nullable().optional(),
     rationale: z.string().min(1).max(500),
@@ -541,10 +541,10 @@ export const LEAD_TOOL_OUTPUTS = {
   ask_owner: z.looseObject({ asked: str, options: z.array(str), shown: str }),
   search_project_memory: z.looseObject({ hits: list, notice: str }),
   get_models: z.looseObject({ roles: rows({ role: str }), tools: list, newModels: list, change: str }),
-  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
+  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, fileOverlap: str.optional(), ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
   tidy_preview: z.looseObject({ count: int, days: int, groups: rows({ label: str }), digest: str, apply: str }),
   get_task: z.looseObject({
-    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, deliverable: str, scope: str,
+    repo: str, task: str, root: str, currentExecution: str, title: str, state: str, fileOverlap: str.optional(), deliverable: str, scope: str,
     queue: nullable(z.looseObject({ position: int, of: int, column: str })), holds: list, attempts: int, decisionsOpen: int, dependencies: list,
   }),
   get_agents: z.looseObject({ repo: str, task: str, standing: str, agents: list, choices: z.looseObject({}), approval: str, organisationPolicy: z.looseObject({}) }),

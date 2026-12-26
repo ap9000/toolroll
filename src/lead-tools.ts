@@ -1,3 +1,4 @@
+import { fileOverlapOf } from "./file-overlap.js";
 import { defaults as defaultAppearance, savedAppearance } from "./appearance.js";
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
 import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
@@ -67,7 +68,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
-import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, diffCacheOf, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
 import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
@@ -597,7 +598,7 @@ export function recapOver(store: Store, repos: readonly string[], now: Date, sin
       incidents: incidents.length,
       scopesAwaitingApproval: awaitingApproval.map(one => ({ repoIndex: one.repoIndex, task: one.id })),
     },
-    running: tasks.filter(one => one.state === "running").map(one => ({ repoIndex: one.repoIndex, task: one.id, title: one.title })),
+    running: tasks.filter(one => one.state === "running").map(one => ({ repoIndex: one.repoIndex, task: one.id, title: one.title, ...fileOverlapOf(store, one.id) })),
     truncated: snapshot.tasksSaturated || snapshot.decisionsSaturated || snapshot.incidentsSaturated,
   };
 }
@@ -987,7 +988,7 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 /** A Page's A/B/C options and the threads and tasks the reader returns to from it. */
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
-  return { notice: pageNotice, page, options: pageOptions(page.body), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
+  return { notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
 }
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
@@ -2111,6 +2112,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         .map(match => match.one)).filter(one => !refArchived(ctx.store, one.current.refId));
       const tasks = families.slice(0, limit).map(one => ({
         repo: `r${ctx.who.repos.indexOf(one.current.repo!) + 1}`, task: one.root.id, execution: one.current.id,
+        ...fileOverlapOf(ctx.store, one.current.id),
         title: one.root.title, state: one.current.state, historyProblem: one.problem, otherActive: one.otherActive.map(version => version.id),
         ageHours: Math.max(0, Math.round((ctx.now.getTime() - Date.parse(one.current.updatedAt)) / 3_600_000)),
         strikes: ctx.store.lookupRef(one.current.id)?.strikes ?? 0, dispatch: diagnoseTaskDispatch(ctx.store, one.current.id, ctx.now),
@@ -2149,6 +2151,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           task: taskId,
           root: family?.root.id ?? taskId,
           currentExecution: family?.current.id ?? taskId,
+          ...fileOverlapOf(ctx.store, family?.current.id ?? taskId),
           historyProblem: family?.problem ?? null,
           versions: family?.versions.map(one => ({ task: one.id, state: one.state })) ?? [],
           title: task.title,
@@ -2742,10 +2745,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (live.ok) { ({ changedFiles, diffText, dirty } = live.diff); running = live.running; }
       }
       if (changedFiles.length === 0 && diffText === "") {
-        const cached = parseJsonRecord(row["diff_cache_json"]);
-        if (Array.isArray(cached?.["changedFiles"])) changedFiles = cached["changedFiles"].filter((f): f is string => typeof f === "string");
-        if (typeof cached?.["diffText"] === "string") diffText = cached["diffText"];
-        if (typeof cached?.["dirty"] === "boolean") dirty = cached["dirty"];
+        ({ changedFiles, diffText, dirty } = diffCacheOf(row["diff_cache_json"]));
       }
       const readiness = directChatShipReadiness(ctx.store, repo);
       const isLegacy = Number(row["is_legacy"] ?? 0) === 1, archived = row["archived_at"] !== null && row["archived_at"] !== undefined;
@@ -2756,7 +2756,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           chat: chatId, title: String(row["title"] ?? ""), repo: `r${ctx.who.repos.indexOf(repo) + 1}`, branch: String(row["branch"] ?? ""),
           provider: String(row["provider"] ?? "claude"), model: String(row["model_id"] ?? ""), running,
           changedFiles, changedFileCount: changedFiles.length, dirty,
-          patch: truncated ? `${diffText.slice(0, maxPatch)}\n…(truncated)` : diffText, patchTruncated: truncated,
+          patch: truncated ? `${diffText.slice(0, diffText.lastIndexOf("\n", maxPatch) + 1)}…(truncated)` : diffText, patchTruncated: truncated,
           canShip: !running && !isLegacy && !archived && changedFiles.length > 0,
           canAutoMerge: readiness.canAutoMerge, autoMergeReason: readiness.autoMergeReason,
           checkCommand: readiness.checkCommand, githubRepo: readiness.githubRepo, recommendedMode: readiness.recommendedMode,
@@ -3251,7 +3251,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (docs/pages/<slug>.md) from one of 6 genres: note, spec, roadmap, user-journey, ab-decision, deck. Pass thread_id or task_id to attach it to that Direct Chat thread or task. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Create a Page (docs/pages/<slug>.md) as note, spec, roadmap, user-journey, design, ab-decision or deck. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
@@ -3275,7 +3275,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or choose an A/B/C option with chosen_option (null reopens it). Say why in rationale; you are recorded as its writer. Read with page_read first and pass page.digest as expected_digest. Use page_edit for one section. Cite up to 40 results from this project in Markdown with [[run:482|Build]], [[check:482|Project checks]], [[file:482/3|Checkout.swift]] or [[pr:482|Pull request]]. Use the run ID and, for a file, its zero-based index in the saved diff. For this project’s recent tasks or Roadmap, put [[live:tasks limit=8]] (1–20) or [[roadmap:board=global view=list]] on its own line. Use up to six blocks. Include a short description for readers who see plain Markdown. Chat shows the Page card. Don’t paste its text or path.",
+    description: "Edit a Page's title, genre, status or body, or set chosen_option (null reopens it). Only a person's pick on the Page records a project decision. Say why in rationale; you are recorded as its writer. Read with page_read first and pass page.digest as expected_digest. Use page_edit for one section. Cite up to 40 of this project's results: [[run:482|Build]], [[check:482|Checks]], [[pr:482|Pull request]], [[file:482/3|Checkout.swift]] (run ID, zero-based index in its diff). Up to six live blocks, each on its own line (limits 1–20): [[live:tasks limit=8]], [[roadmap:board=global view=list]], [[live:pr-ci limit=5]], [[live:spend period=month limit=10]] (operators only), [[live:memory limit=6]]. Describe them briefly for plain Markdown readers. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;

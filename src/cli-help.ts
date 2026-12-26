@@ -16,7 +16,30 @@ export const HELP = `Toolroll: local-first workbench for coding agents.
   toolroll task handoff <id> --to <ag>   hand a task's worktree to another coding agent
   toolroll update                        update to the latest release
 Workbench keys: n new task · a accept · r send back · A agents · H handoff · g goto · ? all keys
-More: toolroll <command> --help (task, repos, config, models, view, card, handoff) · toolroll internals`;
+More: toolroll <command> --help (read, wait, task, repos, config, models, view, card, handoff) · toolroll internals`;
+
+export const READ_HELP = `toolroll read <kind>:<id> [--json]
+  task:<id>             title, goal, progress and checks
+  run:<number>          outcome, checks and saved conclusion
+  thread:<key>          recent messages, oldest first. Use --cursor for earlier messages.
+  page:<slug>           title and text. Use --repo <path> to choose a project.
+
+Chat keys include lead:12, team:<id>, direct:<id>, task:<id> and project:<path>.
+You can also use separate words, as in toolroll read task labels.`;
+
+export const WAIT_HELP = `toolroll wait --for <kind>:<id>:<state> [--timeout <seconds>] [--json]
+  task:<id>             queued, running, needs-person, ready, complete, done, failed, cancelled
+  run:<number>          running, finished, built, no-change, parked, failed, refused, interrupted
+  thread:<key>          idle, queued, running, answered, failed, stopped
+  release:<task-id>     running, waiting, deployed, merged, published, done, failed
+
+toolroll wait --for task:labels:ready --timeout 60
+toolroll wait thread lead:12 --for answered
+
+Task done includes ready and complete. Run finished includes all outcomes.
+Thread idle means no reply is in progress. With no timeout, wait until interrupted or settled.
+Use --timeout 0 to check once. Exit 0 on a match, 1 on a missing item or different final
+outcome, 2 on timeout or invalid input, 3 on refused access. See reason in --json.`;
 
 /** Dedicated per-noun help for `toolroll repos --help`. */
 export const REPOS_HELP = `toolroll repos: manage connected local repositories
@@ -241,6 +264,8 @@ Tasks (\`toolroll task --help\` lists every task command)
                                send the result back for changes
   toolroll task retry <id>  build it again
   toolroll task ready <id>  can I merge it? each check, and what clears a blocker
+  toolroll read <kind>:<id> [--json]
+  toolroll wait --for <kind>:<id>:<state> [--timeout <seconds>]
   toolroll task wait <id> [--timeout <seconds>]
                                wait for this attempt to finish or need a person
   toolroll task scope <id> --goal <text> --acceptance "<statement>|<evidence,kinds>"

@@ -1,3 +1,4 @@
+import { MEMORY_REFERENCE, memoryReference } from "../memory-snapshot.js";
 import { admitsHistory } from "../principal.js";
 import type { PageRights } from "../contracts/canvas-page.js";
 import type { LibraryKind } from "../contracts/library-types.js";
@@ -72,6 +73,8 @@ function sourceStands(actor: LibraryActor, item: Item): boolean {
     case "board": return false;
     case "canvas": return item.repo !== null && item.policy_ref === item.project_identity;
     case "reference": {
+      if (item.native_id === MEMORY_REFERENCE) return item.repo !== null && item.policy_ref === item.project_identity
+        && memoryReference(actor.store, item.repo)?.digest === item.digest;
       if (!item.repo || !item.policy_ref) return false;
       const row = db.prepare(`SELECT k.payload FROM project_knowledge k JOIN knowledge_change c
         USING(repo,identity,revision,sha) WHERE k.repo=? AND k.revision=? AND k.sha=? AND k.identity=?`)

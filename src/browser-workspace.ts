@@ -175,6 +175,7 @@ export type BrowserCatchUpBrief = {
         rootId: string;
         title: string;
         state: string;
+        fileOverlap?: string;
         chipWords: string | null;
         detail: string | null;
         nextAction: { label: string; href: string } | null;
@@ -300,6 +301,7 @@ export type BrowserTasksView = {
   states?: (BrowserLink & { active: boolean })[];
 };
 export type BrowserTaskRow = {
+  fileOverlap?: string;
   /** A live build whose latest checkpoint explicitly reports a blocked step. */
   blocked?: true;
   /** Verified totals from this result's saved diff, when it contains line changes. */
@@ -653,6 +655,7 @@ export type BrowserTaskFact = { label: string; vital?: string; parts: (string | 
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
 export type BrowserTaskThreadItem = {
+  proof?: { task: string; run: number };
   key: string; at: string; kind: 'filed' | 'plan' | 'progress' | 'result' | 'question' | 'reply';
   who: 'agent' | 'person'; author: string; title: string; text: string | null;
   link: BrowserLink | null; progress?: import('./task-projection.js').MilestoneProgressView[] | null;
@@ -1572,6 +1575,7 @@ export type BrowserFlowView = {
 export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
+  fileOverlap?: string;
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
   group: AgentGroupKey; label: string; line: string | null;
@@ -1986,7 +1990,9 @@ export type BrowserHomeRow = {
   /** The one act that resolves it (a link), or null. A release, a flow card or a setup step is never acted on at
    * Home: its one link opens its own page. */
   action: { label: string; href: string } | null;
-  /** An agent's question, answered in place (POST /d/<id>/answer, one click); null when it must be answered on its page. */
+  /** Fetch this decision's full options before answering. Older clients still open the question. */
+  confirmDecision?: number;
+  /** A question with only reversible choices. */
   question: { id: number; text: string; recap: string; agent?: string | null; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
   /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
   agentQuote?: { attribution: string; text: string; count?: number } | null;
