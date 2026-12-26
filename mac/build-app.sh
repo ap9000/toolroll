@@ -240,6 +240,16 @@ private_tool() {
   "$@" >/dev/null 2>&1 || { echo "error: ${1##*/} failed during packaging." >&2; return 1; }
 }
 
+# Sparkle's downloader keeps its own entitlements, so nested code is signed first and never with --deep.
+sign_with_developer_id() {
+  local inner="$SPARKLE/Versions/Current" nested
+  private_tool codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_ID" "$inner/XPCServices/Downloader.xpc"
+  for nested in "$inner/XPCServices/Installer.xpc" "$inner/Autoupdate" "$inner/Updater.app" "$SPARKLE"; do
+    private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$nested"
+  done
+  private_tool codesign --force --options runtime --timestamp --entitlements "$1" --sign "$SIGN_ID" "$APP_DIR"
+}
+
 if [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
   plist="$CONTENTS_DIR/Info.plist"
   plutil -insert ToolrollRelease -bool YES "$plist"
@@ -307,17 +317,12 @@ if command -v codesign >/dev/null 2>&1; then
         -c "Add :keychain-access-groups:0 string R2LSGQ532L.com.toolroll.mac" "$ENTITLEMENTS"
     fi
     echo "==> Signing release bundle with hardened runtime..."
-    inner="$SPARKLE/Versions/Current"
-    private_tool codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_ID" "$inner/XPCServices/Downloader.xpc"
-    for nested in "$inner/XPCServices/Installer.xpc" "$inner/Autoupdate" "$inner/Updater.app" "$SPARKLE"; do
-      private_tool codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$nested"
-    done
-    private_tool codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP_DIR"
+    sign_with_developer_id "$ENTITLEMENTS"
     private_tool codesign --verify --deep --strict --verbose=2 "$APP_DIR"
   elif [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
     if [[ "$SIGN_ID" == Developer\ ID\ Application:* ]]; then
       echo "==> Signing with hardened runtime..."
-      private_tool codesign --force --deep --options runtime --timestamp --entitlements "$SCRIPT_DIR/entitlements.plist" --sign "$SIGN_ID" "$APP_DIR"
+      sign_with_developer_id "$SCRIPT_DIR/entitlements.plist"
     else
       echo "==> Signing app..."
       private_tool codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"

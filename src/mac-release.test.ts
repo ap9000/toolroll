@@ -142,6 +142,29 @@ describe("macOS release signing contract", () => {
     expect((result.stdout + result.stderr).includes("private-marker")).toBe(false);
   });
 
+  it("keeps the updater's own entitlements when signing with a Developer ID", () => {
+    const { result } = runStep({ run: `
+      mkdir -p bin/Sparkle.framework bin/x_GhosttyTerminal.bundle/terminfo/67
+      touch bin/x_GhosttyTerminal.bundle/Info.plist bin/x_GhosttyTerminal.bundle/terminfo/67/ghostty
+      printf '#!/bin/sh\n' > bin/ToolrollApp; chmod +x bin/ToolrollApp
+      export BIN="$PWD/bin" SIGNED="$PWD/signed" TOOLROLL_SIGN_IDENTITY="Developer ID Application: Example (EXAMPLE123)"
+      swift() { case "$*" in *--show-bin-path*) echo "$BIN";; esac; }
+      node() { :; }
+      ditto() { cp -R "$1" "$2"; }
+      xattr() { :; }
+      codesign() { case "$*" in *--sign*) echo "$*" >> "$SIGNED";; esac; }
+      export -f swift node ditto xattr codesign
+      bash "${join(import.meta.dirname, "../mac/build-app.sh")}" --version 1.2.3 --output "$PWD/Signed.app"
+    ` }, {});
+    expect(result.status, result.stderr).toBe(0);
+    const signed = readFileSync(join(root, "signed"), "utf8").trim().split("\n");
+    expect(signed.map(line => line.slice(line.lastIndexOf("/") + 1)))
+      .toEqual(["Downloader.xpc", "Installer.xpc", "Autoupdate", "Updater.app", "Sparkle.framework", "Signed.app"]);
+    expect(signed.filter(line => line.includes("--deep"))).toEqual([]);
+    expect(signed.filter(line => line.includes(" --entitlements "))).toEqual([signed[5]]);
+    expect(signed[0]).toContain("--preserve-metadata=entitlements");
+  });
+
   it("refuses a release without an identity or update key before building, and names what is missing", () => {
     const mac = join(import.meta.dirname, "../mac");
     const refuse = (run: string) => {

@@ -28,6 +28,14 @@ private final class TestDriver: UpdateDriver {
 }
 
 @MainActor
+private final class TestSession: UpdateSession {
+    var sessionInProgress = false
+    var canCheckForUpdates = true
+    var checks = 0
+    func checkForUpdates() { checks += 1 }
+}
+
+@MainActor
 struct MacUpdateTests {
     private func started() -> (AutoUpdater, TestDriver) {
         let model = AutoUpdater(installed: "1.2.0")
@@ -75,6 +83,10 @@ struct MacUpdateTests {
         #expect(!driver.offer(signed: false))
         for version in ["1.1.99", "1.2.0", "1.2.1-beta"] { #expect(!driver.offer(version)) }
         #expect(!driver.offer(url: "http://example.org/other.dmg"))
+        let zeros = AutoUpdater(installed: "1.02.0")
+        zeros.start(driver)
+        #expect(!driver.offer("1.2.0"))
+        driver.model = model
         model.download()
         #expect(driver.downloads == 0)
         driver.offer()
@@ -203,11 +215,83 @@ struct MacUpdateTests {
         model.download()
         model.progress(1, preparing: true)
         #expect(failure(sparkle(.signatureError)) == "Couldn’t verify the update. Nothing was installed.")
+        let unchecked = AutoUpdater.Phase.failed("Couldn’t check for updates.")
+        let outcomes: [(SPUNoUpdateFoundReason?, Bool, AutoUpdater.Phase)] = [
+            (.onLatestVersion, true, .current), (.onNewerThanLatestVersion, true, .current),
+            (.onLatestVersion, false, unchecked), (.unknown, true, unchecked), (nil, false, unchecked),
+            (.hardwareDoesNotSupportARM64, true, unchecked),
+            (.systemIsTooOld, true, .failed("The latest version needs a newer macOS.")),
+            (.systemIsTooNew, true, .failed("The latest version doesn’t support this macOS yet.")),
+        ]
+        for (reason, listed, expected) in outcomes {
+            var info: [String: Any] = [:]
+            if let reason { info[SPUNoUpdateFoundReasonKey] = NSNumber(value: reason.rawValue) }
+            if listed { info[SPULatestAppcastItemFoundKey] = "a release" }
+            model.check()
+            callbacks.showUpdateNotFoundWithError(sparkle(.noUpdateError, info)) {}
+            #expect(model.phase == expected)
+        }
+    }
+
+    @Test func aCheckDuringAnAutomaticOneWaitsForItsTurn() {
+        for found in [true, false] {
+            let model = AutoUpdater(installed: "1.2.0")
+            let start = TestDriver()
+            model.start(start)
+            let session = TestSession()
+            let callbacks = SparkleDriver(model: model, session: session)
+            session.sessionInProgress = true
+            session.canCheckForUpdates = false
+            model.check()
+            callbacks.check()
+            #expect(session.checks == 0 && model.phase == .checking)
+            if found {
+                #expect(start.offer())
+            } else {
+                callbacks.dismissUpdateInstallation()
+                #expect(model.phase == .checking)
+            }
+            session.sessionInProgress = false
+            session.canCheckForUpdates = true
+            callbacks.finishedCycle()
+            callbacks.finishedCycle()
+            #expect(session.checks == (found ? 0 : 1))
+            if found { #expect(model.phase == .available); continue }
+            callbacks.showUpdaterError(CocoaError(.fileReadCorruptFile)) {}
+            #expect(model.phase == .failed("Couldn’t check for updates."))
+        }
+    }
+
+    @Test func aFailedAutomaticCheckStaysQuiet() {
+        let (model, driver) = started()
+        let callbacks = SparkleDriver(model: model)
+        func fail() {
+            callbacks.showUpdaterError(CocoaError(.fileReadCorruptFile)) {}
+            callbacks.showUpdateNotFoundWithError(CocoaError(.fileReadCorruptFile)) {}
+            driver.offer(signed: false)
+            callbacks.dismissUpdateInstallation()
+        }
+        fail()
+        #expect(model.phase == .idle)
         model.check()
-        callbacks.showUpdateNotFoundWithError(sparkle(.noUpdateError, [
-            SPUNoUpdateFoundReasonKey: NSNumber(value: SPUNoUpdateFoundReason.systemIsTooOld.rawValue),
-        ])) {}
-        #expect(model.phase == .failed("The latest version needs a newer macOS."))
+        model.noUpdate()
+        fail()
+        #expect(model.phase == .current)
+        model.check()
+        model.fail()
+        fail()
+        #expect(model.phase == .failed("Couldn’t check for updates."))
+    }
+
+    @Test func aFailedStartLeavesNothingBehind() {
+        let model = AutoUpdater(installed: "1.2.0")
+        weak var driver: SparkleDriver?
+        autoreleasepool {
+            let started = SparkleDriver()
+            driver = started
+            #expect(throws: (any Error).self) { try started.start(model) }
+        }
+        #expect(driver == nil && model.phase == .off)
     }
 
     @Test func drawsTheCard() throws {

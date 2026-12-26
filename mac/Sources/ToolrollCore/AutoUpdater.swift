@@ -22,6 +22,7 @@ public final class AutoUpdater {
     public static let shared = AutoUpdater()
     public static let releases = "https://github.com/ap9000/toolroll/releases"
     public static let feed = releases + "/latest/download/appcast.xml"
+    public static let unchecked = "Couldn’t check for updates."
     static let interrupted = "The update was interrupted."
     static let unverified = "Couldn’t verify the update. Nothing was installed."
 
@@ -159,9 +160,9 @@ public final class AutoUpdater {
         phase = .ready
     }
 
-    public func noUpdate(newerSystem: Bool = false) {
+    public func noUpdate(problem: String? = nil) {
         guard phase == .checking else { unexpected(); return }
-        finish(newerSystem ? .failed("The latest version needs a newer macOS.") : .current)
+        finish(problem.map(Phase.failed) ?? .current)
     }
 
     public func unexpected() {
@@ -183,13 +184,15 @@ public final class AutoUpdater {
     }
 
     public func fail(_ message: String? = nil) {
-        let words = switch phase {
-        case .checking: "Couldn’t check for updates."
-        case .downloading: "Couldn’t download the update."
-        case .preparing: Self.unverified
-        default: "Couldn’t install the update."
+        let words: String
+        switch phase {
+        case .off, .idle, .current, .failed: return
+        case .checking: words = Self.unchecked
+        case .downloading: words = "Couldn’t download the update."
+        case .preparing: words = Self.unverified
+        default: words = "Couldn’t install the update."
         }
-        if phase != .off { finish(.failed(message ?? words)) }
+        finish(.failed(message ?? words))
     }
 
     private func stage(_ install: @escaping () -> Void) {
@@ -209,7 +212,7 @@ public final class AutoUpdater {
     }
 
     private static func valid(_ version: String) -> Bool {
-        version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+/) != nil
+        version.wholeMatch(of: /(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)/) != nil
     }
 
     public var status: String? {

@@ -4,14 +4,26 @@ import Sparkle
 import ToolrollCore
 
 @MainActor
+protocol UpdateSession: AnyObject {
+    var sessionInProgress: Bool { get }
+    var canCheckForUpdates: Bool { get }
+    func checkForUpdates()
+}
+
+extension SPUUpdater: UpdateSession {}
+
+@MainActor
 final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDelegate {
     private weak var model: AutoUpdater?
-    private lazy var updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
+    private var updater: SPUUpdater?
+    private var session: UpdateSession?
+    private var waiting = false
     private var expected: Double = 0
     private var received: Double = 0
 
-    init(model: AutoUpdater? = nil) {
+    init(model: AutoUpdater? = nil, session: UpdateSession? = nil) {
         self.model = model
+        self.session = session
         super.init()
     }
 
@@ -34,16 +46,33 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
     }
 
     var automatic: Bool {
-        get { updater.automaticallyChecksForUpdates }
-        set { updater.automaticallyChecksForUpdates = newValue }
+        get { updater?.automaticallyChecksForUpdates ?? false }
+        set { updater?.automaticallyChecksForUpdates = newValue }
     }
 
     func start(_ model: AutoUpdater) throws {
         self.model = model
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
         try updater.start()
+        self.updater = updater
+        session = updater
     }
 
-    func check() { updater.checkForUpdates() }
+    func check() {
+        guard let session else { return }
+        waiting = session.sessionInProgress && !session.canCheckForUpdates
+        if !waiting { session.checkForUpdates() }
+    }
+
+    func finishedCycle() {
+        guard waiting else { return }
+        waiting = false
+        if model?.phase == .checking { session?.checkForUpdates() }
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        finishedCycle()
+    }
 
     func feedURLString(for updater: SPUUpdater) -> String? { AutoUpdater.feed }
 
@@ -58,6 +87,7 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         guard let model else { reply(.dismiss); return }
+        waiting = false
         let valid = appcastItem.signingValidationStatus == .succeeded && !appcastItem.isInformationOnlyUpdate
             && appcastItem.displayVersionString == appcastItem.versionString
         let offered = model.offer(appcastItem.versionString, url: appcastItem.fileURL?.absoluteString,
@@ -72,8 +102,15 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        let reason = (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber
-        model?.noUpdate(newerSystem: reason?.int32Value == SPUNoUpdateFoundReason.systemIsTooOld.rawValue)
+        let info = (error as NSError).userInfo
+        let reason = (info[SPUNoUpdateFoundReasonKey] as? NSNumber).flatMap { SPUNoUpdateFoundReason(rawValue: $0.int32Value) }
+        let problem: String? = switch reason {
+        case .onLatestVersion where info[SPULatestAppcastItemFoundKey] != nil, .onNewerThanLatestVersion: nil
+        case .systemIsTooOld: "The latest version needs a newer macOS."
+        case .systemIsTooNew: "The latest version doesn’t support this macOS yet."
+        default: AutoUpdater.unchecked
+        }
+        model?.noUpdate(problem: problem)
         acknowledgement()
     }
 
@@ -113,5 +150,5 @@ final class SparkleDriver: NSObject, UpdateDriver, SPUUserDriver, SPUUpdaterDele
         acknowledgement()
     }
     func showUpdateInFocus() { model?.unexpected() }
-    func dismissUpdateInstallation() { model?.interrupted() }
+    func dismissUpdateInstallation() { if !waiting { model?.interrupted() } }
 }
