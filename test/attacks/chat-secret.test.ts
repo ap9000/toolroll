@@ -358,6 +358,9 @@ test("a parked chat resumes through fenced admission once, without putting a run
     writeFileSync(join(thread.clonePath, "notes.local"), "key " + value);
     expect(await settle()).toBe("");
     unlinkSync(join(thread.clonePath, "notes.local"));
+    symlinkSync("nowhere-" + value, join(thread.clonePath, "link"));
+    expect(await settle()).toBe("");
+    unlinkSync(join(thread.clonePath, "link"));
     host["setSecretsLeft"](thread.id, 2);
     host["secretScrubbers"].set(granted.id, secretScrubber(value));
     expect(host.refreshDiffCache(record()).diffText).toBe("");

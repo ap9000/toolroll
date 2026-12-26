@@ -562,6 +562,8 @@ export class DirectChatHost {
   private async settleSecret(thread: DirectChatThreadRow, turnId: string): Promise<void> {
     const scrub = this.secretScrubbers.get(turnId), binding = this.bindingOf(thread);
     if (scrub === undefined || binding === null || await cloneHolds(binding, scrub.variants)) return;
+    const { changedFiles, diffText, unread } = this.readDiffs(thread).live, shown = changedFiles.join("\n") + diffText;
+    if (unread === true || scrub(shown) !== shown) return;
     this.setSecretsLeft(thread.id, Math.max(0, this.secretsLeft(thread.id) - 1));
     this.refreshDiffCache(thread);
     this.touchAndNotify(thread.id);
