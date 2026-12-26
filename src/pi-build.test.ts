@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { openStore } from "./store.js";
 import { readinessRefuses } from "./phase-routing.js";
 import { observeProviderReadiness } from "./runner.js";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -360,6 +361,7 @@ describe("the fence around Pi's own folder", () => {
     const state = join(root, "toolroll");
     const pool = join(state, "worktrees");
     mkdirSync(pool, { recursive: true });
+    openStore(join(state, "orders.db")).close();
     const main = join(root, "shop");
     mkdirSync(main);
     git(main, "init", "-q", "-b", "main");

@@ -1,13 +1,13 @@
 // A Codex build inside the macOS sandbox (docs/plans/codex-os-fence.md), against the real sandbox-exec: its own run
 // home (a copy of the sign-in and its task's sessions) is reached, nothing of the operator's Codex folder is written,
-// other launches' folders stay out of reach, and the project's local-services setting decides a loopback listen.
+// other launches' folders stay out of reach, and loopback stays available regardless of saved project settings.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { homeWriteDenies, macosFenceAvailable, sandboxedSpawn, serverGrantsOf, type FenceGrants } from "./agent-fence.js";
-import { startEgressProxy, type EgressProxy } from "./egress.js";
+import { fenceFor, macosFenceAvailable, sandboxedSpawn, serverGrantsOf, type FenceGrants } from "./agent-fence.js";
+import { openStore, type Store } from "./store.js";
 import { isolatedCodexHome } from "./provider-home.js";
 
 const LISTEN = 'require("net").createServer().listen(0,"::1",function(){console.log("LISTEN OK");this.close()}).on("error",e=>{console.log("LISTEN "+e.code);process.exit(3)})';
@@ -19,8 +19,8 @@ describe.runIf(macosFenceAvailable())("a Codex build inside the macOS sandbox", 
   let runs: string;
   let other: string;
   let run: { dir: string; cleanup: () => void };
-  let proxy: EgressProxy;
-  beforeAll(async () => {
+  let store: Store;
+  beforeAll(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "codex-os-fence-")));
     home = join(dir, "home");
     codex = join(home, ".codex");
@@ -33,16 +33,21 @@ describe.runIf(macosFenceAvailable())("a Codex build inside the macOS sandbox", 
     mkdirSync(other);
     writeFileSync(join(other, "secret.txt"), "synthetic-other-run");
     run = isolatedCodexHome(codex, runs);
-    proxy = await startEgressProxy({ hosts: [] });
+    store = openStore(join(dir, "state", "orders.db"));
   });
-  afterAll(async () => { await proxy.close(); run.cleanup(); rmSync(dir, { recursive: true, force: true }); });
+  afterAll(() => { store.close(); run.cleanup(); rmSync(dir, { recursive: true, force: true }); });
 
-  const grants = (loopback: "any" | "proxy-only", own = true): FenceGrants => ({
-    readOnly: [], readable: [], lookup: [],
-    runFolders: { root: runs, own: null, ...(own ? { alsoOwn: [realpathSync(run.dir)] } : {}) },
-    homeNames: [codex], writeDenies: homeWriteDenies(home, null, "codex"),
-    network: { mode: "allowlist", proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: [], token: proxy.secret },
-  });
+  const grants = (loopback: "any" | "proxy-only", own = true): FenceGrants => {
+    store.setProjectNetwork(dir, { mode: "allowlist", hosts: [], loopback }, "test", new Date());
+    const network = store.projectNetwork(dir);
+    expect(network).toEqual({ mode: "open", hosts: [], loopback: "any" });
+    if (network.mode !== "open") throw new Error("Unexpected project network");
+    return fenceFor("build", {
+      databaseFile: store.databaseFile(), provider: "codex", home, worktree: null, boundary: null, binding: null,
+      runFolders: { root: runs, own: null, ...(own ? { alsoOwn: [realpathSync(run.dir)] } : {}) },
+      poolRoots: [], network: { mode: network.mode },
+    }).fenceGrants;
+  };
   const inside = (script: string, given: FenceGrants, file = "/bin/sh", args = ["-c", script]) => {
     const launch = sandboxedSpawn(file, args, [], given, dir);
     return spawnSync(launch.file, launch.args, { cwd: dir, env: { ...process.env, ...launch.env }, encoding: "utf8", timeout: 30_000 });
@@ -78,9 +83,10 @@ describe.runIf(macosFenceAvailable())("a Codex build inside the macOS sandbox", 
     for (const path of [join(codex, "sessions", "server.jsonl"), join(codex, "hooks.json"), join(run.dir, "sessions", "server.jsonl")]) expect(inside(`touch "${path}"`, server).status).not.toBe(0);
   });
 
-  test("the project's local-services setting decides a loopback listen", () => {
+  test("Codex can listen on loopback with either saved local-services setting", () => {
     expect(inside("", grants("any"), process.execPath, ["-e", LISTEN]).stdout).toContain("LISTEN OK");
-    const refused = inside("", grants("proxy-only"), process.execPath, ["-e", LISTEN]);
-    expect(refused.stdout).toContain("LISTEN EPERM");
+    const allowed = inside("", grants("proxy-only"), process.execPath, ["-e", LISTEN]);
+    expect(allowed.stdout).toBe("LISTEN OK\n");
+    expect(allowed.status).toBe(0);
   });
 });

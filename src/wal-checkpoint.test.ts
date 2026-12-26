@@ -7,10 +7,11 @@
  * - Cancels timers and checkpoints on Store.close(), even when another connection keeps the WAL open.
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { NO_GRANTS } from "./agent-fence.js";
 import { Worker } from "node:worker_threads";
 import {
   briefly,
@@ -1175,6 +1176,8 @@ describe("batched WAL checkpointing", () => {
       // 2. Chat custody writer (`runChatTurn`): spec validates `disableCheckpointer: true`, opens custody store with
       //    checkpointer disabled, writes pid/pgid/start_identity, and closes without checkpointing.
       const specPath = join(dir, "turn.chat.json");
+      const clone = join(dir, "clone");
+      mkdirSync(clone);
       const spec: ChatTurnSpec = {
         version: 1,
         provider: "codex",
@@ -1184,11 +1187,11 @@ describe("batched WAL checkpointing", () => {
         prompt: "hi",
         sessionId: null,
         capMicrousd: null,
-        cwd: dir,
+        cwd: clone,
         env: {},
         secretEnv: [],
-        fence: null,
-        network: null,
+        fence: process.platform === "win32" ? null : { fence: [file], fenceGrants: { ...NO_GRANTS, guard: { databaseFile: file, agent: "codex", checkout: clone } } },
+        network: process.platform === "win32" ? null : { open: true, hosts: [], loopback: "any" },
         socketRoots: [],
         temp: null,
         home: null,

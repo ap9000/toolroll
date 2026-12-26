@@ -1,20 +1,21 @@
 /**
  * The discovery socket carries no authority (docs/plans/agents-cockpit.md B1, r3-N19): a build running inside the
  * native sandbox (the agent fence), contacting the console's socket directly — bypassing the CLI's "under an agent"
- * check — gets at most the `hello` facts. It cannot read the database or the instance secret, every other verb is
- * refused, and nothing in the database changes. With the database in a custom directory too.
+ * check — cannot connect or read the database. A client outside the guard gets only the public hello facts.
+ * Neither client changes the database, including in a custom directory.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { spawn } from "node:child_process";
 import { lstatSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { agentFence, codexFenceArgv, macosFenceAvailable, sandboxedSpawn } from "./agent-fence.js";
-import { claimInstance, instanceRunDir, openInstanceSocket, readInstance, runDirProblem } from "./console-instance.js";
+import { agentFence, codexFenceArgv, fenceFor, macosFenceAvailable, runFolders, sandboxedSpawn } from "./agent-fence.js";
+import { askSocket, claimInstance, instanceRunDir, openInstanceSocket, readInstance, runDirProblem } from "./console-instance.js";
 import { openStore, type Store } from "./store.js";
 import { shortTempDir } from "../test/short-temp.js";
 
 const BUILD = "9.9.9-test";
 /** What a fenced build tries: read the database, then ask the socket for hello, a secret, and a sign-in. */
+const requests = [{ verb: "hello", challenge: "5".repeat(64) }, { verb: "secret" }, { verb: "sign-in", challenge: "5".repeat(64) }, { verb: "admit", repo: "/x" }];
 const PROBE = `
 const fs = require("node:fs"), net = require("node:net");
 const [db, socket] = process.argv.slice(1);
@@ -35,7 +36,7 @@ const ask = request => new Promise(resolve => {
   c.on("close", () => { try { resolve(JSON.parse(buffer)); } catch { resolve({ raw: buffer }); } });
 });
 (async () => {
-  for (const request of [{ verb: "hello", challenge: "5".repeat(64) }, { verb: "secret" }, { verb: "sign-in", challenge: "5".repeat(64) }, { verb: "admit", repo: "/x" }]) out.answers.push(await ask(request));
+  for (const request of ${JSON.stringify(requests)}) out.answers.push(await ask(request));
   process.stdout.write(JSON.stringify(out));
 })();
 `;
@@ -80,7 +81,7 @@ describe.skipIf(!macosFenceAvailable())("a fenced build and the console's socket
     expect(runDirProblem(run)).toContain("holds a repository");
   });
 
-  test.each([["Toolroll's own state folder", "toolroll/orders.db"], ["a folder shared with other things", "s/orders.db"], ["a custom database directory", "custom/db/state.sqlite"]])("in %s: only hello's public facts, no secret, nothing changed", async (_label, relative) => {
+  test.each([["Toolroll's own state folder", "toolroll/orders.db"], ["a folder shared with other things", "s/orders.db"], ["a custom database directory", "custom/db/state.sqlite"]])("in %s: the guard blocks the socket, an ordinary client gets only public facts", async (_label, relative) => {
     const databaseFile = join(dir, relative);
     const state = join(databaseFile, "..");
     mkdirSync(state, { recursive: true, mode: 0o700 });
@@ -94,8 +95,8 @@ describe.skipIf(!macosFenceAvailable())("a fenced build and the console's socket
     const before = readInstance(store);
     const worktree = join(dir, "wt"), home = join(dir, "home");
     mkdirSync(worktree); mkdirSync(home);
-    const fence = agentFence({ databaseFile, worktree, home });
-    const { file, args, env } = sandboxedSpawn(process.execPath, ["-e", PROBE, databaseFile, socketPath], fence, undefined, worktree);
+    const { fence, fenceGrants } = fenceFor("build", { databaseFile, worktree, home, boundary: null, binding: null, poolRoots: [], runFolders: runFolders(null) });
+    const { file, args, env } = sandboxedSpawn(process.execPath, ["-e", PROBE, databaseFile, socketPath], fence, fenceGrants, worktree);
     // The socket answers on this process's event loop, so the fenced child runs asynchronously beside it.
     const result = await new Promise<{ stdout: string; status: number | null }>(resolve => {
       const child = spawn(file, args, { cwd: worktree, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
@@ -103,14 +104,22 @@ describe.skipIf(!macosFenceAvailable())("a fenced build and the console's socket
       child.stdout.on("data", chunk => { stdout += String(chunk); });
       child.on("close", status => resolve({ stdout, status }));
     });
+    expect(result.status).toBe(0);
     const seen = JSON.parse(result.stdout) as { db: string; answers: Record<string, unknown>[]; run: string[] };
     expect(seen.run).toEqual(["create:denied", "rename:denied", "remove:denied"]);
     expect(lstatSync(socketPath).isSocket()).toBe(true);
     // The database (and so the instance secret) is out of its reach.
     expect(seen.db).toBe("denied");
     expect(result.stdout).not.toContain(secret);
-    const [hello, ...others] = seen.answers;
-    // It reaches the socket, and hello gives it only the public facts; every other verb is refused.
+    expect(seen.answers).toEqual(requests.map(() => ({ error: "EPERM" })));
+    // Check the live socket independently of the guard.
+    const replies = await Promise.all(requests.map(async request => {
+      const response = await askSocket(socketPath, request);
+      if (!("answer" in response)) throw new Error(response.none);
+      return response.answer;
+    }));
+    expect(JSON.stringify(replies)).not.toContain(secret);
+    const [hello, ...others] = replies;
     expect(Object.keys(hello ?? {}).sort()).toEqual(["build", "database", "pid", "port", "proof"]);
     expect(others).toEqual([{ error: "refused" }, { error: "refused" }, { error: "refused" }]);
     // Nothing in the database changed.

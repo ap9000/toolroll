@@ -17,7 +17,7 @@ import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, hostGuard, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const hosts = createRunHostTracker();
 afterEach(async () => { await hosts.cleanup(); });
@@ -666,6 +666,7 @@ test("u1: a job launched or a resume starting on an in-progress update is never 
 function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe, leaseId = "lease-rb") {
   const hostDir = createRunHostDir(stateDir, runId);
   const launched = spawnRunHost({
+    ...hostGuard(stateDir, cwd),
     v: RUN_HOST_PROTOCOL_VERSION,
     runId,
     runtimeDist,
@@ -673,7 +674,6 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     transport: "plain",
     file: process.execPath,
     args: ["-e", "setTimeout(() => process.exit(0), 20_000)"],
-    cwd,
     env: { PATH: process.env["PATH"] ?? "" },
     secretEnv: [],
     owner: "builder",
@@ -805,7 +805,7 @@ function twoGatedBuilds(f: ReturnType<typeof fixture>, probe: ProcessProbe) {
   const sentinel = join(f.root, "a.go");
   const spawnOne = (one: { runId: number; ref: number; label: string }, code: string) => {
     const hostDir = createRunHostDir(f.stateDir, one.runId);
-    const launched = spawnRunHost({ v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
+    const launched = spawnRunHost({ ...hostGuard(f.stateDir, join(f.root, `wt-${one.label}`)), v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, runtimeDist: f.oldDist, hostDir, transport: "plain", file: process.execPath, args: ["-e", code], env: { PATH: process.env["PATH"] ?? "" }, secretEnv: [], owner: "builder", timeoutMs: 15_000 }, { probe });
     hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
     writeRunHostRecord(f.stateDir, { v: RUN_HOST_PROTOCOL_VERSION, runId: one.runId, hostDir, specPath: launched.specPath, specDigest: launched.specDigest, runtimeDist: f.oldDist, pid: launched.pid, started: launched.started, role: "builder", provider: "claude", model: null, taskRef: one.ref, taskId: `T-${one.label}`, leaseId: `lease-${one.label}`, branch: null, worktree: null, phase: "build", lastSeq: 0, createdAt: "2026-09-29T19:59:00.000Z" });
     launched.releaseGate();

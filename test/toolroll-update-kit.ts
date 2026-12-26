@@ -6,12 +6,24 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fenceFor, runFolders } from "../src/agent-fence.js";
 import { openStore } from "../src/store.js";
 import { updateAdmissionPaused } from "../src/update-gate.js";
 import { startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, type RuntimePhase, type UpdateSystem } from "../src/toolroll-update.js";
 import { processGone, realProcessProbe, type ProcessProbe } from "../src/runner-process.js";
 import { REGISTRY } from "../src/releases.js";
 import { fakePid } from "./fake-pid.js";
+/** Host fixtures use the same database and checkout boundaries as a supervised build. */
+export function hostGuard(stateDir: string, worktree = join(stateDir, "checkout")) {
+  mkdirSync(worktree, { recursive: true });
+  if (process.platform === "win32") return { cwd: worktree };
+  const { fence, fenceGrants, confinement } = fenceFor("build", {
+    databaseFile: join(stateDir, "orders.db"), worktree, boundary: null, binding: null,
+    poolRoots: [], runFolders: runFolders(null),
+  });
+  return { cwd: worktree, fence, fenceGrants, confinement };
+}
+
 export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package bytes");
 export const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest();
 
