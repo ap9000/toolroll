@@ -228,6 +228,14 @@ if (page !== null) {
             return null;
           }
         }
+        // The load that won was going where the journey was: going again would only have the journey interrupt itself.
+        if (to === absolute) {
+          await page.waitForURL(to, { waitUntil: until, timeout: options.timeout ?? 30_000 });
+          if (await arrived(absolute)) {
+            console.log(`  (another load of ${url.replace(/^https?:\/\/[^/]+/, "")} arrived first)`);
+            return null;
+          }
+        }
         if (attempt >= 3 || (to === null && !timedOut && !/ERR_ABORTED/.test(message))) throw error;
         console.log(`  (the page's own load ${to === null ? (timedOut ? "held up" : "dropped") : `of ${to.replace(/^https?:\/\/[^/]+/, "")} won over`} the journey's; going to ${url.replace(/^https?:\/\/[^/]+/, "")} again)`);
         if (to !== null) await page.waitForURL(to, { waitUntil: "load", timeout: 15_000 }).catch(() => {});
