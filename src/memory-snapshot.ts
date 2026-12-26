@@ -176,7 +176,29 @@ function replaceFile(path: string, before: Original, content: string): boolean {
   }
 }
 
-// Only the recorded checkout itself can opt in. Never follow a linked .toolroll or snapshot.
+const FILE_ACTION = "Project memory files";
+function checkoutIdentity(repo: string) {
+  if (canonicalProject(repo) !== repo) throw Error("Project checkout unavailable.");
+  const common = recordedCommonDir(repo);
+  return identityOf(repo, common, lstatSync(common));
+}
+
+// Only a complete, current policy entry grants writes. Older audit rows listed
+// changed files, which need not have been the files the person chose.
+function memoryFiles(store: Store, repo: string): string[] {
+  try {
+    const row = store.handle.prepare(`SELECT outcome, detail FROM action_ledger
+      WHERE repo=? AND task_id IS NULL AND run_id IS NULL AND source='policy' AND action=?
+      ORDER BY id DESC LIMIT 1`).get(repo, FILE_ACTION);
+    if (row?.["outcome"] !== "on" || typeof row["detail"] !== "string") return [];
+    const saved: unknown = JSON.parse(row["detail"]).files;
+    if (!Array.isArray(saved)) return [];
+    const files = [MEMORY_SNAPSHOT_REL, ...AGENT_PROFILE_FILES.filter(name => saved.includes(name))];
+    return row["detail"] === JSON.stringify({ identity: checkoutIdentity(repo), files }) ? files : [];
+  } catch { return []; }
+}
+
+// Headers and markers protect existing content. They never enable writes.
 function snapshotFile(repo: string) {
   if (canonicalProject(repo) !== repo) throw Error("Project checkout unavailable.");
   const path = join(repo, MEMORY_SNAPSHOT_REL);
@@ -185,7 +207,7 @@ function snapshotFile(repo: string) {
   if (!dir.isDirectory() || realpathSync(dirname(path)) !== dirname(path)) throw Error("Check the .toolroll folder.");
   return original(path);
 }
-const owned = (file: Original) => file?.text.split(/\r?\n/, 1)[0] === TITLE;
+const hasHeader = (file: Original) => file?.text.split(/\r?\n/, 1)[0] === TITLE;
 
 function snapshotContent(store: Store, repo: string) {
   const content = renderMemorySnapshot(store, repo);
@@ -193,14 +215,23 @@ function snapshotContent(store: Store, repo: string) {
   return content;
 }
 
+// Render outside the write transaction, then recheck consent at replacement.
+function refreshFile(store: Store, repo: string, name: string, before: Original, content: string) {
+  if (before?.text === content) return false;
+  return store.transact(() => {
+    if (!memoryFiles(store, repo).includes(name)) throw Error("disabled");
+    return replaceFile(join(repo, name), before, content);
+  });
+}
+
 export function writeMemorySnapshot(store: Store, repo: string): { written: boolean; path: string; bytes: number; reason?: string } {
   const path = join(repo, MEMORY_SNAPSHOT_REL);
   try {
-    const previous = snapshotFile(repo);
-    if (!owned(previous)) return { written: false, path, bytes: 0, reason: "disabled" };
+    const previous = memoryFiles(store, repo).length ? snapshotFile(repo) : null;
+    if (!hasHeader(previous)) return { written: false, path, bytes: 0, reason: "disabled" };
     const content = snapshotContent(store, repo);
     const bytes = Buffer.byteLength(content);
-    const written = replaceFile(path, previous, content);
+    const written = refreshFile(store, repo, MEMORY_SNAPSHOT_REL, previous, content);
     return { written, path, bytes, ...(written ? {} : { reason: "unchanged" }) };
   } catch (error) {
     return { written: false, path, bytes: 0, reason: error instanceof Error ? error.message : "unavailable" };
@@ -329,16 +360,17 @@ function profileChange(repo: string, name: string, block: string | null, named: 
 /** Automatic refresh can replace existing marker pairs only. */
 export function syncAgentProfileBlocks(store: Store, repo: string, options: { files?: readonly string[]; maxBytes?: number } = {}) {
   const updated: string[] = [], skipped: string[] = [], failed: string[] = [];
+  const allowed = memoryFiles(store, repo).slice(1);
   let block: string | undefined;
   for (const name of options.files ?? AGENT_PROFILE_FILES) {
     try {
-      if (!AGENT_PROFILE_FILES.some(file => file === name) || !owned(snapshotFile(repo))) {
+      if (!allowed.includes(name) || !hasHeader(snapshotFile(repo))) {
         skipped.push(name);
         continue;
       }
       block ??= profileBlock(store, repo, options.maxBytes);
       const change = profileChange(repo, name, block, false);
-      if (change && replaceFile(change.path, change.before, change.content)) updated.push(name);
+      if (change && refreshFile(store, repo, name, change.before, change.content)) updated.push(name);
       else skipped.push(name);
     } catch { failed.push(name); }
   }
@@ -355,8 +387,7 @@ export function syncProjectMemoryFiles(store: Store, repo: string): void {
   });
 }
 
-/** Preview and apply use the same projection. The confirmation binds the person,
- * checkout, requested names, originals and replacements, including marked files. */
+/** Confirm the full set of future writes, even when the bytes already match. */
 export function configureMemoryFiles(store: Store, repo: string, actor: string, action: "on" | "off",
   names: string[], confirmation: string | null, now: Date) {
   const authorize = () => {
@@ -365,48 +396,58 @@ export function configureMemoryFiles(store: Store, repo: string, actor: string, 
     if (!store.knownRepos().includes(repo) && !store.handle.prepare("SELECT 1 FROM project WHERE path=?").get(repo))
       throw Error("Unknown project.");
   };
+  const record = (detail: string) => store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null,
+    source: "policy", action: FILE_ACTION, outcome: action, detail });
+  const path = join(repo, MEMORY_SNAPSHOT_REL);
+  const skipped: string[] = [];
+  if (action === "off") return store.transact(() => {
+    authorize();
+    const allowed = memoryFiles(store, repo);
+    // Revoke even when a file disappeared or cannot safely be cleaned up.
+    record(allowed.join(", "));
+    const files: string[] = [];
+    for (const name of allowed) {
+      try {
+        if (name === MEMORY_SNAPSHOT_REL) {
+          const before = snapshotFile(repo);
+          if (!hasHeader(before)) continue;
+          checkOriginal(path, before);
+          unlinkSync(path);
+        } else {
+          const change = profileChange(repo, name, null, false);
+          if (!change) continue;
+          replaceFile(change.path, change.before, change.content);
+        }
+        files.push(name);
+      } catch { skipped.push(name); }
+    }
+    return { preview: false as const, files, skipped };
+  });
+
   authorize();
   if (names.some(name => !AGENT_PROFILE_FILES.some(file => file === name))) throw Error("Choose AGENTS.md, CLAUDE.md or GEMINI.md.");
-  const path = join(repo, MEMORY_SNAPSHOT_REL);
+  const identity = checkoutIdentity(repo);
   const before = snapshotFile(repo);
-  const common = recordedCommonDir(repo);
-  const identity = identityOf(repo, common, lstatSync(common));
-  if (action === "on" && before && !owned(before)) throw Error("Move your .toolroll/memory.md before turning on memory files.");
-  const content = action === "on" ? snapshotContent(store, repo) : null;
-  const block = action === "on" ? profileBlock(store, repo) : null;
-  const skipped: string[] = [];
-  const profiles = AGENT_PROFILE_FILES.flatMap(name => {
-    const named = names.includes(name);
-    try {
-      const change = profileChange(repo, name, block, named);
-      return change ? [change] : [];
-    } catch (error) {
-      if (named) throw Error(`${name} — ${error instanceof Error ? error.message : "Could not read this file."}`);
-      skipped.push(name);
-      return [];
-    }
+  if (before && !hasHeader(before)) throw Error("Move your .toolroll/memory.md before turning on memory files.");
+  const content = snapshotContent(store, repo);
+  const block = names.length ? profileBlock(store, repo) : "";
+  const profiles = AGENT_PROFILE_FILES.filter(name => names.includes(name)).map(name => {
+    try { return profileChange(repo, name, block, true)!; }
+    catch (error) { throw Error(`${name} — ${error instanceof Error ? error.message : "Could not read this file."}`); }
   });
-  const files = profiles.filter(p => p.before.text !== p.content).map(p => p.name);
-  if (content === null ? owned(before) : content !== before?.text) files.unshift(MEMORY_SNAPSHOT_REL);
-  const digest = learningSha(JSON.stringify([action, actor, repo, identity, names, before, content, profiles, skipped]));
-  if (action === "on" && confirmation === null) return { preview: true, files, skipped, digest };
-  if (action === "on" && confirmation !== digest) throw Error("The preview changed. Run memory on again without --digest.");
-  if (files.length) store.transact(() => {
+  const files = [MEMORY_SNAPSHOT_REL, ...profiles.map(p => p.name)];
+  const digest = learningSha(JSON.stringify([action, actor, repo, identity, files, before, content, profiles]));
+  if (confirmation === null) return { preview: true as const, files, skipped, digest };
+  if (confirmation !== digest) throw Error("The preview changed. Run memory on again without --digest.");
+  store.transact(() => {
     authorize();
-    if (canonicalProject(repo) !== repo || identityOf(repo, recordedCommonDir(repo), lstatSync(common)) !== identity)
-      throw Error("The project changed. Review the files again.");
+    if (checkoutIdentity(repo) !== identity) throw Error("The project changed. Review the files again.");
     if (before) checkOriginal(path, before);
     for (const change of profiles) checkOriginal(change.path, change.before);
-    if (content !== null) {
-      if (!lstatSync(dirname(path), { throwIfNoEntry: false })) mkdirSync(dirname(path), { mode: 0o700 });
-      replaceFile(path, before, content);
-    } else if (owned(before)) {
-      checkOriginal(path, before);
-      unlinkSync(path);
-    }
+    record(JSON.stringify({ identity, files }));
+    if (!lstatSync(dirname(path), { throwIfNoEntry: false })) mkdirSync(dirname(path), { mode: 0o700 });
+    replaceFile(path, before, content);
     for (const change of profiles) replaceFile(change.path, change.before, change.content);
-    store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, source: "policy",
-      action: "Project memory files", outcome: action, detail: files.join(", ") });
   });
-  return { preview: false, files, skipped };
+  return { preview: false as const, files, skipped };
 }

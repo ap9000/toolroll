@@ -19381,8 +19381,13 @@ async function memoryCommand(positional: readonly string[], flags: Map<string, s
   if (memoryWriteVerb(positional) && (currentActor()?.lead === true || currentActor()?.grok === true)) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
   const acting = await askCredentials(flags, context);
   if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  const repos = context.store.knownRepos();
+  if (positional[0] === "on" || positional[0] === "off") {
+    const repo = text(flags, "repo");
+    if (repo && !repos.includes(repo) && context.store.handle.prepare("SELECT 1 FROM project WHERE path=?").get(repo)) repos.push(repo);
+  }
   // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
-  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
+  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, repos.filter(repo => context.store.accountCanAccess(acting.name, repo)));
   const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
   return runMemoryCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: who?.name ?? null, repos: who?.repos ?? [], configDir: dirname(context.databaseFile), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }) });
 }

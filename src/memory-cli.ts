@@ -74,12 +74,15 @@ export async function runMemoryCommand(positional: readonly string[], options: M
     [`Nothing changed yet: this reaches past what replaced it. Review t${done.proposal} (memory review) and apply it with --choice retire or --choice keep.`]);
   try {
     if (action === 'on' || action === 'off') {
+      for (const flag of ['paths', 'digest']) {
+        if (options.has(flag) && !text(flag)?.trim()) return fail('usage', `--${flag} needs a value.`);
+      }
       if (positional.length !== 1 || !text('repo') || (action === 'off' && (options.has('paths') || options.has('digest'))))
         return fail('usage', 'Use memory on --repo PATH [--paths AGENTS.md,CLAUDE.md,GEMINI.md] or memory off --repo PATH.');
       const names = text('paths')?.split(',') ?? [];
       const result = configureMemoryFiles(context.store, repo, context.actor, action, names, text('digest'), context.now);
       const warnings = result.skipped.map(file => `Check ${file} manually. Toolroll left it unchanged.`);
-      if (result.preview && result.files.length) return ok(result, [
+      if (result.preview) return ok(result, [
         'These files will share decisions and lessons with anyone who can read the checkout.',
         'The snapshot also includes instructions and reference titles.',
         ...result.files.map(file => '  ' + file),

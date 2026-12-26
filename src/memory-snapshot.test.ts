@@ -7,7 +7,7 @@
  * - Library indexing and detail retrieval without checkout files
  */
 import { boundCheckout, fixtureRepository } from "../test/bound-checkout.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -97,9 +97,9 @@ describe("RM-MEMORY unified local memory", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const files = async (repo: string, action: "on" | "off", paths?: string, digest?: string) => {
+  const files = async (repo: string, action: "on" | "off", paths?: string | true, digest?: string | true) => {
     let output = "";
-    const options = new Map([["repo", repo]]);
+    const options = new Map<string, string | true>([["repo", repo]]);
     if (paths) options.set("paths", paths);
     if (digest) options.set("digest", digest);
     const code = await runMemoryCommand([action], options, {
@@ -113,33 +113,47 @@ describe("RM-MEMORY unified local memory", () => {
     expect(await files(repo, "on", paths, preview.digest)).toMatchObject({ code: 0, preview: false });
   };
 
-  test("memory on previews only named and marked files, refuses stale changes and restores exact bytes on off", async () => {
+  const cli = async (repo: string, ...args: string[]) => {
+    let output = "";
+    const code = await runOperate("memory", [...args, "--repo", repo, "--json", "--db", join(root, "test.db"),
+      "--as", "reviewer", "--token", token], line => { output += line; }, { now: T0 });
+    return { code, ...JSON.parse(output) };
+  };
+
+  test.each(["--paths", "--digest"])("memory on requires a value for %s", async flag => {
+    expect(await cli(repoB, "on", flag)).toMatchObject({ code: 2, reason: "usage" });
+    expect(await files(repoB, "on", flag === "--paths" ? true : undefined, flag === "--digest" ? true : undefined))
+      .toMatchObject({ code: 2, reason: "usage" });
+  });
+
+  test("memory files work before the first task in a Console project", async () => {
+    const preview = await cli(repoA, "on");
+    expect(preview).toMatchObject({ code: 0, preview: true, files: [MEMORY_SNAPSHOT_REL] });
+    expect((await cli(repoA, "on", "--digest", preview.digest)).code).toBe(0);
+    expect(await cli(repoA, "off")).toMatchObject({ code: 0, files: [MEMORY_SNAPSHOT_REL] });
+  });
+
+  test("memory on previews only named files, refuses stale changes and restores exact bytes on off", async () => {
     const rule = join(repoB, "AGENTS.md"), other = join(repoB, "GEMINI.md"), snap = join(repoB, MEMORY_SNAPSHOT_REL);
     const own = "\ufeff# Keep this\r\nNo final newline  ";
     writeFileSync(rule, own);
     writeFileSync(other, "Keep these notes.\n");
-    const cli = async (...args: string[]) => {
-      let output = "";
-      const code = await runOperate("memory", [...args, "--repo", repoB, "--json", "--db", join(root, "test.db"),
-        "--as", "reviewer", "--token", token], line => { output += line; }, { now: T0 });
-      return { code, ...JSON.parse(output) };
-    };
-    expect(await cli("on")).toMatchObject({ code: 0, preview: true, files: [MEMORY_SNAPSHOT_REL] });
+    expect(await cli(repoB, "on")).toMatchObject({ code: 0, preview: true, files: [MEMORY_SNAPSHOT_REL] });
     const on = ["on", "--paths", "AGENTS.md"];
-    const preview = await cli(...on);
+    const preview = await cli(repoB, ...on);
     expect(preview).toMatchObject({ code: 0, preview: true, files: [MEMORY_SNAPSHOT_REL, "AGENTS.md"] });
     expect(existsSync(join(repoB, ".toolroll"))).toBe(false);
     expect(readFileSync(rule, "utf8")).toBe(own);
-    expect((await cli("on", "--paths", "GEMINI.md", "--digest", preview.digest)).code).not.toBe(0);
+    expect((await cli(repoB, "on", "--paths", "GEMINI.md", "--digest", preview.digest)).code).not.toBe(0);
     writeFileSync(rule, own + "!");
-    expect((await cli(...on, "--digest", preview.digest)).code).not.toBe(0);
+    expect((await cli(repoB, ...on, "--digest", preview.digest)).code).not.toBe(0);
     expect(existsSync(snap)).toBe(false);
-    expect((await cli(...on, "--digest", (await cli(...on)).digest)).code).toBe(0);
+    expect((await cli(repoB, ...on, "--digest", (await cli(repoB, ...on)).digest)).code).toBe(0);
     expect(readFileSync(rule, "utf8")).toContain(MANAGED_MEMORY_START);
     expect(readFileSync(snap, "utf8")).toMatch(/^# Toolroll Project Memory\n/);
     syncProjectMemoryFiles(store, repoB);
     expect(readFileSync(other, "utf8")).toBe("Keep these notes.\n");
-    expect((await cli("off")).code).toBe(0);
+    expect((await cli(repoB, "off")).code).toBe(0);
     syncProjectMemoryFiles(store, repoB);
     expect(existsSync(snap)).toBe(false);
     expect(readFileSync(rule)).toEqual(Buffer.from(own + "!"));
@@ -281,7 +295,7 @@ describe("RM-MEMORY unified local memory", () => {
     const suffix = "\n\n## Footer\nHand-written prose after markers.\n";
     writeFileSync(claudePath, `${prefix}${MANAGED_MEMORY_START}\nold stale content\n${MANAGED_MEMORY_END}${suffix}`, "utf8");
 
-    await enable(repoA);
+    await enable(repoA, "CLAUDE.md");
     // Insert 25 long decisions to stress-test the 2KB byte ceiling
     for (let i = 1; i <= 25; i += 1) {
       recordDecision(
@@ -328,7 +342,7 @@ describe("RM-MEMORY unified local memory", () => {
     const syncRes = syncAgentProfileBlocks(store, repoA);
     expect(syncRes.skipped).toContain("GEMINI.md");
     expect(readFileSync(join(repoA, "GEMINI.md"), "utf8")).toBe("# Gemini Notes\n");
-    await enable(repoA, "GEMINI.md");
+    await enable(repoA, "CLAUDE.md,GEMINI.md");
     expect(syncRes.skipped).toContain("AGENTS.md");
     expect(existsSync(join(repoA, "AGENTS.md"))).toBe(false);
     expect(readFileSync(join(repoA, "GEMINI.md"), "utf8")).toContain("# Gemini Notes");
@@ -368,6 +382,14 @@ describe("RM-MEMORY unified local memory", () => {
     expect(() => recordDecision(store, { repo: repoA, actor: "reviewer",
       draft: { claim: "Example", why: secret } }, T0)).toThrow(/secrets/);
     expect(readFileSync(join(repoA, MEMORY_SNAPSHOT_REL), "utf8")).not.toContain(secret);
+    // Damage all three after consent. Off must still revoke and report every unsafe file.
+    unlinkSync(gemini);
+    writeFileSync(gemini, own);
+    writeFileSync(claude, own);
+    await enable(repoA, AGENT_PROFILE_FILES.join(","));
+    unlinkSync(gemini);
+    symlinkSync(elsewhere, gemini);
+    writeFileSync(claude, broken);
     const invalid = Buffer.from([255, 0, 97]);
     writeFileSync(agent, invalid);
     syncAgentProfileBlocks(store, repoA);

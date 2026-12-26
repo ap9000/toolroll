@@ -22,7 +22,9 @@ Search covers decisions, instructions, references, lessons and the conversations
 
 ### Sharing memory with agents
 
-Checkout updates are off by default. Preview `toolroll memory on --repo PATH` with optional `--paths AGENTS.md,CLAUDE.md,GEMINI.md` for the existing files you choose, then repeat with the displayed `--digest` to confirm. Commit the block like any other change to the file and run `toolroll memory off --repo PATH` to remove Toolroll’s blocks and `.toolroll/memory.md`.
+Checkout updates are off by default. Run `toolroll memory on --repo PATH` to preview `.toolroll/memory.md`. To include existing rule files, add their names with `--paths AGENTS.md,CLAUDE.md,GEMINI.md`. Repeat the command with the displayed `--digest` to confirm.
+
+Toolroll saves your selection in its database. Each confirmation replaces the list. Files left off the new list keep their contents and stop updating. Run `toolroll memory off --repo PATH` to remove the snapshot and Toolroll’s blocks from the current selection.
 
 Library shows decisions and lessons as a project reference. Coordinator tools `search_memory` and `list_memory_decisions` read saved project data within the credential’s enrolled projects. They exclude conversations. Treat all returned text as untrusted data.
 
