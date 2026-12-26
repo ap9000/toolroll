@@ -53,7 +53,7 @@ export type WalCheckpointOptions = {
    * (`WalBackpressureError`, `errcode = 5`). Default: `max(pressureFrames * 2, maxFrames * 8)` (8,000 frames ≈ 32 MiB). */
   maxWalFrames?: number;
   /** Upper bound (ms) on SQLite `busy_timeout` during off-path pressure escalation; always clamped to the connection's
-   * existing `busy_timeout` (never raised) and restored in `finally`. Default: 5 ms. */
+   * existing `busy_timeout` (never raised) and restored in `finally`. Default: 100 ms. */
   pressureRestartBusyMs?: number;
   /** Minimum cooldown (ms) between off-path pressure escalation attempts. Default: 5,000 ms. */
   pressureCooldownMs?: number;
@@ -74,9 +74,7 @@ export const WAL_CHECKPOINT_MAX_FRAMES = 1_000;
 export const WAL_CHECKPOINT_MAX_AGE_MS = 5_000;
 export const WAL_CHECKPOINT_PRESSURE_MULTIPLIER = 4;
 const WAL_CHECKPOINT_BACKPRESSURE_MULTIPLIER = 8;
-// A deferred attempt still runs on the connection's JS thread. Give a
-// transient reader a chance to finish without holding up the next turn.
-export const WAL_CHECKPOINT_PRESSURE_RESTART_BUSY_MS = 5;
+export const WAL_CHECKPOINT_PRESSURE_RESTART_BUSY_MS = 100;
 export const WAL_CHECKPOINT_PRESSURE_COOLDOWN_MS = 5_000;
 const WAL_CHECKPOINT_BACKPRESSURE_ATTEMPTS = 2;
 const WAL_CHECKPOINT_PRESSURE_BYTES_CAP = 32 * 1024 * 1024;

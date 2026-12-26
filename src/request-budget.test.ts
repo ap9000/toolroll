@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { mintApiToken } from "./api-tokens.js";
 import { addApprover } from "./scope.js";
-import { FLUSH_MS, effectiveLimits, parseLimit, RequestBudget, REQUEST_BUDGET_DEFAULTS, setLimitOverride, SourceAdmission, type Admission } from "./request-budget.js";
+import { effectiveLimits, parseLimit, RequestBudget, REQUEST_BUDGET_DEFAULTS, setLimitOverride, SourceAdmission, type Admission } from "./request-budget.js";
 
 const T0 = Date.parse("2026-10-06T12:00:00.000Z");
 let dir: string, file: string, store: Store, now: number;
@@ -117,7 +117,7 @@ test("an idle flush needs no writer lock and expired usage still gets removed", 
   try {
     store.handle.exec("PRAGMA busy_timeout=0");
     other.handle.exec("BEGIN IMMEDIATE");
-    now += FLUSH_MS;
+    now += 60_000;
     expect(() => limits.flush()).not.toThrow();
   } finally { other.close(); }
   const saved = () => store.handle.prepare("SELECT 1 FROM request_budget_usage WHERE token_id=?").get(id);
