@@ -14,12 +14,19 @@ PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
 APP_OUT="$SCRIPT_DIR/build/Toolroll.app"
+TRIAL_FOLDER=""
+TRIAL_RELEASES=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prepare-computer-use-verification)
       PREPARE_VERIFICATION=1
       shift
+      ;;
+    --update-trial)
+      TRIAL_FOLDER="${2:?Specify the trial folder}"
+      TRIAL_RELEASES="${3:?Specify the local release address}"
+      shift 3
       ;;
     --universal)
       UNIVERSAL=1
@@ -90,6 +97,15 @@ if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   fi
   APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"
   SWIFT_BUILD_ARGS+=(--scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
+fi
+
+# Only mac/scripts/update-trial.mjs asks for this: a copy that updates from this Mac, under another name and id.
+if [[ -n "$TRIAL_FOLDER" ]]; then
+  if [[ "$REQUIRE_SIGNING" -eq 1 || "$PREPARE_VERIFICATION" -eq 1 || ! "$TRIAL_RELEASES" =~ ^http://localhost:[0-9]+/releases$ ]]; then
+    echo "error: an update trial is never a release and only updates from this Mac." >&2
+    exit 2
+  fi
+  SWIFT_BUILD_ARGS+=(--scratch-path "$SCRIPT_DIR/.build/trial" -Xswiftc -DUPDATE_TRIAL)
 fi
 
 ARM64_BIN=""
@@ -250,14 +266,27 @@ sign_with_developer_id() {
   private_tool codesign --force --options runtime --timestamp --entitlements "$1" --sign "$SIGN_ID" "$APP_DIR"
 }
 
-if [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
-  plist="$CONTENTS_DIR/Info.plist"
+plist="$CONTENTS_DIR/Info.plist"
+RELEASES="https://github.com/ap9000/toolroll/releases"
+if [[ -n "$TRIAL_FOLDER" ]]; then
+  RELEASES="$TRIAL_RELEASES"
+  plutil -replace CFBundleIdentifier -string com.toolroll.mac.trial "$plist"
+  plutil -replace CFBundleName -string "Toolroll Update Trial" "$plist"
+  plutil -replace CFBundleDisplayName -string "Toolroll Update Trial" "$plist"
+  plutil -insert ToolrollUpdateTrial -string "$RELEASES" "$plist"
+  plutil -insert ToolrollUpdateTrialFolder -string "$TRIAL_FOLDER" "$plist"
+elif [[ "$REQUIRE_SIGNING" -eq 1 ]] && grep -q ToolrollUpdateTrial "$MACOS_DIR/ToolrollApp"; then
+  echo "error: this app was built for an update trial; refusing to release it." >&2
+  exit 1
+fi
+
+if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$TRIAL_FOLDER" ]]; then
   plutil -insert ToolrollRelease -bool YES "$plist"
   if [[ -n "${TOOLROLL_SPARKLE_PUBLIC_KEY:-}" ]]; then
     [[ "$TOOLROLL_SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Invalid Sparkle public key" >&2; exit 1; }
     [[ "$BUILD_NUMBER" == "$APP_VERSION" && "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Updates require matching release versions" >&2; exit 1; }
     plutil -insert SUPublicEDKey -string "$TOOLROLL_SPARKLE_PUBLIC_KEY" "$plist"
-    plutil -insert SUFeedURL -string "https://github.com/ap9000/toolroll/releases/latest/download/appcast.xml" "$plist"
+    plutil -insert SUFeedURL -string "$RELEASES/latest/download/appcast.xml" "$plist"
     plutil -insert SUScheduledCheckInterval -integer 86400 "$plist"
     for on in SURequireSignedFeed SUVerifyUpdateBeforeExtraction SUEnableAutomaticChecks; do
       plutil -insert "$on" -bool YES "$plist"
