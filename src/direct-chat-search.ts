@@ -1,3 +1,4 @@
+import { rewriteClonePaths } from "./agent-thread/clone-paths.js";
 import type { Store } from "./store.js";
 
 /** One Direct Chat turn (or a chat's title) that matches the Search page's words. */
@@ -19,7 +20,7 @@ const DIRECT_CHAT_SEARCH_LIMIT = 20;
 const DIRECT_CHAT_SEARCH_PER_THREAD = 3;
 const SNIPPET = 160;
 
-type Row = { id: string; title: string; repo: string; updated_at: string; seq: number | null; user_prompt: string | null; assistant_text: string | null; turn_at: string | null };
+type Row = { id: string; title: string; repo: string; clone_path: string; updated_at: string; seq: number | null; user_prompt: string | null; assistant_text: string | null; turn_at: string | null };
 
 const flat = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -40,7 +41,9 @@ function directChatSnippet(text: string, words: readonly string[]): string {
  * (case-insensitive, anywhere in the text). Only that owner's chats that are not deleted (archived_at IS NULL) are
  * read, and only chats whose repo `reachable` accepts. Newest chats first; at most `limit` hits (default
  * DIRECT_CHAT_SEARCH_LIMIT), one per matching prompt or reply. A chat whose title matches shows once, as a title hit,
- * unless one of its turns already matched. Reads the tables directly: no index, no schema change.
+ * unless one of its turns already matched. The owner's name is enough: an account's name is never given to anyone else,
+ * and its generation also moves with a new password, which must not hide the person's own chats.
+ * Reads the tables directly: no index, no schema change.
  */
 export function searchDirectChats(store: Store, input: { owner: string; words: readonly string[]; reachable: (repo: string) => boolean; limit?: number }): DirectChatSearchHit[] {
   const words = input.words.map(word => word.toLowerCase()).filter(Boolean);
@@ -54,7 +57,7 @@ export function searchDirectChats(store: Store, input: { owner: string; words: r
   const patterns = sqlWords.map(like);
   const matchSql = sqlWords.length === 0 ? "" : ` AND ((${every("th.title")}) OR (${every("t.user_prompt")}) OR (${every("t.assistant_text")}))`;
   const rows = store.handle.prepare(`
-    SELECT th.id, th.title, th.repo, th.updated_at, t.seq, t.user_prompt, t.assistant_text, t.created_at AS turn_at
+    SELECT th.id, th.title, th.repo, th.clone_path, th.updated_at, t.seq, t.user_prompt, t.assistant_text, t.created_at AS turn_at
     FROM direct_chat_thread th
     LEFT JOIN direct_chat_turn t ON t.thread_id = th.id
     WHERE th.owner = ? AND th.archived_at IS NULL${matchSql}
@@ -70,8 +73,8 @@ export function searchDirectChats(store: Store, input: { owner: string; words: r
     const prompt = row.user_prompt ?? "", reply = row.assistant_text ?? "";
     const at = row.turn_at ?? row.updated_at;
     if (row.seq !== null && holds(prompt)) { hits.push({ threadId: row.id, title: row.title, repo: row.repo, matched: "prompt", snippet: directChatSnippet(prompt, words), href, at }); turnMatched.add(row.id); }
-    if (row.seq !== null && holds(reply)) { hits.push({ threadId: row.id, title: row.title, repo: row.repo, matched: "reply", snippet: directChatSnippet(reply, words), href, at }); turnMatched.add(row.id); }
-    if (holds(row.title) && !titleOnly.some(hit => hit.threadId === row.id)) titleOnly.push({ threadId: row.id, title: row.title, repo: row.repo, matched: "title", snippet: flat(row.title), href, at: row.updated_at });
+    if (row.seq !== null && holds(reply)) { hits.push({ threadId: row.id, title: row.title, repo: row.repo, matched: "reply", snippet: directChatSnippet(rewriteClonePaths(reply, row.clone_path), words), href, at }); turnMatched.add(row.id); }
+    if (holds(row.title) && !titleOnly.some(hit => hit.threadId === row.id)) titleOnly.push({ threadId: row.id, title: row.title, repo: row.repo, matched: "title", snippet: directChatSnippet(row.title, words), href, at: row.updated_at });
   }
   // Title hits slot in where their chat first appears; keep chat order by merging on thread order.
   const order = [...new Set(rows.map(row => row.id))];

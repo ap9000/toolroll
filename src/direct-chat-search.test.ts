@@ -61,6 +61,30 @@ describe("Direct Chat search", () => {
     expect(hit!.snippet.length).toBeLessThanOrEqual(162);
     expect(hit!.snippet.startsWith("…")).toBe(true);
   });
+  test("a long title is cut the same way", () => {
+    const store = world();
+    chat(store, "alex", "a ".repeat(3000) + "narwhal", []);
+    const [hit] = searchDirectChats(store, { owner: "alex", words: ["narwhal"], reachable: all });
+    expect(hit).toMatchObject({ matched: "title" });
+    expect(hit!.snippet).toContain("narwhal");
+    expect(hit!.snippet.length).toBeLessThanOrEqual(162);
+  });
+
+  test("a reply names files as the chat shows them, not by the chat's own folder", () => {
+    const store = world();
+    chat(store, "alex", "Pay", [["Where?", "The walrus check is in /tmp/clone/src/pay.ts now."]]);
+    const [hit] = searchDirectChats(store, { owner: "alex", words: ["walrus"], reachable: all });
+    expect(hit!.snippet).toBe("The walrus check is in src/pay.ts now.");
+  });
+
+  test("a new password or changed access keeps a person's chats findable", () => {
+    const store = world();
+    const mine = chat(store, "alex", "Mine", [["quokka", ""]]);
+    for (let i = 0; i < 2; i += 1) store.saveApprover("alex", `hash-${i}`, NOW);
+    expect(store.accountOf("alex")!.generation).toBe(2);
+    expect(searchDirectChats(store, { owner: "alex", words: ["quokka"], reachable: all }).map(hit => hit.threadId)).toEqual([mine]);
+  });
+
   test("treats %, _ and \\ in the words as plain characters, not LIKE wildcards", () => {
     const store = world();
     const pct = chat(store, "alex", "Disk", [["disk is 100% full", ""]]);

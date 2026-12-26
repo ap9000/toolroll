@@ -1246,6 +1246,24 @@ impl Client {
         )
     }
 
+    /// One Direct Chat as it stands now, its open requests included (`GET /engine/direct-chats/<id>`). `inline` leaves a
+    /// secret request on its own turn instead of repeating it in the reply's text.
+    pub async fn direct_chat(&self, id: &str) -> Result<DirectChatDetail, ApiError> {
+        if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(ApiError::Refused("That isn't a Direct Chat.".into()));
+        }
+        let path = format!("/engine/direct-chats/{id}?inline=1");
+        let mut read: serde_json::Value = self.get(&path, "this chat").await?;
+        // Sent beside the contract's own fields (engine-api.ts directChatDetailSchema), which are matched exactly.
+        if let Some(fields) = read.as_object_mut() {
+            fields.remove("queuedSwitch");
+        }
+        let detail = serde_json::from_value::<DirectChatDetail>(read).map_err(|_| {
+            ApiError::Contract("The answer for this chat isn't what this version expects.".into())
+        })?;
+        versioned(detail, |r| r.version)
+    }
+
     /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
     pub async fn start_direct_chat(
         &self,
@@ -2729,6 +2747,77 @@ mod tests {
         ))
         .unwrap();
         zeroizing(&code);
+    }
+
+    #[tokio::test]
+    async fn direct_chat_reads_one_exact_id_and_its_open_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut chat: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../test/fixtures/engine-api/direct-chat-detail.json"
+        ))
+        .unwrap();
+        // What a console sends beside the contract's own fields.
+        chat["queuedSwitch"] = serde_json::Value::Null;
+        chat["guardrails"] = serde_json::json!({
+            "state": "on", "governed": true, "scopes": [], "line": "Turbo mode on", "note": null,
+            "canPause": true, "canResume": false, "autoCount": 2,
+            "pending": [{ "id": 7, "digest": "d".repeat(64), "title": "Bash", "reason": "Installs software.",
+                "detail": "{}", "hidden": false, "askedAt": "2026-12-26T10:00:00.000Z" }]
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client {
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+            http: http_client().unwrap(),
+            auth: Arc::new(ClientAuth::Local(Creds {
+                cookie: Zeroizing::new("session=held".into()),
+                csrf: Zeroizing::new("b".repeat(64)),
+                key: Zeroizing::new("c".repeat(64)),
+            })),
+            account: "alex".into(),
+        };
+        let console = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut asked = vec![];
+            while !asked.ends_with(b"\r\n\r\n") {
+                assert_ne!(socket.read_buf(&mut asked).await.unwrap(), 0);
+            }
+            let body = chat.to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+            String::from_utf8(asked).unwrap()
+        });
+        // Anything but the console's own id is refused here: the first request the console sees is the good one.
+        for bad in [
+            "",
+            "../agents",
+            &id[1..],
+            &id.to_uppercase(),
+            &format!("{id}?"),
+        ] {
+            assert!(matches!(
+                client.direct_chat(bad).await,
+                Err(ApiError::Refused(_))
+            ));
+        }
+        let read = client.direct_chat(id).await.unwrap();
+        assert_eq!(read.thread.id, id);
+        let step = &read.guardrails.unwrap().pending[0];
+        assert_eq!(
+            (step.id, step.digest.as_str()),
+            (7, "d".repeat(64).as_str())
+        );
+        let asked = console.await.unwrap();
+        assert!(
+            asked.starts_with(&format!(
+                "GET /engine/direct-chats/{id}?inline=1 HTTP/1.1\r\n"
+            )) && asked.contains("cookie: session=held"),
+            "{asked}"
+        );
     }
 
     #[test]

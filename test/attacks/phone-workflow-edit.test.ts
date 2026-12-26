@@ -224,7 +224,9 @@ test("a key is judged by what it holds: the secret itself, or something about it
   const reads = (key: string, value: unknown) => [{ [key]: value }, { body: JSON.stringify({ [key]: value }) }].map(unsafeOnPhone);
   for (const [key, value] of [["cookies", { session: "abc" }], ["cookies", [{ name: "sid", value: "abc" }]], ["cookies", "sid=abc"], ["cookie_settings", { sid: "abc" }],
     ["password_reset_link", "https://example.org/reset?token=abc"], ["password_reset_url", "https://example.org/r#abc"], ["password_reset_link", "/reset?token=abc"],
-    ["authorization_url", "https://sam:abc@example.org"], ["password_field", "Zx9".repeat(8)], ["api_key_status", ["abc"]], ["password", 1234], ["password", null]] as const) {
+    ["authorization_url", "https://sam:abc@example.org"], ["password_field", "Zx9".repeat(8)], ["api_key_status", ["abc"]], ["password", 1234], ["password", null],
+    ["passwords_status", "abc"], ["api_keys_status", "abc"], ["access_tokens_count", "abc"], ["cookies_settings", JSON.stringify({ sid: "abc" })], ["cookie_settings", JSON.stringify(["abc"])],
+    ["password_reset_link", "https:\\/\\/example.org\\/reset\\u003ftoken\\u003dabc"], ["password_reset_link", "https://example.org/reset%3Ftoken%3Dabc"], ["password_reset", "word ".repeat(50)]] as const) {
     expect(reads(key, value), `${key} ${JSON.stringify(value)}`).toEqual([true, true]);
   }
   for (const [key, value] of [["cookies", 12], ["cookies", true], ["cookie_banner", false], ["password_required", null], ["password_length", 12], ["password_reset", "Forgot your password?"],
@@ -242,7 +244,7 @@ test("ordinary step text still opens on a phone", () => {
     JSON.stringify({ text: "Line one\nLine two\tEnd", nested: JSON.stringify({ note: "Say \"hello\"" }) }),
     '{"text": "{{card.title}}", "author": {{card.email}}}', "[ ] Check the totals\n[x] Tell the customer: done", "key: value", "",
   ]) for (const patch of holding(text)) expect(unsafeOnPhone(patch), text).toBe(false);
-  for (const huge of [{ ["a".repeat(4_000_000)]: 1 }, ["\\".repeat(300_000)], ["password" + " ".repeat(300_000)], ["[".repeat(300_000)]]) unsafeOnPhone(huge);
+  for (const huge of [{ ["a".repeat(4_000_000)]: 1 }, { cookie_policy: "://".repeat(300_000) }, { cookie_policy: "a".repeat(3_000_000) }, ["\\".repeat(300_000)], ["password" + " ".repeat(300_000)], ["[".repeat(300_000)]]) unsafeOnPhone(huge);
   expect(unsafeOnPhone({ ["a".repeat(4_000_000)]: 1 })).toBe(true);
 });
 

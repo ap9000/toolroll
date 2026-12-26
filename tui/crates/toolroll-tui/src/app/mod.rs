@@ -201,6 +201,11 @@ pub struct App {
     pub agents_screen: Option<crate::agents::Screen>,
     /// Compact Live Fleet Overview modal state (fleet.rs).
     pub fleet: crate::fleet::FleetState,
+    /// The Direct Chats screen, while it is open (direct.rs).
+    pub direct: crate::direct::Direct,
+    /// The number of the last request about a Direct Chat, and the answers still on their way: both outlive the screen.
+    pub(crate) direct_gen: u64,
+    pub(crate) direct_answers: Vec<ChatAsk>,
     /// This computer's offset from UTC, in seconds (read at start; 0 in tests): times are shown on its clock.
     pub utc_offset_secs: i64,
     /// When the status line was last said, and whether a key came since (status_held).
@@ -355,6 +360,9 @@ impl App {
             fetching_agents: false,
             agents_screen: None,
             fleet: crate::fleet::FleetState::default(),
+            direct: crate::direct::Direct::default(),
+            direct_gen: 0,
+            direct_answers: vec![],
             utc_offset_secs: 0,
             said_at: None,
             settings_sig: None,
