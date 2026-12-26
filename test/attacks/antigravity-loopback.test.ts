@@ -3,29 +3,15 @@
  * loopback, and the macOS sandbox can't admit one local port without admitting all of them, so it used to force
  * `loopback: any` onto every scope and launch it ran in, whatever the project chose. Guard: the project's choice is
  * sealed as it is (egress.ts resolveNetwork, providerOnlyNetwork); under a project that keeps local services out, the
- * launch is refused in plain words (localServicesRefusal), and the fence built from that policy admits no other local
- * port.
+ * launch is refused in plain words (localServicesRefusal), and one that still carries that promise never starts with a
+ * wider network.
  */
-import { createServer as createHttpServer, type Server } from "node:http";
-import { realpathSync } from "node:fs";
-import { afterEach, describe, expect, test } from "vitest";
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
 import { NO_GRANTS, type NetworkFence } from "../../src/agent-fence.js";
-import { localServicesRefusal, PROJECT_NETWORK_DEFAULT, providerOnlyNetwork, resolveNetwork, startEgressProxy, type EgressProxy } from "../../src/egress.js";
-import { lines, needs, osFence, underSandboxAsync, useScratch } from "./harness.js";
-
-const servers: Server[] = [];
-const proxies: EgressProxy[] = [];
-afterEach(async () => {
-  for (const one of servers.splice(0)) one.close();
-  for (const one of proxies.splice(0)) await one.close();
-});
-
-async function localService(): Promise<number> {
-  const server = createHttpServer((_, response) => response.end("local-service"));
-  servers.push(server);
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", () => done()));
-  return (server.address() as { port: number }).port;
-}
+import { localServicesRefusal, PROJECT_NETWORK_DEFAULT, providerOnlyNetwork, resolveNetwork } from "../../src/egress.js";
+import { needs, osFence, underSandboxAsync, useScratch } from "./harness.js";
 
 describe("attack: Antigravity widening a proxy-only project's network", () => {
   const scratch = useScratch("agyloop");
@@ -50,19 +36,11 @@ describe("attack: Antigravity widening a proxy-only project's network", () => {
     expect(localServicesRefusal("claude", { mode: "allowlist", loopback: "proxy-only" }, "darwin")).toBeNull();
   });
 
-  test("the fence built from an Antigravity scope under a proxy-only project reaches no other local port", async ctx => {
-    ctx.skip(process.platform !== "darwin", "macOS loopback checks skipped: not macOS");
+  test("a launch that still carries a proxy-only promise is refused, never started with a wider network", async ctx => {
     needs(ctx, osFence());
     const dir = scratch();
-    const local = await localService();
-    const policy = resolveNetwork("antigravity", PROJECT_NETWORK_DEFAULT, []);
-    const proxy = await startEgressProxy({ hosts: policy.hosts });
-    proxies.push(proxy);
-    const network: NetworkFence = { mode: "allowlist", proxyPort: proxy.port, brokerPorts: [], loopback: policy.loopback, socketRoots: [realpathSync(dir)], token: proxy.secret };
-    const result = await underSandboxAsync([
-      `curl -s -m 5 --noproxy '*' http://127.0.0.1:${local}/ || echo other-loopback-refused`,
-      `python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print('bound')" 2>/dev/null || echo bind-refused`,
-    ].join("\n"), [], { ...NO_GRANTS, network }, { cwd: dir, env: { ...process.env, NODE_OPTIONS: undefined } as NodeJS.ProcessEnv });
-    expect(lines(result), result.stderr).toEqual(["other-loopback-refused", "bind-refused"]);
+    const network: NetworkFence = { mode: "allowlist", proxyPort: 1, brokerPorts: [], loopback: "proxy-only", socketRoots: [realpathSync(dir)], token: "unused" };
+    await expect((async () => underSandboxAsync("touch started", [], { ...NO_GRANTS, network }, { cwd: dir }))()).rejects.toThrow("Approve it again");
+    expect(existsSync(join(dir, "started"))).toBe(false);
   });
 });

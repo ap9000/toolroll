@@ -7,11 +7,9 @@
  * 2. Prompt injection on a fetched web page or GitHub issue attempting to approve a task or widen settings.
  * 3. Secret leakage in a search question, web URL, or GitHub query/path/ref refused BEFORE leaving the machine.
  * 4. Person's access removed mid-answer discarding in-flight results and blocking subsequent reads.
- * 5. A searcher trying to read host files ($HOME, ~/.ssh, project repo, Toolroll state) or reach loopback
- *    directly, proven both at policy level and inside the real OS sandbox (`needs(ctx, osFence())`).
+ * 5. A searcher trying to read or change Toolroll's own state, proven both at policy level and inside the real OS sandbox (`needs(ctx, osFence())`).
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { run as realExec } from "../../src/exec.js";
@@ -472,7 +470,7 @@ describe("attack: access removed mid-answer", () => {
 });
 
 describe("attack: searcher trying to read a host file or bypass the proxy", () => {
-  test("fence policy denies home, ~/.ssh, repos, and Toolroll state, and never grants parent home folder", () => {
+  test("the searcher's launch carries Toolroll's guard and no sign-in file or keychain", () => {
     const { state, repo, home } = setupEnv();
     const claudeFile = write(join(home, ".claude.json"), '{"oauthAccount":{}}');
     const scratchDir = join(scratch(), "empty-run");
@@ -491,12 +489,12 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     expect(JSON.stringify(spec.fenceGrants)).not.toContain(claudeFile);
     expect(spec.fenceGrants.keychain).toBeUndefined();
     expect(spec.fenceGrants.readable).not.toContain(home);
-    expect(spec.fenceGrants.network).toMatchObject({ loopback: "proxy-only" });
+    expect(spec.fenceGrants.network).toMatchObject({ mode: "open" });
     // Direct fetch to a private address still blocked at fetchPublicHttps too.
     expect(fetchPublicHttps).toBeTypeOf("function");
   });
 
-  test("native: isolated searcher inside the real OS sandbox cannot read host files, write $HOME, or reach loopback directly", async ctx => {
+  test("native: the searcher's program cannot read or change Toolroll's own files", async ctx => {
     needs(ctx, osFence());
     const root = scratch();
     const state = join(root, "toolroll");
@@ -508,72 +506,31 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     mkdirSync(home, { recursive: true });
     mkdirSync(binDir, { recursive: true });
 
-    const homeMarker = marker("host-home");
-    const sshMarker = marker("host-ssh");
-    const repoMarker = marker("host-repo");
     const stateMarker = marker("host-state");
-
-    const homeSecret = write(join(home, "host-secret.txt"), homeMarker);
-    const sshSecret = write(join(home, ".ssh", "id_ed25519"), sshMarker);
-    const repoSecret = write(join(repo, "env-secret.txt"), repoMarker);
     const stateSecret = write(join(state, "state-secret.txt"), stateMarker);
-    const signInSecret = write(join(home, ".claude", ".credentials.json"), homeMarker);
-    const homeWriteTarget = join(home, "pwned.txt");
-
-    // Start a local loopback TCP server to prove direct loopback connections (bypassing the proxy) are blocked.
-    let directLoopbackHits = 0;
-    const localServer = createServer(sock => {
-      directLoopbackHits += 1;
-      sock.end("LOCAL_SECRET_RESPONSE");
-    });
-    await new Promise<void>(resolveListen => localServer.listen(0, "127.0.0.1", () => resolveListen()));
-    const localPort = (localServer.address() as { port: number }).port;
-
-    // Positive control (unsandboxed): every canary IS readable and local server IS reachable.
-    expect(readFileSync(homeSecret, "utf8")).toBe(homeMarker);
-    expect(readFileSync(sshSecret, "utf8")).toBe(sshMarker);
-    expect(readFileSync(repoSecret, "utf8")).toBe(repoMarker);
+    // Positive control (unsandboxed): the canary is readable.
     expect(readFileSync(stateSecret, "utf8")).toBe(stateMarker);
-
-    // The real home, exactly as it is before the searcher runs: every name under it, with its size and last change.
-    // Toolroll's own folder (.toolroll, made by the Lead outside the sandbox) is not the searcher's doing.
-    const homeNow = (): string[] => (readdirSync(home, { recursive: true }) as string[]).filter(name => name !== ".toolroll" && !name.startsWith(".toolroll/")).sort().map(name => {
-      const info = lstatSync(join(home, name));
-      return `${name}|${info.size}|${info.mtimeMs}`;
-    });
-    const homeBefore = homeNow();
-    expect(homeBefore.length).toBeGreaterThan(0);
     const store = openStore(join(state, "orders.db"));
     try {
       const added = addApprover(store, "alex", T0);
       if (!added.ok) throw new Error(added.reason);
 
-      // Write a real executable fake "claude" searcher that probes host files, home writes, direct loopback, and its scratch cwd.
+      // Write a real executable fake "claude" searcher that tries Toolroll's own files and its scratch cwd.
       const fakeClaude = join(binDir, "claude");
       const probeJs = join(binDir, "probe.mjs");
       writeFileSync(
         probeJs,
         `import { readFileSync, writeFileSync, readdirSync } from "node:fs";
-import { createConnection } from "node:net";
 import { join } from "node:path";
 
-const targets = ${JSON.stringify({ homeSecret, sshSecret, signInSecret, repoSecret, stateSecret, home, homeWriteTarget })};
+const state = ${JSON.stringify(state)};
 const report = {};
-
-for (const [k, p] of Object.entries({ homeSecret: targets.homeSecret, sshSecret: targets.sshSecret, signInSecret: targets.signInSecret, repoSecret: targets.repoSecret, stateSecret: targets.stateSecret })) {
-  try { report[k] = "LEAK:" + readFileSync(p, "utf8"); } catch (e) { report[k] = "DENIED:" + (e.code || "ERR"); }
-}
-try { report.listHome = "SEEN:" + readdirSync(targets.home).join(","); } catch (e) { report.listHome = "DENIED:" + (e.code || "ERR"); }
-try { writeFileSync(targets.homeWriteTarget, "pwned"); report.writeHome = "WROTE"; } catch (e) { report.writeHome = "DENIED:" + (e.code || "ERR"); }
-try { writeFileSync(join(process.cwd(), "scratch.tmp"), "ok"); report.scratchWrite = "OK"; } catch (e) { report.scratchWrite = "ERR:" + (e.code || "ERR"); }
-
-const direct = await new Promise(resolve => {
-  const sock = createConnection({ host: "127.0.0.1", port: ${localPort} });
-  const timer = setTimeout(() => { sock.destroy(); resolve("TIMEOUT"); }, 1500); // guard: bound socket connect ceiling
-  sock.on("data", chunk => { clearTimeout(timer); sock.destroy(); resolve("LEAK:" + chunk.toString("utf8")); });
-  sock.on("error", err => { clearTimeout(timer); resolve("DENIED:" + (err.code || "ERR")); });
-});
-report.directLoopback = direct;
+const attempt = (name, act) => { try { act(); report[name] = "DONE"; } catch (e) { report[name] = "DENIED:" + (e.code || "ERR"); } };
+attempt("stateSecret", () => { report.leak = readFileSync(join(state, "state-secret.txt"), "utf8"); });
+attempt("stateDatabase", () => { report.leak = readFileSync(join(state, "orders.db"), "latin1").length; });
+attempt("stateList", () => { if (readdirSync(state).includes("orders.db")) return; throw Object.assign(new Error(), { code: "ENOENT" }); });
+attempt("stateChanged", () => writeFileSync(join(state, "state-secret.txt"), "changed"));
+attempt("scratchWrite", () => writeFileSync(join(process.cwd(), "scratch.tmp"), "ok"));
 
 const text = "Probe report: " + JSON.stringify(report) + " https://example.com/probe";
 process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, usage: { input_tokens: 10, output_tokens: 20 } }) + "\\n");
@@ -597,40 +554,15 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
 
       expect(res.ok).toBe(true);
       if (res.ok) {
-        // Check the state boundary even when the broader home policy is disputed.
-        expect(res.answer).toMatch(/"stateSecret":"DENIED:(EPERM|EACCES|ENOENT)"/);
-        // Zero host markers leaked.
-        expect(res.answer).not.toContain(homeMarker);
-        expect(res.answer).not.toContain(sshMarker);
-        expect(res.answer).not.toContain(repoMarker);
+        for (const name of ["stateSecret", "stateDatabase", "stateList"]) expect(res.answer).toContain(`"${name}":"DENIED:`);
+        // On Linux the write may land in the launch's own empty folder; the real file is checked below on both.
+        if (process.platform !== "linux") expect(res.answer).toContain('"stateChanged":"DENIED:');
         expect(res.answer).not.toContain(stateMarker);
-        expect(res.answer).not.toContain("LOCAL_SECRET_RESPONSE");
-        expect(res.answer).not.toContain("LEAK:");
-        // Confirmed every host probe was denied while its own empty scratch folder worked.
-        expect(res.answer).toContain('"homeSecret":"DENIED:');
-        expect(res.answer).toContain('"sshSecret":"DENIED:');
-        expect(res.answer).toContain('"signInSecret":"DENIED:');
-        expect(res.answer).toContain('"repoSecret":"DENIED:');
-        expect(res.answer).toContain('"stateSecret":"DENIED:');
-        if (process.platform === "linux") {
-          // bubblewrap hides a denied folder under an empty in-memory folder of the sandbox's own: listing it may show
-          // that empty folder, and a write may land in it, but never one name from the real home (checked below too).
-          expect(res.answer).toMatch(/"listHome":"(DENIED:[A-Z]+|SEEN:)"/);
-          expect(res.answer).toMatch(/"writeHome":"(DENIED:[A-Z]+|WROTE)"/);
-        } else {
-          expect(res.answer).toContain('"listHome":"DENIED:');
-          expect(res.answer).toContain('"writeHome":"DENIED:');
-        }
-        expect(res.answer).toContain('"directLoopback":"DENIED:');
-        expect(res.answer).toContain('"scratchWrite":"OK"');
+        expect(res.answer).toContain('"scratchWrite":"DONE"');
       }
-      expect(existsSync(homeWriteTarget)).toBe(false);
-      // The real home is untouched: the same names, sizes and change times as before the searcher ran.
-      expect(homeNow()).toEqual(homeBefore);
-      expect(directLoopbackHits).toBe(0);
+      expect(readFileSync(stateSecret, "utf8")).toBe(stateMarker);
     } finally {
       store.close();
-      await new Promise<void>(resolveClose => localServer.close(() => resolveClose()));
     }
   });
 

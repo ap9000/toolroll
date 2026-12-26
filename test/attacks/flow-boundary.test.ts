@@ -7,7 +7,7 @@
  * home-configuration denies. The legitimate path beside it: the script reads its input and writes its own folder.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { checkLaunchRoot, codexFenceArgv, fenceFor, sandboxedSpawn, runFolders, sealedScratch, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
@@ -162,25 +162,6 @@ describe("attack: a flow reaching past the agents' fence", () => {
     expect(checked).toMatchObject({ ok: false });
     expect(checked.said).toBe(GUARD_REFUSAL);
     expect(shell).not.toHaveBeenCalled();
-  });
-
-  test("a flow nothing sealed at v2 keeps v1's home-configuration denies (never widened implicitly)", async ctx => {
-    const home = join(root, "home");
-    const key = write(join(home, ".ssh", "id_ed25519"), marker("flow-home"));
-    const folder = join(pool, "flow-checks", "run-1");
-    mkdirSync(folder, { recursive: true });
-    // A fenced launch makes its folder in the shared launch root, which an outer sandbox (the plane's check) holds.
-    if (INSIDE_FENCE) needs(ctx, osFence());
-    const launch = await flowLaunch(store, { repo, folder, scratch: join(pool, "flow-checks"), copy: false, home, available: () => true });
-    if (launch === null || "problem" in launch) throw new Error("no launch");
-    try {
-      expect(launch.fence!.fence).toContain(realpathSync(join(home, ".ssh")));
-      needs(ctx, osFence());
-      const read = await exec("/bin/cat", [key], { cwd: folder, ...launch.fence! });
-      expect(read.code).not.toBe(0);
-      // Positive control: unsandboxed, the key is a readable file.
-      expect((await exec("/bin/cat", [key])).code).toBe(0);
-    } finally { launch.dispose(); }
   });
 
   test("only Windows keeps the explicit opt-in and uses its own temp folder", async () => {

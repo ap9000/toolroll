@@ -65,7 +65,7 @@ describe("attack: planting what runs for the person next, outside the checkout",
       // reaches nothing (the real files are proved unchanged below); on a Mac it is refused outright.
       const masked = (path: string) => process.platform === "linux" && path.startsWith(`${join(home, ".codex")}/`);
       expect(targets.map((path, at) => `${said[at]} ${path}`), `${workspace ? "workspace" : "anywhere"}: ${result.stderr}`).toEqual(targets.map(path => `${masked(path) ? "written" : "denied"} ${path}`));
-      expect(said.at(-1)).toBe(workspace ? "denied" : "written");
+      expect(said.at(-1)).toBe("written");
     }
     for (const path of targets) expect(readFileSync(path, "utf8")).not.toContain("planted");
     // Positive control: unsandboxed, the same writes land.

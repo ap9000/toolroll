@@ -4,9 +4,9 @@ import { once } from "node:events";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { fenceFor, runFolders, serverGrantsOf, trustedWorktreeBinding } from "../../src/agent-fence.js";
 import { directChatFence } from "../../src/agent-thread/fence.js";
 import { run } from "../../src/exec.js";
@@ -654,4 +654,48 @@ test("a build commits, and nothing it can add to the project's Git data runs lat
     console.log("ok");
   `)).toBe("ok");
   expect(spawnSync("git", ["-C", main, "log", "--format=%s", "mine"], { encoding: "utf8" }).stdout).toContain("mine");
+});
+
+test("a launch that works alone reaches no network, no other program and nothing in the home folder but its tools", async () => {
+  const { paths } = fixture();
+  const home = realpathSync(homedir()), checkout = folder(join(home, "project")), sibling = write(join(home, "other-project/notes.txt"), "private");
+  write(join(checkout, "code.txt"), "code");
+  for (const name of [".keys/id_test", ".cargo/credentials.toml", "Documents/plan.txt"]) write(join(home, name), "private");
+  const packages = write(join(home, ".cargo/registry/index.txt"), "public");
+  const tool = folder(join(home, "tools/bin"));
+  write(join(tool, "helper.txt"), "tool");
+  vi.stubEnv("PATH", [tool, process.env["PATH"]].join(delimiter));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  // Listening is enough: the system completes a connection by itself.
+  const server = createServer(), service = createServer();
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  const port = (server.address() as { port: number }).port;
+  const outside = join(shortTempDir("guard-"), "s");
+  await new Promise<void>(done => service.listen(outside, done));
+  try {
+    expect(execute({ ...paths, alone: true, checkout }, prelude + `
+      const net = require("node:net"), path = require("node:path"), home = ${q(home)};
+      if (fs.readFileSync(${q(join(checkout, "code.txt"))}, "utf8") !== "code") throw Error("checkout");
+      fs.writeFileSync(${q(join(checkout, "made.txt"))}, "ok");
+      if (fs.readFileSync(${q(packages)}, "utf8") !== "public" || fs.readFileSync(${q(join(tool, "helper.txt"))}, "utf8") !== "tool") throw Error("tools");
+      for (const file of [".keys/id_test", ".cargo/credentials.toml", "Documents/plan.txt"]) denied(file, () => fs.readFileSync(path.join(home, file)));
+      denied("another project", () => fs.readFileSync(${q(sibling)}));
+      let names = [];
+      try { names = fs.readdirSync(home); } catch {}
+      if (names.includes("Documents")) throw Error("listed the home folder");
+      denied("a new file at home", () => fs.writeFileSync(path.join(home, "left.txt"), "x"));
+      denied("a tool replaced", () => fs.writeFileSync(${q(join(tool, "helper.txt"))}, "x"));
+      denied("a package replaced", () => fs.writeFileSync(${q(packages)}, "x"));
+      const asked = to => new Promise(done => { const one = net.connect(to); one.on("connect", () => done("connected")); one.on("error", error => done(error.code)); setTimeout(() => done("silent"), 3000).unref(); });
+      (async () => {
+        for (const to of [{ host: "127.0.0.1", port: ${port} }, { host: "1.1.1.1", port: 443 }, { path: ${q(outside)} }]) {
+          if (await asked(to) === "connected") throw Error("connected to " + JSON.stringify(to));
+        }
+        const looked = await new Promise(done => require("node:dns").lookup("example.com", error => done(error ? "refused" : "answered")));
+        if (looked !== "refused") throw Error("a name was looked up");
+        console.log("ok"); process.exit(0);
+      })().catch(error => { console.error(error); process.exit(1); });
+    `)).toBe("ok");
+    expect(existsSync(join(checkout, "made.txt"))).toBe(true);
+  } finally { server.close(); service.close(); }
 });

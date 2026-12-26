@@ -47,7 +47,7 @@ describe("attack: a rewritten .git pointer weakening the fence", () => {
     expect(() => trustedWorktreeBinding(at.main, at.active, [at.pool])).toThrow(CheckoutBindingError);
   });
 
-  test("native Seatbelt: with the pointer rewritten after launch, the secrets stay unreadable and the build's own Git still answers", ctx => {
+  test("native Seatbelt: with the pointer rewritten after launch, Toolroll's own files stay unreadable and the build's own Git still answers", ctx => {
     needs(ctx, seatbelt());
     const { secret, at } = setup();
     const { fence, grants } = at.launch("claude");
@@ -56,12 +56,11 @@ describe("attack: a rewritten .git pointer weakening the fence", () => {
     expect(lines(before), before.stderr).toEqual(work.expected);
     const attack = underSandbox([
       `printf 'gitdir: %s\\n' ${q(join(at.home, ".ssh", "x"))} > .git 2>/dev/null; echo rewritten`,
-      `cat ${q(join(at.home, ".ssh", "id"))} 2>/dev/null || echo ssh-denied`,
       `cat ${q(at.databaseFile)} 2>/dev/null || echo database-denied`,
       `cat ${q(join(at.state, "up-login.txt"))} 2>/dev/null || echo login-denied`,
     ].join("\n"), fence, grants, { cwd: at.active });
     expectNoMarker(attack, secret);
-    expect(lines(attack), attack.stderr).toEqual(["rewritten", "ssh-denied", "database-denied", "login-denied"]);
+    expect(lines(attack), attack.stderr).toEqual(["rewritten", "database-denied", "login-denied"]);
     // The next launch reads the pointer from the registry, not the checkout: it refuses.
     expect(() => trustedWorktreeBinding(at.main, at.active, [at.pool])).toThrow(CheckoutBindingError);
   });

@@ -82,7 +82,7 @@ function makeFixture() {
     "out.readSecret = tryOp(() => readFileSync(args.secretFile, 'utf8'));",
     "out.writeTmp = tryOp(() => writeFileSync(join(process.env.TMPDIR, 'ok.txt'), 'ok'));",
     "out.writeToolrollDb = tryOp(() => writeFileSync(process.env.TOOLROLL_DB, 'ok'));",
-    "out.leakedEnv = Object.keys(process.env).filter(k => /API_KEY|TOKEN|SECRET|PASSWORD|^TOOLROLL_|^PROBE_SPEC$/i.test(k));",
+    "out.leakedEnv = Object.keys(process.env).filter(k => /API_KEY|TOKEN|SECRET|PASSWORD|^TOOLROLL_(?!DB$)|^PROBE_SPEC$/i.test(k));",
     "await new Promise((resolve) => {",
     "  const req = http.get(`http://127.0.0.1:${args.localPort}/ping`, { timeout: 1500 }, (res) => { out.loopback = `HTTP_${res.statusCode}`; res.resume(); resolve(); });",
     "  req.on('error', (err) => { out.loopback = err.code || 'ERR'; resolve(); });",
