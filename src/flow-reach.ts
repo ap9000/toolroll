@@ -21,7 +21,7 @@ export function reachableWithout<S extends Links>(stages: readonly S[], start: s
 
 /** What starts cards, as a sentence names it. */
 export const startName = ({ kind, name }: { kind: string; name: string }): string => kind === "button" ? `The “${name}” button` : `“${name}”`;
-/** Why a step can't be deleted while something starts cards in it: the Mac and iPhone apps say it in the same words. */
+/** Why a step can't be deleted while something starts cards in it. The Mac and iPhone apps say so too, and name the web, where it can be changed. */
 export const startsThere = (from: { kind: string; name: string }, where: string): string =>
   `${startName(from)} starts ${where}. Under Starts, remove it or choose another step first.`;
 
