@@ -1348,7 +1348,7 @@
   border: 0; border-radius: var(--tr-radius-md); background: none; color: var(--tr-text-primary); text-align: start; cursor: pointer;
 }
 .dc .dc-secret-pick li button:is(:hover, :focus-visible) { background: var(--tr-surface-cell); }
-.dc .dc-secret-pick li button:focus-visible { outline-offset: -2px; }
+.dc .dc-secret-pick li button:focus-visible { outline-offset: -2px; box-shadow: none; }
 .dc-secret-pick li span { color: var(--tr-text-secondary); font: var(--tr-type-footnote); }
 .dc-secret :focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
 @media (max-width: 760px) {

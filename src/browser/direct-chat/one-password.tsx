@@ -53,8 +53,9 @@ export function OnePasswordPicker({ thread, fields, waiting, pick, cancel }: {
     // One question to 1Password for each opening of the list.
   }, []);
   useEffect(() => {
-    if (busy) return;
-    if (choices) box.current?.querySelector<HTMLElement>("li button")?.focus();
+    // Focus stays here while it waits, so Escape still cancels.
+    if (busy) box.current?.focus();
+    else if (choices) box.current?.querySelector<HTMLElement>("li button")?.focus();
     else search.current?.focus();
   }, [busy, choices]);
 
@@ -71,21 +72,24 @@ export function OnePasswordPicker({ thread, fields, waiting, pick, cancel }: {
     stops[stops.indexOf(document.activeElement as HTMLElement) + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
   }
 
-  return <div className="dc-secret-pick" ref={box} onKeyDown={move}>
+  return <div className="dc-secret-pick" ref={box} role="group" aria-label="1Password" tabIndex={-1} onKeyDown={move}>
     {busy ? <span role="status">{waiting}</span> : <>
       {choices ? <span><bdi>{item!.name}</bdi></span>
         : <KInput ref={search} type="search" aria-label="Search 1Password" placeholder="Search 1Password" autoComplete="off" value={find} onChange={e => setFind(e.target.value)} />}
       {error && <span role="alert">{error}</span>}
       <ul aria-label={choices ? "Fields" : "Items"}>
-        {matching.slice(0, SHOWN).map(one => <li key={one.id}>
+        {matching.slice(0, choices ? undefined : SHOWN).map(one => <li key={one.id}>
           <button type="button" onClick={() => choices ? pick({ id: one.id, name: item!.name + " · " + one.name }) : void load(one)}>
             <bdi>{one.name}</bdi>{one.vault && <span><bdi>{one.vault}</bdi></span>}
           </button>
         </li>)}
       </ul>
-      {matching.length === 0 && <span role="status">No matches</span>}
-      {matching.length > SHOWN && <span>Search to see the rest.</span>}
+      {matching.length === 0 && <span role="status">{items?.length ? "No matches" : "No items in 1Password"}</span>}
+      {!choices && matching.length > SHOWN && <span>Search to see the rest.</span>}
     </>}
-    <div className="dc-secret-actions"><KButton variant="ghost" label="Cancel" onClick={() => cancel()} /></div>
+    <div className="dc-secret-actions">
+      {choices && !busy && <KButton variant="ghost" label="Back" onClick={() => setChoices(undefined)} />}
+      <KButton variant="ghost" label="Cancel" onClick={() => cancel()} />
+    </div>
   </div>;
 }

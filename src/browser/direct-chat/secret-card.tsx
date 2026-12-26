@@ -17,6 +17,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   const receipt = useRef<HTMLParagraphElement>(null);
   const chosen = useRef<HTMLSpanElement>(null);
   const sending = useRef(false);
+  const asking = useRef<AbortController>(null);
   const [selected, choose] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, report] = useState("");
@@ -25,6 +26,8 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   const [picked, setPicked] = useState<{ id: string; name: string }>();
   useEffect(() => { if (done) receipt.current?.focus(); }, [done]);
   useEffect(() => { if (picked) chosen.current?.focus(); }, [picked]);
+  // Leaving the chat ends a wait for 1Password, and its prompt.
+  useEffect(() => () => asking.current?.abort(), []);
   const result = done || (!busy && card.result);
   const variable = <span className="dc-secret-name">{card.name}</span>;
   const source = !inline && <span>Direct Chat · <bdi>{card.chat}</bdi></span>;
@@ -48,10 +51,16 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
   const id = "secret-" + card.id;
   const waits = picked || (destination === "reuse" && vaulted) ? card.onePassword : undefined;
 
+  const from1Password = picked?.name ?? (waits && "Saved item");
+
   function stopPicking(problem = "") {
     setPicking(false);
     report(problem);
-    requestAnimationFrame(() => (picked ? chosen : field).current?.focus());
+    focusSource();
+  }
+  // What the card would use now: the chosen or saved item, or else the field.
+  function focusSource() {
+    requestAnimationFrame(() => (chosen.current ?? field.current)?.focus());
   }
 
   async function answer(choice: string) {
@@ -59,6 +68,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
     sending.current = true;
     setBusy(true);
     report("");
+    const leaving = waits && choice !== "decline" ? asking.current = new AbortController() : null;
     try {
       const target = choice === "reuse" && (store === "env" || store === "local") ? "reuse-" + store : choice;
       const body = new URLSearchParams({ csrf, turn, secretCard: card.id, destination: target });
@@ -69,7 +79,7 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
       }
       if (choice === "github" && card.github) body.set("githubRepo",card.github);
       const res = await fetch("/engine/direct-chats/" + thread + "/messages", {
-        method: "POST", credentials: "same-origin", mode: "same-origin", referrerPolicy: "same-origin", redirect: "error", cache: "no-store",
+        method: "POST", credentials: "same-origin", mode: "same-origin", referrerPolicy: "same-origin", redirect: "error", cache: "no-store", signal: leaving?.signal ?? null,
         headers: keyed({ accept: "application/json" }), body,
       });
       const data = await res.json();
@@ -107,9 +117,10 @@ export function SecretCard({ card, thread, turn, refresh, inline }: { inline?: b
     </div>}
     {picking && <OnePasswordPicker thread={thread} fields={{ csrf, turn, secretCard: card.id }} waiting={card.onePassword ?? ""}
       cancel={stopPicking} pick={one => { choose(undefined); setPicked(one); setPicking(false); }} />}
-    {picked && !picking && <div className="dc-secret-field">
-      <span ref={chosen} tabIndex={-1}><bdi>{picked.name}</bdi></span>
+    {from1Password && !picking && <div className="dc-secret-field">
+      <span ref={chosen} tabIndex={-1}><bdi>{from1Password}</bdi></span>
       <KButton variant="ghost" label="Change" disabled={busy} onClick={() => { report(""); setPicking(true); }} />
+      {picked && <KButton variant="ghost" label="Clear" disabled={busy} onClick={() => { report(""); choose(undefined); setPicked(undefined); focusSource(); }} />}
     </div>}
     {busy && !picking && waits && <span role="status">{waits}</span>}
     {error && <span id={id + "-error"} role="alert">{error}</span>}
