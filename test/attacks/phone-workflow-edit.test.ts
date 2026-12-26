@@ -218,8 +218,17 @@ test("a key is judged by what it holds: the secret itself, or something about it
   const holds = (key: string) => holding(JSON.stringify({ order: { [key]: "x" } })).map(unsafeOnPhone);
   for (const key of ["passwordValue", "password2", "passwords", "db_password", "password_reset_token", "password_reset_cookie", "x-api-key", "api_key_value",
     "apiKeys", "Set-Cookie", "session_cookie", "cookie_value", "cookies_password", "proxy-authorization", "authorization_header", "access_token_secret", "accessToken1"]) expect(holds(key), key).toEqual([true, true]);
-  for (const key of ["cookies", "cookie_banner", "cookiePolicy", "cookies_enabled", "password_reset", "passwordResetUrl", "password_required", "password-length", "authorization_url",
+  for (const key of ["cookie_banner", "cookiePolicy", "cookies_enabled", "password_reset", "passwordResetUrl", "password_required", "password-length", "authorization_url",
     "authorization_status", "api_key_url", "access_token_expires", "author", "tokens"]) expect(holds(key), key).toEqual([false, false]);
+  // About a secret or not, the value decides: a link that signs in, a long key or a group of values is refused.
+  const reads = (key: string, value: unknown) => [{ [key]: value }, { body: JSON.stringify({ [key]: value }) }].map(unsafeOnPhone);
+  for (const [key, value] of [["cookies", { session: "abc" }], ["cookies", [{ name: "sid", value: "abc" }]], ["cookies", "sid=abc"], ["cookie_settings", { sid: "abc" }],
+    ["password_reset_link", "https://example.org/reset?token=abc"], ["password_reset_url", "https://example.org/r#abc"], ["password_reset_link", "/reset?token=abc"],
+    ["authorization_url", "https://sam:abc@example.org"], ["password_field", "Zx9".repeat(8)], ["api_key_status", ["abc"]], ["password", 1234], ["password", null]] as const) {
+    expect(reads(key, value), `${key} ${JSON.stringify(value)}`).toEqual([true, true]);
+  }
+  for (const [key, value] of [["cookies", 12], ["cookies", true], ["cookie_banner", false], ["password_required", null], ["password_length", 12], ["password_reset", "Forgot your password?"],
+    ["authorization_url", "https://example.org/sign-in"]] as const) expect(reads(key, value), `${key} ${JSON.stringify(value)}`).toEqual([false, false]);
 });
 
 test("ordinary step text still opens on a phone", () => {

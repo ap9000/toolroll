@@ -7,9 +7,18 @@ import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
 
 const NAMES = "authorization|cookie|apikey|password|accesstoken";
-/** What can follow a name when a key holds something about the secret, not the secret. Any other ending counts as the secret. */
+/** What can follow a name when a key is about the secret, not the secret. Any other ending counts as the secret. */
 const ABOUT = "banner|changed|consent|count|enabled|expires|field|help|length|link|notice|page|policy|required|reset|rules|settings|status|strength|url";
-const NAMED = new RegExp(`(?:${NAMES})(?!(?:${ABOUT})+$)(?!(?<=cookie)s(?:${ABOUT})*$)`);
+const NAMED = new RegExp(`(?:${NAMES})`);
+const SECRET = new RegExp(`(?:${NAMES})(?!s?(?:${ABOUT})+$)`);
+/** A link with something in its query, fragment or sign-in, or a run of characters long enough to be a key. */
+const CARRIES = /:\/\/\S*[?#@]|[?#&][\w.-]+=|[\w+=~-]{20,}/;
+/** Whether a key names a secret, or is about one but its value could still be it ("password_reset_link": a link that signs in). */
+function named(key: string, value: unknown): boolean {
+  if (!NAMED.test(key)) return false;
+  if (value === null || typeof value === "boolean" || typeof value === "number") return key !== "cookies" && SECRET.test(key);
+  return SECRET.test(key) || typeof value !== "string" || CARRIES.test(value.normalize("NFKC"));
+}
 const ASSIGNED = new RegExp(`(?:${NAMES})[:=]`);
 /** Letters and digits in one case and one form, with ":" and "=": quotes, spaces, punctuation, accents and invisible characters gone. */
 const letters = (text: string) => text.normalize("NFKD").toLowerCase().replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}:=]/gu, "");
@@ -43,7 +52,7 @@ export function unsafeOnPhone(value: unknown): boolean {
     }
     if (item === null || typeof item !== "object") return false;
     if (Array.isArray(item)) return item.some(one => unsafe(one, depth + 1));
-    return Object.entries(item).some(([key, one]) => spend(key) || NAMED.test(letters(key)) || unsafeText(key)
+    return Object.entries(item).some(([key, one]) => spend(key) || named(letters(key), one) || unsafeText(key)
       || one !== null && typeof one !== "object" && !spend(String(one)) && unsafeText(key + ": " + String(one)) || unsafe(one, depth + 1));
   };
   // The whole as one text as well: nothing it catches is allowed for being read in pieces.
