@@ -127,7 +127,7 @@ describe("attack: reaching the sign-in relay from inside the thread fence", () =
     const line = (out: string, name: string) => out.split("\n").find(one => one.startsWith(`${name} `))?.slice(name.length + 1) ?? `(no ${name} line in: ${out.slice(0, 600)})`;
 
     const inside = relayUrlInside(relay.port);
-    expect(inside).toBe(process.platform === "linux" ? "http://127.0.0.1:1080" : `http://127.0.0.1:${relay.port}`);
+    expect(inside).toBe(`http://127.0.0.1:${relay.port}`);
     const opened = await launchOnce(relay.port, inside);
     expect(line(opened.out, "agents")).toBe("none");
     expect(line(opened.out, "relay"), opened.out).toMatch(/^200 \{"type":"message"/);

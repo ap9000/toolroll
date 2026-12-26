@@ -212,7 +212,6 @@ export function flexibleThreadFence(store: Store, input: FlexibleThreadLaunchInp
 export const flexibleThreadEnv = (paths: FlexibleThreadPaths, proxy: Record<string, string>, base: Readonly<Record<string, string | undefined>> = process.env, identity: GitIdentity = THREAD_IDENTITY): Record<string, string> => ({
   ...plainAgentEnv(base), HOME: real(homedir()), ...tempEnv(paths.tmp), ...buildCacheEnv(paths.cache), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", ...proxy, ...identityEnv(identity),
 });
-const outerEnv = (env: Record<string, string>, platform: NodeJS.Platform) => (platform === "linux" ? { ...env, TMPDIR: tmpdir() } : env);
 function checkConfinement(launch: LaunchFence, paths: FlexibleThreadPaths, args: readonly string[], platform: NodeJS.Platform): { spawned: { file: string; args: string[]; env: Record<string, string> } } | { problem: string } {
   if (!launch.fenceGrants.guard || platform !== process.platform || !(macosFenceAvailable() || linuxFenceAvailable())) return { problem: GUARD_REFUSAL };
   return { spawned: confined("/bin/sh", args, { guard: launch.fenceGrants.guard, confinement: "required", cwd: paths.repo, temp: paths.tmp }) };
@@ -224,7 +223,7 @@ async function probeContainment(launch: LaunchFence, paths: FlexibleThreadPaths,
     let res; try { res = checkConfinement(launch, paths, ["-c", '(: > "$1") 2>/dev/null; cat "$2" 2>/dev/null; echo; echo probe-ran', "probe", writable, readable], platform); } catch (error) { return error instanceof ContainmentRefusal ? error.message : "Toolroll couldn’t protect its files"; }
     if ("problem" in res) return res.problem;
     const ran = await new Promise<{ code: number | null; stdout: string }>(done => {
-      const child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...outerEnv(env, platform), ...res.spawned.env }), stdio: ["ignore", "pipe", "ignore"] }); let stdout = "";
+      const child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...env, ...res.spawned.env }), stdio: ["ignore", "pipe", "ignore"] }); let stdout = "";
       // Killed at 20 s; settled shortly after even if "close" never comes, and held pipes closed after exit: this runs
       // under the thread's lock, so a probe that never settled would freeze the thread.
       const timer = setTimeout(() => { child.kill("SIGKILL"); const last = setTimeout(() => done({ code: null, stdout }), 2_000); last.unref?.(); }, 20_000);
@@ -279,7 +278,7 @@ async function spawnLocked(store: Store, input: FlexibleThreadSpawnInput, file: 
   try { launchEnv = Object.fromEntries(Object.entries(input.agentEnvFor?.(record.id) ?? {}).filter(([k]) => !(k in env))); }
   catch (error) { recordNeverStarted(store, record.id, `the agent's launch couldn't be prepared: ${msgOf(error)}`); return refuse("setup-failed", "the agent's launch couldn't be prepared"); }
   let child: ChildProcess;
-  try { child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...outerEnv({ ...launchEnv, ...env }, platform), ...res.spawned.env }), stdio: ["pipe", "pipe", "pipe"], detached: true }); }
+  try { child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...launchEnv, ...env, ...res.spawned.env }), stdio: ["pipe", "pipe", "pipe"], detached: true }); }
   catch (error) { recordNeverStarted(store, record.id, `the agent couldn't be started: ${msgOf(error)}`); return refuse("containment", "the agent couldn't be started"); }
   child.on("error", () => {}); child.stdin?.on("error", () => {});
   const pid = child.pid;

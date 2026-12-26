@@ -690,6 +690,12 @@ test("a launch that works alone reaches no network, no other program and nothing
       // On Linux the shared folder is an empty one of its own: the real one is checked below.
       try { fs.writeFileSync(${q(shared)}, "x"); if (process.platform === "darwin") throw Error("shared temporary folder written"); } catch (error) { if (!error.code) throw error; }
       denied("a package replaced", () => fs.writeFileSync(${q(packages)}, "x"));
+      // Other disks are mounts of their own: each must be read-only too, not just the one at "/".
+      if (process.platform === "linux") for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")) {
+        const [, , , , at, options] = line.split(" "), kind = line.split(" - ")[1].split(" ")[0];
+        if (["proc", "tmpfs", "devpts", "mqueue"].includes(kind) || at.startsWith("/dev/") || ${JSON.stringify([checkout, ...paths.session])}.includes(at)) continue;
+        if (!options.split(",").includes("ro")) throw Error("writable mount " + line);
+      }
       const asked = to => new Promise(done => { const one = net.connect(to); one.on("connect", () => done("connected")); one.on("error", error => done(error.code)); setTimeout(() => done("silent"), 3000).unref(); });
       (async () => {
         for (const to of [{ host: "127.0.0.1", port: ${port} }, { host: "1.1.1.1", port: 443 }, { path: ${q(outside)} }]) {

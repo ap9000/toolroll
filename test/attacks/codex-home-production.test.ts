@@ -12,7 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { macosFenceAvailable, sandboxedSpawn, type FenceGrants, type LaunchSandbox } from "../../src/agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants, type LaunchSandbox } from "../../src/agent-fence.js";
 import { acquire } from "../../src/claim.js";
 import { invokeAgent } from "../../src/invoke.js";
 import { register } from "../../src/runner.js";
@@ -24,6 +24,8 @@ const T0 = new Date("2026-11-25T12:00:00.000Z");
 // Whether the real Codex can sandbox here, asked before any test puts its stand-in `codex` (which runs a command bare)
 // on PATH: the probe below runs the real one by its own path, never the stand-in.
 const realCodex = codexSandbox().available ? spawnSync("/bin/sh", ["-c", "command -v codex"], { encoding: "utf8" }).stdout.trim() : "";
+
+const guarded = macosFenceAvailable() || linuxFenceAvailable();
 
 describe("attack: a production-fenced Codex build reaching the operator's Codex home", () => {
   let dir: string, home: string, worktree: string, store: Store, savedPath: string | undefined;
@@ -81,9 +83,8 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
         const launch = sandboxedSpawn("/bin/sh", ["-c", script], options!.fence!, options!.fenceGrants!);
         probe = spawnSync(launch.file, launch.args, { cwd: worktree, env: { ...process.env, ...launch.env }, encoding: "utf8", timeout: 60_000 }).stdout.trim().split("\n");
       }
-      if (!macosFenceAvailable()) {
-        // The outer guard also covers the Linux harness. Keep the original
-        // independent probe of Codex's own command sandbox as well.
+      if (!guarded) {
+        // Without the guard, Codex's own command sandbox is what holds.
         const table = args.find(one => one.startsWith("permissions.standing-orders.filesystem=")) ?? "";
         expect(table).toContain(`"${realpathSync(operator)}"="deny"`);
         const profile = args.flatMap((one, at) => args[at - 1] === "-c" && (one.startsWith("default_permissions=") || one.startsWith("permissions.")) ? ["-c", one] : []);
@@ -101,7 +102,7 @@ describe("attack: a production-fenced Codex build reaching the operator's Codex 
     const operatorRefused = ["operator-session-refused", "operator-history-refused", "operator-sign-in-read-refused", "operator-sign-in-write-refused", "operator-session-write-refused"];
     expect(probe).toEqual([...operatorRefused, '{"operator":"sign-in"}', "own-session-written"]);
     // Codex's own profile also denies its commands the run's private home (only the harness, outside, reads it).
-    if (!macosFenceAvailable() && realCodex !== "") expect(inner).toEqual([...operatorRefused, "own-sign-in-read-refused", "own-session-write-refused"]);
+    if (!guarded && realCodex !== "") expect(inner).toEqual([...operatorRefused, "own-sign-in-read-refused", "own-session-write-refused"]);
     expect(readFileSync(join(operator, "auth.json"), "utf8")).toBe('{"operator":"sign-in"}');
   });
 });

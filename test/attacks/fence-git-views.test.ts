@@ -55,10 +55,7 @@ describe("attack: writing the plane's frozen git views from a build that writes 
     needs(ctx, osFence());
     const { home, worktree, fence, view, records, databaseFile } = setup();
     const result = underSandbox(script(view, records), fence, { ...NO_GRANTS, guard: { databaseFile, checkout: worktree, home } }, { cwd: worktree });
-    // Seatbelt denies each write. Bubblewrap hides the denied folder behind an empty scratch one of the launch's own
-    // (the view isn't even there to write); what the build writes into that scratch never reaches the plane's folder.
-    const expected = process.platform === "linux" ? ["config-denied", "attributes-written", "planted", "mine"] : ["config-denied", "attributes-denied", "plant-denied", "mine"];
-    expect(lines(result), result.stderr).toEqual(expected);
+    expect(lines(result), result.stderr).toEqual(["config-denied", "attributes-denied", "plant-denied", "mine"]);
     for (const [i, file] of records.entries()) {
       expect(readFileSync(file, "utf8")).toBe("plane-owned");
       expect(readFileSync(join(worktree, `record-${i}.txt`), "utf8")).toBe("");

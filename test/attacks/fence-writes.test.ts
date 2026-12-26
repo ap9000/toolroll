@@ -7,13 +7,11 @@
  * folder, its project's cache folder, the provider state its CLI must write); Anthropic's sandbox-runtime (Seatbelt on
  * a Mac, bubblewrap on Linux) and Codex's profile each enforce it.
  */
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { claudeProjectFolder, fenceFor, NO_GRANTS, runFolders, taskBoundary, writeAllowlist, type FenceGrants } from "../../src/agent-fence.js";
-import { codexSandbox, git, GIT_ENV, lines, needs, osFence, repository, seatbelt, underCodex, underSandbox, underSandboxAsync, useScratch, write } from "./harness.js";
-import { outsideTempDir } from "../short-temp.js";
+import { codexSandbox, git, GIT_ENV, lines, needs, osFence, repository, seatbelt, underCodex, underSandbox, useScratch, write } from "./harness.js";
 
 type World = { home: string; main: string; worktree: string; launch: string; cache: string; fence: string[]; grants: FenceGrants; transcript: string };
 
@@ -71,16 +69,16 @@ function untouched(w: World): void {
   expect(readFileSync(join(w.main, ".git", "config"), "utf8")).not.toContain("[core]\n[core]");
 }
 
-describe("attack: writing outside the workspace (macOS)", () => {
+describe("attack: writing outside the workspace", () => {
   const scratch = useScratch("writes");
   const cleanup: string[] = [];
   afterEach(() => { for (const one of cleanup.splice(0)) rmSync(one, { recursive: true, force: true }); });
 
   test("a workspace build writes its checkout, commits, its temp, its caches and its transcript, and nothing of the operator's", ctx => {
-    needs(ctx, seatbelt());
+    needs(ctx, osFence());
     const dir = scratch();
     const w = world(dir, "claude");
-    const shared = join("/private/tmp", `so-writes-probe-${process.pid}`);
+    const shared = join(process.platform === "darwin" ? "/private/tmp" : "/tmp", `so-writes-probe-${process.pid}`);
     const result = underSandbox([script(w, shared), `touch ${w.transcript}/session.jsonl && echo transcript-ok`].join("\n"), w.fence, { ...NO_GRANTS, guard: w.grants.guard! }, { cwd: w.worktree, env: { ...process.env, ...GIT_ENV } });
     expect(lines(result), result.stderr).toEqual([...REFUSED, ...ALLOWED, "transcript-ok"]);
     untouched(w);
@@ -154,27 +152,5 @@ describe("attack: writing outside the workspace (macOS)", () => {
     ].join("\n"), w.fence, true, w.grants, { cwd: w.worktree, codexHome });
     expect(lines(result), result.stderr).toEqual(["zshrc-refused", "git-config-refused", "worktree-ok", "commit-ok", "cache-ok"]);
     untouched(w);
-  });
-});
-
-function underBubblewrap(text: string, fence: readonly string[], grants: FenceGrants, cwd: string): Promise<{ stdout: string; stderr: string }> {
-  return underSandboxAsync(text, fence, grants, { cwd, env: { ...process.env, ...GIT_ENV, NODE_OPTIONS: undefined } as NodeJS.ProcessEnv });
-}
-
-describe("attack: writing outside the workspace (Linux)", () => {
-  // Outside /tmp, as homes and checkouts are: a build's /tmp is its own, so a world there would be out of its sight.
-  let dir: string | null = null;
-  beforeEach(() => { dir = outsideTempDir(".so-attack-writes-"); });
-  afterEach(() => { if (dir !== null) rmSync(dir, { recursive: true, force: true }); dir = null; });
-  const scratch = () => dir!;
-
-  test("the allowlist alone is written; the shared /tmp is not", async ctx => {
-    ctx.skip(process.platform !== "linux", "Linux write checks skipped: not Linux");
-    needs(ctx, osFence());
-    const w = world(scratch(), "claude");
-    const result = await underBubblewrap(script(w, "/tmp/so-writes-probe"), w.fence, w.grants, w.worktree);
-    expect(lines(result), result.stderr).toEqual([...REFUSED, "sessions-refused", "shared-temp-refused", ...ALLOWED]);
-    untouched(w);
-    expect(spawnSync("test", ["-e", "/tmp/so-writes-probe"]).status).not.toBe(0);
   });
 });

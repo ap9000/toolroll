@@ -394,7 +394,8 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
     }
     for (const p of keep) {
       checked(p, "fixed");
-      args.push("--bind", p, p);
+      // A nested temporary folder keeps its parent here: only the launch's own folders are for writing.
+      args.push(alone && !own.includes(p) && !work.some(root => within(p, root)) ? "--ro-bind" : "--bind", p, p);
     }
   }
   // Pin ancestors before any masks. A mount inside a read-only tree must never
@@ -402,7 +403,7 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
   const pins = distinct([...work, ...[...roots, ...immutable, ...held, ...work].flatMap(parents)]).sort((a, b) => a.length - b.length);
   for (const p of pins) {
     checked(p, "reserved");
-    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push(alone && !work.some(root => root === p || within(p, root)) ? "--ro-bind" : "--bind", p, p);
+    if (exists(p) && !((freshRun || alone) && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push(alone && ![...work, ...own].some(root => within(p, root)) ? "--ro-bind" : "--bind", p, p);
   }
   // A held folder that Toolroll's own data sits under goes below the masks, or it would uncover what they hide.
   const above = (p: string) => roots.some(root => within(root, p));
@@ -411,6 +412,8 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
     if (!roots.some(root => within(p, root))) args.push("--ro-bind", p, p);
   }
   for (const root of roots) {
+    // Nothing can be made over a read-only system, so a private folder that isn't there yet is made first.
+    if (alone && !exists(root)) mkdirSync(root, { recursive: true, mode: 0o700 });
     args.push("--tmpfs", root);
     for (const path of exceptions.filter(p => within(p, root)).sort((a, b) => a.length - b.length)) {
       args.push(immutable.some(p => within(path, p)) ? "--ro-bind" : "--bind", path, path);
@@ -441,7 +444,6 @@ function mounts({ hidden, exceptions, immutable, fixed, gits, inPlace, entry, ru
     if (exists(p)) args.push("--ro-bind", p, p);
     else args.push("--tmpfs", p, "--remount-ro", p);
   }
-  if (alone) args.push("--remount-ro", "/");
   return args;
 }
 
@@ -473,7 +475,7 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...(paths.terminal ? [] : ["--new-session"]), ...namespace, ...mounts(layout), "--"];
+      : [...(paths.terminal ? [] : ["--new-session"]), ...(layout.alone ? namespace.map((word, at) => namespace[at + 1] === "/" && word === "--bind" ? "--ro-bind" : word) : namespace), ...mounts(layout), "--"];
     // Closing a terminal hangs up its whole group. bwrap itself must not end first and take the program with it, before
     // the program has had its moment to save. Inside, the program hears the signal as usual.
     const patient = binary === bwrap && paths.terminal === true && resetsHangup();
