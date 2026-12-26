@@ -10,14 +10,15 @@ const NAMES = "authorization|cookie|apikey|password|accesstoken";
 /** What can follow a name when a key is about the secret, not the secret. Any other ending counts as the secret. */
 const ABOUT = "banner|changed|consent|count|enabled|expires|field|help|length|link|notice|page|policy|required|reset|rules|settings|status|strength|url";
 const NAMED = new RegExp(`(?:${NAMES})`);
-const SECRET = new RegExp(`(?:${NAMES})(?!s?(?:${ABOUT})+$)`);
-/** A link with something in its query, fragment or sign-in, or a run of characters long enough to be a key. */
-const CARRIES = /:\/\/\S*[?#@]|[?#&][\w.-]+=|[\w+=~-]{20,}/;
+const SECRET = new RegExp(`(?:${NAMES})(?!(?:${ABOUT})+$)(?!(?<=cookie)s(?:${ABOUT})+$)`);
+/** A few plain words or a plain link: no quotes, escapes, codes, query, sign-in or long unbroken run that could carry one. */
+const plainValue = (value: unknown) => typeof value === "string" && value.length <= 200
+  && /^[\p{L}\p{N} .,:;'’!()/-]*\??$/u.test(value) && !/[\p{L}\p{N}-]{20}/u.test(value);
 /** Whether a key names a secret, or is about one but its value could still be it ("password_reset_link": a link that signs in). */
 function named(key: string, value: unknown): boolean {
   if (!NAMED.test(key)) return false;
   if (value === null || typeof value === "boolean" || typeof value === "number") return key !== "cookies" && SECRET.test(key);
-  return SECRET.test(key) || typeof value !== "string" || CARRIES.test(value.normalize("NFKC"));
+  return SECRET.test(key) || !plainValue(value);
 }
 const ASSIGNED = new RegExp(`(?:${NAMES})[:=]`);
 /** Letters and digits in one case and one form, with ":" and "=": quotes, spaces, punctuation, accents and invisible characters gone. */
