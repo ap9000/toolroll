@@ -99,5 +99,5 @@ export function exportPage(page: PageRecord, print: Window | null, mount: Mount)
   link.href = URL.createObjectURL(new Blob(["<!doctype html>", file.documentElement.outerHTML], { type: "text/html;charset=utf-8" }));
   link.download = page.slug + ".html";
   link.click();
-  requestAnimationFrame(() => URL.revokeObjectURL(link.href));
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }

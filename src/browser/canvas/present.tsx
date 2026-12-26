@@ -34,7 +34,7 @@ export default function Present({ detail, done }: { detail: PageRead; done: () =
     <div className="cv-slide" tabIndex={0} ref={node => { if (node) node.scrollTop = 0; }}
       onTouchStart={e => {
         const t = e.touches[0]!;
-        start.current = e.touches.length === 1 && !(e.target as Element).closest("pre,table") ? [t.clientX,t.clientY] : null;
+        start.current = e.touches.length === 1 && !(e.target instanceof Element ? e.target : (e.target as Node).parentElement)?.closest("pre,table") ? [t.clientX,t.clientY] : null;
       }}
       onTouchEnd={e => {
         const from = start.current;

@@ -24,6 +24,8 @@ import { modelsGenerationOf } from "./route-store.js";
 import { holdHandoff } from "./warm-slot.js";
 import { worktreePath } from "./worktree.js";
 import { projectLead, saveSubscriptionLead } from "./project-lead.js";
+import { pageDecision } from "./page-decision.js";
+import type { PageRecord } from "./contracts/canvas-page.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryIdentity } from "./library/access.js";
 import { watchObservation } from "./flaky.js";
@@ -264,6 +266,19 @@ test("deletion clears Lead and indexed text before a new checkout takes the same
   expect(libraryIdentity(repo)).not.toBe(old["project_identity"]);
   expect(item()).toMatchObject({ id: expect.not.stringMatching(String(old["id"])), project_identity: libraryIdentity(repo) });
   expect(search()).toHaveLength(1);
+});
+
+test("an option picked on a Page can be picked again after its project is deleted and added back", async () => {
+  addApprover(store, "alex", NOW);
+  const pick = () => pageDecision(store, repo, "p1", "alex", NOW, { slug: "ux", digest: "d", body: "# UX\n\n## Option A: Drawer\n",
+    frontmatter: { title: "UX", chosen_option: "A", rationale: null } } as unknown as PageRecord);
+  store.upsertProject(repo, "Pineapple", NOW);
+  pick();
+  expect(await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence, poolRoot: pool })).toMatchObject({ ok: true });
+  expect(store.handle.prepare("SELECT key FROM installation_fact WHERE key LIKE 'page-decision:%'").all()).toEqual([]);
+  store.upsertProject(repo, "Pineapple", NOW);
+  pick();
+  expect(store.handle.prepare("SELECT status FROM project_decision WHERE repo = ?").all(repo)).toEqual([{ status: "active" }]);
 });
 
 test("nothing is deleted while the project's work is running", async () => {
