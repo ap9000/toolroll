@@ -195,17 +195,30 @@ public struct DirectSecretView: View {
                     .onSubmit { submit(choice) }
             }
             if let problem = entry.problem { message(problem) }
-            Picker("Destination", selection: Binding(get: { choice.id }, set: { entry.select($0) })) {
-                ForEach(card.choices) { item in Text(verbatim: item.title).tag(item.id) }
-            }
-            .labelsHidden().pickerStyle(.menu)
             #if os(iOS)
-            .frame(minHeight: DesignTokens.targetTouch)
+            // The menu picker's own label is cut off at the largest text sizes. This one wraps.
+            Menu { destinations(choice) } label: {
+                HStack(spacing: DesignTokens.spaceXs) {
+                    Text(verbatim: choice.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }
+                .frame(minHeight: DesignTokens.targetTouch)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("Destination")).accessibilityValue(Text(verbatim: choice.title))
+            #else
+            destinations(choice).labelsHidden().pickerStyle(.menu)
             #endif
             ViewThatFits(in: .horizontal) {
                 HStack { buttons(choice) }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading) { buttons(choice) }
             }
+        }
+    }
+
+    private func destinations(_ choice: DirectSecretChoice) -> some View {
+        Picker("Destination", selection: Binding(get: { choice.id }, set: { entry.select($0) })) {
+            ForEach(card.choices) { item in Text(verbatim: item.title).tag(item.id) }
         }
     }
 
