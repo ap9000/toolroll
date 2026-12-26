@@ -539,10 +539,11 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
-const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[ \t]*[=:][ \t]*(?:\r?\n[ \t]+)?/g;
+// A value can start on a later line: indented, quoted, or alone there. A sentence on the next line is not one.
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[^\S\n]*[=:][^\S\n]*(?:(?:\n[^\S\n]*)*\n(?:[^\S\n]+(?=\S)|(?=\\*["'])|(?=\S+[^\S\n]*(?:\n|$))))?/g;
 const NAMED_HERE = new RegExp(NAMED.source, "y");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
-const SCHEME = /(?:bearer|basic|token|digest)[ \t]+/iy;
+const SCHEME = /(?:bearer|basic|token|digest)[^\S\n]+/iy;
 
 const lineEnd = (text: string, from: number): number => { const end = text.indexOf("\n", from); return end < 0 ? text.length : end; };
 
