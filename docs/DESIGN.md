@@ -1,4 +1,4 @@
-# Signal design system
+# Toolroll design language
 
 Use native controls, materials, navigation and accents on Mac, iPhone,
 web and the Rust terminal UI (TUI). Keep the same nouns, verbs, shortcuts

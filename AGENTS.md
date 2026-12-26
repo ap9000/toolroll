@@ -98,7 +98,7 @@ This file is for changing Toolroll. To drive it as an agent (contract, skills, M
 
 ## Design language
 
-- Follow [DESIGN.md](DESIGN.md) for web, Mac, iPhone and the Rust TUI.
+- Follow [docs/DESIGN.md](docs/DESIGN.md) for web, Mac, iPhone and the Rust TUI.
 - Change tokens only in the sources under `design/` and the generator. Run `node scripts/design-tokens.mjs`.
 - Review visuals in Toolroll’s Canvas and [/kits](/kits) in light and dark.
 - Never start the youiyoux MCP server for this repository.

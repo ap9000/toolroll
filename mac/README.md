@@ -12,7 +12,7 @@ A native macOS desktop workbench for Toolroll's central multiplayer Engine — b
   - `LiveTerminalSession.swift` — real-time WebSocket PTY session with Observer/Controller lease tracking and **1-step inline takeover confirmation** before preempting an active human Controller.
   - `CommandPaletteEngine.swift` — fuzzy matcher and contextual ranking for `⌘K`.
 - **`ToolrollApp`** (`Sources/ToolrollApp/`):
-  - **Toolroll Kit Signal 1.0.0** adaptive light/dark tokens (`Theme.swift`) — monochrome 1px hairlines, zero resting shadows, zero toasts, static blue dot on Running states, solid ink reserved for `Needs you`.
+  - **Toolroll design language** (`Theme.swift`): tokens generated from [`design/tokens.json`](../design/tokens.json), with system surfaces, fonts and accent in light and dark. See [docs/DESIGN.md](../docs/DESIGN.md).
   - **3-Pane Workbench** (`MainWorkbenchView.swift`): Attention-first vertical inbox (`InboxSidebarView.swift`), Task Cockpit (`TaskCockpitView.swift` with digest-bound Browser Approval handoff, Candidates Promote / Stale Rebase / Open PR strip, Steps timeline, Steer composer), and collapsible `Terminal | Diff | Lead` Inspector (`InspectorView.swift`).
   - **Menu Bar Extra**: live `Needs you` counter with instant activation.
   - **Native Browser-Assisted Pairing** (`PairWorkspaceSheet.swift`): pairs via `/api/connect/pair/start` + `/api/connect/pair/poll` or manual Bearer token.
