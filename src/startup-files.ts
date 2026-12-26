@@ -34,7 +34,7 @@ export function resolvedPath(path: string): string {
 }
 
 /** Every name a write could change `path` through: each link on the way to it, one part at a time, and where it leads. */
-function namesOf(path: string): string[] {
+export function namesOf(path: string): string[] {
   const names: string[] = [];
   let at = "/", rest = path.split("/").filter(Boolean);
   for (let links = 0; rest.length > 0;) {

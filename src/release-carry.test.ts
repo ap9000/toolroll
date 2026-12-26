@@ -6,11 +6,11 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { chmodSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { builtRun, releaseFixture, RELEASE_NOW, type ReleaseFixture } from "../test/release-fixture.js";
+import { builtRun, releaseFixture, RELEASE_NOW, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
 import { CHECK_STAMP_VERSION, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { storeEvidence } from "./evidence.js";
 import { recordCheckStamp } from "./store.js";
-import { changeRefusal, effectivePolicy, preflightCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
+import { changeRefusal, effectivePolicy, preflightCarry, releaseTermsFor, setUnsandboxedCarry, stricterOf, writerScanRefusal } from "./release-carry.js";
 import type { TreeChange } from "./commit-extract.js";
 
 let fixture: ReleaseFixture | null = null;
@@ -196,4 +196,17 @@ describe("the policy", () => {
     expect(writerScanRefusal([], "linux", false)).toBeNull();
     expect(writerScanRefusal([], "darwin", false)).toBeNull();
   });
+});
+
+test.skipIf(process.platform === "win32")("under the guard an approval carries only while the setting is on, whatever level the project saved", () => {
+  const made = releaseFixture();
+  try {
+    const terms = (commit: string) => releaseTermsFor(made.store, { repo: made.repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: commit, now: RELEASE_NOW });
+    expect(made.store.projectCheckAccess(made.repo)).toBe("sandboxed");
+    expect(terms(made.approved).ok).toBe(true);
+    setUnsandboxedCarry(made.store, made.repo, false, "alex", RELEASE_NOW);
+    expect(terms(made.approved)).toMatchObject({ ok: false, why: expect.stringContaining("later commits always ask again") });
+    const next = made.commit({ "test/new.test.ts": "import { test } from 'vitest';\ntest('x', () => {});\n" });
+    expect(preflightCarry(made.store, { authority: made.authority().id, to: next, now: RELEASE_NOW })).toMatchObject({ ok: false });
+  } finally { made.close(); }
 });

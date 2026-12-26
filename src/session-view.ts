@@ -568,7 +568,7 @@ export class SessionViewCoordinator {
       } else {
         wrapped = confined(binary, claudeArgs, {
           fence: fence.launch.fence,
-          fenceGrants: fence.launch.fenceGrants,
+          fenceGrants: fence.launch.fenceGrants.guard ? { ...fence.launch.fenceGrants, guard: { ...fence.launch.fenceGrants.guard, terminal: true } } : fence.launch.fenceGrants,
           confinement: "required",
           cwd: managed.realClone,
           temp: fence.temp,

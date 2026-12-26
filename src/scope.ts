@@ -2011,7 +2011,7 @@ import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
 import { releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
-import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
+import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, checksReachWide, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
 
 /** Whether the command running now is a machine's: the lead (its token), Grok Bot (its token), or a remote API run. Trusted context only. */
 export const machineActing = (): boolean => currentActor()?.lead === true || currentActor()?.grok === true || activeRemote() !== null;
@@ -2152,7 +2152,7 @@ export function liveReleaseOf(store: Store, taskId: string, action: ReleaseActio
   const access = store.projectCheckAccess(a.repo);
   const sealedWidth = CHECK_ACCESS_WIDTH[a.accessDigest], nowWidth = CHECK_ACCESS_WIDTH[access];
   if (sealedWidth === undefined || nowWidth === undefined || nowWidth > sealedWidth) return refuse(a.accessDigest === "sandboxed" ? "the project's checks no longer run in the sandbox" : "the project's checks reach further than when the release was approved");
-  if (carry !== null && (a.accessDigest !== "sandboxed" || access !== "sandboxed") && (a.policy?.unsandboxedCarry !== true || !carriesUnsandboxed(store, a.repo))) {
+  if (carry !== null && (checksReachWide(a.accessDigest) || checksReachWide(access)) && (a.policy?.unsandboxedCarry !== true || !carriesUnsandboxed(store, a.repo))) {
     return refuse("carrying release approvals when checks aren't sandboxed is off");
   }
   if (a.policy === null) return refuse("this Toolroll doesn't know the release's carry rules; update Toolroll first");

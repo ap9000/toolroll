@@ -468,3 +468,51 @@ test("only the launch's own temporary files and socket are reachable", async () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the Lead's saved instructions and the toolroll command can't be changed by a launch", () => {
+  const { paths, parent } = fixture();
+  const home = realpathSync(homedir());
+  const prompt = write(join(home, ".cache/toolroll/lead-prefix/a.txt"), "original");
+  const bin = folder(join(parent, "bin")), real = write(join(parent, "real-toolroll"), "original"), command = join(bin, "toolroll");
+  symlinkSync(real, command);
+  const before = process.env["PATH"];
+  onTestFinished(() => { if (before === undefined) delete process.env["PATH"]; else process.env["PATH"] = before; });
+  process.env["PATH"] = `${bin}:${before ?? ""}`;
+  expect(execute(paths, prelude + `
+    denied("read instructions", () => fs.readFileSync(${q(prompt)}));
+    denied("write instructions", () => fs.writeFileSync(${q(prompt)}, "code"));
+    denied("write command", () => fs.writeFileSync(${q(command)}, "code"));
+    if (process.platform === "darwin") denied("replace command", () => fs.unlinkSync(${q(command)}));
+    console.log("ok");
+  `)).toBe("ok");
+  expect(readFileSync(prompt, "utf8")).toBe("original");
+});
+
+test.skipIf(process.platform !== "darwin")("a home whose settings folders are links starts, with both ends held", () => {
+  const { paths, parent } = fixture();
+  const home = folder(join(parent, "home")), dots = folder(join(parent, "dots"));
+  const before = process.env["HOME"];
+  onTestFinished(() => { if (before === undefined) delete process.env["HOME"]; else process.env["HOME"] = before; });
+  process.env["HOME"] = home;
+  const links = [".config", ".local", ".codex", "Library/LaunchAgents"];
+  for (const name of links) {
+    folder(dirname(join(home, name)));
+    symlinkSync(folder(join(dots, name)), join(home, name));
+  }
+  expect(execute({ ...paths, agent: "codex" }, prelude + `
+    for (const path of ${JSON.stringify(links.map(name => join(home, name)))}) denied("replace " + path, () => fs.unlinkSync(path));
+    for (const path of ${JSON.stringify([join(dots, "Library/LaunchAgents/x.plist"), join(dots, ".config/toolroll"), join(dots, ".codex/auth.json")])}) denied("plant " + path, () => fs.writeFileSync(path, "code"));
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("a project that is itself a linked worktree starts, and its pointer to Git can't be changed", () => {
+  const { paths, parent } = fixture();
+  const main = repository(join(parent, "main")), linked = join(parent, "linked");
+  expect(spawnSync("git", ["-C", main, "worktree", "add", "-q", linked, "-b", "linked"]).status).toBe(0);
+  expect(execute({ ...paths, primary: linked, git: join(main, ".git") }, prelude + `
+    denied("pointer", () => fs.writeFileSync(${q(join(linked, ".git"))}, "gitdir: /tmp/x"));
+    denied("config", () => fs.appendFileSync(${q(join(main, ".git/config"))}, "code"));
+    console.log("ok");
+  `)).toBe("ok");
+});

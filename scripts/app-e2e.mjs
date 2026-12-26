@@ -5220,7 +5220,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await page.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });
     await settle(page);
     const text = await page.locator("main, body").first().innerText();
-    for (const words of ["Ready for your approval", "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
+    for (const words of ["Ready for your approval", "hasn't been read yet", process.platform === "win32" ? "full access to this computer" : "access to this computer and the network", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
       if (!text.includes(words)) problems.push(`the sheet doesn't say "${words}"`);
     }
     // No iPhone yet: the sheet offers its setup, not a prompt nobody can answer. Then a paired phone with its passkey.

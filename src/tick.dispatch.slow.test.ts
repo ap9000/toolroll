@@ -29,6 +29,7 @@ import { OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } fr
 import { termsArgs } from "../test/approval-terms.js";
 import { approveReleaseWithPasskey } from "../test/release-fixture.js";
 import { releaseCheckPurposeFor, releaseTermsFor } from "./release-carry.js";
+import { letApprovalsCarry } from "../test/release-fixture.js";
 import { propose } from "./scope.js";
 import { describeScope } from "./approval-summary.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -708,6 +709,7 @@ describe("tick, against real git", () => {
       const candidate = (await git(["rev-parse", "HEAD"])).stdout.trim();
       store.setVerifyCommand({ repo, command: "node --version", timeoutMs: 60_000, approvedBy: owner }, T0);
       const input = { repo, candidate, version: "1.0.0", branch: "release-1.0.0", pr: 5 };
+      if (kind !== "main") letApprovalsCarry(store, input.repo);
       const seal = kind === "main" ? releaseCheckPurposeFor(store, { ...input, main: { check: "deploy" } }) : releaseTermsFor(store, { ...input, now: T0 });
       if (!seal.ok) throw new Error(seal.why);
       const taskId = "release-check";

@@ -78,6 +78,8 @@ async function planDirectChatFence(store: Store, evidenceRoot: string | null, in
     if (made.fenceGrants.guard) {
       made.fenceGrants.guard.cloneGit = gitDir;
       made.fenceGrants.guard.settings = TOP_PROTECTED.map(({ name }) => join(clone, name));
+      // Gemini has no private copy of its sign-in: it uses the person's own.
+      if (provider === "gemini" && home === null) made.fenceGrants.guard.personal = true;
       made.fenceGrants.guard.session = [gitDir, ...(home === null ? [] : [home])];
       if (home !== null) made.fenceGrants.runFolders = { ...runFolders(temp), alsoOwn: [home] };
     }
@@ -351,7 +353,8 @@ export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "li
       if (skills.problem !== null) return { problem: `${skills.problem}, so the session was not started.` };
       const launch = fenceFor("build", { databaseFile, thread: true, worktree: input.worktree, provider: "codex", boundary, binding, runFolders: runFolders(null), poolRoots, evidenceRoot, extra: skills.deny, policy: FENCE_POLICY_CURRENT, storage, exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders });
       return { config: process.platform !== "win32" ? { sandbox_mode: "danger-full-access" } : codexFenceConfig(launch.fence, false, launch.fenceGrants),
-        ...(process.platform === "win32" ? {} : { guard: launch.fenceGrants.guard! }) };
+        ...(process.platform === "win32" ? {} : { // It signs in with the person's own Codex folder, not a copy.
+          guard: { ...launch.fenceGrants.guard!, personal: true } }) };
     } catch (error) {
       return { problem: storageRefusalOf(error)?.message ?? (error instanceof ExactFileChanged ? error.message : "The session's worktree couldn't be bound to its project, so the session was not started.") };
     }

@@ -58,7 +58,8 @@ describe("one card, both sealed forms", () => {
     // Never the release terms' "none" lines in place of the purpose.
     expect(card.terms.some(line => line.key.startsWith("release."))).toBe(false);
     const lines = releaseCardLines(card).join("\n");
-    expect(lines).toContain("The release check runs this commit's code with full access to this computer.");
+    expect(lines).toContain(process.platform === "win32" ? "The release check runs this commit's code with full access to this computer."
+      : "The release check runs this commit's code with access to this computer and the network. It can't reach Toolroll's own data.");
     expect(lines).toContain("Every later commit asks again.");
     expect(lines).toContain(`Release ${VERSION} · pull request #240 · release-0.9.71`);
     expect(lines).toContain(`GitHub CI on ${f.approved.slice(0, 7)} hasn't been read yet.`);

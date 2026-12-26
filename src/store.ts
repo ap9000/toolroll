@@ -162,7 +162,7 @@ import {
 } from "./phase-routing.js";
 import { readAuthModeStrict } from "./keys.js";
 import type { TerminalClass } from "./exhaustion.js";
-import { modeDigestOf, modeTermsFromJson } from "./modes.js";
+import { modeDigestOf, modeStands, modeTermsFromJson } from "./modes.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { type ProviderId } from "./provider.js";
 import type { BoardFacts } from "./board.js";
@@ -4264,7 +4264,7 @@ export class Store {
   activeMode(repo: string, now: Date): { id: number; name: string; termsJson: string; digest: string; signedBy: string; absoluteExpiry: string } | null {
     const row = this.getOne(`SELECT operating_mode.* FROM operating_mode JOIN approver ON approver.name = operating_mode.signed_by AND approver.revoked_at IS NULL AND approver.role = 'approver' WHERE operating_mode.repo = ? AND operating_mode.revoked_at IS NULL`, repo);
     if (row === undefined) return null;
-    if (Date.parse(String(row["absolute_expiry"])) <= now.getTime()) {
+    if (Date.parse(String(row["absolute_expiry"])) <= now.getTime() || !modeStands(String(row["terms_json"]))) {
       // A page visit only reads (docs/plans/get-side-effects.md): it sees no mode, and the background pass or the
       // next path that acts closes it.
       if (!inReadOnlyRequest()) this.closeExpiredMode(Number(row["id"]), String(row["repo"]), now);
@@ -4276,10 +4276,10 @@ export class Store {
   /** Close every operating mode past its expiry (the background pass). Returns how many were closed. */
   closeExpiredModes(now: Date): number {
     // The same rows activeMode would close: unrevoked, signed by a standing approver, past their expiry.
-    const rows = this.getAll(`SELECT operating_mode.id, operating_mode.repo, operating_mode.absolute_expiry FROM operating_mode JOIN approver ON approver.name = operating_mode.signed_by AND approver.revoked_at IS NULL AND approver.role = 'approver' WHERE operating_mode.revoked_at IS NULL`);
+    const rows = this.getAll(`SELECT operating_mode.id, operating_mode.repo, operating_mode.absolute_expiry, operating_mode.terms_json FROM operating_mode JOIN approver ON approver.name = operating_mode.signed_by AND approver.revoked_at IS NULL AND approver.role = 'approver' WHERE operating_mode.revoked_at IS NULL`);
     let closed = 0;
     for (const row of rows) {
-      if (Date.parse(String(row["absolute_expiry"])) > now.getTime()) continue;
+      if (Date.parse(String(row["absolute_expiry"])) > now.getTime() && modeStands(String(row["terms_json"]))) continue;
       this.closeExpiredMode(Number(row["id"]), String(row["repo"]), now);
       closed++;
     }

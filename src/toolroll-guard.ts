@@ -3,11 +3,12 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evalHidden } from "./eval-gate.js";
 import { configBase, NAMES } from "./names.js";
 import { toolrollPackageRoot } from "./trust-repair.js";
-import { startupFiles, resolvedPath } from "./startup-files.js";
+import { namesOf, startupFiles, resolvedPath } from "./startup-files.js";
 import { rootOwnedBinary } from "./trusted-path.js";
 
 export const GUARD_REFUSAL = "Protection for Toolroll’s files is unavailable, so nothing started.";
@@ -19,6 +20,8 @@ export type GuardPaths = {
   agent?: string | null;
   /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
   personal?: boolean;
+  /** Starts as the leader of a terminal made for it alone, and keeps that terminal. */
+  terminal?: boolean;
   /** Primary checkout, including when its Git data must not be writable. */
   primary?: string | null;
   /** A private clone's separate Git folder. */
@@ -82,9 +85,12 @@ function checked(path: string, kind: "directory" | "file" | "input" | "reserved"
 }
 
 function persistence(home: string, config: string, paths: GuardPaths): string[] {
-  const git = [paths.git, paths.primary && join(paths.primary, ".git"), paths.cloneGit].filter((p): p is string => !!p);
+  // A project that is itself a linked worktree has a .git file. It is held, and paths.git names the data it leads to.
+  const own = paths.primary ? join(paths.primary, ".git") : null;
+  const pointer = own !== null && lstatSync(own, { throwIfNoEntry: false })?.isFile() ? own : null;
+  const git = [paths.git, pointer === null ? own : null, paths.cloneGit].filter((p): p is string => !!p);
   const targets = distinct([home, ...(paths.home ? [paths.home] : [])]).flatMap(root => startupFiles(root, config, paths.agent ?? null, paths.personal));
-  targets.push(...(paths.settings ?? []).map(path => checked(path, "fixed")));
+  targets.push(...[...(paths.settings ?? []), ...(pointer === null ? [] : [pointer])].map(path => checked(path, "fixed")));
   // A person's dotfiles are often links, so these keep both names. Git's own data is never one.
   if (targets.some(path => !isAbsolute(path) || path !== resolve(path) || /[\x00-\x1f\x7f]/.test(path))) fail();
   // Another name for the same file would be a way around its rule. No launch can make one.
@@ -100,28 +106,44 @@ function loginFolder(): string[] {
   return exists(own) ? [own] : exists(all) ? [all] : [];
 }
 
+/** The `toolroll` command and app the person starts: another program under that name would run outside the guard. */
+function commandNames(): string[] {
+  const names = (process.env["PATH"] ?? "").split(delimiter).filter(isAbsolute).flatMap(dir => NAMES.map(name => join(resolve(dir), name)));
+  return [...names, ...(process.platform === "darwin" ? ["/Applications/Toolroll.app"] : [])].filter(exists);
+}
+
 function locations(paths: GuardPaths) {
   const database = checked(paths.databaseFile, "file");
   const state = checked(dirname(database), "directory");
   const home = checked(homedir(), "directory");
   const config = configBase(process.env, home);
   const homes = distinct([home, ...(paths.home ? [paths.home] : [])]);
-  const roots = [state, ...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name),
-    join(root === home ? join(root, ".config") : resolvedPath(join(root, ".config")), name), join(config, name)]))];
+  // People keep these folders as links. What a link leads to is hidden, and on a Mac the link itself is held. Linux
+  // can't hold one, so a link on the way to Toolroll's own folders still stops the launch there.
+  const links: string[] = [];
+  const follow = (path: string) => {
+    const through = namesOf(path).slice(0, -1);
+    if (through.length && process.platform === "linux" && within(path, home)) fail();
+    links.push(...through);
+    return resolvedPath(path);
+  };
+  const cached = process.env["XDG_CACHE_HOME"]?.trim();
+  const roots = [state, ...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name), join(root, ".config", name)])),
+    ...NAMES.flatMap(name => [join(config, name), join(cached && isAbsolute(cached) ? cached : join(home, ".cache"), name)])].map((path, at) => at === 0 ? path : follow(path));
   // Read once: a sign-in between two looks must not leave the folder neither covered nor left out.
   const login = process.platform === "linux" ? loginFolder() : [];
   const freshRun = process.platform === "linux" && login.length === 0 && exists("/run/systemd/system");
   const services = process.platform === "darwin"
-    ? [join(home, "Library/LaunchAgents")]
-    : [join(home, ".config/systemd/user"), join(config, "systemd/user"), join(home, ".local/share/systemd/user"), ...login];
-  const profiles = join(home, ".local/share/toolroll/browser-profiles");
-  const reserved = [profiles, ...services, ...(paths.hidden ?? []), ...(paths.evidenceRoot == null ? [] : [paths.evidenceRoot])];
+    ? [follow(join(home, "Library/LaunchAgents"))]
+    : [...[join(home, ".config/systemd/user"), join(config, "systemd/user"), join(home, ".local/share/systemd/user")].map(follow), ...login];
+  const profiles = follow(join(home, ".local/share/toolroll/browser-profiles"));
+  const reserved = [profiles, ...services, ...evalHidden(), ...(paths.hidden ?? []), ...(paths.evidenceRoot == null ? [] : [paths.evidenceRoot])];
   const hidden = distinct([...roots, ...reserved].map(p => checked(p, "reserved")));
   const pkg = checked(toolrollPackageRoot() ?? fail(), "directory");
   // A source checkout can also host the database. In that layout, protect
   // the program and dependencies without denying the checkout pool beside them.
   const program = within(state, pkg) ? checked(dirname(fileURLToPath(import.meta.url)), "directory") : pkg;
-  if (program !== pkg) for (const name of ["src", "dist", "node_modules"]) hidden.push(checked(join(pkg, name), "reserved"));
+  if (program !== pkg) for (const name of ["src", "dist", "node_modules", ...(exists(join(pkg, "tui/target")) ? ["tui/target"] : [])]) hidden.push(checked(join(pkg, name), "reserved"));
   const immutable = [checked(realpathSync.native(process.execPath), "file")];
 
   if (program !== pkg) immutable.push(checked(join(pkg, "package.json"), "file"));
@@ -154,11 +176,11 @@ function locations(paths: GuardPaths) {
     ...(privateFolders ? [privateFolders.root, ...privateFolders.also ?? []] : [])].map(p => checked(p, "directory")));
   const own = distinct([...(privateFolders?.own ? [privateFolders.own] : []), ...privateFolders?.alsoOwn ?? []])
     .map(path => checked(path, "directory")).filter(path => runRoots.includes(dirname(path)) && RUN_FOLDER_PREFIXES.some(prefix => basename(path).startsWith(prefix)));
-  const fixed = persistence(home, config, paths);
+  const fixed = distinct([...persistence(home, config, paths), ...links, ...commandNames().flatMap(namesOf)]);
   // An agent given a private copy never reaches the person's own sign-in or sessions.
   if (!paths.personal) for (const root of homes) {
-    if (paths.agent === "gemini") hidden.push(checked(join(root, ".gemini"), "reserved"));
-    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(join(root, ".codex"), "reserved"));
+    if (paths.agent === "gemini") hidden.push(checked(resolvedPath(join(root, ".gemini")), "reserved"));
+    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(resolvedPath(join(root, ".codex")), "reserved"));
   }
   // These masks have narrowly scoped exceptions of their own. Never let one
   // reopen another hidden root, including a database kept beside a project.
@@ -245,7 +267,8 @@ function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, fre
   // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
   // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
   const held = fixed.filter(p => exists(p) ? realpathSync.native(p) === p
-    : basename(dirname(p)) === ".git" && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p)));
+    : basename(dirname(p)) === ".git" && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p))
+      || basename(dirname(p)) === ".config" && basename(p) === "git");
   // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
   // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
   // /run stay on top.
@@ -255,7 +278,7 @@ function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, fre
       const path = join("/run", name), stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat || name === "user") continue;
       if (stat.isSymbolicLink()) args.push("--symlink", readlinkSync(path), path);
-      else args.push("--bind", path, path);
+      else args.push("--bind-try", path, path);
     }
     args.push("--remount-ro", "/run");
   }
@@ -289,7 +312,7 @@ function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, fre
   }
   for (const root of roots) {
     args.push("--tmpfs", root);
-    for (const path of exceptions.filter(p => within(p, root))) {
+    for (const path of exceptions.filter(p => within(p, root)).sort((a, b) => a.length - b.length)) {
       args.push(immutable.some(p => within(path, p)) ? "--ro-bind" : "--bind", path, path);
     }
     args.push("--remount-ro", root);
@@ -303,7 +326,7 @@ function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, fre
   return args;
 }
 
-const namespace = ["--new-session", "--die-with-parent", "--unshare-user", "--disable-userns",
+const namespace = ["--die-with-parent", "--unshare-user", "--disable-userns",
   "--unshare-pid", "--cap-drop", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
 
 function backend() {
@@ -315,7 +338,7 @@ function backend() {
 }
 
 // Start a session before exec on macOS. Keep a session leader's own PTY, but never
-// inherit the console's controlling terminal. Linux uses bwrap --new-session.
+// inherit the console's controlling terminal. Linux uses bwrap --new-session, except in a terminal of its own.
 const detach = ["-t", "-X", "-e",
   'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
 
@@ -326,7 +349,7 @@ export function guardCommand(file: string, args: readonly string[], paths: Guard
     if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
     if (!guardAvailable()) return fail();
     const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
-      : [...namespace, ...mounts(layout), "--"];
+      : [...(paths.terminal ? [] : ["--new-session"]), ...namespace, ...mounts(layout), "--"];
     const command = binary === sandbox ? ["/usr/bin/perl", ...detach, binary] : [binary];
     return { file: command[0]!, args: [...command.slice(1), ...prefix, file, ...args], env: {} as Record<string, string> };
   } catch { return fail(); }

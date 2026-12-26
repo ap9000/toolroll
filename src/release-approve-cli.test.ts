@@ -87,7 +87,8 @@ describe("toolroll release approve", () => {
     expect(await run(["approve", "--as", "alex", "--token", FIXTURE_PASSWORD])).toBe(EXIT.refused);
     const text = said();
     expect(text).toContain(`Release ${VERSION} · pull request #240 · release-0.9.71`);
-    expect(text).toContain("The release check runs this commit's code with full access to this computer.");
+    expect(text).toContain(process.platform === "win32" ? "The release check runs this commit's code with full access to this computer."
+      : "The release check runs this commit's code with access to this computer and the network. It can't reach Toolroll's own data.");
     expect(text).toContain("toolroll release approve release-0.9.71 --yes --digest ");
     expect(text).not.toContain(FIXTURE_PASSWORD);
     expect(text).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);

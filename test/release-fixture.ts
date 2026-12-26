@@ -17,7 +17,7 @@ import { acquire } from "../src/claim.js";
 import { disposeBuildOutcome } from "../src/dispose.js";
 import { register } from "../src/runner.js";
 import { addApprover, approve, propose, type ApproveResult } from "../src/scope.js";
-import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId } from "../src/release-carry.js";
+import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId, setUnsandboxedCarry } from "../src/release-carry.js";
 
 const fixturePasskeys = new WeakMap<Store, { deviceId: string; credentialId: string; userHandle: string; privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"]; signCount: number }>();
 
@@ -113,6 +113,11 @@ scan("src/browser");
 writeFileSync("dist/app.css", [...classes].sort().map(c => "." + c + " {}").join("\\n") + "\\n");
 `;
 
+/** Let this project's release approvals carry. Under the guard on a Mac or Linux, that takes the setting. */
+export function letApprovalsCarry(store: Store, repo: string): void {
+  if (process.platform !== "win32" && store.projectCheckAccess(repo) === "sandboxed") setUnsandboxedCarry(store, repo, true, "alex", RELEASE_NOW);
+}
+
 export type ReleaseFixture = {
   dir: string; repo: string; store: Store; password: string; databaseFile: string;
   git(...args: string[]): string;
@@ -193,6 +198,7 @@ export function releaseFixture(options: { files?: Record<string, string>; protec
   store.createTask({ id: taskId, title: `Release ${VERSION}` }, RELEASE_NOW);
   store.placeTask(store.refFor("built-in", taskId).id, repo, {}, RELEASE_NOW);
   if (options.termsless === true && store.setProjectCheckAccess(repo, "unsandboxed", "alex", RELEASE_NOW, { may: "widen" }) === null) throw new Error("check access");
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: approved, now: RELEASE_NOW });
   const purpose = options.termsless === true ? releaseCheckPurposeFor(store, { repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: approved }) : null;
   if (options.termsless === true ? terms.ok || purpose === null || !purpose.ok : !terms.ok) throw new Error(terms.ok ? "terms were made for a termsless release" : terms.why);

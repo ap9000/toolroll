@@ -54,7 +54,7 @@ import { activeEngineClient, OwnEngine, registerRunHostLaunch, type EngineChanne
 import { processStart, type ProcessProbe } from "./runner-process.js";
 import { sleep } from "./sleep.js";
 import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
-import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
+import { childDatabaseEnv, childDatabaseFolder, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
@@ -957,6 +957,7 @@ export async function invokeAgent(
   const fence = [...fenceOf.fence, ...(fenceOf.fence.length > 0 && codexProfile ? [ownTools, codexHome === null ? null : realpathSync(codexHome.dir)].filter((path): path is string => path !== null) : [])];
   const grants: FenceGrants = { ...fenceOf.grants };
   if (grants.guard && readOnlyWorkspace) grants.guard = { ...grants.guard, readOnly: grants.guard.checkout ?? workspace, session: extraWritable };
+  if (grants.guard) grants.guard = { ...grants.guard, session: [...(grants.guard.session ?? []), ...childDatabaseFolder(childDatabaseEnv(isolatedDb.file))] };
 
   const network: LaunchNetwork = process.platform === "win32"
     ? (invocation.phase === "review" ? { policy: providerOnlyNetwork(spec.provider, spec.model) } : launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) })
@@ -2110,6 +2111,8 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
   if (!databaseFile) return guardFailure();
   const roots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(row => poolRootOf(row.path, row.repo))];
   const bound = () => trustedWorktreeBinding(repo, checkout, roots);
+  const resources = readVerifiedCheckoutResources(checkout), db = resources === null ? null : trustedCheckoutDbDir(resources);
+  const checkoutDb = db === null ? [] : [db];
   let git: string;
   try { git = join(bound().main, ".git"); } catch { return guardFailure(); }
   const cache = checkoutBuildCacheFolder(repo, checkout);
@@ -2117,7 +2120,7 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
   stampLaunch(store, runs, unfencedStamp());
   return runCommand(file, args, {
     ...options, env: { ...buildCacheEnv(cache), ...options.env }, processGroup: true, confinement: "required",
-    guard: { databaseFile, checkout, evidenceRoot, git, primary: repo, cache, runFolders: runFolders(own),
+    guard: { databaseFile, checkout, evidenceRoot, git, primary: bound().main, cache, session: [...childDatabaseFolder(options.env), ...checkoutDb], runFolders: runFolders(own),
       inputs: fenceGrants({ databaseFile, worktree: checkout, linked: linkedFor(store, checkout) }).readable.map(path => dirname(path)) },
     beforeSpawn: names => {
       try { bound(); } catch { return false; }
@@ -2172,6 +2175,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       const database = options?.env?.["TOOLROLL_DB"];
       const checkData = database === undefined || fenced.grants.writes === undefined ? null : grantFolder(dirname(database), false);
       const sealed: FenceGrants = checkData === null ? fenced.grants : { ...fenced.grants, writes: { ...fenced.grants.writes!, subpaths: [...fenced.grants.writes!.subpaths, checkData] } };
+      if (sealed.guard) sealed.guard = { ...sealed.guard, session: [...(sealed.guard.session ?? []), ...childDatabaseFolder(options?.env)] };
       const grants = ownerMode(store) === "fast" ? ownToolsInFastMode(sealed) : sealed;
       const signIns = access !== "sign-ins" ? null : checkout === null ? { problem: "The check's checkout is unknown, so its sign-ins can't be granted." }
         : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
@@ -2282,6 +2286,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       const launch = fenceFor("check", { databaseFile, worktree: checkout, boundary, binding, runFolders: folders, poolRoots, storage, evidenceRoot: customEvidenceRoot, extra: allowed?.deny ?? [], linked: linkedFor(store, checkout),
         readDeny: sandbox.readDeny.map(one => readDenyPath(one, homedir())), machLookup: sandbox.machLookup, policy: sandbox.policy,
         writes: allowed === null ? null : { writes: { ...allowed.writes, subpaths: [...allowed.writes.subpaths, ...(checkData === null ? [] : [checkData])] }, readOnly: allowed.readOnly } });
+      if (launch.fenceGrants.guard) launch.fenceGrants.guard.session = [...(launch.fenceGrants.guard.session ?? []), ...childDatabaseFolder(options?.env)];
       const grants = ownerMode(store) === "fast" ? ownToolsInFastMode(launch.fenceGrants) : launch.fenceGrants;
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.

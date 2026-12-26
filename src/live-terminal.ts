@@ -742,7 +742,7 @@ export class TerminalHost {
           ? ["-c", 'sandbox_mode="danger-full-access"', ...command.args]
           : command.args;
         const launch = databaseFile ? guardCommand(command.file, args, {
-          databaseFile, agent: program, personal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
+          databaseFile, agent: program, personal: true, terminal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
         }) : command;
         pty = this.options.spawn(launch.file, launch.args, { cwd: worktree, env: launchEnv, cols, rows });
       } catch (error) {

@@ -242,10 +242,10 @@ export function turnsOf(entries) {
 
 export const ROLES = ["lead", "subagent", "draft", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread", "chat"];
 const DONE_FILE = /write ONE file named exactly (STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/;
-const PLAN_FILE = /`(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
+const PLAN_FILE = /`((?:\/[^`\s]*\/)?STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
 /** A planner's correction turn (planner.ts plannerRepairBrief) names its files bare: "Rewrite <file> and remove <file>". */
 const PLAN_REPAIR = /^Your previous structured planner output failed validation\./m;
-const ANY_PLAN_FILE = /(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)/, ANY_PARK_FILE = /(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
+const ANY_PLAN_FILE = /((?:\/\S*\/)?STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)/, ANY_PARK_FILE = /((?:\/\S*\/)?STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
 const PARK_FILE = /(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/;
 
 /** What every world answers when no journey scripted the turn: the turns a world makes in the background. */
@@ -497,14 +497,14 @@ async function perform(role, answer, context) {
     case "scout": return { value: answer.decision ? { kind: "question", decision: decision(answer.decision) } : { kind: "report", report: answer.report ?? DEFAULTS.scout.report }, mcp };
     case "planner": {
       const repair = PLAN_REPAIR.test(prompt);
-      const park = (repair ? ANY_PARK_FILE : /`(STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)`/).exec(prompt)?.[1], plan = (repair ? ANY_PLAN_FILE : PLAN_FILE).exec(prompt)?.[1];
+      const park = (repair ? ANY_PARK_FILE : /`((?:\/[^`\s]*\/)?STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)`/).exec(prompt)?.[1], plan = (repair ? ANY_PLAN_FILE : PLAN_FILE).exec(prompt)?.[1];
       if (answer.question !== undefined) {
         if (park === undefined) throw new Error("the planner's brief names no question file");
-        writeWhole(join(cwd, park), JSON.stringify(decision(answer.question), null, 2));
+        writeWhole(resolve(cwd, park), JSON.stringify(decision(answer.question), null, 2));
         return { text: "I asked the operator.", mcp };
       }
       if (plan === undefined) throw new Error("the planner's brief names no plan file");
-      writeWhole(join(cwd, plan), JSON.stringify(planFor(prompt, answer.plan ?? {}), null, 2));
+      writeWhole(resolve(cwd, plan), JSON.stringify(planFor(prompt, answer.plan ?? {}), null, 2));
       return { text: "The plan is written.", mcp };
     }
     case "builder": {

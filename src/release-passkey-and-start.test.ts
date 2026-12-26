@@ -27,7 +27,7 @@ import { executeSharedAction, prepareSharedAction } from "./chat-actions.js";
 import { verifyApproverStanding } from "./principal.js";
 import { RELEASE_START_ACTION, type ReleaseStartPlan } from "./release-start.js";
 import { runOperate } from "./operate.js";
-import { EVIDENCE, releaseFixture } from "../test/release-fixture.js";
+import { EVIDENCE, releaseFixture, letApprovalsCarry } from "../test/release-fixture.js";
 import { authorize, check, green, seal as sealAutoWorld } from "../test/auto-approve-world.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
@@ -148,6 +148,7 @@ function makeReleaseTask(store: Store, repo: string, head: string, taskId = "rel
   store.createTask({ id: taskId, title: "Release 1.2.3" }, NOW);
   const ref = store.refFor("built-in", taskId).id;
   store.placeTask(ref, repo, {}, NOW);
+  letApprovalsCarry(store, repo);
   const terms = releaseTermsFor(store, { repo, version: "1.2.3", branch: "release-1.2.3", pr: 42, candidate: head, now: NOW });
   if (!terms.ok) throw new Error(terms.why);
   const scope = propose(store, {

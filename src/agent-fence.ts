@@ -1407,10 +1407,13 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
   const readOnly = isReview || ctx.readOnlyCheckout === true;
   const keychain = kind === "build" && !ctx.thread && !readOnly || isReview && ctx.provider === "claude";
   const git = ctx.binding ? join(ctx.binding.main, ".git") : null;
+  // Sealed into the launch: a run host starts it with an environment of its own.
+  const hidden = evalHidden();
   const guard: GuardPaths | undefined = ctx.databaseFile ? {
+    ...(hidden.length ? { hidden } : {}),
     databaseFile: ctx.databaseFile, checkout: ctx.worktree, evidenceRoot: ctx.evidenceRoot ?? null,
     git: readOnly ? null : git, primary: ctx.binding?.main ?? ctx.primary ?? null,
-    hidden: evalHidden(), keychain, runFolders: ctx.runFolders, agent: kind === "check" ? null : ctx.provider ?? null, ...home,
+    keychain, runFolders: ctx.runFolders, agent: kind === "check" ? null : ctx.provider ?? null, ...home,
     // Only verified shared installs go up one level for bundlers. Exact inputs never grant parents.
     inputs: [...found.readable.map(path => dirname(path)), ...exact, ...(readOnly && git ? [git] : [])], readOnly: readOnly ? ctx.worktree : null,
   } : undefined;
@@ -1612,7 +1615,7 @@ export function serverGrantsOf(grants: FenceGrants): FenceGrants {
   // Never the agent's own Codex home either (its sign-in copy and sessions: runFolders.alsoOwn).
   // The server has no agent of its own, but the person's Codex folder stays out of its reach too.
   const codex = ["codex", "openrouter"].includes(grants.guard?.agent ?? "")
-    ? [...new Set([homedir(), grants.guard?.home ?? homedir()])].map(home => join(real(home), ".codex")) : [];
+    ? [...new Set([homedir(), grants.guard?.home ?? homedir()])].map(home => resolvedPath(join(real(home), ".codex"))) : [];
   const { network: _agentOnly, writes: _agentWrites, keychain: _agentKeychain, browser: _checkOnly, localDatabase: _fastOnly, ...rest } = grants;
   return {
     ...rest,

@@ -36,7 +36,7 @@ import { CARRY_RULES_VERSION, readReleasePolicy, releasePolicyDigest, type Relea
 import { run, type ExecResult } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { liveReleaseOf } from "./scope.js";
-import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "./release-authority.js";
+import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed, checksReachWide } from "./release-authority.js";
 import {
   carryReleaseApproval, releaseAuthority, releaseCarryTo, sealAnchorArtifact, taskCheckStamp,
   type ReleaseAuthority, type ReleaseCarry, type Store,
@@ -172,7 +172,7 @@ export function releaseTermsFor(store: Store, input: { repo: string; version: st
   const policy = effectivePolicy(store, input.repo, { noCarry: input.noCarry ?? false });
   // Checks outside the sandbox carry only with the project's "Carry release approvals when checks aren't sandboxed" on,
   // sealed here: turning it on after this approval never carries for it.
-  if (access !== "sandboxed" && policy.unsandboxedCarry !== true) {
+  if (checksReachWide(access) && policy.unsandboxedCarry !== true) {
     return { ok: false, why: "the project's checks run outside the sandbox, so later commits always ask again (unless “Carry release approvals when checks aren't sandboxed” is on)" };
   }
   return { ok: true, terms: {
@@ -242,7 +242,7 @@ export function preflightCarry(store: Store, input: { authority: number; to: str
   if (policy === null) return refuse("authority", "This Toolroll doesn't know the release's carry rules; update Toolroll first.");
   if (!policy.carry) return refuse("rules", "This project asks for every release commit.");
   // Checks outside the sandbox (at the approval or now): only when the sealed setting and the current one both allow it.
-  if ((a.accessDigest !== "sandboxed" || store.projectCheckAccess(a.repo) !== "sandboxed") && policy.unsandboxedCarry !== true) {
+  if ((checksReachWide(a.accessDigest) || checksReachWide(store.projectCheckAccess(a.repo))) && policy.unsandboxedCarry !== true) {
     return refuse("rules", "This project's checks run outside the sandbox, and carrying release approvals then wasn't on when this release was approved, or is off now.");
   }
   // A carry leans on the check the release already had: it must be shown to have stayed within what was approved (H2).
