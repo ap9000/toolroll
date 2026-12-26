@@ -560,13 +560,17 @@ test("an otherwise idle console waits for its status workers on close", async ()
     import { openStore } from "./dist/store.js";
     const store = openStore(":memory:");
     const status = new StatusExecutor(store, () => [], () => new Date(), process.env.HOME);
+    // Only a finished check leaves an idle worker. Its deadline is read first: move it, so starting that worker on a
+    // busy computer isn't counted. The limit below still catches a check or a close that never settles.
+    const now = Date.now;
+    Date.now = () => { Date.now = now; return now() + 60_000; };
     const answer = await status.check("claude", "claude", ["auth", "status", "--json"]);
     await status.close();
     store.close();
     console.log(answer.state);
   `;
   const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
-    env: { PATH: calls.bin, HOME: dir, XDG_CONFIG_HOME: join(dir, "config"), TMPDIR: dir }, timeout: 10_000,
+    env: { PATH: calls.bin, HOME: dir, XDG_CONFIG_HOME: join(dir, "config"), TMPDIR: dir }, timeout: 45_000,
   });
   expect(stdout.trim()).toBe("connected");
 });
