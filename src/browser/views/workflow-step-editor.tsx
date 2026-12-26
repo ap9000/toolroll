@@ -28,18 +28,18 @@ export default function WorkflowStepEditor({ view, draft, order, selected, icons
     const dialog = sheet.current!;
     dialog.showModal();
     const viewport = window.visualViewport;
-    const fit = () => {
+    const fillScreen = () => {
       dialog.style.height = viewport ? viewport.height + "px" : "100dvh";
       dialog.style.top = (viewport?.offsetTop ?? 0) + "px";
       if (dialog.contains(document.activeElement) && document.activeElement !== dialog)
         document.activeElement?.scrollIntoView({ block: "nearest" });
     };
-    fit();
-    viewport?.addEventListener("resize", fit);
-    viewport?.addEventListener("scroll", fit);
+    fillScreen();
+    viewport?.addEventListener("resize", fillScreen);
+    viewport?.addEventListener("scroll", fillScreen);
     return () => {
-      viewport?.removeEventListener("resize", fit);
-      viewport?.removeEventListener("scroll", fit);
+      viewport?.removeEventListener("resize", fillScreen);
+      viewport?.removeEventListener("scroll", fillScreen);
       dialog.close();
     };
   }, []);
