@@ -1,6 +1,6 @@
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
-import { chatPatch, failedTurnPatches } from "./turn-patch.js";
+import { chatPatch, failedTurnPatches, hideKeyFiles, saveTurnDiff } from "./turn-patch.js";
 import { carriedByThread, carriedRequest, CLAUDE_INTERRUPTED, forgetCarriedSince, INTERRUPTED_QUEUE, recordCarriedRequest } from "./claude-recovery.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
@@ -201,7 +201,7 @@ async function defaultPrepareCloneAsync(input: { stateRoot: string; repo: string
 }
 function diffCacheOf(raw: unknown): DirectChatDiffSummary {
   if (typeof raw !== "string" || raw === "") return { changedFiles: [], diffText: "", dirty: false };
-  try { const p = JSON.parse(raw) as Partial<DirectChatDiffSummary>; return { changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.filter((x): x is string => typeof x === "string") : [], diffText: typeof p.diffText === "string" ? p.diffText : "", dirty: p.dirty === true, ...(p.unread === true ? { unread: true } : {}) }; }
+  try { const p = JSON.parse(raw) as Partial<DirectChatDiffSummary>; return { changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.filter((x): x is string => typeof x === "string") : [], diffText: typeof p.diffText === "string" ? hideKeyFiles(p.diffText) : "", dirty: p.dirty === true, ...(p.unread === true ? { unread: true } : {}) }; }
   catch { return { changedFiles: [], diffText: "", dirty: false }; }
 }
 const formatCloneDiff = (files: readonly string[], diffRaw: string, dirty: boolean): DirectChatDiffSummary =>
@@ -576,11 +576,11 @@ export class DirectChatHost {
   failedPatches(thread: DirectChatThreadRow, newestFirst: string[]) {
     return failedTurnPatches(thread.isLegacy || !HEX32.test(thread.id) ? [] : newestFirst, id => this.turnDiffPath(thread.id, id));
   }
-  private captureTurnDiff(thread: DirectChatThreadRow, turnId: string): DirectChatDiffSummary | null {
+  private captureTurnDiff(thread: DirectChatThreadRow, turnId: string, failed: boolean): DirectChatDiffSummary | null {
     const beforeTree = this.preTurnTreeSha.get(turnId), binding = this.bindingOf(thread), afterTree = beforeTree && binding ? snapshotCloneTree(binding) : null;
     if (!beforeTree || !binding || afterTree === null) return null;
     const diff = readTreeRangeDiff(binding, beforeTree, afterTree);
-    try { const p = this.turnDiffPath(thread.id, turnId); mkdirSync(dirname(p), { recursive: true, mode: 0o700 }); writeFileSync(p, JSON.stringify(diff), { mode: 0o600 }); } catch {}
+    try { const p = this.turnDiffPath(thread.id, turnId); mkdirSync(dirname(p), { recursive: true, mode: 0o700 }); saveTurnDiff(p, diff, failed); } catch {}
     return diff;
   }
   readTurnDiff(owner: string, threadId: string, turnId?: string | null): DirectChatDiffSummary | null {
@@ -1683,7 +1683,10 @@ export class DirectChatHost {
       } catch (e) { this.store.handle.exec("ROLLBACK"); throw e; }
       this.pendingHandoffPrompt.delete(thread.id); this.pendingSwitchFrom.delete(thread.id);
       this.setQueuedFollowUp(thread.id, null);
-      for (const t of later) { try { rmSync(this.turnDiffPath(thread.id, t.id), { force: true }); } catch {} }
+      for (const t of later) {
+        const path = this.turnDiffPath(thread.id, t.id);
+        try { rmSync(path, { force: true }); rmSync(path + ".patch", { force: true }); } catch {}
+      }
       // The removed turns can never be rewound to again: drop their kept snapshots (git I/O, after the commit).
       const binding = this.bindingOf(thread);
       if (binding !== null) for (const t of later) dropTurnSnapshot(binding, t.id);
@@ -1754,7 +1757,11 @@ export class DirectChatHost {
       const dir = join(this.stateRoot, "direct-chat", "turns", threadId);
       copyTurnFile(t.logPath, join(dir, `${id}.jsonl`));
       copyTurnFile(t.stderrPath, join(dir, `${id}.stderr`));
-      copyTurnFile(this.turnDiffPath(thread.id, t.id), this.turnDiffPath(threadId, id));
+      const from = this.turnDiffPath(thread.id, t.id), to = this.turnDiffPath(threadId, id);
+      copyTurnFile(from, to);
+      if (t.status === "failed") {
+        try { if (lstatSync(from + ".patch").isFile()) copyTurnFile(from + ".patch", to + ".patch"); } catch { /* no compact copy */ }
+      }
     }
     const made = this.getThreadRecord(asked.owner, threadId)!;
     this.refreshDiffCache(made);
@@ -1811,7 +1818,7 @@ export class DirectChatHost {
     // Without final usage, keep the reservation or a higher reading already saved.
     if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
-    const captured = this.captureTurnDiff(thread, turn.id);
+    const captured = this.captureTurnDiff(thread, turn.id, settled.status === "failed");
     { const binding = this.bindingOf(thread); if (binding !== null) keepTurnSnapshot(binding, turn.id); }
     const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
     if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.errorText, diff, this.now());

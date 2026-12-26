@@ -323,6 +323,8 @@ test("a private key in a changed file never reaches the phone", async () => {
     await show(["+PuTTY-User-Key-File-2: ssh-rsa", "+Private-Lines: 2", `+${body}`, `+${short}`]),
     await show([` ${body}`, `-${short}`, ` ${dashes}END OPENSSH PRIVATE KEY${dashes}`]),
     await show([`+${body}`], ` ${dashes}BEGIN PRIVATE KEY${dashes}`),
+    await show([`+${short}`], " PuTTY-User-Key-File-2: ssh-rsa"),
+    await show([`+${short}`, `-${dashes}END PGP PRIVATE KEY BLOCK${dashes}`]),
     await show([` ${body}`, `+${body}`]),
   ]) {
     expect(shown).not.toContain("MIIEowIBAAK");
@@ -341,14 +343,17 @@ test("a private key in a changed file never reaches the phone", async () => {
   const chat = host.getThread(who.name, String(threadId))!;
   const turn = chat.turns[0]!;
   writeFileSync(join(chat.thread.clonePath, "notes.txt"), [
-    "Round once", "/private/notes", "pid 9876", dashes + "BEGIN PRIVATE KEY" + dashes, short, dashes + "END PRIVATE KEY" + dashes,
+    "Round once", "/private/notes", "pid 9876", ...Array(4400).fill("pid 1"),
   ].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.txt"), [short, dashes + "END OPENSSH PRIVATE KEY" + dashes].join("\n"));
+  writeFileSync(join(chat.thread.clonePath, "example.pem"), [dashes + "BEGIN PRIVATE KEY" + dashes, short, dashes + "END PRIVATE KEY" + dashes].join("\n"));
   writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "turn.failed", message: "Connection lost" })]);
   custody.kill(turn.pid!);
   host.reconcileRunningTurns();
   const failed = await call("read", { threadId });
   expect(failed).toMatchObject({ turns: [{ problem: expect.any(String), failedPatch: expect.stringContaining("+Round once") }] });
   expect(JSON.stringify(failed)).not.toMatch(/shortLastKeyLine|private\/notes|pid 9876/);
+  expect(failed).toMatchObject({ turns: [{ truncated: true, failedPatch: expect.stringMatching(/\+\[private\]\n… \(diff truncated\)$/) }] });
 });
 
 test("cached changes, ownership, project visibility, secrets, normal send and six writes a minute", async () => {

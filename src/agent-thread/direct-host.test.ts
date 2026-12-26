@@ -14,6 +14,7 @@ import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTem
 import * as arts from "./artifacts.js";
 import type { CustodyIO, ProcRow } from "./custody.js";
 import { DirectChatHost, buildProviderCommand, buildSanitizedChildEnv, buildTurnPrompt, cutShortBy, directChatPostureOf, importLegacyDirectChatJson, parseDirectChatLine, writeDirectChatLogFixture } from "./direct-host.js";
+import { failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
 import * as gw from "./git-workspace.js";
 import { baseStillAncestor, cancelDirectChatShip, directChatArmedPass, executeDirectChatShip, listDirectChatShips, previewDirectChatShip } from "./ship.js";
 
@@ -361,8 +362,9 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
         if (!sent.ok) throw new Error(sent.error);
         if (edit) {
           const fence = "-".repeat(5);
+          writeFileSync(join(clonePath, "example.pem"), ["hidden prefix", fence + "BEGIN PRIVATE KEY" + fence, "hidden body", fence + "END PRIVATE KEY" + fence].join("\n"));
           writeFileSync(join(clonePath, "rounding.txt"), [
-            "Round once", fence + "BEGIN PRIVATE KEY" + fence, "hidden body", fence + "END PRIVATE KEY" + fence,
+            "Round once",
             "x".repeat(39800) + " ghp_" + "Ab12".repeat(9), "after cut",
           ].join("\n"));
           writeFileSync(join(clonePath, "example.ppk"), "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nhidden body\n");
@@ -377,12 +379,26 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(turns[2]).toMatchObject({ status: "failed", errorText: "Connection lost", failedPatch: expect.stringContaining("+Round once") });
       const patch = turns[2]!.failedPatch!;
       expect(patch).toContain("diff truncated");
-      expect(patch).not.toMatch(/first.txt|second.txt|hidden body|Ab12|after cut/);
+      expect(patch).not.toMatch(/first.txt|second.txt|hidden prefix|hidden body|Ab12|after cut/);
       expect(Buffer.byteLength(patch)).toBeLessThanOrEqual(40000);
       expect(turns[1]).not.toHaveProperty("failedPatch");
       expect(turns[3]).toMatchObject({ status: "failed" });
       expect(turns[3]).not.toHaveProperty("failedPatch");
     } finally { host2.close(); store.close(); }
+  });
+
+  test("a large file list keeps both the failed patch and the full turn inventory", () => {
+    const id = "b".repeat(32), path = join(tempDir(), id + ".diff.json");
+    const changedFiles = Array.from({ length: 4000 }, (_, i) => "reports/" + "x".repeat(64) + i);
+    const diffText = "diff --git a/note b/note\n@@ -1 +1 @@\n-old\n+Round once\n";
+    saveTurnDiff(path, { dirty: true, diffText, changedFiles }, true);
+    expect(JSON.parse(readFileSync(path, "utf8")).changedFiles).toEqual(changedFiles);
+    expect(failedTurnPatches([id], () => path).get(id)).toBe(diffText);
+    const copy = path + ".patch";
+    writeFileSync(path + ".other", readFileSync(copy));
+    unlinkSync(copy);
+    symlinkSync(path + ".other", copy);
+    expect(failedTurnPatches([id], () => path).has(id)).toBe(false);
   });
 
   test("safe APFS node_modules cloning, scan limits, dirty patch, and artifacts", async () => {

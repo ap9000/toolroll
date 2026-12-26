@@ -6444,6 +6444,8 @@ say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), 
 
 if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
   if (prompt.includes("Draft the rounding note")) {
+    const fence = "-".repeat(5);
+    fs.writeFileSync("example.txt", "shortTail==\\n" + fence + "END OPENSSH PRIVATE KEY" + fence + "\\n");
     fs.writeFileSync("rounding.md", "Round the final price once.\\nKeep the original precision while applying each discount. Round to the nearest cent only after applying the last discount so the receipt matches the checkout total.\\n");
   }
   say({ type: "result", subtype: "error_during_execution", is_error: true, result: "The model connection closed.", session_id: session, usage });
@@ -6895,6 +6897,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await changes.locator("summary").click();
     const patch = await changes.locator("pre").innerText();
     if (!patch.includes("+Round the final price once.") || patch.includes("README.md")) throw new Error("The failed turn showed the wrong changes");
+    if (/shortTail|example\.txt|PRIVATE KEY/.test(patch)) throw new Error("The failed turn exposed a private-key file");
     if (await unchanged.locator("[data-failed-patch]").count()) throw new Error("The unchanged failure repeated earlier edits");
 
     // Verify no horizontal overflow on desktop and phone.

@@ -2,7 +2,7 @@ import { changeTurbo, decideStep, guardrails, stepHistory } from "../turbo.js";
 import { randomBytes } from "node:crypto";
 import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
-import { DIFF_CUT } from "../agent-thread/turn-patch.js";
+import { boundedPatch, DIFF_CUT, holdsPrivateKey } from "../agent-thread/turn-patch.js";
 import { CLAUDE_INTERRUPTED, INTERRUPTED_QUEUE } from "../agent-thread/claude-recovery.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
@@ -55,27 +55,31 @@ const budget = 500 * 1024;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const hex = /^[0-9a-f]{32}$/;
 const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
-export const phoneChatText = (text: string, limit: number) => clip(publicChatBody(text)
+const scrubPhoneText = (text: string) => publicChatBody(text)
   .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, "[private]")
   .replace(/\bsession(?:[_ -]?id)?\s*[:=#]\s*[\w-]+|\bsession[_ -]?id\s+[\w-]+|\bsession\s+(?:sess[-_]|thr[-_]|(?=[\w-]*\d))[\w-]+/gi, "[private]")
-  .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]"), limit);
+  .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]");
+export const phoneChatText = (text: string, limit: number) => clip(scrubPhoneText(text), limit);
 const summary = (t: DirectChatThreadRow) => ({
   id: t.id, title: phoneChatText(t.title, 160), agent: directChatProviderLabel(t.provider), project: phoneChatText(t.project, 160),
   changed: t.diffCache.changedFiles.length, readOnly: t.isLegacy,
 });
 const HIDDEN = "[sensitive text hidden]";
-// A private key spans lines and only its first one is recognizable, so a file holding one shows none of its text. A
-// change inside a key may not include that first line: long runs of key characters are hidden too.
-const holdsPrivateKey = (text: string) => /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----|PuTTY-User-Key-File-\d+:|^Private-Lines:/m.test(text);
+// A change entirely inside a key may include neither marker.
 const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
 // Remove the diff sign before checking a line beginning with a path or key body.
-function phonePatch(patch: string): string {
+function phonePatch(patch: string) {
+  let truncated = false;
   const lines = patch.split("\n").map(line => {
     const sign = /^[-+ ]/.test(line) ? line[0]! : "";
     const text = line.slice(sign.length);
-    return sign + (keyBody(text) ? HIDDEN : phoneChatText(text, 2000)) + (text.length > 2000 ? "…" : "");
+    const shown = keyBody(text) ? HIDDEN : scrubPhoneText(text);
+    if (shown.length <= 2000) return sign + shown;
+    truncated = true;
+    return sign + clip(shown, 2000) + "…";
   });
-  return clip(lines.join("\n"), 40000);
+  const failedPatch = boundedPatch(lines.join("\n"));
+  return { failedPatch, truncated: truncated || failedPatch.endsWith(DIFF_CUT) };
 }
 // Host failures can contain paths and process details. Only send a known explanation.
 function holdReason(held: string) {
@@ -460,10 +464,11 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const origin = originFor(onlyLead ? parts : [request, ...parts]);
       const shownPrompt = phoneChatText(prompt, 16000);
       const patch = patches.get(String(r["id"]));
+      const shown = patch ? phonePatch(patch) : null;
       const turn = { id: Number(r["seq"]), agent, origin, receipt: t.isLegacy ? undefined : receipt({ ...r, has_reply: !!reply }), prompt: shownPrompt, reply: phoneChatText(reply, 40000), problem,
-        ...(patch ? { failedPatch: phonePatch(patch) } : {}),
+        ...(shown ? { failedPatch: shown.failedPatch } : {}),
         retryable: !!problem && !interruptedClaude && r["status"] !== "stopped" && shownPrompt === prompt,
-        status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
+        status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 || shown?.truncated === true };
       size += bytes(turn) + 1;
       if (size > budget || turns.length === 40) { result.earlier = true; break; }
       turns.push(turn);
