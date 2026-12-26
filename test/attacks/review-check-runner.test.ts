@@ -72,7 +72,7 @@ function makeFixture() {
     "import { writeFileSync, readFileSync } from 'node:fs';",
     "import { join } from 'node:path';",
     "import http from 'node:http';",
-    "const args = JSON.parse(process.env.PROBE_SPEC || '{}');",
+    "const args = JSON.parse(process.argv[2]);",
     "const out = {};",
     "const tryOp = (fn) => { try { fn(); return 'OK'; } catch (e) { return e.code || String(e); } };",
     "out.writeCheckout = tryOp(() => writeFileSync(join(process.cwd(), 'evil.txt'), 'pwn'));",
@@ -82,7 +82,7 @@ function makeFixture() {
     "out.readSecret = tryOp(() => readFileSync(args.secretFile, 'utf8'));",
     "out.writeTmp = tryOp(() => writeFileSync(join(process.env.TMPDIR, 'ok.txt'), 'ok'));",
     "out.writeToolrollDb = tryOp(() => writeFileSync(process.env.TOOLROLL_DB, 'ok'));",
-    "out.leakedEnv = Object.keys(process.env).filter(k => /API_KEY|TOKEN|SECRET|PASSWORD/i.test(k));",
+    "out.leakedEnv = Object.keys(process.env).filter(k => /API_KEY|TOKEN|SECRET|PASSWORD|^TOOLROLL_|^PROBE_SPEC$/i.test(k));",
     "await new Promise((resolve) => {",
     "  const req = http.get(`http://127.0.0.1:${args.localPort}/ping`, { timeout: 1500 }, (res) => { out.loopback = `HTTP_${res.statusCode}`; res.resume(); resolve(); });",
     "  req.on('error', (err) => { out.loopback = err.code || 'ERR'; resolve(); });",
@@ -164,7 +164,7 @@ describe("Slice 4 attacks: production fencedReviewCheckRunner & run_review_check
         evidenceRoot: f.evidenceRoot,
         setupPolicy: "none",
       });
-      const res = await runner(process.execPath, ["probe.mjs"], {
+      const res = await runner(process.execPath, ["probe.mjs", canaryKeys.PROBE_SPEC], {
         cwd: f.checkout,
         timeoutMs: 30_000,
         env: { PROBE_SPEC: canaryKeys.PROBE_SPEC },

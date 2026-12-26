@@ -105,17 +105,15 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
 
   test("enabling: defaults, standing checks, proofs, exact digest, open network, two-person, ceilings, replace", () => {
     const shown = g.proposedFlexibleTerms(store, REPO, "pat"); if (!shown.ok) throw new Error(shown.message);
-    expect(shown.terms).toMatchObject({ version: 1, repo: REPO, signer: "pat", starters: "approvers-with-access", max: "full", passwordFreeUpTo: "full", default: "full", network: "confined" });
+    expect(shown.terms).toMatchObject({ version: g.FLEXIBLE_TERMS_VERSION, repo: REPO, signer: "pat", starters: "approvers-with-access", max: "full", passwordFreeUpTo: "full", default: "full", network: g.flexibleNetworkOf(store, REPO) });
     const words = g.flexibleTermsWords(shown.terms).join("\n");
     expect(words).toContain("People who can approve work in this project may start Flexible threads at Full access without a password."); expect(words).toContain(g.FULL_ACCESS_WORDS);
-    for (const line of g.OPEN_NETWORK_WORDS) expect(words).not.toContain(line);
+    for (const line of g.OPEN_NETWORK_WORDS) expect(words.includes(line)).toBe(shown.terms.network === "open");
     for (const who of ["lee", "vic", "stranger"]) expect(enable(who)).toMatchObject({ ok: false, reason: "not-an-approver" });
     for (const proof of ["session", "cli-login", "fresh-password", "fresh-sso", "lead-token", "remote-token", "local-owner", ""]) expect(enable("alex", {}, proof)).toMatchObject({ ok: false, reason: "proof-required" });
     expect(g.enableFlexible(store, { repo: REPO, by: "alex", proof: "password-now", shownDigest: "0".repeat(32), now: NOW })).toMatchObject({ ok: false, reason: "terms-changed" });
     const s2 = g.proposedFlexibleTerms(store, REPO, "alex"); if (!s2.ok) throw new Error(s2.message);
     expect(g.enableFlexible(store, { repo: REPO, by: "alex", proof: "password-now", choice: { max: "auto" }, shownDigest: s2.digest, now: NOW })).toMatchObject({ ok: false, reason: "terms-changed" });
-    store.setProjectNetwork(REPO, { mode: "open", hosts: [], loopback: "proxy-only" }, "alex", NOW);
-    expect(g.enableFlexible(store, { repo: REPO, by: "alex", proof: "password-now", shownDigest: s2.digest, now: NOW })).toMatchObject({ ok: false, reason: "terms-changed" });
     const s3 = g.proposedFlexibleTerms(store, REPO, "alex"); if (!s3.ok) throw new Error(s3.message);
     store.saveApprover("alex", "hash-a2", NOW);
     expect(g.enableFlexible(store, { repo: REPO, by: "alex", proof: "password-now", shownDigest: s3.digest, now: NOW })).toMatchObject({ ok: false, reason: "terms-changed" });
@@ -137,7 +135,6 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
     ["signer-revoked", () => { store.revokeAccount("pat", "alex", NOW); }], ["signer-changed (password)", () => { store.saveApprover("pat", "hash-p2", NOW); }],
     ["signer-changed (access)", () => { store.setAccountProjects("pat", [OTHER], "alex", NOW); }],
     ["two-person", () => { store.setApprovalRules(REPO, { notRequester: true, protectProject: false, protectedPaths: [] }, "alex", NOW); }],
-    ["network-changed", () => { store.setProjectNetwork(REPO, { mode: "open", hosts: [], loopback: "proxy-only" }, "alex", NOW); }],
     ["ceiling-lowered", () => { store.setOrgPolicy({ ...OPEN_POLICY, ceiling: "standard" }, "alex", NOW); }],
   ])("lapse on %s", (reasonName, change) => {
     const done = enable("pat"); if (!done.ok) throw new Error(done.message);
@@ -147,6 +144,17 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
     store.handle.prepare("DELETE FROM flexible_terms").run();
     store.handle.prepare("INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, 'pat', ?, 'password-now', 'pat', ?)").run(REPO, g.flexibleTermsJson(done.terms), done.digest, g.flexibleTermsJson(done.terms), done.digest, NOW.toISOString(), NOW.toISOString());
     expect(g.flexibleStanding(store, REPO)).toMatchObject({ state: "lapsed", reason: reasonName.split(" ")[0] }); expect(at("alex", done.digest)).toMatchObject({ ok: false, reason: "terms-lapsed" });
+  });
+
+  test("a standing approval that promised the old limits ends once on its next use", () => {
+    const { digest } = seedFlexibleTerms(store, REPO, "alex", NOW, { version: 1, network: "confined" });
+    const take = () => g.flexibleDelegationAtUse(store, { repo: REPO, starter: { name: "alex", generation: gen("alex") }, digest, level: "full", freshProof: true, now: NOW });
+    if (process.platform === "win32") expect(take().ok).toBe(true);
+    else {
+      expect(take()).toMatchObject({ ok: false, reason: "terms-lapsed" });
+      expect(take()).toMatchObject({ ok: false, reason: "not-flexible" });
+      expect(liveRows()).toEqual([{ id: 1, end_reason: "lapsed", end_detail: "network-changed" }]);
+    }
   });
 
   test("unrelated changes keep terms live; lowering, turning off, transaction lock, delegation, and unreadable rows", () => {
@@ -174,10 +182,10 @@ describe("Flexible project terms, lapse, lowering, delegation, and unreadable ro
   });
 
   test("unreadable stored terms allow nothing and can be turned off and replaced", () => {
-    const good: g.FlexibleTerms = { version: 1, repo: REPO, signer: "alex", signerGeneration: gen("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+    const good: g.FlexibleTerms = { version: 1, repo: REPO, signer: "alex", signerGeneration: gen("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: g.flexibleNetworkOf(store, REPO), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
     const j = g.flexibleTermsJson(good), d = g.flexibleDigestOf(good), narrow = { ...good, max: "auto" as const, passwordFreeUpTo: "auto" as const, default: "auto" as const };
     const reshape = (fn: (o: Record<string, unknown>) => void): [string, string, string, string, string] => { const o = JSON.parse(j) as Record<string, unknown>; fn(o); const s = JSON.stringify(o), hd = g.flexibleDigestOf(JSON.parse(s) as g.FlexibleTerms); return [s, hd, s, hd, "alex"]; };
-    for (const [terms, dg, signed, sdg, by] of [["{oops", d, j, d, "alex"], reshape(o => { o["max"] = "yolo"; }), reshape(o => { o["extra"] = true; }), reshape(o => { delete o["network"]; }), reshape(o => { o["version"] = 2; }), [JSON.stringify(good, null, 1), d, j, d, "alex"], [j, "0".repeat(32), j, d, "alex"], [j, d, j, "0".repeat(32), "alex"], [j, d, g.flexibleTermsJson(narrow), g.flexibleDigestOf(narrow), "alex"], [j, d, j, d, "pat"], [g.flexibleTermsJson({ ...good, repo: OTHER }), g.flexibleDigestOf({ ...good, repo: OTHER }), j, d, "alex"]] as [string, string, string, string, string][]) {
+    for (const [terms, dg, signed, sdg, by] of [["{oops", d, j, d, "alex"], reshape(o => { o["max"] = "yolo"; }), reshape(o => { o["extra"] = true; }), reshape(o => { delete o["network"]; }), reshape(o => { o["version"] = 99; }), [JSON.stringify(good, null, 1), d, j, d, "alex"], [j, "0".repeat(32), j, d, "alex"], [j, d, j, "0".repeat(32), "alex"], [j, d, g.flexibleTermsJson(narrow), g.flexibleDigestOf(narrow), "alex"], [j, d, j, d, "pat"], [g.flexibleTermsJson({ ...good, repo: OTHER }), g.flexibleDigestOf({ ...good, repo: OTHER }), j, d, "alex"]] as [string, string, string, string, string][]) {
       store.handle.prepare("DELETE FROM flexible_terms").run();
       store.handle.prepare("INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'password-now', 'alex', ?)").run(REPO, terms, dg, signed, sdg, by, NOW.toISOString(), NOW.toISOString());
       expect(g.flexibleStanding(store, REPO).state).toBe("unreadable"); expect(at("alex", d, "supervised")).toMatchObject({ ok: false, reason: "terms-unreadable" });
@@ -194,7 +202,7 @@ describe("Flexible turns (admission, caps, spend, life, runtime triggers, race)"
   const gen = (who: string) => store.accountOf(who)!.generation;
   const plant = (repo: string, caps: Partial<g.FlexibleCaps> = {}) => {
     store.handle.prepare("DELETE FROM flexible_terms WHERE repo = ?").run(repo);
-    const terms: g.FlexibleTerms = { version: 1, repo, signer: "alex", signerGeneration: gen("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null, ...caps } };
+    const terms: g.FlexibleTerms = { version: g.FLEXIBLE_TERMS_VERSION, repo, signer: "alex", signerGeneration: gen("alex"), starters: "approvers-with-access", passwordFreeUpTo: "full", max: "full", default: "full", network: g.flexibleNetworkOf(store, repo), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null, ...caps } };
     const d = g.flexibleDigestOf(terms);
     store.handle.prepare("INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, 'alex', ?, 'password-now', 'alex', ?)").run(repo, g.flexibleTermsJson(terms), d, g.flexibleTermsJson(terms), d, T_NOW.toISOString(), T_NOW.toISOString());
     digests[repo] = d; return d;

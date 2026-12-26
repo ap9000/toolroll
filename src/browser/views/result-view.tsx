@@ -457,14 +457,14 @@ export function networkLine(one: RunNetwork): string {
 
 function NetworkBody({ one }: { one: RunNetwork }) {
   const counts = one.counts;
+  if (counts === undefined) return <p>Connection counts weren’t recorded.</p>;
   return <div className="flex flex-col gap-2 text-body">
-    {counts !== undefined && counts.hosts.length > 0 && <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
+    {counts.hosts.length > 0 && <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
       {counts.hosts.map(host => <div key={host.host} className="contents"><dt className="min-w-0 font-mono text-caption [overflow-wrap:anywhere]">{host.host}</dt>
         <dd className="text-right tabular-nums text-muted-foreground">{host.refused > 0 ? `refused ×${host.refused}` : `${host.connections}`}</dd></div>)}
     </dl>}
-    {counts !== undefined && counts.otherHosts > 0 && <p className="text-muted-foreground">And {counts.otherHosts} more connection{counts.otherHosts === 1 ? "" : "s"} to other hosts.</p>}
-    {counts !== undefined && counts.refused > 0 && <p className="text-muted-foreground">An approver adds a host in the project's network settings (<span className="font-mono">toolroll project network --allow</span>); new scopes get it.</p>}
-    <p className="text-caption text-muted-foreground">Counted by the build's own proxy: a connection its sandbox refused outright isn't counted.{one.loopback === "proxy-only" ? " Local services on this machine were out of reach." : ""}</p>
+    {counts.otherHosts > 0 && <p className="text-muted-foreground">And {counts.otherHosts} more connection{counts.otherHosts === 1 ? "" : "s"} to other hosts.</p>}
+    <p className="text-caption text-muted-foreground">Only connections that reached the proxy were counted.{one.loopback === "proxy-only" ? " Local services on this machine were out of reach." : ""}</p>
   </div>;
 }
 

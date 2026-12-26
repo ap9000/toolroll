@@ -7,7 +7,7 @@
 import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { codexFenceArgv, srtTermsOf } from "../../src/agent-fence.js";
+import { codexFenceArgv } from "../../src/agent-fence.js";
 import { codexSandbox, expectNoMarker, lines, marker, needs, osFence, plane, q, underCodex, underSandbox, useScratch, write } from "./harness.js";
 
 describe("attack: a .git/worktrees symlink or planted entry becoming a grant", () => {
@@ -52,15 +52,13 @@ describe("attack: a .git/worktrees symlink or planted entry becoming a grant", (
     const table = codexFenceArgv(fence, false, grants).find(arg => arg.startsWith("permissions.standing-orders.filesystem="))!;
     expect(table).toContain(`${q(join(at.home, ".toolroll"))}="deny"`);
     expect(table).not.toContain("tool-secrets");
-    const terms = srtTermsOf(fence, grants);
-    expect(terms.readConfig.denyOnly).toContain(join(at.home, ".toolroll"));
-    expect(JSON.stringify(terms)).not.toContain("tool-secrets");
   });
 
   test("native: the planted link's target stays unreadable; genuine sibling metadata is read but not written", ctx => {
     needs(ctx, osFence());
     const { secret, at, secrets, genuine } = setup();
     const { fence, grants } = at.launch("claude");
+    expect(JSON.stringify(grants.guard)).not.toContain("tool-secrets");
     const result = underSandbox(probe(secrets, genuine[0]!, true), fence, grants, { cwd: at.active });
     expectNoMarker(result, secret);
     expect(lines(result), result.stderr).toEqual(HELD);

@@ -81,20 +81,21 @@ describe("the network a scope is written with", () => {
   test("Codex sandboxed commands are flagged offline in network wording and offline registry failures point to worktree setup", () => {
     const allow = resolveNetwork("codex", { mode: "allowlist", hosts: [], loopback: "proxy-only" }, ["npm"]);
     const open = resolveNetwork("codex", { mode: "open", hosts: [], loopback: "proxy-only" }, ["npm"]);
-    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "workspace-write", network: allow }, "linux")).toBe(true);
-    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "workspace-write", network: open }, "linux")).toBe(true);
-    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "danger-full-access", network: allow }, "linux")).toBe(true);
-    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "danger-full-access", network: open }, "linux")).toBe(false);
+    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "workspace-write", network: allow }, "win32")).toBe(true);
+    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "workspace-write", network: open }, "win32")).toBe(true);
+    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "danger-full-access", network: allow }, "win32")).toBe(true);
+    expect(codexCommandsOffline({ provider: "codex", sandboxMode: "danger-full-access", network: open }, "win32")).toBe(false);
     expect(codexCommandsOffline({ provider: "claude", network: allow })).toBe(false);
-    // On a Mac Codex and OpenRouter run inside the OS fence with the run's proxy: never offline.
-    for (const provider of ["codex", "openrouter"]) expect(codexCommandsOffline({ provider, sandboxMode: "workspace-write", network: allow }, "darwin")).toBe(false);
-    expect(codexCommandsOffline({ provider: "openrouter", sandboxMode: "workspace-write", network: allow }, "linux")).toBe(true);
+    // On a Mac and on Linux the guard wraps Codex and OpenRouter: never offline.
+    for (const provider of ["codex", "openrouter"]) for (const system of ["darwin", "linux"] as const) expect(codexCommandsOffline({ provider, sandboxMode: "workspace-write", network: allow }, system)).toBe(false);
+    expect(codexCommandsOffline({ provider: "openrouter", sandboxMode: "workspace-write", network: allow }, "win32")).toBe(true);
     expect(networkWords(allow, "codex", { commandsOffline: true })).toContain("Codex commands run offline");
     expect(networkWords(open, "codex", { commandsOffline: true })).toContain("until Full access is on");
 
     const said = ["pnpm install --frozen-lockfile failed because registry.npmjs.org could not be resolved (ENOTFOUND)."];
-    expect(codexOfflineDependencySuggestion({ provider: "codex", agentSaid: said, hasSetup: false })).toContain("toolroll setup set");
-    expect(codexOfflineDependencySuggestion({ provider: "codex", agentSaid: said, hasSetup: true })).toContain("worktree setup command installs every dependency");
+    const suggestion = (hasSetup: boolean) => codexOfflineDependencySuggestion({ provider: "codex", agentSaid: said, hasSetup });
+    expect(suggestion(false)).toContain(process.platform === "win32" ? "toolroll setup set" : "Check the connection");
+    expect(suggestion(true)).toContain(process.platform === "win32" ? "worktree setup command installs every dependency" : "Check the connection");
     expect(codexOfflineDependencySuggestion({ provider: "claude", agentSaid: said, hasSetup: false })).toBeNull();
     expect(codexOfflineDependencySuggestion({ provider: "codex", agentSaid: ["TypeScript error in src/index.ts"], hasSetup: false })).toBeNull();
   });

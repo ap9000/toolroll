@@ -6,7 +6,6 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { ApprovalSummary, SummaryNote, SummaryRow } from "../approval-summary.js";
 import { fence } from "../brief-fence.js";
-import { networkWords } from "../egress.js";
 import { userFrame } from "../live-input.js";
 import { cleanLiveText, createLiveRecorder, HIDDEN_LINE, liveSecretHit, parseLiveRecords, serializeLiveRecord, type LiveRecord, type LiveRecorder } from "../live-records.js";
 import { CLAUDE_EXACT } from "../model-catalog.js";
@@ -189,10 +188,9 @@ export function flexibleStartCard(store: Store, input: { repo: string; by: { nam
   const open = network.mode === "open", project = store.handle.prepare("SELECT name FROM project WHERE path = ?").get(input.repo)?.["name"], caps = terms.caps, shipNeeds = flexibleShipNeeds(store, input.repo);
   const decisions: SummaryRow[] = [
     { label: "Project", words: typeof project === "string" ? project : input.repo, lines: typeof project === "string" ? [input.repo] : [], fields: ["flexible.repo"] },
-    { label: "Level", words: `${FLEXIBLE_LEVEL_WORDS.full}: no permission prompts inside the sandbox`, lines: [FULL_ACCESS_WORDS], fields: ["flexible.level"], risky: true },
+    { label: "Level", words: FLEXIBLE_LEVEL_WORDS.full, lines: [FULL_ACCESS_WORDS], fields: ["flexible.level", "flexible.network"], risky: true },
     { label: "Agent", words: `${agentModelName("claude", model)}, signed in through Toolroll's relay`, lines: ["Your Claude sign-in stays with Toolroll and never enters the agent; each call is checked and counted.", billing === "subscription" ? `Your Claude plan (the sign-in you saved${savedOn === null ? "" : ` on ${savedOn}`}). It powers only threads you start.` : "Billed per call to your own Claude API key. It powers only threads you start."], fields: ["flexible.agent", "flexible.billing"] },
-    { label: "Works in", words: "its own copy of this repository, on its own branch", lines: ["Your repository changes only when you Ship."], fields: ["flexible.repository"] },
-    { label: "Network", words: open ? "open: any website, through the thread's own proxy" : lowerFirst(networkWords(network, "claude").replace(/^Network: /, "")), lines: ["Nothing on this computer is reachable (no local services, keychain, SSH agent or saved sign-ins)."], fields: ["flexible.network"], ...(open ? { risky: true } : {}) },
+    { label: "Works in", words: "its own copy of this repository, on its own branch", lines: [], fields: ["flexible.repository"] },
     { label: "Limits", words: `${plural(caps.turnsPerDayPerson, "turn")} a day for you, ${plural(caps.turnsPerDayProject, "turn")} a day in this project, ${plural(caps.liveThreads, "thread")} at once`, lines: ["Turn limits are hard. A limit on turns doesn't limit what one turn costs.", caps.measuredMicrousdPerDay === null ? "No dollar limit: a turn runs until it finishes." : `New turns stop once today's measured spend reaches ${money(caps.measuredMicrousdPerDay)}; a turn already running may go past it.`, FLEXIBLE_UNKNOWN_COST_WORDS], fields: ["flexible.caps"], ...(caps.measuredMicrousdPerDay === null ? { risky: true } : {}) },
     shipNeeds === null ? { label: "Ship", words: FLEXIBLE_SHIP_WORDS, fields: ["flexible.ship"] } : { label: "Ship", words: shipNeeds.short, lines: ["Until then, you can save its work as a branch in your repository instead (S on the thread, or `toolroll thread save <id>`).", `After that: ${lowerFirst(FLEXIBLE_SHIP_WORDS)}`], fields: ["flexible.ship"] },
     { label: "Terms", words: `this project's Flexible terms, turned on by ${terms.signer}`, lines: [`They last until someone turns them off or lowers them, or ${terms.signer}'s account or access changes.`], fields: ["flexible.terms"] },

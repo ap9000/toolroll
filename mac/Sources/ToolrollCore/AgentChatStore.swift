@@ -221,38 +221,12 @@ public struct DirectChatModelOption: Codable, Equatable, Identifiable, Sendable 
 
 public extension DirectChatPosture {
     static func defaultFor(_ provider: AgentChatProvider) -> DirectChatPosture {
-        switch provider {
-        case .claude:
-            return DirectChatPosture(
-                summary: "Runs commands without asking",
-                detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).",
-                sandboxed: false
-            )
-        case .codex:
-            return DirectChatPosture(
-                summary: "Runs commands without asking",
-                detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.",
-                sandboxed: true
-            )
-        case .gemini:
-            return DirectChatPosture(
-                summary: "Runs commands without asking",
-                detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, inside this chat's isolated clone. Project tools aren't available in this chat.",
-                sandboxed: true
-            )
-        case .pi:
-            return DirectChatPosture(
-                summary: "Runs commands without asking",
-                detail: "Runs Pi inside Toolroll's sandbox in this chat's isolated clone.",
-                sandboxed: true
-            )
-        default:
-            return DirectChatPosture(
-                summary: "Runs commands without asking",
-                detail: "Runs inside this chat's isolated clone.",
-                sandboxed: false
-            )
-        }
+        let access = "The agent can use this computer and the network. It can’t access Toolroll’s own data."
+        return DirectChatPosture(
+            summary: "Runs commands without asking",
+            detail: provider == .gemini ? access + " Project tools aren’t available in this chat." : access,
+            sandboxed: false
+        )
     }
 }
 

@@ -708,7 +708,7 @@ function taskSizingSection(deps: GeneralDeps): SectionImpl<TaskSizingSummary> {
 }
 
 /** Settings → General's interactive agent threads, what they are and their limits, in one line. */
-export const FLEXIBLE_SETTING_WORDS = "Claude Code only for now. Runs inside Toolroll's sandbox with your Claude sign-in relayed; Toolroll never gives the agent your key.";
+export const FLEXIBLE_SETTING_WORDS = "Claude Code only for now. The agent can use this computer and the network. Toolroll keeps its own data and your Claude key private.";
 type FlexibleSummary = { on: boolean; canSwitch: boolean };
 /** Interactive agent threads (beta): on or off in one line with what they are; an instance operator turns them on or
  * off on its change document (a step-up). */

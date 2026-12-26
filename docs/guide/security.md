@@ -67,11 +67,18 @@ type it to reconnect.
   anything.
 - On these installs, making changes in the browser needs JavaScript.
 
-## Agents can't read Toolroll's secrets
+## How Toolroll protects its files
 
-Agents run as your own user, so without a fence they could read your saved
-login, keys or the database and approve their own work. The fence closes that
-at the operating system.
+On Mac and Linux, a guard blocks direct access to Toolroll’s database,
+saved logins and service files, including from a live project terminal.
+If that protection is unavailable, the launch stops. On Linux,
+[check the required tools](linux.md). The guard cannot stop another
+service that already has access from acting on a command it accepts.
+
+**Windows** keeps its previous behavior. There is no Toolroll file guard.
+Terminals run with your account’s access. Codex and OpenRouter builds
+keep Codex’s own rules. Where supported, an operator can still allow
+unconfined work outside local mode. Dedicated reviews require OS protection.
 
 Every fenced launch (a build's agent, its setup and check commands, a saved
 result's checks, a flow's setup and script, a project tool's server) runs inside
@@ -82,14 +89,10 @@ bubblewrap and seccomp command for each launch; Toolroll only hands it a short
 config. `toolroll doctor` and **Settings → Project → Home folder** name the
 engine and its version. On a Mac, Codex and OpenRouter builds run inside the
 same sandbox (Codex's own sandbox off), with the same network rules and local
-services as every other agent; on Linux they use Codex's own sandbox, given the
-same rules.
+services as every other agent; on Linux they also use Codex's own sandbox.
 
-Each run records how it was fenced. Where the runtime can't run (Windows; Linux
-without bubblewrap, socat or ripgrep, or with unprivileged user namespaces off),
-a build doesn't start, unless an instance operator runs
-`toolroll config unconfined-agents allow`; install the missing tools instead
-([Linux](linux.md)).
+Each run records how it was fenced. For research, Canvas and browser
+control, Toolroll starts Chrome separately with Chrome’s sandbox enabled.
 
 ## Builds reach only their approved hosts
 
@@ -147,7 +150,7 @@ after a build starts is writable to it unless something above denies it.
 
 | | Auto | Full access |
 |---|---|---|
-| **Claude, Gemini, ACP agents; Codex and OpenRouter on a Mac** | Anthropic's sandbox-runtime (Seatbelt on macOS; bubblewrap and its seccomp filter on Linux, which also needs socat and ripgrep): reads your home folder except the folders the project lists, never Toolroll's folders; other tasks' work read, never written; writes only the checkout, its Git data, the project's caches, the run's temp folder and the agent's own session files (anywhere outside the fence, under a project set to write anywhere), never the runtime's protected names in the checkout (Git hooks and config, shell profiles, `.mcp.json`, editor settings); no Apple Events. Neither (Windows, or a Linux missing one of those): the build doesn't start, unless an instance operator allows unconfined agents | same |
+| **Claude, Gemini, ACP agents; Codex and OpenRouter on a Mac** | Anthropic's sandbox-runtime (Seatbelt on macOS; bubblewrap and its seccomp filter on Linux, which also needs socat and ripgrep): reads your home folder except the folders the project lists, never Toolroll's folders; other tasks' work read, never written; writes only the checkout, its Git data, the project's caches, the run's temp folder and the agent's own session files (anywhere outside the fence, under a project set to write anywhere), never the runtime's protected names in the checkout (Git hooks and config, shell profiles, `.mcp.json`, editor settings); no Apple Events. If the guard is unavailable on Mac or Linux, the build stops | same |
 | **Codex / OpenRouter** (Linux) | Codex's own sandbox, given the same fence: reads your home folder except the folders the project lists, never Toolroll's folders; other tasks' work read, never written; writes only the checkout, its Git data and the project's caches (anywhere outside the fence, under a project set to write anywhere); no network | the same reads and writes, with the fence; its commands reach the network only when the project's network is open |
 
 Toolroll's own Git on a build's checkout runs hardened (no hooks, fsmonitor,

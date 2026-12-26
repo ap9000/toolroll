@@ -71,14 +71,21 @@ approve eligible attended work only while local mode stands.
 
 ## What a launch can reach
 
-The [sandbox table](guide/security.md#what-an-agent-can-reach) follows
-[the implementation](../src/agent-fence.ts). On Mac, Codex and OpenRouter
-use the same Seatbelt sandbox as other builds. On Linux their commands use
-Codex’s sandbox. The shared runtime uses bubblewrap and seccomp on Linux,
-with user namespaces, socat and ripgrep. Where it cannot run, including
-Windows, affected builds stop unless an operator explicitly allows
-unconfined agents (`config unconfined-agents allow`, shown as **Not confined**).
-Local mode refuses unconfined work.
+On macOS and Linux, [Toolroll’s guard](../src/toolroll-guard.ts) protects its
+database, sign-ins and service files from agents, project commands and live
+project terminals. If the guard cannot start, those launches stop. The
+[build sandbox](guide/security.md#what-an-agent-can-reach) still applies.
+Chrome instances that Toolroll starts for scouting, Canvas and browser
+control use Chrome’s own sandbox outside the guard.
+
+Windows keeps its previous launch rules and has no Toolroll file guard.
+Codex and OpenRouter builds retain the Codex profile. An operator can still
+allow unconfined launches where supported. Local mode refuses them.
+Windows terminals start as the signed-in user.
+
+The guard covers a process and its children. A running Docker service,
+tmux server, local SSH server or another open app that accepts commands
+may still act with its own access to Toolroll files.
 
 **Reads.** Current builds can read much of your home and other tasks’
 checkouts. Project read restrictions narrow this. Deny Toolroll’s private

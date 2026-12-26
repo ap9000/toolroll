@@ -244,10 +244,10 @@ async function journeyHost() {
   const ledger = openTerminalLedger(store.raw());
   if (!spawn || !shell || !ledger) refuse("the terminal journey needs node-pty, an isolated shell and the terminal ledger");
   return new TerminalHost({
-    worktreeRoot: join(dir, "live-worktrees"), ledger, buildWritable: () => [dir, repo],
+    databaseFile: store.databaseFile()!, worktreeRoot: join(dir, "live-worktrees"), ledger, buildWritable: () => [dir, repo],
     programs: { shell: { file: shell, args: [] } }, env: () => checkedEnv(),
     spawn(file, args, options) {
-      if (file !== shell) throw new Error("The journey only runs the fixture shell.");
+      if (file !== "/usr/bin/sandbox-exec" || args.length !== 3 || args[0] !== "-p" || args[2] !== shell) throw new Error("The journey only runs the fixture shell.");
       return spawn(file, args, { ...options, env: checkedEnv(options.env) });
     },
   });

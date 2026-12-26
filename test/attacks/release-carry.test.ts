@@ -18,7 +18,6 @@ import { scopeApprovedForDispatch } from "../../src/dispatch.js";
 import { deploymentGate } from "../../src/deploy-gate.js";
 import { runReleaseCommand } from "../../src/release-cli.js";
 import { releaseTermsFor } from "../../src/release-carry.js";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 import * as installedScope from "../../src/scope.js";
 import { approvedRelease } from "./release-carry-fixture.js";

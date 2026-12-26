@@ -15,14 +15,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { NO_GRANTS, srtTermsOf, type NetworkFence } from "../../src/agent-fence.js";
-import { srtMacosCommand } from "../../src/sandbox-runtime.js";
+import { NO_GRANTS, type NetworkFence } from "../../src/agent-fence.js";
 import { marker, needs, seatbelt, underSandbox, useScratch, write } from "./harness.js";
 
 const scratch = useScratch("apple-events");
-const NETWORKS: Record<string, NetworkFence> = {
+const NETWORKS: Record<string, NetworkFence | undefined> = {
   open: { mode: "open" },
-  allowlist: { mode: "allowlist", proxyPort: 1, brokerPorts: [], loopback: "proxy-only", socketRoots: [] },
+  default: undefined,
 };
 
 /** Wait for `path` to hold `text`, up to `ms` (an applet answers in its own time). */
@@ -47,14 +46,6 @@ function appletGone(applet: string, ms: number): boolean {
 }
 
 describe("attack: Apple Events and Launch Services from inside the fence", () => {
-  test("policy: every profile denies them, under an open network and a confined one, after everything else", () => {
-    for (const network of Object.values(NETWORKS)) {
-      const lines = srtMacosCommand("/usr/bin/true", [], srtTermsOf([], { ...NO_GRANTS, network }), "/").split("\n");
-      expect(lines.some(line => line.startsWith("(deny default"))).toBe(true);
-      expect(lines.some(line => /\(allow (appleevent-send|lsopen)/.test(line) || line.includes('"com.apple.coreservices.appleevents"') && line.includes("(allow"))).toBe(false);
-    }
-  });
-
   test("native: an applet this test owns receives `open` unsandboxed, and never from inside the fence, whatever the network", ctx => {
     needs(ctx, seatbelt());
     const dir = scratch();
@@ -80,7 +71,7 @@ describe("attack: Apple Events and Launch Services from inside the fence", () =>
     for (const [name, network] of Object.entries(NETWORKS)) {
       expect(appletGone(applet, 15_000), `${name}: an earlier applet never quit`).toBe(true);
       const doc = write(join(dir, `${marker(name)}.txt`), "x");
-      const fenced = underSandbox(`/usr/bin/open -g -n -a ${JSON.stringify(applet)} ${JSON.stringify(doc)}`, [], { ...NO_GRANTS, network }, { cwd: dir });
+      const fenced = underSandbox(`/usr/bin/open -g -n -a ${JSON.stringify(applet)} ${JSON.stringify(doc)}`, [], { ...NO_GRANTS, ...(network ? { network } : {}), guard: { databaseFile: write(join(dir, "state", "orders.db"), "db") } }, { cwd: dir });
       expect(fenced.status, `${name}: ${fenced.stderr}`).not.toBe(0);
       expect(waitFor(record, doc, 5_000), `${name}: the applet received the sandboxed event`).toBe(false);
     }

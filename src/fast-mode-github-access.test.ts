@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { githubSignInGrants, srtTermsOf } from "./agent-fence.js";
+import { githubSignInGrants } from "./agent-fence.js";
 import { FAST_GITHUB_ENV_ALLOWLIST, SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
 import { acquire } from "./claim.js";
 import { fastGithubEnv, githubKeychainSignIns, invokeAgent } from "./invoke.js";
@@ -106,9 +106,6 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
     expect(grants.read).not.toContain(join(fakeHome, ".git-credentials"));
     expect(grants.mach).toEqual(["com.apple.trustd.agent"]);
 
-    const terms = srtTermsOf([join(dir, "orders.db")], { readable: [], readOnly: [], lookup: [], signIns: grants });
-    expect(terms.allowMachLookup).toContain("com.apple.trustd.agent");
-    expect(terms.keychain).toBeUndefined();
   });
 
   test("invokeAgent gives fast-mode builds GitHub env while STILL stripping lead tokens, and keeps secure-mode builds restricted", async () => {

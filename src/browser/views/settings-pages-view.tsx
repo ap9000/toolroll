@@ -1,8 +1,8 @@
 import React, { useContext, useEffect, useState } from "react";
+import { WindowsProjectAccess } from "./windows-project-access.js";
 import { TurboSettings } from "./turbo-settings.js";
 import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";
 import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
-import type { CheckAccess } from "../../check-access.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
@@ -926,7 +926,7 @@ function CheckAgentSection({
               </KField>
             ) : null}
             {acpCheck.projects.length > 0 ? (
-              <KField label="Project network">
+              <KField label="Project">
                 {({ id }) => (
                   <KSelect
                     id={id}
@@ -1375,18 +1375,10 @@ export function ToolsPageView({
 }
 
 const RECOVERY_DELETE_MSG = "Project deletion is on hold after recovery. Earlier check execution is unverified.";
-const PROJECT_SCOPED = "Tasks scoped from now on use this; tasks already approved keep what they were approved with.";
 const FLEXIBLE_MEANS =
   "Flexible: people here can start interactive agent threads right away, without a plan approved first. A thread's changes reach the project only when you Ship them and the project's checks pass.";
 const FLEX_LEVEL_WORDS: Record<string, string> = { supervised: "Supervised", auto: "Auto", full: "Full access" };
 const FLEX_LEVELS = ["supervised", "auto", "full"] as const;
-const CHECK_ACCESS_WARN: Readonly<Record<Exclude<CheckAccess, "sandboxed">, string>> = {
-  "sign-ins":
-    "This project's checks can read your Claude, Codex and GitHub sign-ins, even where the project hides your home folder's files from builds. Its tests could use or send those credentials anywhere its network setting allows. Only choose this for projects you trust.",
-  unsandboxed:
-    "This project's checks get your full access to this machine and to Toolroll itself, including its database and every sign-in. Only for a project whose checks must create sandboxes themselves, such as Toolroll's own.",
-};
-
 function holdingsWordsView(held: ProjectHoldings & { branches?: number }): string {
   const pl = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const parts = [
@@ -1416,12 +1408,11 @@ export function ProjectSettingsPageView({
   view,
   projects,
   networkRequest,
+  missingSignInHosts = [],
   canRemove,
   advancedOn = true,
-  sandboxEngineWords = "Anthropic's sandbox-runtime",
   fallbackLines = [],
   flexibleSummary = null,
-  missingSignInHosts = [],
   said,
   problem,
 }: {
@@ -1495,155 +1486,7 @@ export function ProjectSettingsPageView({
 
   const recoveryShownBelow = view.canDelete && view.running.includes(RECOVERY_DELETE_MSG) && problem === RECOVERY_DELETE_MSG;
 
-  const netSetting =
-    view.network?.setting ??
-    (networkRequest
-      ? { mode: networkRequest.mode as "allowlist" | "open", loopback: networkRequest.loopback as "proxy-only" | "any", hosts: [...networkRequest.hosts] }
-      : null);
-  const netCanChange = view.network?.canChange ?? networkRequest?.canChange ?? false;
-  const netPending =
-    view.network?.requests?.map((one) => ({
-      id: one.id,
-      repo: one.repo,
-      requester: one.requester,
-      why: one.why,
-      digest: one.digest,
-      words: one.words,
-      termsJson: JSON.stringify({ id: one.id, repo: one.repo, change: one.change, before: one.before, after: one.after, digest: one.digest, words: one.words }),
-    })) ??
-    networkRequest?.pending ??
-    [];
-
-  const checkAccess = view.checkAccess;
-  const checkAccessNames: Record<CheckAccess, string> = {
-    sandboxed: "Sandboxed",
-    "sign-ins": "Sandboxed, with model and GitHub sign-ins",
-    unsandboxed: "Not sandboxed",
-  };
-  const checkAccessMeaning: Record<CheckAccess, string | null> = {
-    sandboxed: null,
-    "sign-ins": "Checks can read your Claude, Codex and GitHub sign-ins.",
-    unsandboxed: "Checks run with your full access to this machine and to Toolroll.",
-  };
-
-  const renderCheckAccess = () => {
-    if (!checkAccess) return null;
-    const saved = checkAccess.setting;
-    const unavailable = checkAccess.signInsUnavailable ?? null;
-    const setting: CheckAccess = unavailable !== null && saved === "sign-ins" ? "sandboxed" : saved;
-    const missing = missingSignInHosts;
-    const unconfinedHere = checkAccess.unconfinedHere === true;
-    const shown: CheckAccess = unconfinedHere ? "unsandboxed" : setting;
-    const openNet = netSetting?.mode === "open";
-    const renderOpt = (value: CheckAccess, detail: string, warning: string | null) => {
-      const allowed = (value === setting || checkAccess.canWiden || value === "sandboxed") && !(value === "sign-ins" && unavailable !== null);
-      return (
-        <label key={value} className="k-opt">
-          <input type="radio" name="level" value={value} defaultChecked={setting === value} disabled={!allowed} />
-          <span>
-            <b>{checkAccessNames[value]}</b>
-            <span>{detail}</span>
-            {warning !== null ? <span data-check-access-warning={value}>{warning}</span> : null}
-          </span>
-        </label>
-      );
-    };
-    return (
-      <KSettingsSection
-        id="check-access"
-        title="Check access"
-        state={` · ${checkAccessNames[shown]}`}
-        lead={unconfinedHere ? undefined : (checkAccessMeaning[setting] ?? undefined)}
-      >
-        {unconfinedHere ? (
-          <>
-            {saved !== "unsandboxed" ? (
-              <p className="k-note" data-saved-level="">
-                Saved as {checkAccessNames[saved]}.
-              </p>
-            ) : null}
-            <p className="k-note" data-unconfined-here="">
-              This machine can't sandbox checks, so they run without a sandbox whatever is chosen here.
-            </p>
-          </>
-        ) : (
-          <>
-            {setting !== saved ? (
-              <p className="k-note" data-sign-ins-unavailable="">
-                Saved with model and GitHub sign-ins, but checks run sandboxed: sign-ins can't be shared with checks safely yet.
-              </p>
-            ) : null}
-            {missing.length > 0 ? (
-              <>
-                <p className="k-note" data-sign-in-hosts="">
-                  {missing.length} sign-in {missing.length === 1 ? "host isn't" : "hosts aren't"} allowed yet ·{" "}
-                  <a className="k-link" href="#network">
-                    Add them
-                  </a>
-                </p>
-                <KDisclose summary="Show hosts">
-                  <p className="k-note k-mono">{missing.join(", ")}</p>
-                </KDisclose>
-              </>
-            ) : null}
-          </>
-        )}
-        {checkAccess.changed !== null ? (
-          <KNote>
-            Changed by {checkAccess.changed.by},{" "}
-            {new Date(checkAccess.changed.at).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}
-          </KNote>
-        ) : null}
-        {checkAccess.canNarrow || checkAccess.canWiden ? (
-          <KDisclose summary="Change">
-            <SettingsSectionForm
-              form={{
-                id: "check-access-form",
-                proof: checkAccess.canWiden ? "project-check-access-widen" : "project-check-access",
-                action: "/settings/project/check-access",
-                gate: true,
-                hidden: { repo: view.repo },
-                fields: [],
-              }}
-            >
-              <KFormRow label="How far checks reach" variant="wide">
-                <fieldset className="k-radios">
-                  <legend className="k-sr">Check access</legend>
-                  {renderOpt(
-                    "sandboxed",
-                    "Reads your home folder, as in Anthropic's sandbox runtime, except the folders this project hides (Home folder, above). Never Toolroll's folders or other tasks' work.",
-                    null,
-                  )}
-                  {unavailable !== null
-                    ? renderOpt("sign-ins", unavailable, null)
-                    : renderOpt(
-                        "sign-ins",
-                        `Also reads the files your Claude, Codex and GitHub sign-ins are kept in, on this project's network (${openNet ? "any host" : netSetting === null || netSetting.hosts.length === 0 ? "registries only" : `registries and ${netSetting.hosts.length} ${netSetting.hosts.length === 1 ? "host" : "hosts"}`}).`,
-                        CHECK_ACCESS_WARN["sign-ins"],
-                      )}
-                  {renderOpt("unsandboxed", "For projects whose checks create sandboxes themselves, such as Toolroll's own.", CHECK_ACCESS_WARN.unsandboxed)}
-                </fieldset>
-              </KFormRow>
-              {openNet && unavailable === null ? (
-                <label className="k-opt">
-                  <input type="checkbox" name="confirm-open" value="yes" />
-                  <span>
-                    <b>The network is open</b>
-                    <span>With sign-ins, checks could send them to any host.</span>
-                  </span>
-                </label>
-              ) : null}
-              <KNote>
-                {checkAccess.canWiden ? "" : "Only an instance operator can widen this. "}
-                Flow script steps always run sandboxed. Tasks already approved keep their level.
-              </KNote>
-            </SettingsSectionForm>
-          </KDisclose>
-        ) : null}
-      </KSettingsSection>
-    );
-  };
-
+  const checks = view.checkAccess;
   const renderFlexible = () => {
     const flex = view.flexible;
     if (!flex) return null;
@@ -1901,114 +1744,6 @@ export function ProjectSettingsPageView({
         </KSettingsSection>
       ) : null}
 
-      {netSetting ? (
-        <KSettingsSection
-          id="network"
-          title="Network"
-          state={netSetting.mode === "open" ? " · Open" : undefined}
-          lead={
-            netSetting.mode === "open" ? (
-              "Builds may reach any host."
-            ) : (
-              <>
-                Builds reach their agent's provider and the package registries this project uses
-                {netSetting.hosts.length > 0 ? (
-                  <>
-                    , and <KCode>{netSetting.hosts.join(", ")}</KCode>
-                  </>
-                ) : null}
-                . Everything else is refused.
-              </>
-            )
-          }
-        >
-          {netCanChange && netPending.length > 0
-            ? netPending.map((req) => (
-                <div key={req.id} data-agent-request={req.id} data-agent-request-digest={req.digest} data-agent-request-terms={req.termsJson}>
-                  <p className="k-note">
-                    <b>{req.requester} asks:</b> {req.words.join(" · ")}
-                  </p>
-                  {req.why !== "" ? <KNote>Why: {req.why}</KNote> : null}
-                  <SettingsSectionForm
-                    form={{
-                      id: `network-request-${req.id}`,
-                      proof: "project-network",
-                      action: "/settings/project/network",
-                      hidden: { repo: req.repo, request: req.id, digest: req.digest },
-                      save: { label: "Approve" },
-                      fields: [],
-                    }}
-                  />
-                </div>
-              ))
-            : null}
-          <KNote>
-            {netSetting.loopback === "any"
-              ? "On a Mac, builds may reach this Mac's local services: test servers, and anything else listening here."
-              : "On a Mac, builds reach no local services. A project whose tests start a local server needs them on."}
-          </KNote>
-          <KNote>
-            Codex's own command sandbox runs offline unless the network is Open with Full access; use Worktree setup to install dependencies before a Codex
-            build starts.
-          </KNote>
-          {netCanChange ? (
-            <KDisclose summary="Change">
-              <SettingsSectionForm
-                form={{
-                  id: "network-form",
-                  proof: "project-network",
-                  action: "/settings/project/network",
-                  gate: true,
-                  hidden: { repo: view.repo },
-                  fields: [],
-                }}
-              >
-                <KFormRow
-                  label="This Mac's local services"
-                  hint="Local test servers work, and so does anything else listening on this Mac (a local database, a dev proxy). Linux builds always have local services of their own."
-                  variant="inline"
-                >
-                  <KSwitchInput
-                    id="network-local"
-                    name="local"
-                    label="Allowed"
-                    defaultChecked={netSetting.loopback === "any"}
-                    value="any"
-                    aria-label="Builds may reach this Mac's local services"
-                  />
-                </KFormRow>
-                <KFormRow label="Other hosts builds may reach" hint="One per line." variant="top">
-                  <KTextarea
-                    id="network-hosts"
-                    name="hosts"
-                    defaultValue={netSetting.hosts.join("\n")}
-                    rows={3}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    placeholder={"api.stripe.com\n*.example.com"}
-                    aria-label="Other hosts builds may reach"
-                  />
-                </KFormRow>
-                <KFormRow label="Open" hint="Builds may reach any host." variant="inline">
-                  <KSwitchInput
-                    id="network-open"
-                    name="mode"
-                    label="Open"
-                    defaultChecked={netSetting.mode === "open"}
-                    value="open"
-                    aria-label="Open: builds may reach any host"
-                  />
-                </KFormRow>
-                <KNote>Idle tasks in this project then wait for your Approve to use the change; a running task keeps its network.</KNote>
-              </SettingsSectionForm>
-            </KDisclose>
-          ) : (
-            <KNote>An approver for this project can change this.</KNote>
-          )}
-        </KSettingsSection>
-      ) : null}
-
       {view.fallback && (advancedOn || view.fallback.setting !== null) ? (
         <KSettingsSection
           id="fallback"
@@ -2076,122 +1811,34 @@ export function ProjectSettingsPageView({
         </KSettingsSection>
       ) : null}
 
-      {view.writes ? (
-        <KSettingsSection
-          id="writes"
-          title="Where builds write"
-          state={view.writes.setting === "workspace" ? " · Only their workspace" : " · Anywhere"}
-          lead={
-            view.writes.setting === "workspace"
-              ? "Builds write only their own checkout, its caches and its temp folder. Your shell profile, login items, agent settings and the repository's Git config and hooks stay as they are."
-              : "Builds may write anywhere outside Toolroll's own folders, your credentials and other projects."
-          }
-        >
-          {view.writes.canChange ? (
-            <KDisclose summary="Change">
-              <SettingsSectionForm
-                form={{
-                  id: "writes-form",
-                  proof: "project-writes",
-                  action: "/settings/project/writes",
-                  gate: true,
-                  hidden: { repo: view.repo },
-                  fields: [
-                    {
-                      kind: "radios",
-                      name: "writes",
-                      legend: "Where builds write",
-                      current: view.writes.setting,
-                      layout: "wide",
-                      items: [
-                        {
-                          value: "workspace",
-                          label: "Only their workspace (recommended)",
-                          text: "The checkout and its Git data, the project's own package caches, the build's temp folder, and what its agent needs to keep its session.",
-                        },
-                        {
-                          value: "anywhere",
-                          label: "Anywhere outside Toolroll's fenced folders",
-                          text: "For a project whose tools must write elsewhere in your home folder or the shared temp folder. Credentials, Toolroll's own folders and other projects stay fenced.",
-                        },
-                      ],
-                    },
-                  ],
-                }}
-              >
-                <KNote>{PROJECT_SCOPED}</KNote>
-              </SettingsSectionForm>
-            </KDisclose>
-          ) : (
-            <KNote>An approver for this project can change this.</KNote>
-          )}
-        </KSettingsSection>
-      ) : null}
-
-      {view.sandbox ? (
-        <KSettingsSection
-          id="sandbox"
-          title="Home folder"
-          lead={
-            view.sandbox.setting.readDeny.length === 0
-              ? "Builds and checks can read your home folder, as in Anthropic's sandbox runtime. Toolroll's own folders stay out of reach; other tasks' work is read, never written."
-              : `Builds and checks can read your home folder except ${view.sandbox.setting.readDeny.length === 1 ? view.sandbox.setting.readDeny[0]! : `${view.sandbox.setting.readDeny.length} paths`}.`
-          }
-        >
-          {view.sandbox.setting.machLookup.length > 0 ? (
-            <KNote>
-              {view.sandbox.setting.machLookup.length} macOS{" "}{view.sandbox.setting.machLookup.length === 1 ? "service" : "services"} allowed
-            </KNote>
-          ) : null}
-          <p className="k-note" data-sandbox-engine="">
-            Builds, checks and flows run in {sandboxEngineWords}.
-          </p>
-          {view.sandbox.canChange ? (
-            <KDisclose summary="Change">
-              <SettingsSectionForm
-                form={{
-                  id: "sandbox-form",
-                  proof: "project-sandbox",
-                  action: "/settings/project/sandbox",
-                  gate: true,
-                  hidden: { repo: view.repo },
-                  fields: [],
-                }}
-              >
-                <KFormRow label="Paths builds can't read" hint="One per line: ~/… or a full path." variant="top">
-                  <KTextarea
-                    id="sandbox-read-deny"
-                    name="read-deny"
-                    defaultValue={view.sandbox.setting.readDeny.join("\n")}
-                    rows={4}
-                    placeholder={"~/.ssh\n~/.aws"}
-                    aria-label="Paths builds can't read"
-                  />
-                </KFormRow>
-                <KDisclose summary="Advanced">
-                  <KFormRow label="macOS services builds may also use" variant="top">
-                    <KTextarea
-                      id="sandbox-mach"
-                      name="mach"
-                      defaultValue={view.sandbox.setting.machLookup.join("\n")}
-                      rows={2}
-                      aria-label="macOS services builds may also use"
-                    />
-                  </KFormRow>
-                </KDisclose>
-                <KNote>{PROJECT_SCOPED}</KNote>
-              </SettingsSectionForm>
-            </KDisclose>
-          ) : (
-            <KNote>An approver for this project can change this.</KNote>
-          )}
-        </KSettingsSection>
-      ) : null}
-
       {view.canCapture && <CanvasCaptureSection key={view.repo} repo={view.repo} href={view.canvasHref ?? null} />}
 
-      {renderCheckAccess()}
 
+      {view.windowsAccess && <WindowsProjectAccess view={view} networkRequest={networkRequest} missingSignInHosts={missingSignInHosts} />}
+      {checks?.shareSignIns !== undefined && (
+        <KSettingsSection id="check-access" title="Extra sign-ins for project checks" state={checks.shareSignIns ? " · On" : " · Off"}>
+          <KNote>Checks can use this computer and the network. Sharing also gives them your model and GitHub sign-ins.</KNote>
+          {(checks.shareSignIns ? checks.canNarrow : checks.canWiden) && (
+            <KDisclose summary="Change">
+              <SettingsSectionForm form={{
+                id: "check-access-form",
+                proof: checks.shareSignIns ? "project-check-access" : "project-check-access-widen",
+                action: "/settings/project/check-access", gate: true, hidden: { repo: view.repo }, fields: [],
+              }}>
+                <fieldset className="k-radios">
+                  <legend className="k-sr">Share sign-ins</legend>
+                  <label className="k-opt"><input type="radio" name="level" value="sandboxed" defaultChecked={!checks.shareSignIns} />Off</label>
+                  <label className="k-opt"><input type="radio" name="level" value="sign-ins" defaultChecked={checks.shareSignIns} />On</label>
+                </fieldset>
+                {!checks.shareSignIns && <label className="k-opt">
+                  <input type="checkbox" name="confirm-open" value="yes" />
+                  <span>I understand checks could send my sign-ins to any website.</span>
+                </label>}
+              </SettingsSectionForm>
+            </KDisclose>
+          )}
+        </KSettingsSection>
+      )}
       {view.liveView && (advancedOn || view.liveView.commands) ? (
         <KSettingsSection
           id="live-view"
@@ -2535,7 +2182,7 @@ export function ApprovalPageView({
           {computer.apps.map(({ id, name, allowed }) => (
             <ComputerSetting key={id} name={name} app={id} repo={chosen} allowed={allowed} />
           ))}
-          {chosen && computer.open && <KNote>Computer use is blocked until you limit this project’s network access to allowed hosts.</KNote>}
+          {chosen && computer.open && <KNote>Computer use requires a restricted network and is unavailable here.</KNote>}
           {chosen && (!computer.open || computer.enabled) && (
             <ComputerSetting name={projects.find(p => p.repo === chosen)?.name ?? chosen} app="" repo={chosen} allowed={computer.enabled} />
           )}
@@ -2569,13 +2216,6 @@ export function ApprovalPageView({
           <span className="k-slink-body">
             <span className="k-slink-t">Requirements</span>
             <span className="k-slink-s">What builders are missing for waiting work</span>
-          </span>
-          <span className="k-slink-arr">›</span>
-        </a>
-        <a className="k-slink" href="/settings/projects">
-          <span className="k-slink-body">
-            <span className="k-slink-t">Network, writes and sandbox</span>
-            <span className="k-slink-s">Set for each project</span>
           </span>
           <span className="k-slink-arr">›</span>
         </a>

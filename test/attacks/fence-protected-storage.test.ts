@@ -15,11 +15,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { codexFenceArgv, fenceFor, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, type FenceGrants, type FencePolicy } from "../../src/agent-fence.js";
+import { codexFenceArgv, fenceFor, runFolders, taskBoundary, trustedWorktreeBinding, type FenceGrants, type FencePolicy } from "../../src/agent-fence.js";
 import { run } from "../../src/exec.js";
 import { deepCheckAppFolders, PROTECTED_STORAGE, recordAppFolderCheck, type ProtectedRootWalk, prepareProtectedStorage, ProtectedStorageRefusal, protectedStorageDenies, protectedStorageHere, readLook, spawnLook, storageAccessHolder, storageLookScript, storageRefusalOf, type ProtectedStorage, type StorageLook } from "../../src/protected-storage.js";
 import { openStore } from "../../src/store.js";
-import { readDenyPath } from "../../src/project-sandbox.js";
+import { readDenyPath } from "../../src/legacy-access.js";
 import { codexSandbox, git, lines, marker, needs, osFence, repository, underCodex, underSandbox, useScratch, write } from "./harness.js";
 
 // Record the real calls during the automatic pass, including the resolver and parent. Do not stub the answers.
@@ -46,6 +46,7 @@ const AT = mac
 function plane() {
   const root = scratch();
   const state = join(root, "toolroll");
+  write(join(state, "orders.db"), "");
   const pool = join(state, "worktrees");
   mkdirSync(pool, { recursive: true });
   const main = repository(join(root, "shop"));
@@ -146,10 +147,9 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   };
 
   const expectNoNarrowerGrant = (launch: ReturnType<typeof fenceFor>, inside: string[]) => {
-    const terms = srtTermsOf(launch.fence, { ...launch.fenceGrants, readable: inside, readOnly: inside, writes: { subpaths: inside, prefixes: [] } });
     for (const path of inside) {
-      expect(terms.readConfig.allowWithinDeny ?? []).not.toContain(path);
-      expect(terms.writeConfig.allowOnly).not.toContain(path);
+      expect(launch.fenceGrants.guard?.inputs ?? []).not.toContain(path);
+      expect(launch.fenceGrants.guard?.session ?? []).not.toContain(path);
     }
   };
 
@@ -381,11 +381,6 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     const inside = join(home, AT.slack, "storage");
     const grants: FenceGrants = { ...launch.fenceGrants, readable: [...launch.fenceGrants.readable, inside], readOnly: [...launch.fenceGrants.readOnly, inside],
       writes: { subpaths: [inside], prefixes: [{ path: join(inside, "token"), suffix: ".*" }] } };
-    const terms = srtTermsOf(launch.fence, grants);
-    expect(terms.readConfig.denyOnly).toContain(join(home, AT.slack));
-    expect(terms.readConfig.allowWithinDeny?.some(path => typeof path === "string" && path.startsWith(join(home, AT.slack)))).toBe(false);
-    expect(terms.writeConfig.allowOnly.some(path => path.startsWith(join(home, AT.slack)))).toBe(false);
-    expect(terms.writeConfig.denyWithinAllow).toContain(join(home, AT.slack));
     // Codex: the protected root is denied and nothing inside it is granted (it lets the more specific path win).
     const argv = codexFenceArgv(launch.fence, true, grants).join(" ");
     expect(argv).toContain(`"${join(home, AT.slack)}"="deny"`);
@@ -460,7 +455,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     const launch = fence(2);
     needs(ctx, osFence());
     const names = ["SLACK_TOKEN", "TELEGRAM_BOT_TOKEN", "DISCORD_TOKEN", "TEAMS_WEBHOOK", "OP_SESSION_my", "BW_SESSION", "BITWARDENCLI_APPDATA_DIR"];
-    const env = { ...process.env, NODE_OPTIONS: undefined, ...Object.fromEntries(names.map(name => [name, marker(name.toLowerCase())])), KEPT_VARIABLE: "kept" };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string,string] => entry[0] !== "NODE_OPTIONS" && entry[1] !== undefined)), ...Object.fromEntries(names.map(name => [name, marker(name.toLowerCase())])), KEPT_VARIABLE: "kept" };
     const printed = await run("/usr/bin/env", [], { cwd: worktree, env, fence: launch.fence, fenceGrants: launch.fenceGrants, confinement: "required" });
     expect(printed.code, printed.stderr).toBe(0);
     for (const name of names) expect(printed.stdout).not.toContain(`${name}=`);

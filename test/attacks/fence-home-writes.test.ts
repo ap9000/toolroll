@@ -20,6 +20,7 @@ function setup() {
   const state = join(root, "toolroll");
   const pool = join(state, "worktrees");
   mkdirSync(pool, { recursive: true });
+  write(join(state, "orders.db"), "db");
   const main = repository(join(root, "shop"));
   const worktree = join(pool, "shop", "task-1-0123abcd");
   git(main, "worktree", "add", "-q", "-b", "t1", worktree);

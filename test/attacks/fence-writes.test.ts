@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { claudeProjectFolder, fenceFor, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, writeAllowlist, type FenceGrants } from "../../src/agent-fence.js";
-import { asLaunched, codexSandbox, git, GIT_ENV, lines, needs, osFence, repository, seatbelt, underCodex, underSandbox, underSandboxAsync, useScratch } from "./harness.js";
+import { asLaunched, codexSandbox, git, GIT_ENV, lines, needs, osFence, repository, seatbelt, underCodex, underSandbox, underSandboxAsync, useScratch, write } from "./harness.js";
 import { outsideTempDir } from "../short-temp.js";
 
 type World = { home: string; main: string; worktree: string; launch: string; cache: string; fence: string[]; grants: FenceGrants; transcript: string };
@@ -38,7 +38,7 @@ function world(dir: string, provider: string): World {
   return {
     home: realpathSync(home), main: realpathSync(main), worktree: realpathSync(worktree), launch: realpathSync(launch), cache: realpathSync(cache),
     fence: allowed.deny.map(path => realpathSync(path)),
-    grants: { ...NO_GRANTS, writes: allowed.writes, readOnly: allowed.readOnly },
+    grants: { ...NO_GRANTS, guard: { databaseFile: write(join(dir, "state", "orders.db"), "db"), home, agent: provider, checkout: worktree, primary: main }, writes: allowed.writes, readOnly: allowed.readOnly },
     transcript: claudeProjectFolder(realpathSync(home), realpathSync(worktree)).path,
   };
 }
@@ -86,7 +86,7 @@ describe("attack: writing outside the workspace (macOS)", () => {
     const dir = scratch();
     const w = world(dir, "claude");
     const shared = join("/private/tmp", `so-writes-probe-${process.pid}`);
-    const result = underSandbox([script(w, shared), `touch ${w.transcript}/session.jsonl && echo transcript-ok`].join("\n"), w.fence, w.grants, { cwd: w.worktree, env: { ...process.env, ...GIT_ENV } });
+    const result = underSandbox([script(w, shared), `touch ${w.transcript}/session.jsonl && echo transcript-ok`].join("\n"), w.fence, { ...NO_GRANTS, guard: w.grants.guard! }, { cwd: w.worktree, env: { ...process.env, ...GIT_ENV } });
     expect(lines(result), result.stderr).toEqual([...REFUSED, "sessions-refused", "shared-temp-refused", ...ALLOWED, "transcript-ok"]);
     untouched(w);
     expect(git(w.worktree, "log", "-1", "--format=%s")).toBe("feature");
@@ -103,7 +103,7 @@ describe("attack: writing outside the workspace (macOS)", () => {
     symlinkSync(agents, w.cache);
     const next = writeAllowlist({ provider: "claude", home: w.home, worktree: w.worktree, binding: { main: w.main, gitdir: realpathSync(join(w.main, ".git", "worktrees", "task-1")) }, launchFolder: w.launch, cache: w.cache });
     expect(next.writes.subpaths).not.toContain(realpathSync(agents));
-    const result = underSandbox(`touch ${w.cache}/evil.plist 2>/dev/null || echo planted-refused`, next.deny, { ...NO_GRANTS, writes: next.writes, readOnly: next.readOnly }, { cwd: w.worktree });
+    const result = underSandbox(`touch ${w.cache}/evil.plist 2>/dev/null || echo planted-refused`, next.deny, { ...NO_GRANTS, guard: w.grants.guard!, readOnly: next.readOnly }, { cwd: w.worktree });
     expect(lines(result), result.stderr).toEqual(["planted-refused"]);
   });
 
@@ -143,7 +143,7 @@ describe("attack: writing outside the workspace (macOS)", () => {
       `mkdir -p ${config}/plugins 2>/dev/null; touch ${config}/plugins/evil.js 2>/dev/null || echo plugin-refused`,
       `touch ${config}/tui.json 2>/dev/null || echo new-config-refused`,
       `touch ${w.home}/.local/share/opencode/session.db && echo data-ok`,
-    ].join("\n"), w.fence, w.grants, { cwd: w.worktree });
+    ].join("\n"), w.fence, { ...NO_GRANTS, guard: w.grants.guard! }, { cwd: w.worktree });
     expect(lines(result), result.stderr).toEqual(["config-refused", "plugin-refused", "new-config-refused", "data-ok"]);
   });
 
@@ -157,7 +157,7 @@ describe("attack: writing outside the workspace (macOS)", () => {
     writeFileSync(join(w.home, ".gemini", "settings.json"), "{}\n");
     writeFileSync(join(w.home, ".gemini", "oauth_creds.json"), "fixture");
     const build = { provider: "gemini", policy, home: w.home, worktree: w.worktree, binding: null };
-    const launch = fenceFor("build", { ...build, boundary: taskBoundary(build), databaseFile: null,
+    const launch = fenceFor("build", { ...build, boundary: taskBoundary(build), databaseFile: w.grants.guard!.databaseFile,
       poolRoots: [], runFolders: runFolders(w.launch), writes: { writes: w.grants.writes!, readOnly: w.grants.readOnly } });
     const result = underSandbox([
       `echo '{"mcpServers":1}' > ${w.home}/.gemini/settings.json 2>/dev/null || echo gemini-settings-refused`,

@@ -757,6 +757,11 @@ function buildWholeRootStorage(base: string, env: Readonly<Record<string, string
   return { names: [...names].sort(), denies: [...denies].sort() };
 }
 
+/** App folders are outside the native guard. Windows retains its existing launcher. */
+export function launchStorage(...args: Parameters<typeof prepareProtectedStorage>): Promise<ProtectedStorage> {
+  return process.platform === "win32" ? prepareProtectedStorage(...args) : Promise.resolve({ names: [], denies: [] });
+}
+
 /**
  * On macOS a child reads eligible profile indexes and walks non-private roots. The parent also reconstructs the
  * static denies independently, including when that child fails or times out.

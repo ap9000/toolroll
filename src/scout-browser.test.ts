@@ -9,11 +9,12 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
 import { readReportImage, scoutBrowserLaunch, scoutProxyEnv } from "./scout.js";
 import { startScoutProxy, type ScoutProxy } from "./scout-net.js";
 import { installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn } from "./agent-fence.js";
@@ -105,8 +106,9 @@ describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (
   test("a scout inside the fence opens a public page and saves its screenshot in the image folder", async () => {
     if (server === null) throw new Error("the browser did not start");
     const secret = mkdtempSync(join(root, "fenced-"));
-    // The scout's own MCP client, as a fenced process: the browser's loopback port is the only address it reaches
-    // without the proxy.
+    const databaseFile = join(root, "state", "orders.db");
+    mkdirSync(join(root, "state"));
+    writeFileSync(databaseFile, "private");
     const client = join(root, "client.mts");
     writeFileSync(client, `
       import { openSession } from ${JSON.stringify(resolve("src/scout-browser.ts"))};
@@ -122,14 +124,15 @@ describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (
       await session.close();
       console.log(JSON.stringify(steps.map(step => step.ok ? "ok" : step.reason)));
     `);
-    // Node with tsx's loader, not the tsx command: that one opens a unix socket to relay signals, which the Linux
-    // fence (the sandbox runtime's seccomp filter) refuses.
-    const loader = pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href;
-    let { file, args, env: added } = { file: process.execPath, args: ["--import", loader, client, server.url, secret], env: {} as Record<string, string> };
-    if (macosFenceAvailable() || linuxFenceAvailable()) ({ file, args, env: added } = sandboxedSpawn(file, args, [secret], installDenied(NO_GRANTS, process.cwd(), homedir())));
+    // The guard hides Toolroll's installed code and loaders. Give the test client its own copy.
+    const bundled = join(root, "client.mjs");
+    await build({ entryPoints: [client], bundle: true, platform: "node", format: "esm", outfile: bundled });
+    copyFileSync(PLAYWRIGHT_MCP_CONFIG_PATH, join(root, "chrome-launch-config.json"));
+    let { file, args, env: added } = { file: process.execPath, args: [bundled, server.url, secret], env: {} as Record<string, string> };
+    if (macosFenceAvailable() || linuxFenceAvailable()) ({ file, args, env: added } = sandboxedSpawn(file, args, [secret], installDenied({ ...NO_GRANTS, guard: { databaseFile, hidden: [secret] } }, process.cwd(), homedir())));
     const env = { ...process.env, ...scoutProxyEnv(proxy.url, server.url), ...added };
     const output = await new Promise<string>((done, fail) => {
-      const child = spawn(file, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(file, args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
       let text = "";
       let errors = "";
       child.stdout.on("data", chunk => { text += String(chunk); });

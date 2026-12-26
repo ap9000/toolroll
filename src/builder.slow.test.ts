@@ -61,7 +61,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { cpSync, existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdtempSync, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
@@ -3453,24 +3453,49 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     ...over,
   });
 
-  beforeEach(() => {
-    store = allowWhereUnfenced(openStore(":memory:"));
+  function prepareProof(repo: string, database: string) {
+    store = allowWhereUnfenced(openStore(database));
     store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
     store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
     store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
     approverToken = bootstrapApprover(store);
     store.createTask({ id: "t-1", title: "the work" }, T0);
     taskRef = store.refFor("built-in", "t-1").id;
-    register(store, { name: "builder-1", host: "h", capacity: 9, repos: [REPO], now: T0, newToken: () => tok("builder-1") });
-    store.placeTask(taskRef, REPO);
+    register(store, { name: "builder-1", host: "h", capacity: 9, repos: [repo], now: T0, newToken: () => tok("builder-1") });
+    store.placeTask(taskRef, repo);
     store.saveWorktree({
-      path: wt, repo: REPO, branch: "feat/a", runner: "builder-1", taskRef,
+      path: wt, repo, branch: "feat/a", runner: "builder-1", taskRef,
       createdAt: T0.toISOString(), leasedAt: T0.toISOString(), releasedAt: null, verified: true,
     });
     agentCalls.length = 0;
-  });
+  }
+  beforeEach(() => prepareProof(REPO, ":memory:"));
 
-  afterEach(() => { everySettledCheckHasFacts(store); store.close(); });
+  // These two examples run a real command. Give the guard a real state folder
+  // and a linked checkout whose Git binding can be verified.
+  let proofRoot: string | undefined;
+  function checkedProof(command: "true" | "false") {
+    store.close();
+    // Registration canonicalizes the repo. Place the task and checkout under that same name.
+    const repo = realpathSync(wt);
+    proofRoot = repo;
+    const git = gitIn(repo);
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "fixture");
+    wt = join2(repo, "checkout");
+    git("worktree", "add", "-q", "-b", "feat/a", wt);
+    prepareProof(repo, join2(repo, "state", "orders.db"));
+    expect(claimIt()).toMatchObject({ ok: true });
+    approveScope();
+    store.setVerifyCommand({ repo, command: `echo started && ${command}`, timeoutMs: 5_000, approvedBy: "alex" }, T0);
+  }
+
+  afterEach(() => {
+    everySettledCheckHasFacts(store);
+    store.close();
+    if (proofRoot) rmSync(proofRoot, { recursive: true, force: true });
+    proofRoot = undefined;
+  });
 
   const approveScope = (goal = "add a guard on the payout path") => {
     propose(store, { taskId: "t-1", goal, now: T0 });
@@ -3842,14 +3867,13 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   });
 
   test("a sound proof, an approved verify command that passes: verified, and the check-log is captured", async () => {
-    claimIt();
-    approveScope();
-    store.setVerifyCommand({ repo: REPO, command: "true", timeoutMs: 5_000, approvedBy: "alex" }, T0);
+    checkedProof("true");
     const req = request({ agent: agentWithProof(soundProof) });
 
     const result = await build(store, req);
 
     expect(result).toMatchObject({ ok: true, committed: true });
+    expect(checkLogFor(req.runId as number)).toMatch(/^started\r?$/m);
     expect(store.proofVerdictFor(req.runId as number)).toMatchObject({ verdict: "verified" });
     expect(store.artifactsFor(req.runId as number).map(one => one.kind)).toContain("check-log");
     expect(store.runCheckFor(req.runId as number)).toEqual({
@@ -3911,14 +3935,14 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   });
 
   test("a sound proof, an approved verify command that fails: refuted, but the work still commits", async () => {
-    claimIt();
-    approveScope();
-    store.setVerifyCommand({ repo: REPO, command: "false", timeoutMs: 5_000, approvedBy: "alex" }, T0);
+    checkedProof("false");
     const req = request({ agent: agentWithProof(soundProof) });
 
     const result = await build(store, req);
 
     expect(result).toMatchObject({ ok: true, committed: true });
+    // A rejected launch also exits with 1. Only the approved command prints this line.
+    expect(checkLogFor(req.runId as number)).toMatch(/^started\r?$/m);
     expect(store.proofVerdictFor(req.runId as number)).toMatchObject({ verdict: "refuted" });
     expect(store.runCheckFor(req.runId as number)).toEqual({
       status: "failed",

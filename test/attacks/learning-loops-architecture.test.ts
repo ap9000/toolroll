@@ -142,7 +142,8 @@ describe("pins: nested and strict", () => {
     expect(problem("export const = ;", ORIGINAL)).toContain("pinned strictly");
     expect(problem(null, null)).toBeNull();
     // A non-strict pin the base can't resolve is skipped, as today.
-    expect(evalHookProblem(bytes({ "src/builder.ts": ORIGINAL }), bytes({ "src/builder.ts": "export {};\n" }), [], [{ ...PIN[0]!, strict: undefined } as EvalPinned])).toBeNull();
+    const { strict: _strict, ...optional } = PIN[0]!;
+    expect(evalHookProblem(bytes({ "src/builder.ts": ORIGINAL }), bytes({ "src/builder.ts": "export {};\n" }), [], [optional])).toBeNull();
   });
 
   test("a hook inside the nested function: the call must stay there, bound to its module", () => {

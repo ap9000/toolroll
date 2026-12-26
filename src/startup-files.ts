@@ -1,0 +1,63 @@
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { PI_AGENT } from "./acp-agents.js";
+
+/** Names that run code or reconfigure tools for whoever opens the project next: files that can persist when made
+ * after a launch starts (`.envrc`, package-manager and Claude settings). */
+export const PROTECTED_FILES: readonly string[] = [".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".ripgreprc", ".mcp.json",
+  ".envrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".claude/settings.json", ".claude/settings.local.json", ".git/config"];
+/** Folders protected whole, wherever they are (the runtime's dangerous directories, with Git's hooks). */
+export const PROTECTED_DIRS: readonly string[] = [".vscode", ".idea", ".claude/commands", ".claude/agents", ".git/hooks"];
+
+/** The home folder's own persistence points beyond the protected names (login items, systemd user units and autostart,
+ * Git's, gh's, pip's and fish's configuration, the shells' other startup files, SSH and GnuPG, and the folders on a
+ * login PATH). Under `.config/` each also stands under $XDG_CONFIG_HOME. */
+export const HOME_PERSISTENCE: readonly string[] = ["Library/LaunchAgents", ".config/systemd/user", ".config/autostart", ".config/git", ".config/gh", ".config/pip",
+  ".config/fish", ".pip", ".zshenv", ".zlogin", ".bash_login", ".ssh", ".gnupg", ".local/bin", "bin"];
+/** Startup files only the guard names: sourced at sign-in or sign-out, or by a Linux desktop session. */
+const MORE_STARTUP: readonly string[] = [".bash_logout", ".zlogout", ".pam_environment", ".xprofile", ".xsessionrc", ".xinitrc", ".xsession", ".local/share/systemd/user"];
+/** Settings that make an agent's next start run something (hooks, tool servers, extensions). Held whichever agent starts:
+ * builds and chats have settings of their own. Claude alone must save its account, in the file that also names its tool servers. */
+const AGENT_STARTUP: readonly string[] = [".config/opencode", ".codex/config.toml", ".codex/hooks.json", ".gemini/settings.json", ".gemini/extensions", ...PI_AGENT.home];
+const CLAUDE_ACCOUNT = ".claude.json";
+/** Codex builds and chats sign in with a copy. Only a terminal the person opened renews the original. */
+const CODEX_ACCOUNT = ".codex/auth.json";
+
+/** `path` as it resolves now: through every link above it (and at it), however much of it exists. */
+export function resolvedPath(path: string): string {
+  let head = path;
+  const rest: string[] = [];
+  while (head !== dirname(head)) {
+    try { return join(realpathSync(head), ...rest.reverse()); } catch { rest.push(basename(head)); head = dirname(head); }
+  }
+  return path;
+}
+
+/** Every name a write could change `path` through: each link on the way to it, one part at a time, and where it leads. */
+function namesOf(path: string): string[] {
+  const names: string[] = [];
+  let at = "/", rest = path.split("/").filter(Boolean);
+  for (let links = 0; rest.length > 0;) {
+    const part = rest.shift()!;
+    if (part === "..") { at = dirname(at); continue; }
+    if (part === ".") continue;
+    const next = join(at, part);
+    let to: string | null = null;
+    try { if (lstatSync(next).isSymbolicLink()) to = readlinkSync(next); } catch { /* absent */ }
+    if (to === null) { at = next; continue; }
+    if (++links > 40) throw new Error("Too many links in " + path);
+    names.push(next);
+    if (isAbsolute(to)) at = "/";
+    rest = [...to.split("/").filter(Boolean), ...rest];
+  }
+  return [...names, at];
+}
+
+/** What runs for the person after a launch ends, so no launch writes it. `agent` is the one starting. */
+export function startupFiles(home: string, config: string, agent: string | null, personal = false): string[] {
+  const inHome = (name: string) => !name.startsWith(".git/");
+  const names = [...PROTECTED_FILES.filter(inHome), ...PROTECTED_DIRS.filter(inHome), ...HOME_PERSISTENCE, ...MORE_STARTUP,
+    ...AGENT_STARTUP, ...(agent === "claude" ? [] : [CLAUDE_ACCOUNT]), ...(agent === "codex" && personal ? [] : [CODEX_ACCOUNT])];
+  const paths = names.flatMap(name => [join(home, name), ...(name.startsWith(".config/") && isAbsolute(config) ? [join(config, name.slice(".config/".length))] : [])]);
+  return [...new Set(paths.flatMap(namesOf))].sort();
+}

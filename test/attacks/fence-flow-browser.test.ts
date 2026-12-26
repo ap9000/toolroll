@@ -10,19 +10,19 @@
  * kinds get none of it. Native probes: python3 (ctypes bootstrap_check_in), and Playwright's cached headless shell for
  * the real launch; each skipped, with its reason, where it isn't installed.
  */
+import { onLaunchPlatform } from "../launch-platform.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { fenceFor, runFolders, serverGrantsOf, srtTermsOf, taskBoundary, trustedWorktreeBinding, type FenceKind } from "../../src/agent-fence.js";
+import { fenceFor, runFolders, serverGrantsOf, taskBoundary, trustedWorktreeBinding, type FenceKind } from "../../src/agent-fence.js";
 import { run as exec } from "../../src/exec.js";
 import { browserApprovalDigest, browserStanding, browserTermsOf, revokeFlowBrowser, signFlowBrowser } from "../../src/flow-browser.js";
 import { saveScript } from "../../src/flow-scripts.js";
 import { runFlowSteps, type StepIo } from "../../src/flow-steps.js";
 import { flowFromSteps, flowTerms, validateFlowDefinition } from "../../src/flows.js";
-import { SEATBELT_CHROMIUM, srtMacosCommand } from "../../src/sandbox-runtime.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, type Store } from "../../src/store.js";
 import { git, needs, repository, seatbelt, useScratch, write } from "./harness.js";
@@ -74,14 +74,9 @@ describe("attack: Chromium from a flow's script zone", () => {
     // The same rule text, and nothing else differs from an unapproved flow launch.
     const { browser: _b, ...rest } = approved.fenceGrants;
     expect(rest).toEqual(flowFence("flow", false).fenceGrants);
-    const command = (one: ReturnType<typeof flowFence>) => srtMacosCommand("/usr/bin/true", [], srtTermsOf(one.fence, one.fenceGrants), root);
-    expect(command(approved).includes(SEATBELT_CHROMIUM)).toBe(true);
-    expect(command(check).includes(SEATBELT_CHROMIUM)).toBe(true);
-    expect(command(flowFence("flow", false)).includes(SEATBELT_CHROMIUM)).toBe(false);
     // Asking is not enough for any other kind: builds, commands and tool servers ignore it; a check has it either way.
     for (const kind of ["build", "command", "tool-server"] as const) {
       expect(flowFence(kind, true).fenceGrants.browser, kind).toBeUndefined();
-      expect(command(flowFence(kind, true)).includes(SEATBELT_CHROMIUM), kind).toBe(false);
     }
     expect(flowFence("check", true).fenceGrants).toEqual(check.fenceGrants);
     expect(serverGrantsOf(approved.fenceGrants).browser).toBeUndefined();
@@ -292,7 +287,7 @@ catch (e) { console.log("browser:failed " + String(e.message).split("\\n")[0]); 
 });
 
 describe("attack: browser approval at the moment of each spawn", () => {
-  test("a spawn retried after the approval was revoked is refused (beforeSpawn), with the browser rule never used", async () => {
+  test.each([true, false])("a spawn retried after the approval was revoked is refused (beforeSpawn), guard available: %s", async available => {
     save("journeys", "echo ran");
     const flow = flowOf([{ id: "run", script: "journeys", browser: true }]);
     expect(signFlowBrowser(store, { flow, signer: "alex", proof: "password-now", sawDigest: digestNow(flow) }, T0).ok).toBe(true);
@@ -308,7 +303,10 @@ describe("attack: browser approval at the moment of each spawn", () => {
       asked.push(before());
       return { code: 1, stdout: "", stderr: "the attempt stopped before this process could spawn", timedOut: false } as never;
     };
-    await runFlowSteps(store, repo, at(1), { ...stepIo(), shell, fenceAvailable: () => false });
+    const attempt = () => runFlowSteps(store, repo, at(1), { ...stepIo(), shell, fenceAvailable: () => available });
+    // Exercise both the guarded path and the Windows opt-in. The shell above never starts a process.
+    if (available) await attempt();
+    else await onLaunchPlatform("win32", attempt);
     expect(asked).toEqual([true, false]);
     expect(outcome(id).output).not.toContain("ran");
   });

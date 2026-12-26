@@ -75,7 +75,9 @@ test("the CLI: shows the level; only an instance operator with a password widens
   expect(await run(["unsandboxed", "--repo", REPO, "--as", "alex", "--token", "wrong", "--json"])).toBe(EXIT.refused);
   expect(store.projectCheckAccess(REPO)).toBe("sandboxed");
 
-  expect(await run(["unsandboxed", "--repo", REPO, ...as("alex"), "--json"])).toBe(EXIT.ok);
+  expect(await run(["unsandboxed", "--repo", REPO, ...as("alex"), "--json"])).toBe(EXIT.refused);
+  expect(store.projectCheckAccess(REPO)).toBe("sandboxed");
+  expect(await run(["unsandboxed", "--repo", REPO, ...as("alex"), "--json"], "win32")).toBe(EXIT.ok);
   expect(payload()).toMatchObject({ ok: true, before: "sandboxed", checkAccess: "unsandboxed" });
   expect(store.projectCheckAccess(REPO)).toBe("unsandboxed");
 
@@ -91,14 +93,19 @@ test("the CLI: shows the level; only an instance operator with a password widens
 
 test("the CLI says what a wider level means before anyone relies on it", async () => {
   store.setProjectCheckAccess(REPO, "unsandboxed", "alex", new Date(), { may: "widen" });
-  expect(await run(["--repo", REPO])).toBe(EXIT.ok);
+  expect(await run(["--repo", REPO], "win32")).toBe(EXIT.ok);
   expect(lines.join("\n")).toMatch(/not sandboxed[\s\S]*full access to this machine/);
 });
 
 test("the write compares again: a narrowing authority never widens, whatever changed while it was proved", () => {
-  // An operator widened to unsandboxed; an approver's pending narrowing to sign-ins still narrows.
+  // A legacy unrestricted check never authorized passing credentials to a command.
   expect(store.setProjectCheckAccess(REPO, "unsandboxed", "alex", new Date(), { may: "widen" })).toEqual({ before: "sandboxed", after: "unsandboxed" });
-  expect(store.setProjectCheckAccess(REPO, "sign-ins", "sam", new Date(), { may: "narrow" })).toEqual({ before: "unsandboxed", after: "sign-ins" });
+  if (process.platform === "win32") {
+    expect(store.setProjectCheckAccess(REPO, "sign-ins", "sam", new Date(), { may: "narrow" })).toEqual({ before: "unsandboxed", after: "sign-ins" });
+  } else {
+    expect(store.setProjectCheckAccess(REPO, "sign-ins", "sam", new Date(), { may: "narrow" })).toBeNull();
+    expect(store.setProjectCheckAccess(REPO, "sign-ins", "alex", new Date(), { may: "widen" })).toEqual({ before: "unsandboxed", after: "sign-ins" });
+  }
   // Meanwhile someone narrowed to sandboxed: the same narrowing authority asking for sign-ins would now widen. Refused.
   expect(store.setProjectCheckAccess(REPO, "sandboxed", "alex", new Date(), { may: "narrow" })).toEqual({ before: "sign-ins", after: "sandboxed" });
   expect(store.setProjectCheckAccess(REPO, "sign-ins", "sam", new Date(), { may: "narrow" })).toBeNull();
@@ -123,7 +130,7 @@ describe("sealing (v132): the level is part of what is approved", () => {
     const wide = file("t-wide");
     expect(wide.profile?.checkAccess).toBe("unsandboxed");
     // Checks past the sandbox are a risk: said in the open; sandboxed checks are a usual setting.
-    expect(describeScope(wide).join("\n")).toMatch(/^ {2}Note {9}Project checks: not sandboxed\.$/m);
+    expect(describeScope(wide).join("\n")).toMatch(process.platform === "win32" ? /^ {2}Note {9}Project checks: not sandboxed\.$/m : /Project checks can use this computer and the network/);
     expect(describeScope(narrow).join("\n")).not.toMatch(/Note .*Project checks/);
     // The same words under the other level are another digest: an approval of one is never an approval of the other.
     store.setProjectCheckAccess(REPO, "sandboxed", "alex", new Date(), { may: "narrow" });
@@ -312,14 +319,18 @@ describe("sign-ins: on wherever the OS fence is (0.9.70, sandbox parity C10: the
     expect(payload()).toMatchObject({ checkAccess: "sign-ins" });
     expect(payload().runsAs).toBeUndefined();
     store.setUnfencedAgentsAllowed(true, "alex", new Date());
-    expect(await run(["--repo", REPO, "--json"], "linux", none)).toBe(EXIT.ok);
+    expect(await run(["--repo", REPO, "--json"], "win32", none)).toBe(EXIT.ok);
     expect(payload()).toMatchObject({ checkAccess: "sign-ins", runsAs: "unsandboxed" });
-    expect(await run(["--repo", REPO], "linux", none)).toBe(EXIT.ok);
+    expect(await run(["--repo", REPO], "win32", none)).toBe(EXIT.ok);
     expect(lines.join("\n")).toMatch(/this machine can't sandbox checks, so they run without a sandbox/);
     expect(lines.join("\n")).not.toMatch(/run sandboxed/);
-    // A sandboxed project on a Mac with no sandbox likewise.
+    // Mac and Linux must refuse without the guard even if the old opt-in is still set.
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(await run(["--repo", REPO, "--json"], platform, none)).toBe(EXIT.ok);
+      expect(payload().runsAs).toBeUndefined();
+    }
     store.setProjectCheckAccess(REPO, "sandboxed", "alex", new Date(), { may: "narrow" });
-    expect(await run(["--repo", REPO, "--json"], "darwin", none)).toBe(EXIT.ok);
+    expect(await run(["--repo", REPO, "--json"], "win32", none)).toBe(EXIT.ok);
     expect(payload()).toMatchObject({ checkAccess: "sandboxed", runsAs: "unsandboxed" });
     // With a fence, nothing extra is said.
     expect(await run(["--repo", REPO, "--json"], "darwin")).toBe(EXIT.ok);

@@ -109,7 +109,7 @@ function scoutBrowser(url: string): Record<string, unknown> {
 const PROXY_BYPASS_ENV: readonly string[] = ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"];
 
 /** The scout's environment while its proxy runs (review 827): web fetch and the provider's own traffic go through
- * the same public-web-only proxy as its browser, so only public addresses (and the project's demo) are reachable.
+ * the same proxy as its browser when clients honor these variables. Direct connections remain possible.
  * The direct addresses are its own browser's port, when it has one (review 828), and an app on this computer it
  * reads (`local`: Figma's desktop server): the proxy refuses loopback. */
 export function scoutProxyEnv(proxy: string, browserUrl: string | null = null, local: readonly string[] = []): Record<string, string> {
@@ -330,15 +330,18 @@ export async function scout(store: Store, request: ScoutRequest): Promise<ScoutO
     return { ok: false, kind: "failure", reason: "provider-unsupported", message: `${ownSignInOf(request.provider).name} builds and repairs only — research needs claude, codex or gemini` };
   }
   const made = request.outputDir === undefined ? mkdtempSync(join(tmpdir(), "toolroll-scout-")) : null;
+  let handoff: string | undefined;
   try {
-    return await scoutWith(store, request, made ?? request.outputDir!);
+    if (request.agent === undefined && process.platform !== "win32") handoff = realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-scout-")));
+    return await scoutWith(store, request, made ?? request.outputDir!, handoff);
   } finally {
     // The verified images are evidence by now; what is left here is never read again.
     if (made !== null) rmSync(made, { recursive: true, force: true });
+    if (handoff) rmSync(handoff, { recursive: true, force: true });
   }
 }
 
-async function scoutWith(store: Store, request: ScoutRequest, outputDir: string): Promise<ScoutOutcome> {
+async function scoutWith(store: Store, request: ScoutRequest, outputDir: string, handoff?: string): Promise<ScoutOutcome> {
   const {
     taskId,
     taskRef,
@@ -355,7 +358,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   // a frozen view of the repository's config and info (teardown-git.ts checkoutGit); an injected runner is used as given.
   const git = givenGit === run ? checkoutGit(run, "build", { repo: store.getWorktree(worktree)?.repo ?? null }) : givenGit;
 
+  const output = handoff ?? worktree;
+  const outputPath = (name: string) => handoff ? join(handoff, name) : name;
   const controls = {
+    ...(handoff ? { extraWritable: [handoff] } : {}),
     ...(request.shouldHandoff && { shouldHandoff: request.shouldHandoff }),
     ...(request.shouldStop && { shouldStop: request.shouldStop }),
   };
@@ -446,9 +452,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
     if (!wrotePlanFile && touchesPlanFile(event)) wrotePlanFile = true;
     liveLog?.observe(event);
   };
-  // Every scout runs behind its public-web-only proxy (reviews 826, 827): its browser, when this install has one,
-  // and its web fetch both go through it. A proxy that cannot start leaves the scout without the web, reading only
-  // the checkout, never with an unfiltered one.
+  // Without the address-checking proxy, omit the browser and web tools.
   // The pinned browser in Toolroll's helpers folder, run under its launch contract (scout-browser.ts); none where the
   // plane has no state folder.
   const database = store.databaseFile();
@@ -472,7 +476,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   let invoked;
   try {
     if (stopRequestedFor(store, request.runId, request.shouldStop)) {
-      cleanup(worktree, [mailbox, reportFile]);
+      cleanup(output, [mailbox, reportFile]);
       return stoppedOutcome();
     }
     proxy = await startScoutProxy({ demoUrl }).catch(() => null);
@@ -502,7 +506,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       { provider: request.provider ?? "claude", model: request.model ?? null },
       {
         phase: "plan",
-        brief: (pickedUp === null ? "" : PICK_UP_NOTE) + projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, mailbox, reportFile, request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId), {
+        brief: (pickedUp === null ? "" : PICK_UP_NOTE) + projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, outputPath(mailbox), outputPath(reportFile), request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId), {
           idleTimeoutMs: timeoutMs,
           ...((request.provider ?? "claude") === "claude" ? { maxTurns } : {}),
           ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
@@ -530,9 +534,8 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         idleTimeoutMs: timeoutMs,
         omitEnv: [...AGENT_ENV_DENYLIST, ...(proxy === null ? [] : PROXY_BYPASS_ENV.filter(name => !(name in proxyEnv)))],
         ...(proxy === null ? {} : { env: proxyEnv }),
-        // The scout reaches the web only through its own public-web proxy and its browser (egress.ts LaunchNetwork
-        // `via`): those ports are all its fence leaves open. With no proxy it reaches its provider alone.
-        ...(proxy === null ? {} : { network: { via: [portOf(proxy.url), ...(browserServer === null ? [] : [portOf(browserServer.url)])] } }),
+        // The proxy checks addresses for the browser and clients that use it.
+        ...(process.platform !== "win32" || proxy === null ? {} : { network: { via: [portOf(proxy.url), ...(browserServer === null ? [] : [portOf(browserServer.url)])] } }),
         skills: projectSkills,
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
@@ -541,8 +544,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         onStreamEvent: observe,
       },
     );
-    // The run says which exception its browser ran under: Chrome's own sandbox, not Toolroll's fence (recorded after the
-    // gateway, whose tool record would replace it).
+    // Record this after the gateway, whose tool record would replace it.
     if (browserServer !== null) store.recordRunBrowser(request.runId, { containment: browserCheck.SCOUT_BROWSER_CONTAINMENT, tool: browserCheck.SCOUT_BROWSER_PACKAGE }, new Date());
   } finally {
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
@@ -609,7 +611,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       message: `HEAD moved from ${baseRevision.slice(0, 12)} — a scout never commits; nothing it wrote is ingested`,
     };
   }
-  const proof = await proveTreeUntouched(git, worktree, { ignoredBefore, protocolFiles: [mailbox, reportFile], marker: LEASE_MARKER });
+  const proof = await proveTreeUntouched(git, worktree, { ignoredBefore, protocolFiles: handoff ? [] : [mailbox, reportFile], marker: LEASE_MARKER });
   if (!proof.ok && proof.reason === "git") {
     return { ok: false, kind: "failure", reason: "git", message: `could not read the tree state in ${worktree}` };
   }
@@ -629,14 +631,14 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   // lets the session write its own plan file), read only from the
   // schema-validated field, never prose; then the report file — codex's
   // only channel, and the fallback when the structured payload is invalid.
-  const asked = readMailbox(join(worktree, mailbox));
+  const asked = readMailbox(join(output, mailbox));
   const handback = structured ? structuredHandback(result.structuredOutput ?? null) : null;
   if (asked.ok || handback?.kind === "question") {
     const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.raw : "", "utf8");
     const parsed = parseAsked(store, taskId, raw.toString("utf8"));
     // An invalid structured question still yields to a valid report file.
-    const filed = !parsed.ok && !asked.ok ? readReportFile(worktree, reportFile)?.parsed ?? null : null;
-    cleanup(worktree, [mailbox, reportFile]);
+    const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile)?.parsed ?? null : null;
+    cleanup(output, [mailbox, reportFile]);
     if (filed?.ok === true) return deliver(filed.report);
     const payloadArtifact = storeEvidence(store, root, request.runId, "park-payload", "park-payload.json", raw, asked.ok ? "scout mailbox (verified tree)" : "scout structured output (verified tree)", clock());
     if (!parsed.ok) {
@@ -652,9 +654,9 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   }
 
   const fromStructured = handback?.kind === "report" ? parseReport(handback.raw) : null;
-  const fileRead = fromStructured?.ok === true ? null : readReportFile(worktree, reportFile);
+  const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile);
   const filed = fileRead?.parsed ?? null;
-  cleanup(worktree, [mailbox, reportFile]);
+  cleanup(output, [mailbox, reportFile]);
   // The report as written, for a shorten turn and for keeping it whole.
   const structuredRaw = handback?.kind === "report" ? handback.raw : null;
   const written = fromStructured?.ok === true ? structuredRaw : fileRead !== null ? fileRead.raw : structuredRaw;
@@ -715,7 +717,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         { provider, model: request.model ?? null },
         {
           phase: "plan",
-          brief: shortenReportBrief(over, reportFile, structured),
+          brief: shortenReportBrief(over, outputPath(reportFile), structured),
           maxTurns: 4,
           permissionMode: request.permissionMode ?? "dontAsk",
           allowedTools: [],
@@ -728,17 +730,17 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       );
       if (spoken.kind === "refused" || spoken.outcome.timedOut || spoken.outcome.code !== 0 || !heartbeat(store, request.leaseId, clock()).ok) return null;
       const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
-      const still = await proveTreeUntouched(git, worktree, { ignoredBefore: ignoredBefore!, protocolFiles: [mailbox, reportFile], marker: LEASE_MARKER });
+      const still = await proveTreeUntouched(git, worktree, { ignoredBefore: ignoredBefore!, protocolFiles: handoff ? [] : [mailbox, reportFile], marker: LEASE_MARKER });
       if (head.code !== 0 || head.stdout.trim() !== baseRevision || !still.ok) return null;
       const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null) : null;
       if (again?.kind === "report") return again.raw;
-      const file = readReportFile(worktree, reportFile);
+      const file = readReportFile(output, reportFile);
       return file === null ? null : file.raw;
     } catch (error) {
       if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
     } finally {
-      cleanup(worktree, [mailbox, reportFile]);
+      cleanup(output, [mailbox, reportFile]);
     }
   }
 

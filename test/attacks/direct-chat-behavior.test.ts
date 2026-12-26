@@ -1,3 +1,4 @@
+import { testChatGuard } from "../claude-chat.js";
 /**
  * Security attack tests for Direct Chat behavior fixes:
  * 1. Stdin prompt can't inject a second stream-json message (newlines, quotes, U+2028/U+2029).
@@ -91,7 +92,7 @@ describe("Direct Chat behavior attack suite", () => {
 
     // 2. End-to-end through real runChatTurn + /bin/sh gate + real node process reading raw stdin bytes.
     const root = tempDir("atk-stdin-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const capturePath = join(root, "stdin-raw.txt");
     const scriptPath = join(root, "fake-claude.mjs");
     const binPath = join(root, "claude");
@@ -127,7 +128,7 @@ describe("Direct Chat behavior attack suite", () => {
     const spec: ChatTurnSpec = {
       version: 1, provider: "claude", binary: binPath, model: "opus", effort: null, prompt: hostilePrompt,
       sessionId: null, capMicrousd: null, cwd: repo, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, secretEnv: [],
-      fence: null, network: null, socketRoots: [], temp: null, home: null,
+      ...testChatGuard(store, repo), socketRoots: [], temp: null, home: null,
       tools: { turnId, threadId, person: "alex", repo }, untrusted: [repo],
       databaseFile: store.databaseFile()!, stateRoot, owned: { temp: "", skills: null }, notice: null,
     };
@@ -169,7 +170,7 @@ describe("Direct Chat behavior attack suite", () => {
     }
 
     // Drive through real DirectChatHost log parsing + interrupting with Turn 2.
-    const root = tempDir("atk-bg-desc-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+    const root = tempDir("atk-bg-desc-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
     const custody = new ControlledCustody();
     custody.autoKillOnSigterm = true;
     const spawned: Array<{ args: string[]; logPath: string }> = [];
@@ -282,7 +283,7 @@ describe("Direct Chat behavior attack suite", () => {
 
   test("attack 4: Stop (SIGTERM) during Claude background work leaves no wrapper, claude, or background child process alive", async () => {
     const root = tempDir("atk-stop-bg-"), repo = makeGitRepo(root), stateRoot = join(root, "state");
-    const store = openStore(join(root, "state.db"));
+    const store = openStore(join(root, "state", "orders.db"));
     const pidsFile = join(root, "pids.json");
     const scriptPath = join(root, "fake-claude-bg.mjs");
     const binPath = join(root, "claude");
@@ -322,7 +323,7 @@ describe("Direct Chat behavior attack suite", () => {
     const spec: ChatTurnSpec = {
       version: 1, provider: "claude", binary: binPath, model: "opus", effort: null, prompt: "Run bg sleep",
       sessionId: null, capMicrousd: null, cwd: repo, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, secretEnv: [],
-      fence: null, network: null, socketRoots: [], temp: null, home: null,
+      ...testChatGuard(store, repo), socketRoots: [], temp: null, home: null,
       tools: { turnId, threadId, person: "alex", repo }, untrusted: [repo],
       databaseFile: store.databaseFile()!, stateRoot, owned: { temp: "", skills: null }, notice: null,
     };
@@ -381,7 +382,7 @@ describe("Direct Chat behavior attack suite", () => {
   test("attack 5: message queued after Stop cannot skip access checks when access is revoked before turn settles (host + HTTP)", async () => {
     // Part A: DirectChatHost level — revoking stillAllowed on EITHER pre-stop or post-stop part blocks auto-dispatch.
     {
-      const root = tempDir("atk-q-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db"));
+      const root = tempDir("atk-q-host-"), repo = makeGitRepo(root), store = openStore(join(root, "state", "orders.db"));
       const custody = new ControlledCustody();
       let spawns = 0;
       let pidSeq = 950;

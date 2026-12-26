@@ -21,7 +21,6 @@ import { CHECK_REPORT_CAPTURE, CheckBaselineUnverifiable } from "../../src/check
 import { verificationEvidence } from "../../src/verification-evidence.js";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 import * as installedScope from "../../src/scope.js";
 

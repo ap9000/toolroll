@@ -2,22 +2,23 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { insertFakeLaunch } from "./_test-kit.js";
 import * as fn from "./fence.js";
+import { directChatPostureOf } from "./providers.js";
 import * as gw from "./git-workspace.js";
 import { flexibleLaunch, holdLaunch, onLaunchStopped, realCustodyIO, watchLaunch, type CustodyIO, type ProcRow } from "./custody.js";
 import { FLEXIBLE_PROVEN, admitFlexibleTurn, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "./guards.js";
 import * as s from "./session.js";
-import { agentFence, PROTECTED_DIRS, PROTECTED_FILES, srtTermsOf } from "../agent-fence.js";
+import { agentFence, runFolders, PROTECTED_DIRS, PROTECTED_FILES } from "../agent-fence.js";
 import { startEgressProxy, type EgressProxy } from "../egress.js";
 import { identityFrom, projectGitIdentity, THREAD_IDENTITY } from "../git-identity.js";
 import { recordAppFolderCheck } from "../protected-storage.js";
 import { openStore } from "../store.js";
 import { removeStandInSignIn, standInSignIn } from "../../test/flexible-sign-in-kit.js";
 import { seedFlexibleTerms, tgit, threadWorld, tid, until, type ThreadWorld } from "../../test/flexible-thread-world.js";
+import { onLaunchPlatform } from "../../test/launch-platform.js";
 import { fakePid } from "../../test/fake-pid.js";
 
 vi.mock("./guards.js", async original => ({ ...await original<typeof import("./guards.js")>(), flexibleAvailable: () => true }));
@@ -46,31 +47,45 @@ describe("the thread fence's terms", () => {
     recordAppFolderCheck(world.store, { status: "complete", targets: [blocked] }, "alex", NOW);
     const perms = await permsFn({ repo: world.project, worktree: wt }); expect("config" in perms).toBe(true);
     if ("config" in perms) {
+      if (process.platform !== "win32") expect(perms.guard?.git).toBe(join(world.project, ".git"));
+      if (process.platform === "darwin") {
+        expect(perms.config["sandbox_mode"]).toBe("danger-full-access");
+        expect(perms.guard?.databaseFile).toBe(world.databaseFile);
+        return;
+      }
       expect(perms.config["default_permissions"]).toBe("standing-orders");
       expect(perms.config["permissions.standing-orders.extends"]).toBe(":workspace");
       const filesystem = perms.config["permissions.standing-orders.filesystem"] as Record<string, string>;
       expect(filesystem).toBeDefined();
-      expect(filesystem[blocked]).toBe(process.platform === "darwin" ? "deny" : undefined);
+      expect(filesystem[blocked]).toBeUndefined();
     }
   });
 
-  test("no keychain, proxy only, denies home credentials, state and sibling repos; writes only thread folders", async () => {
+  test("only Windows keeps the chat opt-in and still requires protection for Pi and OpenRouter", async () => {
+    fenceHere.off = true;
+    const plan = fn.directChatCliFence(world.store);
+    const attempt = (provider: fn.DirectChatCliProvider) => plan({ provider, stateRoot: world.state, repo: world.project,
+      clone: world.project, gitDir: join(world.project, ".git") });
+    expect(await onLaunchPlatform("win32", () => attempt("codex"))).toHaveProperty("problem");
+    world.store.setUnfencedAgentsAllowed(true, "operator", NOW);
+    for (const provider of ["codex", "claude"] as const) {
+      expect(await onLaunchPlatform("win32", () => attempt(provider))).toEqual({ unfenced: true });
+      expect(await onLaunchPlatform("win32", () => directChatPostureOf(provider))).toMatchObject({ sandboxed: false });
+      for (const platform of ["darwin", "linux"] as const) expect(await onLaunchPlatform(platform, () => attempt(provider))).toHaveProperty("problem");
+    }
+    for (const provider of ["pi", "openrouter"] as const) expect(await onLaunchPlatform("win32", () => attempt(provider))).toHaveProperty("problem");
+  });
+
+  test("the guard gives back only the current thread’s checkout and session folders", async () => {
     const { thread, paths } = await made(), fenced = fn.flexibleThreadFence(world.store, { id: thread.id, network: NETWORK, storage: STORAGE }); if (!fenced.ok) throw new Error(fenced.message);
-    const grants = fenced.launch.fenceGrants, terms = srtTermsOf(fenced.launch.fence, grants), home = realpathSync(homedir());
-    expect(grants.keychain).toBeUndefined(); expect(fenced.launch.confinement).toBe("required"); expect(terms.keychain).toBeUndefined();
-    expect(terms.network).toEqual({ kind: "proxy", httpPort: NETWORK.proxyPort, token: NETWORK.token, localServices: false, unixSockets: [] });
-    expect(terms.writeConfig.allowOnly).not.toContain("/tmp/claude"); expect(terms.writeConfig.allowOnly).not.toContain("/private/tmp/claude");
-    for (const p of [paths.repo, paths.tmp, paths.cache]) expect(terms.writeConfig.allowOnly).toContain(p);
-    expect(terms.writeConfig.allowOnly.some(p => p === "/" || p === paths.folder || p === paths.home || p.startsWith(world.project))).toBe(false);
-    for (const p of [join(paths.repo, ".git", "config"), join(paths.repo, ".git", "hooks"), join(paths.repo, ".git", "objects", "info", "alternates"), paths.home]) expect(terms.writeConfig.denyWithinAllow).toContain(p);
-    for (const n of [".ssh", ".aws", ".config/gh", ".git-credentials", ".netrc", ".docker/config.json", ".npmrc", ".kube", ".gnupg", ".claude", ".claude.json", ".codex", ".gemini"]) expect(terms.readConfig.denyOnly, n).toContain(join(home, n));
-    expect(fn.threadCredentialPaths(home)).toContain(join(home, ".pypirc"));
-    for (const p of [world.project, world.other, world.databaseFile, join(world.state, "threads"), world.state]) expect(terms.readConfig.denyOnly, p).toContain(p);
-    expect(terms.readConfig.allowWithinDeny).toContain(world.objects); expect(terms.readConfig.allowWithinDeny).not.toContain(join(world.project, ".git"));
-    for (const p of [paths.repo, paths.tmp, paths.cache, paths.home]) expect(terms.readConfig.allowWithinDeny).toContain(p);
-    expect(terms.readConfig.allowWithinDeny).not.toContain(paths.folder); expect(terms.writeConfig.denyWithinAllow).not.toContain(world.state);
-    for (const n of [...PROTECTED_FILES, ...PROTECTED_DIRS].filter(one => !one.startsWith(".git/"))) { expect(existsSync(join(paths.repo, n)), n).toBe(true); expect(terms.writeConfig.denyWithinAllow, n).toContain(join(paths.repo, n)); }
-    expect(terms.writeConfig.denyWithinAllow).toContain(join(paths.repo, ".git", "info", "exclude"));
+    expect(fenced.launch.confinement).toBe("required");
+    expect(fenced.launch.fenceGrants.guard).toEqual({
+      agent: null, cloneGit: join(paths.repo, ".git"), objects: realpathSync(join(world.project, ".git", "objects")),
+      settings: [join(paths.home, "settings.json"), ...gw.TOP_PROTECTED.map(({ name }) => join(paths.repo, name))],
+      databaseFile: world.databaseFile, checkout: paths.repo, session: [paths.tmp, paths.cache, paths.home],
+      git: null, evidenceRoot: null, inputs: [], readOnly: null, keychain: false, primary: realpathSync(world.project), runFolders: runFolders(null),
+    });
+    for (const name of [...PROTECTED_FILES, ...PROTECTED_DIRS].filter(one => !one.startsWith(".git/"))) expect(existsSync(join(paths.repo, name)), name).toBe(true);
   });
 
   test("protected placeholders stay clean and project files stay untouched; links at protected names refuse", async () => {
@@ -83,15 +98,11 @@ describe("the thread fence's terms", () => {
     expect(await gw.prepareFlexibleThread(world.store, { repo: world.project, base: "HEAD", by: "alex", now: NOW })).toMatchObject({ ok: false, reason: "setup-failed" });
   });
 
-  test("codex threads refused; threads folder symlinks/unwritable refused; provider credentials denied", async () => {
+  test("codex threads and linked or unwritable thread folders are refused", async () => {
     const { thread } = await made(); expect(fn.flexibleThreadCodexProfile(world.store, { id: thread.id, network: NETWORK, storage: STORAGE })).toMatchObject({ ok: false, reason: "codex-unsupported" });
     const home = realpathSync(homedir());
     for (const [n, text] of [[".claude.json", "{}"], [join(".claude", ".credentials.json"), "{}"], [join(".codex", "auth.json"), "{}"]] as const) { mkdirSync(join(home, n, ".."), { recursive: true }); writeFileSync(join(home, n), text); }
     const fenced = fn.flexibleThreadFence(world.store, { id: thread.id, network: NETWORK, storage: STORAGE }); if (!fenced.ok) throw new Error(fenced.message);
-    const terms = srtTermsOf(fenced.launch.fence, fenced.launch.fenceGrants);
-    for (const n of [".claude", ".claude.json", ".codex", ".gemini"]) expect(terms.readConfig.denyOnly, n).toContain(join(home, n));
-    for (const n of [".claude.json", join(".claude", ".credentials.json"), ".codex"]) expect(fenced.launch.fenceGrants.writeDenies, n).toContain(join(home, n));
-    expect(terms.writeConfig.allowOnly.some(p => p.startsWith(join(home, ".claude")))).toBe(false);
     const fresh = join(world.dir, "fresh-state"); mkdirSync(fresh);
     expect(agentFence({ databaseFile: join(fresh, "orders.db"), worktree: null, home: homedir() })).toContain(join(fresh, "threads")); expect(existsSync(join(fresh, "threads"))).toBe(true);
     if (process.getuid?.() !== 0) {
@@ -104,9 +115,6 @@ describe("the thread fence's terms", () => {
     expect(await gw.prepareFlexibleThread(world.store, { repo: world.project, base: "HEAD", by: "alex", now: NOW })).toMatchObject({ ok: false, reason: "setup-failed" }); expect(readdirSync(elsewhere)).toEqual([]);
   });
 
-  test.each([["no proxy port", { proxyPort: 0, token: "t" }], ["no proxy token", { proxyPort: 41_000, token: "" }]])("refused without proxy: %s", async (_n, network) => {
-    const { thread } = await made(); expect(fn.flexibleThreadFence(world.store, { id: thread.id, network, storage: STORAGE })).toMatchObject({ ok: false, reason: "network-required" });
-  });
 
   test.each([
     ["threads folder swapped with link", (_p: ReturnType<typeof gw.flexibleThreadPaths>, w: ThreadWorld) => { renameSync(join(w.state, "threads"), join(w.state, "threads-m")); symlinkSync(join(w.state, "threads-m"), join(w.state, "threads")); }],
@@ -180,13 +188,12 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     for (const one of sessionsOpen.splice(0)) { for (const t of one.threads.values()) await t.relay?.close(); one.catalog.close(); }
     world.store.close(); rmSync(world.dir, { recursive: true, force: true });
   });
-  const plantTerms = (caps: Partial<FlexibleTerms["caps"]> = {}) => { world.store.handle.prepare("DELETE FROM flexible_terms WHERE repo = ?").run(world.project); ({ digest } = seedFlexibleTerms(world.store, world.project, "pat", L_NOW, { network: world.store.projectNetwork(world.project).mode === "open" ? "open" : "confined", caps })); };
+  const plantTerms = (caps: Partial<FlexibleTerms["caps"]> = {}) => { world.store.handle.prepare("DELETE FROM flexible_terms WHERE repo = ?").run(world.project); ({ digest } = seedFlexibleTerms(world.store, world.project, "pat", L_NOW, { version: process.platform === "win32" ? 1 : 2, network: world.store.projectNetwork(world.project).mode === "open" ? "open" : "confined", caps })); };
   function counted(storage: () => Promise<{ names: string[]; denies: string[] }> = async () => STORAGE) {
     const asked: { hosts: readonly string[]; open?: true }[] = [], proxies: EgressProxy[] = [];
     const made = fn.createFlexibleLauncher(world.store, { storage, startProxy: async o => { asked.push(o); const p = await startEgressProxy(o); proxies.push(p); return p; } });
     if (!("prepare" in made)) throw new Error(made.message); launchers.push(made); return { launcher: made, asked, proxies };
   }
-  const listening = (port: number) => new Promise<boolean>(done => { const c = connect(port, "127.0.0.1", () => { c.destroy(); done(true); }); c.on("error", () => done(false)); });
   const liveLaunch = (offset: number) => {
     const launch = insertFakeLaunch(world.store, { id: tid(0xa0 + offset), thread: T1, pid: fakePid(offset), now: L_NOW });
     holdLaunch(launch, Object.assign(new EventEmitter(), { pid: fakePid(offset), exitCode: 0, signalCode: null, kill: () => false }) as unknown as ChildProcess);
@@ -194,7 +201,7 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
   };
 
   const fakeProxy = (close: () => Promise<void>) => ({ url: "http://run:x@127.0.0.1:1", secret: "x", port: 1, counts: () => ({ connections: 0, refused: 0, hosts: [], otherHosts: 0 }), close });
-  test("a flexible launch reads the app blocks saved since the launcher was created", async () => {
+  test("a retired app block does not change the guard", async () => {
     const made = fn.createFlexibleLauncher(world.store, { startProxy: async () => fakeProxy(async () => {}) });
     if (!("prepare" in made)) throw new Error(made.message);
     launchers.push(made);
@@ -202,28 +209,18 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     recordAppFolderCheck(world.store, { status: "complete", targets: [blocked] }, "pat", L_NOW);
     const prepared = await made.prepare({ id: T1, repo: world.project });
     if (!prepared.ok) throw new Error(prepared.message);
-    expect(prepared.storage.denies.includes(blocked)).toBe(process.platform === "darwin");
+    expect(prepared.storage.denies.includes(blocked)).toBe(false);
   });
 
   test("network modes, launcher start order, idempotent close, open network, and refusals", async () => {
     writeFileSync(join(world.project, "package.json"), "{}\n");
-    world.store.setProjectNetwork(world.project, { mode: "allowlist", hosts: ["api.example.com"], loopback: "any" }, "pat", L_NOW);
-    const confined = fn.flexibleThreadNetwork(world.store, world.project); expect(confined).toMatchObject({ mode: "allowlist", loopback: "proxy-only" }); if ("ok" in confined) return;
-    expect(confined.hosts).toContain("api.example.com"); expect(confined.hosts).toContain("registry.npmjs.org");
-    expect(confined.hosts.filter(h => /anthropic|openai|googleapis|openrouter/.test(h))).toEqual([]);
-    const order: string[] = [], { launcher, asked, proxies } = counted(async () => { order.push("storage"); return STORAGE; });
-    const prepared = await launcher.prepare({ id: T1, repo: world.project }); if (!prepared.ok) throw new Error(prepared.message);
-    order.push("proxy"); expect(order).toEqual(["storage", "proxy"]); expect(asked).toEqual([{ hosts: confined.hosts }]);
-    expect(prepared.network.proxyEnv["HTTPS_PROXY"]).toBe(proxies[0]!.url); expect(prepared.network.proxyEnv["NO_PROXY"]).toBe("");
-    expect(launcher.open()).toBe(1); expect(await listening(prepared.network.proxyPort)).toBe(true);
-    await prepared.network.close(); await prepared.network.close(); expect(launcher.open()).toBe(0); expect(await listening(prepared.network.proxyPort)).toBe(false);
-    world.store.setProjectNetwork(world.project, { mode: "open", hosts: [], loopback: "any" }, "pat", L_NOW);
-    const openNet = fn.flexibleThreadNetwork(world.store, world.project); expect(openNet).toEqual({ version: 1, mode: "open", hosts: [], loopback: "proxy-only" });
-    if (!("ok" in openNet)) expect(fn.flexibleNetworkDigest(openNet)).not.toBe(fn.flexibleNetworkDigest(confined));
-    expect((await launcher.prepare({ id: T1, repo: world.project })).ok).toBe(true); expect(asked.at(-1)).toEqual({ hosts: [], open: true });
+    const { launcher, asked } = counted();
+    const prepared = await launcher.prepare({ id: T1, repo: world.project });
+    expect(prepared).toMatchObject({ ok: true, network: { proxyEnv: {} } });
+    expect(asked).toEqual([]);
     const bad = counted(async () => { throw new Error("walk unfinished"); });
     expect(await bad.launcher.prepare({ id: T1, repo: world.project })).toMatchObject({ ok: false, reason: "storage" });
-    expect(await launcher.prepare({ id: T1, repo: world.project }, { network: fn.flexibleNetworkDigest(confined) })).toMatchObject({ ok: false, reason: "network-changed" });
+    expect(await launcher.prepare({ id: T1, repo: world.project }, { network: "obsolete" })).toMatchObject({ ok: false, reason: "network-changed" });
     await launcher.close(); expect(await launcher.prepare({ id: T1, repo: world.project })).toMatchObject({ ok: false, reason: "no-network" }); expect(bad.asked).toEqual([]);
   });
 
@@ -243,32 +240,33 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     expect(killed).toContain(stray);
   });
 
-  test("stop, crash, watchLaunch, and launcher.close close every proxy", async () => {
+  test("stop and watchLaunch settle the launch", async () => {
     const { launcher } = counted(), p1 = await launcher.prepare({ id: T1, repo: world.project }); if (!p1.ok) throw new Error(p1.message);
     const l1 = liveLaunch(1); onLaunchStopped(l1, p1.network.close);
     expect(await fn.stopFlexibleThreadAgent(world.store, { id: T1, reason: "the person stopped it", clock: () => L_NOW, io })).toMatchObject({ ok: true, launch: l1 });
-    expect(flexibleLaunch(world.store, l1)?.state).toBe("exited"); expect(await listening(p1.network.proxyPort)).toBe(false);
+    expect(flexibleLaunch(world.store, l1)?.state).toBe("exited");
     const p2 = await launcher.prepare({ id: T1, repo: world.project }); if (!p2.ok) throw new Error(p2.message);
     const l2 = liveLaunch(2); onLaunchStopped(l2, p2.network.close);
     const stopW = watchLaunch(world.store, l2, join(world.state, "threads", T1), io, 20);
-    try { expect(launcher.open()).toBe(1); world.store.handle.prepare("UPDATE flexible_thread_launch SET state = 'stopping' WHERE id = ?").run(l2); await until(() => launcher.open() === 0, "proxy close", 2_000); expect(await listening(p2.network.proxyPort)).toBe(false); expect(flexibleLaunch(world.store, l2)?.networkClosedAt).not.toBeNull(); } finally { stopW(); }
-    const ports: number[] = []; for (let n = 0; n < 3; n++) { const one = await launcher.prepare({ id: T1, repo: world.project }); if (one.ok) ports.push(one.network.proxyPort); }
-    expect(launcher.open()).toBe(3); await launcher.close(); expect(launcher.open()).toBe(0);
-    for (const port of ports) expect(await listening(port)).toBe(false);
+    try {
+      world.store.handle.prepare("UPDATE flexible_thread_launch SET state = 'stopping' WHERE id = ?").run(l2);
+      await until(() => flexibleLaunch(world.store, l2)?.networkClosedAt != null, "launch cleanup", 2_000);
+      expect(flexibleLaunch(world.store, l2)?.networkClosedAt).not.toBeNull();
+    } finally { stopW(); }
   });
 
-  test("beginFlexibleThreadTurn withdraws turn and closes proxy on unproven level or moved network", async () => {
+  test("beginFlexibleThreadTurn withdraws turn on unproven level or moved network", async () => {
     plantTerms(); const opened = s.openFlexibleSessions(world.store); if (!opened.ok) throw new Error(opened.message); sessionsOpen.push(opened.sessions);
     const { launcher, asked, proxies } = counted();
     const m1 = admitFlexibleTurn(world.store, { thread: T1, starter: { name: "pat", generation: world.store.accountOf("pat")!.generation }, digest, level: "full", freshProof: false, provider: "claude", model: "claude-sonnet-4-5", billing: "subscription", requestKey: "m-1", holder: opened.sessions.holder, clock: () => L_NOW }); if (!m1.ok) throw new Error(m1.message);
     const unproven = { ...FLEXIBLE_PROVEN, claude: { ...FLEXIBLE_PROVEN.claude, full: { offered: false as const, why: "not proven here" } } };
     expect(await s.beginFlexibleThreadTurn(world.store, opened.sessions, { turn: m1.turn, message: "Fix the README", launcher, clock: () => L_NOW, proven: unproven as typeof FLEXIBLE_PROVEN })).toMatchObject({ ok: false });
-    expect(proxies).toHaveLength(1); expect(launcher.open()).toBe(0); expect(await listening(proxies[0]!.port)).toBe(false); expect(flexibleTurn(world.store, m1.turn)?.status).toBe("withdrawn");
+    expect(proxies).toHaveLength(0); expect(launcher.open()).toBe(0); expect(flexibleTurn(world.store, m1.turn)?.status).toBe("withdrawn");
     const shown = fn.flexibleThreadNetwork(world.store, world.project); if ("ok" in shown) throw new Error("network");
     world.store.setProjectNetwork(world.project, { mode: "allowlist", hosts: ["added.example.com"], loopback: "proxy-only" }, "pat", L_NOW);
     const m2 = admitFlexibleTurn(world.store, { thread: T1, starter: { name: "pat", generation: world.store.accountOf("pat")!.generation }, digest, level: "full", freshProof: false, provider: "claude", model: "claude-sonnet-4-5", billing: "subscription", requestKey: "m-2", holder: opened.sessions.holder, clock: () => L_NOW }); if (!m2.ok) throw new Error(m2.message);
-    expect(await s.beginFlexibleThreadTurn(world.store, opened.sessions, { turn: m2.turn, message: "Fix the README", launcher, clock: () => L_NOW, expectNetwork: fn.flexibleNetworkDigest(shown) })).toMatchObject({ ok: false, reason: "network-changed" });
-    expect(asked).toHaveLength(1); expect(flexibleTurn(world.store, m2.turn)?.status).toBe("withdrawn");
+    expect(await s.beginFlexibleThreadTurn(world.store, opened.sessions, { turn: m2.turn, message: "Fix the README", launcher, clock: () => L_NOW, expectNetwork: fn.flexibleNetworkDigest({ ...shown, loopback: "proxy-only" }) })).toMatchObject({ ok: false, reason: "network-changed" });
+    expect(asked).toHaveLength(0); expect(flexibleTurn(world.store, m2.turn)?.status).toBe("withdrawn");
   });
 
   test("real start path: limits, storage & setup-failed cleanup, double-post, billing, throw cleanup", async () => {
@@ -302,26 +300,13 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     standInSignIn(world.store, world.state, "pat"); const { launcher: l5, proxies: p5 } = counted();
     const exploding = new Proxy({}, { get: () => { throw new Error("the proven matrix couldn't be read"); } }) as typeof FLEXIBLE_PROVEN;
     await expect(start(l5, { proven: exploding, startKey: "8".repeat(32) })).rejects.toThrow("couldn't be read");
-    expect(p5).toHaveLength(1); expect(l5.open()).toBe(0); expect(await listening(p5[0]!.port)).toBe(false);
+    expect(p5).toHaveLength(0); expect(l5.open()).toBe(0);
   });
 
-  test("opening admission gate and retry of failed proxy closes", async () => {
+  test("opening admission gate", async () => {
     plantTerms(); const T2 = tid(2);
     world.store.handle.prepare("INSERT INTO flexible_thread (id, repo, base_sha, keep_ref, folder, created_by, created_at, state) VALUES (?, ?, ?, ?, ?, 'pat', ?, 'preparing')").run(T2, world.project, world.second, `refs/toolroll/threads/${T2}/base`, join(world.state, "threads", T2), L_NOW.toISOString());
     const ask = (key: string, opening?: boolean) => admitFlexibleTurn(world.store, { thread: T2, starter: { name: "pat", generation: world.store.accountOf("pat")!.generation }, digest, level: "full", freshProof: false, provider: "claude", model: "claude-sonnet-4-5", billing: "subscription", requestKey: key, holder: "h1", clock: () => L_NOW, ...(opening === undefined ? {} : { opening }) });
     expect(ask("m-a")).toMatchObject({ ok: false, reason: "thread-not-ready" }); expect(ask("m-b", true)).toMatchObject({ ok: true }); expect(ask("m-c", true)).toMatchObject({ ok: false, reason: "thread-not-ready" });
-    let fails = 1, closed = 0; const made = fn.createFlexibleLauncher(world.store, { storage: async () => STORAGE, startProxy: async () => fakeProxy((() => { if (fails-- > 0) throw new Error("busy"); closed++; return Promise.resolve(); }) as () => Promise<void>) });
-    if (!("prepare" in made)) throw new Error(made.message);
-    const prep1 = await made.prepare({ id: T1, repo: world.project }); if (!prep1.ok) throw new Error(prep1.message);
-    await expect(Promise.resolve(prep1.network.close())).rejects.toThrow("busy"); expect(made.open()).toBe(1); await prep1.network.close(); expect(made.open()).toBe(0); expect(closed).toBe(1);
-    let fails2 = 1, closed2 = 0, letStart: () => void = () => {}; const started = new Promise<void>(go => { letStart = go; });
-    const made2 = fn.createFlexibleLauncher(world.store, { storage: async () => STORAGE, startProxy: async () => { await started; return fakeProxy(async () => { if (fails2-- > 0) throw new Error("busy"); closed2++; }); } });
-    if (!("prepare" in made2)) throw new Error(made2.message);
-    const preparing = made2.prepare({ id: T1, repo: world.project }); await made2.close(); letStart();
-    expect(await preparing).toMatchObject({ ok: false, reason: "no-network" }); expect(made2.open()).toBe(1); await made2.close(); expect(made2.open()).toBe(0); expect(closed2).toBe(1);
-    let fails3 = 1, closed3 = 0; const made3 = fn.createFlexibleLauncher(world.store, { storage: async () => STORAGE, startProxy: async () => fakeProxy(async () => { if (fails3-- > 0) throw new Error("busy"); closed3++; }) });
-    if (!("prepare" in made3)) throw new Error(made3.message);
-    expect((await made3.prepare({ id: T1, repo: world.project })).ok).toBe(true);
-    await expect(made3.close()).rejects.toThrow("couldn't be closed yet"); expect(made3.open()).toBe(1); await made3.close(); expect(made3.open()).toBe(0); expect(closed3).toBe(1);
   });
 });

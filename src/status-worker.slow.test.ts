@@ -281,7 +281,7 @@ test("a saved session ended while the terminal resolves prevents launch", async 
 
 test("a real agent PTY starts on the worker, carries input and output, and exits", async () => {
   stub("claude", '#!/bin/sh\nif [ "$2" = login ]; then read word; echo "answered-$word"; else exit 1; fi\n');
-  const host = new TerminalHost({ spawn: loadPtySpawn()!, worktreeRoot: join(dir, "live"), processes: () => new Map() });
+  const host = new TerminalHost({ spawn: loadPtySpawn()!, databaseFile: store.databaseFile()!, worktreeRoot: join(dir, "live"), processes: () => new Map() });
   server = createDecisionServer({ ...options(), terminalHost: host });
   const reply = await post("/term/agent/sign-in", { agent: "claude" });
   expect(reply.status, reply.body).toBe(200);

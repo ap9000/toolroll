@@ -46,6 +46,7 @@ import { maybeTriggerRepair } from "./dispose.js";
 import { deflateSync } from "node:zlib";
 import { addFlowTriggerTo } from "./flow-triggers.js";
 import { FLOW_TEMPLATES } from "./flows.js";
+import { USE_TOOLROLL_GUARD } from "./launch-access.js";
 
 // The demo demonstrates a CONFIGURED install: routing is named once, the
 // way `config set build` would, so approvals bind it like production.
@@ -55,6 +56,9 @@ const DEMO_PROFILE = {
   permissionArgv: "auto" as const,
   maxTurns: 1_000, repairMaxTurns: 4, timeoutSeconds: 1_200, timeoutKind: "idle" as const, repairTimeoutSeconds: 300,
   repairModel: "inherit",
+  ...(USE_TOOLROLL_GUARD
+    ? { fencePolicy: 3 as const, network: { version: 1 as const, mode: "open" as const, hosts: [], loopback: "any" as const }, writes: "anywhere" as const }
+    : {}),
 };
 
 

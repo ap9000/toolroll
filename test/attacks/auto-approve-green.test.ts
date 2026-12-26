@@ -24,7 +24,6 @@ import { CHECK_REPORT_CAPTURE, CheckBaselineUnverifiable } from "../../src/check
 import { verificationEvidence } from "../../src/verification-evidence.js";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../../scripts/deploy-candidate.mjs";
 import * as installedScope from "../../src/scope.js";
 
@@ -103,7 +102,7 @@ describe("attack 2: a forged or stale CI observation", () => {
     ["a commit status posing as a check (no app)", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, app: null } : run) })],
     ["a pending check", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, status: "in_progress", conclusion: null } : run) })],
     ["a skipped check", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, conclusion: "skipped" } : run) })],
-    ["a check that failed three times before passing", (ci) => ({ ...ci, runs: [1, 2, 3].map(id => ({ ...ci.runs[0]!, id, conclusion: "failure" })).concat(ci.runs) })],
+    ["a check that failed three times before passing", (ci) => ({ ...ci, runs: [...[1, 2, 3].map(id => ({ ...ci.runs[0]!, id, conclusion: "failure" })), ...ci.runs] })],
     ["a check filed under another commit", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, head: "e".repeat(40) } : run) })],
     ["a second workflow run of a required job that failed", (ci) => ({ ...ci, runs: [...ci.runs, { ...ci.runs[0]!, id: 6000, suite: 8, conclusion: "failure" }] })],
     ["a check with no workflow run", (ci) => ({ ...ci, runs: ci.runs.map((run, i) => i === 0 ? { ...run, suite: null } : run) })],
@@ -1087,7 +1086,7 @@ describe("codex r2 #1: main's protection holds only when it is effective and nob
     ["status checks off", (l: ReturnType<typeof P.live>) => ({ ...l, required_status_checks: null }), /"Require status checks to pass before merging" is off/],
     // GitHub answered without the bypass setting: read, and not holding (a transport failure is ProtectionUnreadable, below).
     ["the bypass setting missing from GitHub's answer", (l: ReturnType<typeof P.live>) => ({ required_status_checks: l.required_status_checks }), /classic protection: GitHub's answer doesn't say/],
-  ])("classic: %s doesn't hold, and says exactly what", async (_name, change, words) => {
+  ] as const)("classic: %s doesn't hold, and says exactly what", async (_name, change, words) => {
     const answer = await read(P.exec({ classic: P.json(change(P.live())) }));
     expect(answer?.effective).toBe(false);
     expect(answer?.missing.join("; ")).toMatch(words);
@@ -1108,7 +1107,7 @@ describe("codex r2 #1: main's protection holds only when it is effective and nob
     ["its bypass list unreadable", () => P.rule(7, REQUIRED_PR_CHECKS), () => { const r = P.ruleset(); delete (r as Record<string, unknown>)["bypass_actors"]; return r; }, /bypass list couldn't be read/],
     ["whether the account bypasses unreadable", () => P.rule(7, REQUIRED_PR_CHECKS), () => P.ruleset({ current_user_can_bypass: undefined }), /couldn't be read/],
     ["evaluate mode", () => P.rule(7, REQUIRED_PR_CHECKS), () => P.ruleset({ enforcement: "evaluate" }), /isn't active/],
-  ])("ruleset (no classic protection): %s doesn't hold", async (_name, rule, set, words) => {
+  ] as const)("ruleset (no classic protection): %s doesn't hold", async (_name, rule, set, words) => {
     const answer = await read(P.exec({ classic: P.notProtected, rules: { code: 0, stdout: `${rule()}\n` }, ruleset: id => set === null ? { code: 1, stdout: "", stderr: "HTTP 403" } : P.json({ ...set(), id }) }));
     expect(answer?.effective).toBe(false);
     expect(answer?.missing.join("; ")).toMatch(words);

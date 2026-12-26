@@ -142,7 +142,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
     cleanups.push(() => { rmSync(claudeProj, { recursive: true, force: true }); });
 
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!,
       worktreeRoot: join(stateRoot, "live-worktrees"),
       closeGraceMs: 500,
     });
@@ -238,7 +238,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
         const pid = fakePid(1150); custody.add(pid, pid, "s"); return { pid, pgid: pid, startIdentity: "s" };
       },
     });
-    const terminalHost = new TerminalHost({ spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees") });
+    const terminalHost = new TerminalHost({ spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees") });
     const coordinator = new SessionViewCoordinator({
       store, directHost, terminalHost,
       locateClaude: () => fake.binPath,
@@ -288,7 +288,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       },
     });
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: homeDir, CLAUDE_CONFIG_DIR: claudeDir }),
     });
     const coordinator = new SessionViewCoordinator({
@@ -426,7 +426,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
 
     // Cap at 1 live terminal to prove the cap holds for Direct Chat terminals too.
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!,
       worktreeRoot: join(stateRoot, "live-worktrees"),
       maxSessions: 1,
       closeGraceMs: 400,
@@ -662,7 +662,7 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("attack: sess
       },
     });
     const terminalHost = new TerminalHost({
-      spawn: ptySpawn!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
+      spawn: ptySpawn!, databaseFile: store.databaseFile()!, worktreeRoot: join(stateRoot, "live-worktrees"), closeGraceMs: 400,
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: homeDir, CLAUDE_CONFIG_DIR: claudeDir }),
     });
     const coordinator = new SessionViewCoordinator({

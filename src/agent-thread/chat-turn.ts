@@ -1,4 +1,5 @@
 import { permittedSecret, secretLog, secretScrubber } from "./secret-request.js";
+import { APPROVE_AGAIN, promisedLimit } from "../launch-access.js";
 import { turboProject } from "../turbo.js";
 import { turboChannel, initError, channelError } from "./turbo-channel.js";
 import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
@@ -6,7 +7,7 @@ import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
  * `toolroll internal chat-turn --spec <file>`: one Direct Chat turn with Claude, Codex, OpenRouter (Codex on the
  * OpenRouter key), Pi or Gemini (`agy -p`), as its own detached process, the way an ACP agent's turn is (acp-turn.ts).
  * The host (direct-host.ts) establishes the agent's credential, makes the turn's fence plan and writes the spec; this
- * process owns everything the turn holds from then on — its network proxy, its temp and skills folders, its project
+ * process owns everything the turn holds from then on — its temp and skills folders, its project
  * tools (their broker, launch folder and sign-ins, prepared here: chat-tools.ts) and the carry-back of a renewed Pi
  * sign-in — so the console can restart under it, and it removes them when the agent and everything it left are gone.
  *
@@ -15,14 +16,14 @@ import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
  * reaches the turn's log through this process: the agent writes into pipes, never into a file inside the Direct Chat
  * folder its fence denies (a node CLI looks at its standard streams as it starts, and the fence refuses that look at a
  * denied file). A stop (SIGTERM from the host) is passed to the agent's group, then, after a moment, the group is ended.
- * `agy -p` runs in the Antigravity CLI's own sandbox (macOS can't nest one inside another): no fence of Toolroll's.
  */
 import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, realpathSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { computerNetwork, type FenceGrants } from "../agent-fence.js";
-import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
+import { GUARD_REFUSAL } from "../toolroll-guard.js";
+import { type FenceGrants } from "../agent-fence.js";
+import { type LoopbackMode } from "../egress.js";
 import { ACP_PIPES_AFTER_EXIT_MS, confined } from "../exec.js";
 import { withoutLeadTokenEnv } from "../names.js";
 import { openStoreNoMigrate } from "../store.js";
@@ -53,8 +54,7 @@ export type ChatTurnOptions = {
   spawnedIdentity?: (pid: number) => ReturnType<typeof lookupProcessSpawn>;
   /** Override the max idle hold duration (ms) in tests. */
   idleMaxMs?: number;
-  /** @internal Test seams for proving concurrent proxy/tools startup and refusal cleanup. */
-  startProxy?: typeof startEgressProxy;
+  /** @internal Test seams for proving tool startup and refusal cleanup. */
   prepareTools?: typeof turnToolsOf;
 };
 
@@ -101,8 +101,7 @@ export type ChatTurnSpec = {
   env: Record<string, string>;
   secretEnv: string[];
   requestedName?: string;
-  /** The turn's fence (fence.ts directChatCliFence), less its network; null: none of Toolroll's (`agy -p`, or an
-   * unconfined agent an instance operator allowed where no OS fence exists). */
+  /** Only the Windows host may prepare a turn without an outer guard. */
   fence: { fence: string[]; fenceGrants: FenceGrants } | null;
   network: { open: boolean; hosts: string[]; loopback: LoopbackMode } | null;
   socketRoots: string[];
@@ -177,9 +176,11 @@ export async function runChatTurn(
   // Read once: the spec carries the prompt, and nothing reads it again.
   try { rmSync(specPath, { force: true }); } catch {}
   if (spec === null) { out({ kind: "failed", message: "Toolroll couldn't read this turn's setup, so the agent didn't start." }); return 1; }
-  if (spec.provider === "openrouter" && spec.fence === null) {
+  const windowsTurn = process.platform === "win32" && spec.fence === null && spec.network === null &&
+    (spec.provider === "gemini" || spec.provider === "codex" || spec.provider === "claude");
+  if (spec.fence === null && !windowsTurn) {
     for (const name of spec.secretEnv) delete process.env[name];
-    out({ kind: "failed", message: "OpenRouter needs Toolroll's sandbox on this computer. Nothing was started." }); return 1;
+    out({ kind: "failed", message: GUARD_REFUSAL }); return 1;
   }
   // A key handed for this turn moves from this process's environment to the agent's alone, after the fence check.
   const secrets: Record<string, string> = {};
@@ -198,7 +199,7 @@ export async function runChatTurn(
   }
   const turn = spec, name = NAMES[turn.provider];
   const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
-  let custodyMs = 0, proxyMs = 0, toolsMs = 0, parallelMs = 0, confineMs = 0, spawnMs = 0, gateMs = 0;
+  let custodyMs = 0, toolsMs = 0, parallelMs = 0, confineMs = 0, spawnMs = 0, gateMs = 0;
   let timingLogged = false;
   const emitTiming = (outcome: "started" | "refused" | "error") => {
     if (timingLogged) return;
@@ -209,7 +210,6 @@ export async function runChatTurn(
       provider: turn.provider,
       outcome,
       custody_ms: custodyMs,
-      proxy_ms: proxyMs,
       tools_ms: toolsMs,
       parallel_ms: parallelMs,
       confine_ms: confineMs,
@@ -260,7 +260,7 @@ export async function runChatTurn(
   const pi = piSignInOf(turn);
   const emptyGraceMs = opts?.emptyGraceMs ?? CLAUDE_EMPTY_GRACE_MS;
   const idleMaxMs = opts?.idleMaxMs ?? CLAUDE_IDLE_MAX_MS;
-  let proxy: EgressProxy | null = null, tools: ToolLaunchArgs | null = null, child: ChildProcess | null = null, stopping = false;
+  let tools: ToolLaunchArgs | null = null, child: ChildProcess | null = null, stopping = false;
   let stopHook: (() => void) | null = null;
   let stopKillTimer: ReturnType<typeof setTimeout> | null = null;
   const end = async (line: Line | null, code: number, provenGone = false): Promise<number> => {
@@ -271,10 +271,9 @@ export async function runChatTurn(
     // Its tools first: the broker closes and the turn's own sign-ins are revoked before anything else goes.
     const failures: string[] = [];
     try { tools?.cleanup(); } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
-    try { await proxy?.close(); } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
     if (failures.length > 0) {
       // Leave the ownership note for recovery. A resource still listening keeps this wrapper alive and the home busy.
-      out({ kind: "failed", message: `Toolroll couldn't finish closing this turn's sandbox: ${failures.join("; ")}` });
+      out({ kind: "failed", message: `Toolroll couldn't finish closing this turn: ${failures.join("; ")}` });
       return 1;
     }
     // A renewed Pi sign-in goes back only once nothing of the agent is left to change it.
@@ -299,28 +298,19 @@ export async function runChatTurn(
   process.on("SIGTERM", onStop);
   opts?.signal?.addEventListener("abort", onStop, { once: true });
   process.on("SIGINT", onStop);
+  if (turn.network && promisedLimit(turn.network) || turn.fence && promisedLimit({ grants: turn.fence.fenceGrants })) {
+    return end({ kind: "failed", message: APPROVE_AGAIN }, 1);
+  }
   if (turn.notice !== null) out({ kind: "notice", text: turn.notice });
-  // Start the egress proxy and project-tools broker concurrently: neither depends on the other, and whichever succeeds
-  // is always assigned before checking failures so `end(...)` cleanly revokes tools and closes the proxy on any refusal.
-  const startProxyFn = opts?.startProxy ?? startEgressProxy;
   const prepareToolsFn = opts?.prepareTools ?? turnToolsOf;
   const tParallel = performance.now();
-  const tProxy = performance.now();
-  const proxyPromise = turn.network !== null
-    ? startProxyFn(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }).finally(() => { proxyMs = Math.round(performance.now() - tProxy); })
-    : Promise.resolve(null);
   const tTools = performance.now();
   // A successful broker write ends the process group. Only the settled turn can be answered.
   const park = !turbo && turn.fence && (turn.provider === "claude" || turn.provider === "codex") ? onStop : undefined;
   const toolsPromise = prepareToolsFn(turn, turn.provider as DirectChatProvider, turn.fence !== null, park, turn.requestedName).finally(() => { toolsMs = Math.round(performance.now() - tTools); });
-  const [proxySettled, toolsSettled] = await Promise.allSettled([proxyPromise, toolsPromise]);
+  const [toolsSettled] = await Promise.allSettled([toolsPromise]);
   parallelMs = Math.round(performance.now() - tParallel);
-  if (proxySettled.status === "fulfilled") proxy = proxySettled.value;
   if (toolsSettled.status === "fulfilled" && toolsSettled.value !== null && !("refused" in toolsSettled.value)) tools = toolsSettled.value;
-  if (proxySettled.status === "rejected") {
-    emitTiming("error");
-    return end({ kind: "failed", message: "The chat's network proxy couldn't be started, so nothing was started." }, 1);
-  }
   if (stopping) { emitTiming("refused"); return end(null, 0); }
   if (toolsSettled.status === "rejected") {
     emitTiming("error");
@@ -332,9 +322,9 @@ export async function runChatTurn(
     emitTiming("refused");
     return end({ kind: "failed", message: "This chat needs a fresh private session to view a window." }, 1);
   }
-  if (tools?.computerUse && (!turn.fence || !proxy || !turn.network || turn.network.open)) {
+  if (tools?.computerUse) {
     emitTiming("refused");
-    return end({ kind: "failed", message: "Computer use needs a sandbox and a list of allowed network hosts." }, 1);
+    return end({ kind: "failed", message: "Computer use is unavailable because Toolroll can’t restrict network access." }, 1);
   }
   // Noted beside what the host already knows it owns, so a turn killed from here on leaves nothing behind it.
   if (tools?.privateDir !== undefined) { try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {} }
@@ -360,21 +350,17 @@ export async function runChatTurn(
   let launch: { file: string; args: string[]; env: Record<string, string> };
   const tConfine = performance.now();
   try {
-    if (turn.fence === null || proxy === null || turn.network === null) launch = { file: turn.binary, args: argv, env: {} };
+    if (windowsTurn) launch = { file: turn.binary, args: argv, env: {} };
+    else if (!turn.fence || turn.fence.fenceGrants.guard?.databaseFile !== turn.databaseFile) return end({ kind: "failed", message: GUARD_REFUSAL }, 1);
     else {
-      const loopback = tools?.computerUse ? "proxy-only" : turn.network.loopback;
-      const network = tools?.computerUse
-        ? computerNetwork({ mode: turn.network.open ? "open" : "allowlist" }, proxy, tools.brokerPort!, turn.socketRoots)
-        : { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: turn.socketRoots, token: proxy.secret };
-      const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network }, tools);
-      tools?.bindComputerNetwork?.(fenceGrants.network);
-      Object.assign(env, proxyEnv(proxy, loopback), turn.temp === null ? {} : { ...tempEnv(turn.temp), CLAUDE_CODE_TMPDIR: turn.temp });
+      const fenceGrants = withChatTools(turn.fence.fenceGrants, tools);
+      if (turn.temp !== null) Object.assign(env, tempEnv(turn.temp), { CLAUDE_CODE_TMPDIR: turn.temp });
       launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
     }
   } catch (error) {
     confineMs = Math.round(performance.now() - tConfine);
     emitTiming("error");
-    return end({ kind: "failed", message: `The chat's sandbox couldn't start ${name}: ${error instanceof Error ? error.message : String(error)}` }, 1);
+    return end({ kind: "failed", message: `Toolroll couldn’t start ${name}: ${error instanceof Error ? error.message : String(error)}` }, 1);
   }
   confineMs = Math.round(performance.now() - tConfine);
   if (stopping) { emitTiming("refused"); return end(null, 0); }

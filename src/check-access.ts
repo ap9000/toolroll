@@ -19,6 +19,9 @@ export const checkAccessOf = (value: unknown): CheckAccess => isCheckAccess(valu
 
 const RANK: Readonly<Record<CheckAccess, number>> = { sandboxed: 0, "sign-ins": 1, unsandboxed: 2 };
 export const widerThan = (a: CheckAccess, b: CheckAccess): boolean => RANK[a] > RANK[b];
+/** The old unrestricted setting did not authorize handing credentials to a command. */
+export const checkChangeNeedsOperator = (next: CheckAccess, saved: CheckAccess): boolean =>
+  widerThan(next, saved) || (process.platform !== "win32" && next === "sign-ins" && saved !== next);
 /** The narrowest of several levels (none given: the default). */
 export const narrowestAccess = (levels: readonly CheckAccess[]): CheckAccess =>
   levels.reduce<CheckAccess>((low, one) => RANK[one] < RANK[low] ? one : low, levels.length === 0 ? CHECK_ACCESS_DEFAULT : "unsandboxed");

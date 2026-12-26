@@ -756,7 +756,7 @@ export class DirectChatHost {
         return resumed.ok ? { ...resumed, thread: t } : resumed;
       }
     }
-    // A Gemini chat runs inside Toolroll's sandbox when its check stands here, else on agy -p (gemini-chat.ts).
+    // A Gemini chat runs inside protection for Toolroll’s files when its check stands here, else on agy -p (gemini-chat.ts).
     const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "", null, geminiChatAllowed(this.store, asked.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
     const input = { ...asked, provider: target.provider, modelId: target.modelId };
@@ -1100,7 +1100,7 @@ export class DirectChatHost {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
     // Handed the agent's own command (a spawnTurn seam), Codex runs without Toolroll's fence: never on a key it could read.
-    if (thread.provider === "codex" && credential?.ok === true && credential.credential.source === "api-key") return { ok: false, status: 409, error: "Codex would run outside Toolroll's sandbox here, where its API key isn't handed to it. Nothing was started." };
+    if (thread.provider === "codex" && credential?.ok === true && credential.credential.source === "api-key") return { ok: false, status: 409, error: "Toolroll couldn’t protect its files, so it didn’t share the API key or start Codex." };
     // The project's tools for this turn (chat-tools.ts), held by the host as Claude's network proxy is, and closed with it.
     const turnId = randomBytes(16).toString("hex");
     const tTools = performance.now();
@@ -1187,13 +1187,12 @@ export class DirectChatHost {
    * restart takes nothing from a live turn. Claude, Codex, OpenRouter and Pi run inside their builders' fence (fence.ts
    * directChatCliFence); Codex, OpenRouter and Pi keep their sign-in and sessions in the chat's own folder (chat-home.ts),
    * never the person's. A chat whose session was saved in the person's own folder before starts a fresh one there, with
-   * this chat's recent messages, and says so once. `agy -p` keeps the Antigravity CLI's own sandbox (macOS can't nest
-   * one in another): it is the one agent here that runs without Toolroll's. Nothing is left behind by a refusal.
+   * this chat's recent messages, and says so once. Nothing is left behind by a refusal.
    */
   private async sendOwnedMessage(input: DirectMessageInput, thread: DirectChatThreadRow, provider: ChatTurnProvider): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
     if (this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
-    const fenceable: DirectChatCliProvider | null = provider === "gemini" ? null : provider;
+    const fenceable: DirectChatCliProvider | null = process.platform === "win32" && provider === "gemini" ? null : provider;
     if (fenceable !== null && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
     const tStart = performance.now();
     const label = directChatProviderLabel(provider), kind = chatHomeKindOf(provider);
@@ -1243,15 +1242,15 @@ export class DirectChatHost {
       if ("problem" in madeFence) return failEarly("refused", { ok: false, status: 409, error: madeFence.problem });
       if ("plan" in madeFence) plan = madeFence.plan;
       // Unconfined (an instance operator allowed it where no OS fence exists): never with a key it could read.
-      else if (provider === "openrouter") return failEarly("refused", { ok: false, status: 409, error: "OpenRouter needs Toolroll's sandbox on this computer. Nothing was started." });
-      else if (credential?.ok === true && credential.credential.source === "api-key") return failEarly("refused", { ok: false, status: 409, error: `${label} would run outside Toolroll's sandbox on this computer, where its API key isn't handed to it. Switch ${label} to its plan in Settings → Agents. Nothing was started.` });
+      else if (provider === "openrouter") return failEarly("refused", { ok: false, status: 409, error: "OpenRouter needs protection for Toolroll’s files on this computer. Nothing was started." });
+      else if (credential?.ok === true && credential.credential.source === "api-key") return failEarly("refused", { ok: false, status: 409, error: `Toolroll couldn’t protect its files, so it didn’t share the API key or start ${label}. Switch ${label} to its plan in Settings → Agents.` });
     }
     let notice: string | null = null;
     if (input.secretReply?.grant && !plan) return failEarly("refused", ACCESS_CHANGED);
     // Its earlier session is in the person's own folder, which the fence keeps the agent out of: a fresh session here.
     if (homeCreated && thread.providerSessionId !== null) {
       this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
-      notice = `${label} now keeps this chat's session in a folder of its own inside Toolroll's sandbox. Its earlier session stayed in your own ${label} folder, so it starts a new one here with this chat's recent messages.`;
+      notice = `${label} now keeps this chat's session in a folder of its own. Its earlier session stayed in your own ${label} folder, so it starts a new one here with this chat's recent messages.`;
     }
     const temp = plan?.temp ?? "";
     const timing: HostStartupTiming = { startedAt: tStart, credentialMs, homeMs, skillsMs, fenceMs, toolsMs: 0, parallelMs };
@@ -1284,7 +1283,7 @@ export class DirectChatHost {
     if (admitted !== null && !admitted.ok) return { ok: false, status: 409, error: admitted.error };
     const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: thread.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${thread.provider} CLI is not installed on this computer.` };
     // OpenRouter: the shared key (openrouter-key.ts: stored, then the environment) and a model with tool use, read now.
-    if (thread.provider === "openrouter" && (owned === null || owned.plan === null)) return { ok: false, status: 409, error: "OpenRouter needs Toolroll's sandbox on this computer. Nothing was started." };
+    if (thread.provider === "openrouter" && (owned === null || owned.plan === null)) return { ok: false, status: 409, error: "OpenRouter needs protection for Toolroll’s files on this computer. Nothing was started." };
     const openRouterKey = thread.provider === "openrouter" ? this.openRouterKeyFn() : null;
     // A Claude or Codex turn launches only on the credential established for it (sendMessage, chat-credential.ts).
     const credential = preset?.credential ?? null, keyed = thread.provider === "claude" || thread.provider === "codex" ? thread.provider : null;

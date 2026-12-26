@@ -459,6 +459,7 @@ const OFFLINE_REGISTRY_SIGNAL = /\b(?:ENOTFOUND|EAI_AGAIN|ERR_PNPM_FETCH|registr
 export function codexOfflineDependencySuggestion(options: { provider: string | null | undefined; agentSaid: readonly string[] | null | undefined; hasSetup: boolean }): string | null {
   if (options.provider !== "codex" || !options.agentSaid || options.agentSaid.length === 0) return null;
   if (!OFFLINE_REGISTRY_SIGNAL.test(options.agentSaid.join("\n"))) return null;
+  if (process.platform !== "win32") return "Codex couldn’t reach the package registry. Check the connection and retry.";
   return options.hasSetup
     ? "Codex runs commands offline in its sandbox. Check that the project's worktree setup command installs every dependency needed before the agent starts, then retry."
     : "Codex runs commands offline in its sandbox, so packages can't install during a build. Set a project worktree setup command (Settings → Project or toolroll setup set) to install dependencies before the agent starts, then retry.";

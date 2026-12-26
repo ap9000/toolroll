@@ -56,7 +56,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { networkFromValue, type NetworkProfile } from "./egress.js";
 import { isWritesMode, type WritesMode } from "./writes-mode.js";
 import { isCheckAccess, type CheckAccess } from "./check-access.js";
-import { MAX_MACH_LOOKUP, MAX_READ_DENY, validMachLookup, validReadDeny } from "./project-sandbox.js";
+import { MAX_MACH_LOOKUP, MAX_READ_DENY, validMachLookup, validReadDeny } from "./legacy-access.js";
 import { z } from "zod";
 import { type EvidenceKind } from "./contracts/acceptance-terms.js";
 import { parseContract } from "./contracts/contract.js";
@@ -197,7 +197,7 @@ export type ClaudeProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -229,7 +229,7 @@ export type CodexShapedProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -263,7 +263,7 @@ export type GeminiProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -298,7 +298,7 @@ export type AcpProfile = {
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy): 2 from 0.9.70 (the home folder read as in
    * Anthropic's sandbox runtime, less `readDeny`); absent on approvals sealed before, which keep v1's home denies. */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -329,7 +329,7 @@ export type PiProfile = {
   /** How far its checks reach beyond the check fence (check-access.ts), sealed when wider than sandboxed; absent: sandboxed. */
   checkAccess?: Exclude<CheckAccess, "sandboxed">;
   /** The fence policy it was sealed under (agent-fence.ts FencePolicy). */
-  fencePolicy?: 2;
+  fencePolicy?: 2 | 3;
   /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
   readDeny?: string[];
   /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
@@ -583,7 +583,7 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   // Sandbox parity (v133): the policy version is exactly 2 when present; the lists, when present, are non-empty, sorted,
   // distinct and valid (project-sandbox.ts), as only this code writes them.
   const policy = p["fencePolicy"];
-  if (policy !== undefined && policy !== 2) return null;
+  if (policy !== undefined && policy !== 2 && policy !== 3) return null;
   const sealedList = (key: string, valid: (one: string) => boolean, max: number): string[] | undefined | null => {
     const list = p[key];
     if (list === undefined) return undefined;
@@ -593,6 +593,8 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   const readDeny = sealedList("readDeny", validReadDeny, MAX_READ_DENY);
   const machLookup = sealedList("machLookup", validMachLookup, MAX_MACH_LOOKUP);
   if (readDeny === null || machLookup === null) return null;
+  if (policy === 3 && (network?.mode !== "open" || network.loopback !== "any" || network.hosts.length ||
+      writes !== "anywhere" || readDeny !== undefined || machLookup !== undefined)) return null;
   const effort = p["effort"];
   if (effort !== undefined && !isEffortLevel(effort)) return null;
   const repairEffort = p["repairEffort"];
@@ -600,7 +602,7 @@ export function profileFromJson(json: string | null): ExecutionProfile | null {
   const alwaysThinking = p["alwaysThinking"];
   if (alwaysThinking !== undefined && (p["provider"] !== "claude" || typeof alwaysThinking !== "boolean")) return null;
   const withNetwork = { ...(network === undefined ? {} : { network }), ...(writes === undefined ? {} : { writes }), ...(checkAccess === undefined ? {} : { checkAccess }),
-    ...(policy === undefined ? {} : { fencePolicy: 2 as const }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }),
+    ...(policy === undefined ? {} : { fencePolicy: policy as 2 | 3 }), ...(readDeny === undefined ? {} : { readDeny }), ...(machLookup === undefined ? {} : { machLookup }),
     ...(effort === undefined ? {} : { effort }), ...(repairEffort === undefined ? {} : { repairEffort }),
     ...(alwaysThinking === undefined ? {} : { alwaysThinking }) };
   // Claude, Codex-shaped and Gemini profiles differ only in their permission word and whether turns are bounded.
@@ -1698,6 +1700,8 @@ export function approve(
     if (scope.routeEra == null) {
       return { ok: false as const, reason: "unrouted" as const };
     }
+
+    if (store.refreshLaunchDraft(taskId, sawDigest)) return { ok: false as const, reason: "changed" as const };
 
     // SEPARATION OF DUTIES (v102): the project's rules, asked first so the
     // answer is words, not a silent refusal from the seal. Protected work

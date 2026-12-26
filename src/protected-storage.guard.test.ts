@@ -132,18 +132,13 @@ test.each(["deadline", "overflow"])("storage child is reaped with its group on %
 });
 
 test("building the launch fence cannot reopen or probe a denied container via a narrower grant", async () => {
-  const { agentFence, srtTermsOf, codexFenceConfig, NO_GRANTS } = await import("./agent-fence.js");
+  const { agentFence, codexFenceConfig, NO_GRANTS } = await import("./agent-fence.js");
   const root = join(home, "Library/Containers/com.tinyspeck.slackmacgap");
   const child = join(root, "Data/secret");
   const storage = [root];
   const grants = { ...NO_GRANTS, protectedStorage: storage, storageHome: home, readable: [child], readOnly: [child], writes: { subpaths: [child], prefixes: [] } };
   const boundary = { protectedShell: storage, shell: [], fileTools: [], readOnly: [], lookup: [] };
   const fence = agentFence({ databaseFile: null, worktree: null, home, boundary, protectedStorage: storage });
-  const terms = srtTermsOf(fence, grants);
-  expect(terms.readConfig.denyOnly).toContain(root);
-  expect(terms.writeConfig.denyWithinAllow).toContain(root);
-  expect(terms.readConfig.allowWithinDeny).not.toContain(child);
-  expect(terms.writeConfig.allowOnly).not.toContain(child);
   const permissions = codexFenceConfig(fence, false, grants)["permissions.standing-orders.filesystem"];
   expect(permissions).toMatchObject({ [root]: "deny" });
   expect(Object.keys(permissions as object)).not.toContain(child);

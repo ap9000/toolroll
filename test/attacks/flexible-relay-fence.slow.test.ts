@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { FLEXIBLE_TERMS_VERSION, flexibleNetworkOf, admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
 import { flexibleThreadSpawn, stopFlexibleThreadAgent } from "../../src/agent-thread/fence.js";
 import { prepareFlexibleThread } from "../../src/agent-thread/git-workspace.js";
 import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/agent-thread/relay.js";
@@ -103,8 +103,8 @@ describe("attack: reaching the sign-in relay from inside the thread fence", () =
     needs(ctx, osFence());
     world.store.saveApprover("alex", "hash-a", NOW);
     setFlexibleSetting(world.store, true, "alex", NOW);
-    const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: world.store.accountOf("alex")!.generation, starters: "approvers-with-access",
-      passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+    const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo: world.project, signer: "alex", signerGeneration: world.store.accountOf("alex")!.generation, starters: "approvers-with-access",
+      passwordFreeUpTo: "full", max: "full", default: "full", network: flexibleNetworkOf(world.store, world.project), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
     const digest = flexibleDigestOf(terms);
     world.store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
       VALUES (?, ?, ?, ?, ?, 'alex', ?, 'password-now', 'alex', ?)`).run(world.project, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, NOW.toISOString(), NOW.toISOString());

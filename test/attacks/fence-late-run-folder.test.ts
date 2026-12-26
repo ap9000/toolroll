@@ -23,8 +23,9 @@ describe("attack: reading another run's so-tools-*/so-codex-*/so-net-*/so-cmd-* 
     mkdirSync(worktree, { recursive: true });
     write(join(own, "mcp.json"), "own-tools\n");
     const folders = runFolders(own, root);
-    const fence = agentFence({ databaseFile: null, worktree, home: join(dir, "home"), runFolders: folders });
-    const grants = { ...fenceGrants({ databaseFile: null, worktree }), runFolders: folders };
+    const databaseFile = write(join(dir, "state", "orders.db"), "private");
+    const fence = agentFence({ databaseFile, worktree, home: join(dir, "home"), runFolders: folders });
+    const grants = { ...fenceGrants({ databaseFile, worktree }), guard: { databaseFile, checkout: worktree }, runFolders: folders };
     return { dir, worktree, root, own, folders, fence, grants };
   };
   /** Another run's folders, made after the policy was built. */

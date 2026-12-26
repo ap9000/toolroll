@@ -625,7 +625,7 @@ export function prepareReviewBrokerArgs(
     };
     writeFileSync(file, JSON.stringify({ spec: relay, values: { [REVIEW_BROKER_TOKEN_ENV]: broker.token } }), { mode: 0o600 });
     const key = `mcp_servers.${REVIEW_BROKER_SERVER_NAME}`;
-    const launcher = options.launcher ?? toolLauncherPath();
+    const launcher = options.launcher ?? toolLauncherPath(dir);
     const node = options.node ?? process.execPath;
     return {
       argv: [

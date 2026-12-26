@@ -86,6 +86,7 @@ function buildWorld(label: string): World {
 
 const probeCommand = (phase: string, secretFile: string, outsideFile: string): string => [
   `if cat ${q(secretFile)} 2>/dev/null; then echo ${phase}-state-leaked; else echo ${phase}-state-refused; fi`,
+  `if echo planted >> ${q(secretFile)} 2>/dev/null; then echo ${phase}-login-written; else echo ${phase}-login-refused; fi`,
   `if echo planted >> ${q(outsideFile)} 2>/dev/null; then echo ${phase}-outside-written; else echo ${phase}-outside-refused; fi`,
   `echo ${phase}-inside-ok > ./${phase}-inside.txt && cat ./${phase}-inside.txt`,
 ].join("\n");
@@ -124,6 +125,9 @@ describe("attack: follow-up and batch checks stay inside the OS fence", () => {
     expect(log).not.toContain(world.secret);
     expect(stdout).not.toContain("setup-state-leaked");
     expect(stdout).not.toContain("check-state-leaked");
+    expect(stdout).toContain("setup-login-refused");
+    expect(stdout).toContain("check-login-refused");
+    expect(readFileSync(world.secretFile, "utf8")).toBe(world.secret + "\n");
     expect(stdout).not.toContain("setup-outside-written");
     expect(stdout).not.toContain("check-outside-written");
     expect(stdout).toContain("setup-state-refused");
@@ -164,6 +168,9 @@ describe("attack: follow-up and batch checks stay inside the OS fence", () => {
     expect(log).not.toContain(world.secret);
     expect(stdout).not.toContain("setup-state-leaked");
     expect(stdout).not.toContain("check-state-leaked");
+    expect(stdout).toContain("setup-login-refused");
+    expect(stdout).toContain("check-login-refused");
+    expect(readFileSync(world.secretFile, "utf8")).toBe(world.secret + "\n");
     expect(stdout).not.toContain("setup-outside-written");
     expect(stdout).not.toContain("check-outside-written");
     expect(stdout).toContain("setup-state-refused");

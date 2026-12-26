@@ -12,6 +12,7 @@ import { openLocalWorld, LOCAL_T0, LOCAL_WORLD_SETUP_MS, type LocalWorld } from 
 import { enrollOwnerPassword } from "../../src/store.js";
 import { hashPassword } from "../../src/scope.js";
 import { networkInterfaces, tmpdir } from "node:os";
+import { terminalDatabase } from "../terminal-database.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -221,7 +222,7 @@ describe.skipIf(spawn === null || process.platform === "win32")("terminals, as a
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-local-term-")));
     // The shell is the real default: the person's login shell (here bash -l, with SHELL unset and a HOME of the test's
     // own), started with the take-over's short environment. Only `claude` is a stand-in (cat).
-    host = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "live"), closeGraceMs: 300, programs: { claude: { file: "/bin/cat", args: [] } },
+    host = new TerminalHost({ spawn: spawn!, databaseFile: terminalDatabase(dir), worktreeRoot: join(dir, "live"), closeGraceMs: 300, programs: { claude: { file: "/bin/cat", args: [] } },
       // The project's own tool folder on PATH, as a person's PATH may hold one: build-writable, so never the shell's.
       env: () => ({ PATH: `${join(roots[0] ?? dir, "node_modules", ".bin")}:${process.env["PATH"] ?? ""}`, HOME: dir, SECRET_TOKEN_FOR_TEST: "never-in-a-take-over" }),
       buildWritable: () => roots });

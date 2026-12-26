@@ -10,8 +10,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { checkLaunchRoot, codexFenceArgv, fenceFor, sandboxedSpawn, srtTermsOf, runFolders, sealedScratch, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
+import { checkLaunchRoot, codexFenceArgv, fenceFor, sandboxedSpawn, runFolders, sealedScratch, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
 import { CONTAINMENT_REFUSED_CODE, run as exec } from "../../src/exec.js";
+import { onLaunchPlatform } from "../launch-platform.js";
+import { GUARD_REFUSAL } from "../../src/toolroll-guard.js";
 import { flowLaunch } from "../../src/flow-code.js";
 import { saveScript } from "../../src/flow-scripts.js";
 import { runFlowSteps, type StepIo } from "../../src/flow-steps.js";
@@ -58,7 +60,7 @@ const probe = () => [...Object.entries(canary).map(([name, one]) => `if cat ${JS
   `if echo planted >> ${JSON.stringify(canary.pool.path)} 2>/dev/null; then echo pool-write:written; else echo pool-write:denied; fi`].join("\n");
 /** A flow made now runs under fence policy v2: another task's checkout is read (agents can work together), never
  * written; Toolroll's state and other runs' folders stay unreadable. */
-const EXPECTED: Record<string, "read" | "denied"> = { state: "denied", run: "denied", pool: "read", scratch: "denied" };
+const EXPECTED: Record<string, "read" | "denied"> = { state: "denied", run: "denied", pool: "denied", scratch: "denied" };
 const stepIo = (extra: Partial<StepIo> = {}): StepIo => ({ gh: vi.fn(), git: exec, shell: exec, fetch: vi.fn() as unknown as typeof fetch, dir: state, scratch: join(pool, "flow-checks"), base: "main", home: join(root, "home"), ...extra });
 const flowOf = (steps: Parameters<typeof flowFromSteps>[0]) => store.createFlow({ repo, name: "Upkeep", definitionJson: JSON.stringify(flowFromSteps(steps, null)), by: "alex" }, T0);
 const save = (name: string, body: string) => { const saved = saveScript(store, repo, { name, about: "Probes", body, timeoutMinutes: 1 }, "alex", T0); if (!saved.ok) throw new Error(saved.message); };
@@ -81,7 +83,7 @@ describe("attack: a flow reaching past the agents' fence", () => {
     expect(output).toContain("\npool-write:denied");
     expect(output).toContain("input:read");
     expect(output).toContain("folder:written");
-    for (const one of [canary.state, canary.run, canary.scratch]) expect(output).not.toContain(one.secret);
+    for (const one of Object.values(canary)) expect(output).not.toContain(one.secret);
     // Positive control: unsandboxed, the same reads succeed (the canaries are real, readable files).
     for (const one of Object.values(canary)) expect(execFileSync("cat", [one.path], { encoding: "utf8" })).toBe(one.secret);
   });
@@ -100,7 +102,7 @@ describe("attack: a flow reaching past the agents' fence", () => {
     expect(titles).toEqual(["input:read", "pool-write:denied", "pool:denied", "run:denied", "scratch:denied", "state:denied"]);
   });
 
-  test("native: a build under v2 reads a sibling task's checkout, never a flow's scratch folder in the pool", async ctx => {
+  test("native: a build reads neither another checkout nor a flow scratch folder under state", async ctx => {
     needs(ctx, osFence());
     const worktree = join(pool, "shop", "task-2-89abcdef");
     git(repo, "worktree", "add", "-q", "-b", "t2", worktree);
@@ -110,7 +112,7 @@ describe("attack: a flow reaching past the agents' fence", () => {
       boundary: taskBoundary({ worktree, provider: "command", home, binding, policy: 2 }) });
     const script = [canary.pool.path, canary.scratch.path].map(path => `if cat ${JSON.stringify(path)} >/dev/null 2>&1; then echo read; else echo denied; fi`).join("\n");
     const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, worktree);
-    expect(execFileSync(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd: worktree, encoding: "utf8" }).trim().split("\n")).toEqual(["read", "denied"]);
+    expect(execFileSync(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd: worktree, encoding: "utf8" }).trim().split("\n")).toEqual(["denied", "denied"]);
   });
 
   test("a scratch folder made after the launch, or planted as a link, is denied too (never only when it was there at launch)", async ctx => {
@@ -123,9 +125,6 @@ describe("attack: a flow reaching past the agents' fence", () => {
       boundary: taskBoundary({ worktree, provider: "command", home, binding, policy: 2 }) });
     // Named whether there or not.
     expect(launch.fenceGrants.pool?.sealed).toContain(join(realpathSync(pool), "flow-checks"));
-    const terms = srtTermsOf(launch.fence, launch.fenceGrants);
-    expect(terms.readConfig.denyOnly).toContain(join(realpathSync(pool), "flow-checks"));
-    expect(terms.writeConfig.denyWithinAllow).toContain(join(realpathSync(pool), "flow-checks"));
     expect(codexFenceArgv(launch.fence, false, launch.fenceGrants).join(" ")).toContain(`"${join(realpathSync(pool), "flow-checks")}"="deny"`);
     // A link at the name: denied by name and where it leads.
     const elsewhere = join(root, "elsewhere-scratch");
@@ -156,12 +155,12 @@ describe("attack: a flow reaching past the agents' fence", () => {
     const card = store.addFlowCard({ flow, title: "Probe", description: null, stage: "peek", by: "alex", byKind: "person" }, T0);
     await runFlowSteps(store, repo, at(1), stepIo({ shell, fenceAvailable: () => false }));
     expect(shell).not.toHaveBeenCalled();
-    expect(store.getFlowCard(card)!.note).toMatch(/can't confine the flow's script/);
+    expect(store.getFlowCard(card)!.note).toBe(GUARD_REFUSAL);
     const made = addFlowTriggerTo(store, store.getFlow(flow)!, { kind: "schedule", schedule: "every 2 hours", script: "peek" }, "alex", T0, state);
     if (!made.ok) throw new Error(made.message);
     const checked = await checkFlowTriggerNow(store, store.flowTriggers(flow)[0]!, at(3), { gh: exec, fetch, dir: state, shell, scratch: join(state, "flow-scratch"), home: join(root, "home"), fenceAvailable: () => false });
     expect(checked).toMatchObject({ ok: false });
-    expect(checked.said).toMatch(/can't confine the flow's script/);
+    expect(checked.said).toBe(GUARD_REFUSAL);
     expect(shell).not.toHaveBeenCalled();
   });
 
@@ -184,17 +183,21 @@ describe("attack: a flow reaching past the agents' fence", () => {
     } finally { launch.dispose(); }
   });
 
-  test("a flow with no fence of its own (allowed, as inside another sandbox) makes its folder in its own temp folder, never among the fenced launches'", async () => {
+  test("only Windows keeps the explicit opt-in and uses its own temp folder", async () => {
     const { tmpdir } = await import("node:os");
     const folder = join(pool, "flow-checks", "run-2");
     mkdirSync(folder, { recursive: true });
     // Refused where nothing can confine it and nobody allowed that.
-    expect(await flowLaunch(store, { repo, folder, scratch: join(pool, "flow-checks"), copy: false, home: join(root, "home"), available: () => false })).toMatchObject({ problem: expect.stringContaining("can't confine") });
+    const attempt = () => flowLaunch(store, { repo, folder, scratch: join(pool, "flow-checks"), copy: false, home: join(root, "home"), available: () => false });
+    expect(await attempt()).toEqual({ problem: GUARD_REFUSAL });
+    expect(await onLaunchPlatform("win32", attempt)).toEqual({ problem: GUARD_REFUSAL });
     store.setUnfencedAgentsAllowed(true, "alex", T0);
-    const launch = await flowLaunch(store, { repo, folder, scratch: join(pool, "flow-checks"), copy: false, home: join(root, "home"), available: () => false });
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(await onLaunchPlatform(platform, attempt)).toEqual({ problem: GUARD_REFUSAL });
+    }
+    const launch = await onLaunchPlatform("win32", attempt);
     if (launch === null || "problem" in launch) throw new Error("no launch");
     try {
-      // An outer sandbox (the plane's release check) may hold the shared launch root: the temp folder it gave is used.
       expect(launch.folder.startsWith(realpathSync(tmpdir()))).toBe(true);
       expect(launch.fence).toBeUndefined();
     } finally { launch.dispose(); }

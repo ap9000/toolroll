@@ -1,3 +1,4 @@
+import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
@@ -8,8 +9,8 @@ import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 import { agentSaidTail } from "./agent-said.js";
 import { mintSecret } from "./secret-mint.js";
 import { WRITES_DEFAULT, type WritesMode } from "./writes-mode.js";
-import { checkAccessOf, widerThan, type CheckAccess } from "./check-access.js";
-import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./project-sandbox.js";
+import { checkAccessOf, checkChangeNeedsOperator, type CheckAccess } from "./check-access.js";
+import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./legacy-access.js";
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
@@ -3552,7 +3553,7 @@ export class Store {
   ): void {
     this.once(mutation, "saveScope", () => this.transact(() => {
       // The text's current author mark, read before this write (approval policy §1.4).
-      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json FROM task_scope WHERE task_id = ?", scope.taskId);
+      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json, approved_at, approved_digest, approved_profile_json, approval_basis FROM task_scope WHERE task_id = ?", scope.taskId);
       // THE filing invariant (foundations findings 5/13/19): every scope
       // row leaves this method either RESOLVED (working profile stamped,
       // digest recomputed to bind it, version 2) or UNRESOLVED with its
@@ -3782,6 +3783,14 @@ export class Store {
                     excluded.digest_version, profile_provenance = excluded.profile_provenance, proposed_chain_json = excluded.proposed_chain_json, acceptance_json = excluded.acceptance_json, quality_mode =
                     excluded.quality_mode, risk_level = excluded.risk_level, proposed_route_json = excluded.proposed_route_json, route_era = excluded.route_era, candidate = excluded.candidate, release_terms_json =
                     excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
+      // Planner finalization clears the previous signature. An unrelated, superseded
+      // password signature under current terms is not an access withdrawal. Preserve
+      // the password requirement on withdrawn rows (no timestamp) and on old terms.
+      if (USE_TOOLROLL_GUARD && scope.approvedAt === null && prior?.["approved_at"] != null &&
+          prior["approval_basis"] === "password" && prior["approved_digest"] !== boundDigest &&
+          profileFromJson(optStr(prior["approved_profile_json"]))?.fencePolicy === 3) {
+        this.runSql("UPDATE task_scope SET approval_basis = NULL WHERE task_id = ?", scope.taskId);
+      }
       // Who wrote THIS text (mate arc, ruling 2): set per write, so a human
       // rewrite clears the lead's mark and a mate rewrite sets it — but only a
       // person's write clears one (approval policy §1.4): the lead (its token)
@@ -3960,6 +3969,14 @@ export class Store {
         if (working === undefined) return false;
         const authority = scopeAuthorityOf(readScope(working), { authMode: provider => readAuthModeStrict(provider) });
         if (!authority.ok) return false;
+        // A withdrawn approval waiting for a person must not be silently renewed by a mode.
+        if (process.platform !== "win32" && working["approved_at"] == null && working["approval_basis"] === "password" &&
+            basis !== undefined && !personReadTerms) return false;
+        // Never seal a stale pre-update draft, even if it has not yet had its first approval.
+        if (promisedLimit(authority)) {
+          if (working["approved_at"] == null) this.refreshLaunchDraft(taskId, String(working["digest"]));
+          return false;
+        }
         // No inherited approvals. Chat must have shown all the terms in this exact card.
         if (working["computer_use_json"] != null && basis !== undefined &&
           !(basis.kind === "chat" && basis.card === "shown" && basis.shownTerms !== undefined &&
@@ -4108,6 +4125,63 @@ export class Store {
   scopeSealed(taskId: string): boolean { const row = this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND approved_at IS NOT NULL AND approved_digest = digest", taskId); return row !== undefined; }
 
   getScope(taskId: string): Scope | null { return decodeRow(resultRowsOf(this)?.scopes.get(taskId), () => this.getOne("SELECT * FROM task_scope WHERE task_id = ?", taskId), (row) => sealedAs(this, readScope(row))); }
+
+  /** Refresh before the vote savepoint. A rejected vote rolls back, the replacement draft must survive. */
+  refreshLaunchDraft(taskId: string, digest: string): boolean {
+    return this.transact(() => {
+      const scope = this.getScope(taskId);
+      if (!scope || scope.digest !== digest || approvalOf(scope).approved) return false;
+      const authority = scopeAuthorityOf(scope);
+      if (!authority.ok || !promisedLimit(authority)) return false;
+      this.refreshLaunchTerms(scope, authority);
+      withdrawApproval(this, { where: "WHERE task_id = ?", args: [taskId] }, { basisAfter: "password", clearRoute: true, clearModeDigest: true });
+      this.runSql("DELETE FROM plan_authorization WHERE task_id=?", taskId);
+      return true;
+    });
+  }
+
+  private refreshLaunchTerms(scope: Scope, authority: Extract<ReturnType<typeof scopeAuthorityOf>, { ok: true }>): void {
+    const updated = (previous: ExecutionProfile): ExecutionProfile => {
+      const { readDeny: _reads, machLookup: _mach, ...rest } = previous;
+      return { ...rest, fencePolicy: 3, network: { version: 1, mode: "open", hosts: [], loopback: "any" }, writes: "anywhere" };
+    };
+    const profile = updated(authority.profile);
+    const chain = authority.chain?.map(entry => ({ ...entry, profile: updated(entry.profile) }));
+    const digest = digestOf(scope, chain ? { chain, version: LIVE_CHAIN_VERSION } : profile, authority.route);
+    this.runSql("UPDATE task_scope SET profile_json=?, proposed_chain_json=?, digest=? WHERE task_id=?",
+      canonicalProfileJson(profile), chain ? chainJsonOf(chain) : null, digest, scope.taskId);
+  }
+
+  /** Called only when taking work, never by a screen or when settling an existing process.
+   * Every old profile promised at least a default limit, including protection of other checkouts.
+   * Keep the exact route and plan and change just the terms that no longer exist. */
+  renewLaunchAccess(taskRef: number, now: Date, stage: "claim" | "launch" | "plan" = "launch"): string | null {
+    if (process.platform === "win32") return null;
+    return this.transact(() => {
+      const ref = this.refForId(taskRef);
+      if (!ref || ref.backend !== BUILT_IN) return null;
+      const taskId = ref.externalId, scope = this.getScope(taskId);
+      if (!scope) return null;
+      // Refiling keeps the previous signature for history. A changed draft may still be planned.
+      if (!approvalOf(scope).approved) {
+        if (this.refreshLaunchDraft(taskId, scope.digest)) return APPROVE_AGAIN;
+        // A second worker must not take even the pre-approval planner road while
+        // the replacement is waiting for the person who saw the old terms.
+        const waiting = scope.approvedAt === null && scope.approvalBasis === "password" && scope.approvedRouteJson == null;
+        return stage === "launch" || waiting ? APPROVE_AGAIN : null;
+      }
+      const authority = scopeAuthorityOf(scope);
+      if (scope.routeEra != null && (!authority.ok || !this.sealedRouteOf(taskId).ok)) return APPROVE_AGAIN;
+      if (authority.ok && !promisedLimit({ ...authority, approvedProfile: scope.approvedProfile ?? null })) return null;
+      if (authority.ok) this.refreshLaunchTerms(scope, authority);
+      withdrawApproval(this, { where: "WHERE task_id = ?", args: [taskId] }, { basisAfter: "password", clearRoute: true, clearModeDigest: true });
+      this.runSql("DELETE FROM plan_authorization WHERE task_id=?", taskId);
+      this.noteLifecycle({ taskRef, kind: "approval-withdrawn", identity: `t${taskRef}`, subject: "Approve again", body: APPROVE_AGAIN, link: chatControlHref("approval", taskId) }, now);
+      this.recordAction({ at: now.toISOString(), actor: "Toolroll", repo: ref.repo, taskId, runId: null, source: "policy",
+        action: "approval withdrawn", outcome: "needs approval", detail: APPROVE_AGAIN });
+      return APPROVE_AGAIN;
+    });
+  }
 
   /**
    * The mode-approval belt, as ONE question every consumer asks the same
@@ -12279,8 +12353,8 @@ export class Store {
 
   createFlow(flow: { repo: string; name: string; definitionJson: string; by: string }, now: Date): number {
     const stamp = now.toISOString();
-    // A flow made from 0.9.70 on runs under fence policy v2 (agent-fence.ts FencePolicy); one made before stays v1.
-    return this.insertId("INSERT INTO flow (repo, name, definition_json, revision, state, created_by, created_at, updated_by, updated_at, fence_policy) VALUES (?, ?, ?, 1, 'active', ?, ?, ?, ?, 2)", flow.repo, flow.name, flowDefinitionForStore(flow.definitionJson), flow.by, stamp, flow.by, stamp);
+    // A saved script launch needs the access terms in force when its flow was created.
+    return this.insertId("INSERT INTO flow (repo, name, definition_json, revision, state, created_by, created_at, updated_by, updated_at, fence_policy) VALUES (?, ?, ?, 1, 'active', ?, ?, ?, ?, ?)", flow.repo, flow.name, flowDefinitionForStore(flow.definitionJson), flow.by, stamp, flow.by, stamp, USE_TOOLROLL_GUARD ? 3 : 2);
   }
 
   /** Hand a flow to another person: its "the owner decides" zones ask them from now on. */
@@ -14881,6 +14955,7 @@ export class Store {
   /** A project's build concurrency changed (project-concurrency.ts): the ledger keeps before → after. */
   /** A project's network (egress.ts): its saved setting, or the default when none is saved or it doesn't read. */
   projectNetwork(repo: string): ProjectNetwork {
+    if (process.platform !== "win32") return { mode: "open", hosts: [], loopback: "any" };
     const row = this.getOne("SELECT network_json FROM project_network WHERE repo = ?", repo);
     if (row === undefined) return ownerMode(this) === "fast" ? FAST_PROJECT_NETWORK_DEFAULT : PROJECT_NETWORK_DEFAULT;
     let parsed: unknown = null;
@@ -14906,6 +14981,7 @@ export class Store {
 
   /** Where a project's builds may write (agent-fence.ts): its saved setting, or only their workspace. */
   projectWrites(repo: string): WritesMode {
+    if (process.platform !== "win32") return "anywhere";
     const mode = this.getOne("SELECT mode FROM project_writes WHERE repo = ?", repo)?.["mode"];
     // A damaged row reads as the narrower setting, never the wider one.
     return mode === "anywhere" ? "anywhere" : WRITES_DEFAULT;
@@ -15777,7 +15853,7 @@ export class Store {
       // was being checked changes nothing.
       const account = this.accountOf(by);
       if (account === null || account.revokedAt !== null || account.role !== "approver" || !this.accountCanAccess(by, repo)) return null;
-      if (widerThan(level, before) && (authority.may !== "widen" || !this.isInstanceOperator(by))) return null;
+      if (checkChangeNeedsOperator(level, before) && (authority.may !== "widen" || !this.isInstanceOperator(by))) return null;
       // Easy-start C5: while local mode is on, no project's checks run unsandboxed (callers say "Turn off local mode first").
       if (level === "unsandboxed" && localModeOn(this)) return null;
       this.runSql(`INSERT INTO project_check_access (repo, level, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (repo) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, repo, level, now.toISOString(), by);
@@ -15809,6 +15885,7 @@ export class Store {
   /** A project's sandbox settings (project-sandbox.ts): its saved lists, or none. A damaged row keeps what it can read
    * of its read denies (never fewer) and grants nothing else. */
   projectSandbox(repo: string): ProjectSandbox {
+    if (process.platform !== "win32") return { readDeny: [], machLookup: [] };
     const row = this.getOne("SELECT read_deny_json, mach_lookup_json FROM project_sandbox WHERE repo = ?", repo);
     if (row === undefined) return { ...PROJECT_SANDBOX_DEFAULT };
     const read = (text: unknown): unknown => { try { return typeof text === "string" ? JSON.parse(text) : null; } catch { return null; } };
@@ -15835,7 +15912,10 @@ export class Store {
   }
 
   /** The fence policy a flow was made under (agent-fence.ts FencePolicy): v2 for one made from 0.9.70; v1 otherwise. */
-  flowFencePolicy(flow: number): FencePolicy { return this.getOne("SELECT fence_policy FROM flow WHERE id = ?", flow)?.["fence_policy"] === 2 ? 2 : 1; }
+  flowFencePolicy(flow: number): FencePolicy | 3 {
+    const policy = this.getOne("SELECT fence_policy FROM flow WHERE id = ?", flow)?.["fence_policy"];
+    return policy === 3 || policy === 2 ? policy : 1;
+  }
 
   /** A backup choice is set only by the password-proved Settings action; null narrows it again. */
   setSubagentCodexBackup(id: number, model: string | null, by: string, now: Date): void {

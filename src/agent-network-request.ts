@@ -78,6 +78,7 @@ function changeWords(change: NetworkChange, after: ProjectNetwork): string[] {
 
 /** The terms of one pending network request of `repo`, against the setting now; why not, in words. */
 export function networkRequestTerms(store: Pick<Store, "projectNetwork">, request: AgentRequest, repo: string): { ok: true; terms: NetworkRequestTerms } | { ok: false; problem: string } {
+  if (process.platform !== "win32") return { ok: false, problem: "Agents can already use the network. No change is needed." };
   if (request.kind !== "network" || request.repo !== repo) return { ok: false, problem: "That request isn't about this project's network." };
   if (request.status !== "pending") return { ok: false, problem: "That request was already answered." };
   const change = readNetworkChange(request.params);

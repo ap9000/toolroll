@@ -108,7 +108,7 @@ export function terminalHostFor(store: Store, options: Pick<ServeOptions, "termi
   // (createTerminalHandlers).
   const buildWritable = () => [dirname(database), ...store.knownRepos()];
   const skillsForRepo = (repo: string) => effectiveSkillsForRepo(store, repo);
-  return { host: new TerminalHost({ spawn, worktreeRoot: join(dirname(database), "live-worktrees"), buildWritable, skillsForRepo, ...(ledger === null ? {} : { ledger }) }), problem: null };
+  return { host: new TerminalHost({ spawn, databaseFile: database, worktreeRoot: join(dirname(database), "live-worktrees"), buildWritable, skillsForRepo, ...(ledger === null ? {} : { ledger }) }), problem: null };
 }
 
 type Operator = Who & { via: "cookie" };

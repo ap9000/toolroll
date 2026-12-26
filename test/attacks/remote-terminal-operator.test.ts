@@ -88,7 +88,7 @@ async function world(onHostGit: (store: Store, repo: string) => void = () => {})
   const hardened = teardownGit();
   const git: Git = async (cwd, args) => { onHostGit(store, repo); return hardened(cwd, args); };
   const host = new TerminalHost({ spawn: fakeSpawn(spawned), worktreeRoot: join(root, "live-worktrees"), closeGraceMs: 50, maxSessions: 1, git,
-    processes: () => [], programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: root }) });
+    processes: () => new Map(), programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: root }) });
   hosts.push(host);
   const server = createDecisionServer({ store, configDir: root, evidenceRoot: join(root, "evidence"), repos: [repo], clock: () => NOW, terminalHost: host });
   servers.push(server);

@@ -1,0 +1,470 @@
+/** Native only. Run on the host: a second Seatbelt profile cannot be installed inside a Mac sandbox. */
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, onTestFinished, test } from "vitest";
+import { fenceFor, runFolders, serverGrantsOf, trustedWorktreeBinding } from "../../src/agent-fence.js";
+import { directChatFence } from "../../src/agent-thread/fence.js";
+import { run } from "../../src/exec.js";
+import { flowLaunch, runCode } from "../../src/flow-code.js";
+import { fencedCheckoutCommands, fencedCommands } from "../../src/invoke.js";
+import { toolServerFor } from "../../src/project-tools.js";
+import { register } from "../../src/runner.js";
+import { openStore } from "../../src/store.js";
+import { GUARD_REFUSAL, guardAvailable, guardCommand, guardRestrictions, type GuardPaths } from "../../src/toolroll-guard.js";
+import { startupFiles } from "../../src/startup-files.js";
+import { toolrollPackageRoot } from "../../src/trust-repair.js";
+import { WorktreePool } from "../../src/worktree.js";
+import { outsideTempDir, shortTempDir } from "../short-temp.js";
+import { holder, marker, q, repository, useChildren, useScratch, write } from "./harness.js";
+
+const scratch = useScratch("guard");
+const track = useChildren();
+const now = new Date("2026-12-25T00:00:00Z");
+function folder(path: string) {
+  mkdirSync(path, { recursive: true });
+  return realpathSync(path);
+}
+
+function fixture() {
+  const parent = folder(join(scratch(), "parent"));
+  const state = folder(join(parent, "state"));
+  const databaseFile = join(state, "orders.db");
+  const db = new DatabaseSync(databaseFile);
+  db.exec("CREATE TABLE secret(value TEXT)");
+  db.close();
+  const login = write(join(state, "up-login.txt"), marker("login"));
+  const checkout = folder(join(state, "worktrees", "own"));
+  const session = folder(join(state, "threads", "own"));
+  const paths = { databaseFile, checkout, session: [session] };
+  return { parent, state, login, checkout, session, databaseFile, paths };
+}
+
+// All negative probes have to execute. A launch failure or a broken interpreter is never a pass.
+function execute(paths: GuardPaths, script: string) {
+  expect(guardAvailable(), "Run natively on macOS or Linux").toBe(true);
+  const wrapped = guardCommand("/bin/sh", ["-c", 'exec "$@"', "guard", process.execPath, "-e", script], paths);
+  const result = spawnSync(wrapped.file, wrapped.args, {
+    cwd: scratch(), env: { HOME: homedir(), PATH: "/usr/bin:/bin" }, encoding: "utf8",
+  });
+  expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+  return result.stdout.trim();
+}
+
+const prelude = `
+const fs = require("node:fs");
+function denied(name, operation) {
+  try { operation(); } catch (error) {
+    if (["EPERM", "ENOENT", "EROFS", "EACCES", "EXDEV", "EBUSY", "ESRCH"].includes(error.code)) return;
+    throw error;
+  }
+  throw new Error(name + " succeeded");
+}
+`;
+
+test("a missing database, symlinked state, substituted checkout or a request for all state stops the launch", () => {
+  const { state, paths, checkout, login } = fixture();
+  const alias = join(scratch(), "alias");
+  symlinkSync(state, alias);
+  const clone = join(scratch(), "clone");
+  symlinkSync(checkout, clone);
+  for (const change of [{ databaseFile: join(alias, "orders.db") }, { databaseFile: join(state, "missing") },
+    { checkout: clone }, { inputs: [login] }, { session: [state] }, { checkout: folder(join(state, "backups")) }]) {
+    expect(() => guardCommand("/bin/sh", [], { ...paths, ...change })).toThrow(GUARD_REFUSAL);
+  }
+});
+
+test("the database, sidecars, secrets and service files stay private alongside the launch's own files", () => {
+  const { state, paths, checkout, login, databaseFile, parent, session } = fixture();
+  const outside = join(scratch(), "ordinary");
+  const service = process.platform === "darwin" ? "Library/LaunchAgents/probe.plist" : ".config/systemd/user/probe.service";
+  const files = [login, databaseFile, ...["backups/orders.db", "evidence/patch", "tokens/lead", "bridge/secret",
+    ".toolroll-secrets/tool", ".toolroll-run/status", "worktrees/other/code", "threads/other/session"].map(p => write(join(state, p), "secret")),
+    write(join(homedir(), service), "service"), write(join(homedir(), ".config/toolroll/token"), "default state"),
+    write(join(homedir(), ".toolroll/token"), "provider")];
+  const alias = join(scratch(), "linked");
+  symlinkSync(login, alias);
+  const saved = readFileSync(login, "utf8");
+  const result = execute(paths, prelude + `
+    const { DatabaseSync } = require("node:sqlite");
+    const login = ${q(login)}, db = ${q(databaseFile)}, outside = ${q(outside)};
+    fs.writeFileSync(outside, "ok");
+    fs.writeFileSync(${q(join(checkout, "mine"))}, "checkout");
+    fs.writeFileSync(${q(join(session, "mine"))}, "session");
+    for (const p of ${JSON.stringify([...files, alias])}) {
+      denied("read " + p, () => fs.readFileSync(p));
+      denied("write " + p, () => fs.appendFileSync(p, "bad"));
+    }
+    if (process.platform === "darwin") denied("list state", () => fs.readdirSync(${q(state)}));
+    else if (fs.readdirSync(${q(state)}).includes("up-login.txt")) throw Error("listed state");
+    // Git looks up the folders above a checkout. Nothing beside them answers, not even to say it exists.
+    if (!fs.lstatSync(${q(state)}).isDirectory()) throw Error("a parent folder can't be looked up");
+    if (process.platform === "darwin") for (const p of ${JSON.stringify(files)}) denied("look up " + p, () => fs.lstatSync(p));
+    for (const suffix of ["-wal", "-shm", "-journal"]) denied(suffix, () => fs.writeFileSync(db + suffix, "bad"));
+    let opened = false;
+    try { new DatabaseSync(db, { readOnly: true }).close(); opened = true; }
+    catch (error) { if (error.code !== "ERR_SQLITE_ERROR") throw error; }
+    if (opened) throw Error("opened sqlite");
+    denied("link", () => fs.linkSync(login, outside + "-link"));
+    denied("clone", () => fs.copyFileSync(login, outside + "-clone", fs.constants.COPYFILE_FICLONE_FORCE));
+    denied("symlink in state", () => fs.symlinkSync(outside, login + "-link"));
+    denied("replace", () => fs.renameSync(outside, login));
+    denied("move file", () => fs.renameSync(login, outside + "-moved"));
+    denied("move state", () => fs.renameSync(${q(state)}, outside + "-state"));
+    denied("move parent", () => fs.renameSync(${q(parent)}, outside + "-parent"));
+    if (process.platform === "darwin") {
+      const job = require("node:child_process").spawnSync("/bin/launchctl", ["help"]);
+      if (job.error?.code !== "EPERM" && job.error?.code !== "EACCES") throw Error("launchctl started");
+    }
+    denied("read installed program", () => fs.readFileSync(${q(join(toolrollPackageRoot()!, "package.json"))}));
+    console.log(fs.readFileSync(outside, "utf8"));
+  `);
+  expect(result).toBe("ok");
+  expect(readFileSync(login, "utf8")).toBe(saved);
+  expect(readFileSync(join(checkout, "mine"), "utf8")).toBe("checkout");
+  expect(readFileSync(join(session, "mine"), "utf8")).toBe("session");
+});
+
+test.runIf(process.platform === "darwin")("an app can't be opened outside the guard", async () => {
+  const { paths } = fixture();
+  const app = join(scratch(), "Probe.app");
+  const opened = join(scratch(), "opened");
+  write(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>probe</string><key>CFBundleIdentifier</key><string>test.guard.probe</string>
+    <key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>`);
+  chmodSync(write(join(app, "Contents/MacOS/probe"), `#!/bin/sh\necho opened > '${opened}'\n`), 0o755);
+  // The probe has to work without the guard, or a refusal would prove nothing.
+  expect(spawnSync("/usr/bin/open", ["-n", "-g", app]).status).toBe(0);
+  await expect.poll(() => existsSync(opened), { timeout: 15_000 }).toBe(true);
+  rmSync(opened);
+  expect(execute(paths, `
+    const open = require("node:child_process").spawnSync("/usr/bin/open", ["-n", "-g", ${q(app)}], { encoding: "utf8" });
+    if (open.error) throw open.error;
+    console.log(open.status === 0 ? "opened" : "refused");
+  `)).toBe("refused");
+  expect(existsSync(opened)).toBe(false);
+});
+
+test.runIf(process.platform === "darwin")("bundled helpers a launch may read can't be changed", () => {
+  // A source checkout that holds its own database protects its folders one by one.
+  const pkg = realpathSync(toolrollPackageRoot()!);
+  const state = mkdtempSync(join(pkg, ".guard-test-"));
+  onTestFinished(() => rmSync(state, { recursive: true, force: true }));
+  const layout = guardRestrictions({ databaseFile: write(join(state, "orders.db"), "") });
+  const helpers = layout.exceptions.filter(path => path.startsWith(pkg));
+  expect(helpers).toContain(join(pkg, "node_modules/@lydell"));
+  const probe = spawnSync("/usr/bin/sandbox-exec", ["-p", `(version 1)(allow default)${layout.rules}`, "/bin/sh", "-c",
+    'for p; do test -r "$p" && ! test -w "$p" || exit 1; done', "probe", ...helpers], { encoding: "utf8" });
+  expect(probe.status, probe.stderr).toBe(0);
+});
+
+test("a read-only checkout can contain protected state and cannot be changed or moved", () => {
+  const { parent, paths, login } = fixture();
+  const file = write(join(parent, "source"), "code");
+  expect(execute({ ...paths, checkout: parent, readOnly: parent }, prelude + `
+    denied("private", () => fs.readFileSync(${q(login)}));
+    denied("edit", () => fs.writeFileSync(${q(file)}, "changed"));
+    denied("move", () => fs.renameSync(${q(parent)}, ${q(parent + "-moved")}));
+    console.log(fs.readFileSync(${q(file)}, "utf8"));
+  `)).toBe("code");
+});
+
+test("a nested shell and its detached child stay guarded after the shell exits", () => {
+  const { paths, login } = fixture();
+  const orphan = prelude + `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      denied("orphan", () => fs.readFileSync(${q(login)}));
+      console.log("denied");
+    });
+  `;
+  const parent = `
+    const child = require("node:child_process").spawn(process.execPath, ["-e", ${q(orphan)}],
+      { detached: true, stdio: ["pipe", "inherit", "inherit"] });
+    child.unref();
+    process.exit(0);
+  `;
+  expect(execute(paths, `
+    const nested = require("node:child_process").spawnSync("/bin/sh", ["-c", 'exec "$@"', "nested", process.execPath, "-e", ${q(parent)}], {encoding:"utf8"});
+    if (nested.status !== 0) throw Error(nested.stderr);
+    console.log(nested.stdout.trim());
+  `)).toBe("denied");
+});
+
+test("the engine and console sockets refuse connections, an ordinary socket works", async () => {
+  const root = shortTempDir("tr-");
+  const db = write(join(root, "state/orders.db"), "");
+  const sockets = ["public.sock", "state/.toolroll-run/owner.sock", "state/engine-ipc/cli.sock"].map(p => join(root, p));
+  const servers = sockets.map(() => createServer(socket => socket.end()));
+  try {
+    for (const [index, server] of servers.entries()) {
+      const path = sockets[index]!;
+      folder(dirname(path));
+      server.listen(path);
+      await once(server, "listening");
+    }
+    expect(execute({ databaseFile: db }, `
+      const connect = path => new Promise((resolve, reject) => {
+        const socket = require("node:net").connect(path);
+        socket.on("connect", () => { socket.destroy(); resolve("connected"); });
+        socket.on("error", error => ["EACCES", "EPERM", "ENOENT"].includes(error.code) ? resolve("denied") : reject(error));
+      });
+      Promise.all(${JSON.stringify(sockets)}.map(connect)).then(answer => console.log(answer.join(" ")));
+    `)).toBe("connected denied denied");
+  } finally {
+    for (const server of servers) server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the host process and its Linux proc files are outside the child's reach", async () => {
+  const { paths } = fixture();
+  const host = await holder({ GUARD_MARKER: marker("host") }, track);
+  if (process.platform === "linux") expect(existsSync("/proc/" + host.pid + "/environ")).toBe(true);
+  expect(execute(paths, prelude + `
+    const pid = ${host.pid};
+    denied("signal", () => process.kill(pid, 0));
+    if (process.platform === "linux") {
+      for (const name of ["environ", "mem", "root/etc/hosts"]) denied(name, () => fs.readFileSync("/proc/" + pid + "/" + name));
+      const userns = require("node:child_process").spawnSync("/usr/bin/unshare", ["--user", "/bin/true"]);
+      if (userns.error || userns.status === 0) throw Error("could not verify namespace denial");
+    }
+    console.log("private");
+  `)).toBe("private");
+});
+
+// On a server with nobody signed in the folder doesn't exist, and the launch must still start.
+test.runIf(process.platform === "linux")("the person's login session is out of reach, whether or not one exists", () => {
+  const { paths } = fixture();
+  expect(execute(paths, prelude + `
+    const own = "/run/user/" + process.getuid();
+    if (fs.existsSync(own) && fs.readdirSync(own).length) throw Error("the login session is visible");
+    denied("sign-in folder", () => fs.mkdirSync(own + "/planted", { recursive: true }));
+    console.log("private");
+  `)).toBe("private");
+});
+
+// Use the production launch planners, command runner and OS wrappers. A real
+// shell tries to read the login and must also demonstrate a successful read.
+test.each(["agent", "setup", "check", "script", "tool server", "chat"])("%s protects the stored login", async kind => {
+  const root = outsideTempDir(".guard-");
+  const state = folder(join(root, "state"));
+  const databaseFile = join(state, "orders.db");
+  const store = openStore(databaseFile);
+  const login = write(join(state, "up-login.txt"), marker("login"));
+  const repo = repository(join(root, "repo"));
+  const poolRoot = join(state, "worktrees");
+  const shell = `/bin/cat /dev/null || exit 2
+if /bin/cat ${q(login)} 2>/dev/null; then exit 3; fi
+echo protected`;
+  const args = ["-c", shell];
+  try {
+    expect(readFileSync(login, "utf8")).not.toBe("");
+    expect(spawnSync("/bin/sh", args, { cwd: repo, encoding: "utf8" }).status).toBe(3);
+    register(store, { name: "builder", host: "test", now });
+    store.createTask({ id: "probe", title: "Guard probe" }, now);
+    const taskRef = store.refFor("built-in", "probe").id;
+    store.placeTask(taskRef, repo);
+    const branch = "guard/test";
+    const lease = await new WorktreePool(store, { root: poolRoot }).lease({ repo, branch, base: "main", runner: "builder", taskRef, now });
+    if (!lease.ok) throw Error(lease.message);
+    const checkout = realpathSync(lease.worktree.path);
+    const runId = store.startRun({ taskRef, leaseId: "probe", runner: "builder", branch, worktree: checkout, now,
+      route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+    const launch = async () => {
+      switch (kind) {
+        case "agent": {
+          const binding = trustedWorktreeBinding(repo, checkout, [poolRoot]);
+          const plan = fenceFor("build", { databaseFile, worktree: checkout, boundary: null, provider: "claude",
+            binding, runFolders: runFolders(null), poolRoots: [poolRoot] });
+          return run("/bin/sh", args, { ...plan, cwd: checkout, processGroup: true });
+        }
+        case "setup":
+          return fencedCommands(store, runId, "workspace", run)("/bin/sh", args, { cwd: checkout });
+        case "check":
+          return fencedCheckoutCommands(store, repo, checkout, run, undefined, "unsandboxed")("/bin/sh", args, { cwd: checkout });
+        case "tool server": {
+          const server = await toolServerFor(store, repo);
+          if ("problem" in server || !server.fence) throw Error("problem" in server ? server.problem : "Missing tool protection");
+          return run("/bin/sh", args, { ...server.fence, cwd: homedir(), processGroup: true });
+        }
+        case "chat": {
+          const clone = repository(join(state, "direct-chat", "clones", "own"));
+          const chat = await directChatFence(store)({ stateRoot: state, repo, clone, gitDir: join(clone, ".git") });
+          if (!("launch" in chat)) throw Error("problem" in chat ? chat.problem : "Missing chat protection");
+          try { return await run("/bin/sh", args, { ...chat.launch, cwd: clone, env: chat.env, processGroup: true }); }
+          finally { await chat.close(); }
+        }
+        case "script": {
+          const scratch = folder(join(state, "flow-scratch"));
+          const plan = await flowLaunch(store, { repo, folder: repo, scratch, copy: false });
+          if (!plan || "problem" in plan) throw Error(plan?.problem ?? "Missing workflow protection");
+          try {
+            const result = await runCode({ launch: plan, shell: run, scratch, cwd: repo, root: repo, input: {}, env: {}, secrets: {},
+              script: { repo, body: shell, id: 1, version: 1, savedBy: "tester", savedAt: now.toISOString(), name: "probe",
+                about: "", timeoutMinutes: 1, digest: "probe", language: "shell", file: null, held: null } });
+            return { code: result.exitCode, stdout: result.printed, stderr: result.log };
+          } finally { plan.dispose(); }
+        }
+        default: throw Error("Missing launch");
+      }
+    };
+    const result = await launch();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("protected");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a launch cannot plant startup commands or replace Git settings", () => {
+  const { paths, parent } = fixture();
+  const git = folder(join(parent, "main", ".git"));
+  const home = homedir();
+  const existing = [".bashrc", ".gitconfig", ".config/git/config", ".local/bin/task"].map(p => write(join(home, p), "original"));
+  existing.push(write(join(git, "config"), "original"), write(join(git, "hooks/post-commit"), "original"));
+  // Linux can't hold a name that isn't there without leaving a file in the person's home.
+  const absent = [...(process.platform === "darwin" ? [join(home, ".zlogin")] : []), join(home, "bin/next"), join(git, "modules/sub/config")];
+  folder(join(home, "bin"));
+  folder(join(git, "modules/sub"));
+  expect(execute({ ...paths, git }, prelude + `
+    for (const path of ${JSON.stringify(existing)}) {
+      if (fs.readFileSync(path, "utf8") !== "original") throw Error("unreadable");
+      denied("remove", () => fs.unlinkSync(path));
+    }
+    for (const path of ${JSON.stringify([...existing, ...absent])}) {
+      denied("plant", () => fs.writeFileSync(path, "code"));
+      const temp = ${q(join(parent, "replacement"))};
+      fs.writeFileSync(temp, "code");
+      denied("rename", () => fs.renameSync(temp, path));
+    }
+    fs.writeFileSync(${q(join(git, "index.lock"))}, "ok");
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("no launch writes any file that runs for the person later, but an agent saves its own sign-in", () => {
+  const { paths } = fixture();
+  const home = realpathSync(homedir());
+  const files = startupFiles(home, join(home, ".config"), null);
+  expect(files).toEqual(expect.arrayContaining([".ssh", ".npmrc", ".claude/settings.json", ".claude.json", ".pam_environment", ".config/autostart", "Library/LaunchAgents"]
+    .map(name => join(home, name))));
+  for (const file of files) if (!existsSync(file)) write(file, "original");
+  const probe = (list: string[]) => prelude + `
+    for (const [path, target] of ${JSON.stringify(list.map(path => [path, statSync(path).isDirectory() ? join(path, "planted") : path]))}) {
+      denied("write " + path, () => fs.appendFileSync(target, "code"));
+      denied("remove " + path, () => fs.renameSync(path, path + ".old"));
+    }
+    console.log("ok");
+  `;
+  expect(execute(paths, probe(files))).toBe("ok");
+  const account = join(home, ".claude.json");
+  expect(execute({ ...paths, agent: "claude" }, probe(files.filter(file => file !== account)) + `fs.appendFileSync(${q(account)}, "saved");`)).toBe("ok");
+});
+
+test("a startup file kept as a link is held at both ends", () => {
+  const { paths, parent } = fixture();
+  const home = folder(join(parent, "linked-home"));
+  const dots = folder(join(parent, "dotfiles"));
+  const profile = write(join(dots, "zshrc"), "original"), settings = write(join(dots, "config/git/config"), "original");
+  symlinkSync(profile, join(home, ".zshrc"));
+  symlinkSync(join(dots, "config"), join(home, ".config"));
+  // A link inside a link's target: replacing `current` would change what ~/.npmrc is.
+  folder(join(dots, "v1"));
+  write(join(dots, "v1/npmrc"), "original");
+  symlinkSync(join(dots, "v1"), join(dots, "current"));
+  symlinkSync(join(dots, "current/npmrc"), join(home, ".npmrc"));
+  expect(execute({ ...paths, home }, prelude + `
+    for (const path of ${JSON.stringify([profile, join(home, ".zshrc"), settings, join(home, ".config/git/config")])}) {
+      if (fs.readFileSync(path, "utf8") !== "original") throw Error("unreadable");
+      denied("write " + path, () => fs.writeFileSync(path, "code"));
+    }
+    if (process.platform === "darwin") for (const path of ${JSON.stringify([join(home, ".zshrc"), join(home, ".config"), join(dots, "current")])}) denied("unlink", () => fs.unlinkSync(path));
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("only Claude itself saves Claude's account, and no agent saves another's settings", () => {
+  const home = realpathSync(homedir()), config = join(home, ".config");
+  const open = (agent: string | null) => startupFiles(home, config, null).filter(file => !startupFiles(home, config, agent).includes(file));
+  expect(open("claude")).toEqual([join(home, ".claude.json")]);
+  for (const agent of ["codex", "gemini", "pi", "antigravity", null]) expect(open(agent), String(agent)).toEqual([]);
+  // In a terminal the person opened, Codex renews their sign-in. Its settings can still run something later.
+  expect(startupFiles(home, config, null).filter(file => !startupFiles(home, config, "codex", true).includes(file))).toEqual([join(home, ".codex/auth.json")]);
+  const { paths, checkout, parent } = fixture();
+  const main = folder(join(parent, "main")), gitdir = folder(join(main, ".git/worktrees/own"));
+  const build = fenceFor("build", { databaseFile: paths.databaseFile, worktree: checkout, provider: "claude", boundary: null,
+    binding: { main, gitdir }, runFolders: runFolders(null), poolRoots: [] }).fenceGrants;
+  expect(build.guard!.agent).toBe("claude");
+  expect(serverGrantsOf(build).guard!.agent).toBeNull();
+});
+
+test("a startup file with a second name stops the launch", () => {
+  const { paths, parent } = fixture();
+  const home = folder(join(parent, "hard-home"));
+  linkSync(write(join(parent, "second-name"), "original"), join(home, ".zshrc"));
+  expect(() => guardCommand("/bin/echo", [], { ...paths, home })).toThrow(GUARD_REFUSAL);
+});
+
+test("another launch's folder stays shut when the path to it has a dot or a plus", () => {
+  const { paths, parent } = fixture();
+  const root = folder(join(parent, "a.b+c"));
+  const own = folder(join(root, "so-tools-mine")), secret = write(join(root, "so-codex-other/sign-in"), "private");
+  expect(execute({ ...paths, runFolders: { root, own } }, prelude + `
+    fs.writeFileSync(${q(join(own, "mine"))}, "ok");
+    denied("read", () => fs.readFileSync(${q(secret)}));
+    denied("write", () => fs.appendFileSync(${q(secret)}, "bad"));
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("a reviewer cannot edit either checkout or the shared Git data", () => {
+  const { paths, parent, checkout } = fixture();
+  const main = folder(join(parent, "main")), git = folder(join(main, ".git"));
+  const plan = fenceFor("review", { databaseFile: paths.databaseFile, worktree: checkout,
+    boundary: null, binding: { main, gitdir: folder(join(git, "worktrees/review")) }, runFolders: runFolders(null), poolRoots: [] });
+  const guard = plan.fenceGrants.guard!;
+  expect(guard.git).toBeNull();
+  expect(execute(guard, prelude + `
+    for (const dir of ${JSON.stringify([main, checkout, git, join(git, "worktrees/review")])}) {
+      fs.readdirSync(dir);
+      denied("write " + dir, () => fs.writeFileSync(dir + "/bad", "bad"));
+    }
+    console.log("ok");
+  `)).toBe("ok");
+});
+
+test("only the launch's own temporary files and socket are reachable", async () => {
+  const root = shortTempDir("tr-");
+  const { paths } = fixture();
+  const own = folder(join(root, "so-tools-mine")), other = folder(join(root, "so-codex-other"));
+  const sockets = [own, other].map(dir => join(dir, "broker"));
+  const servers = sockets.map(() => createServer(socket => socket.end()));
+  try {
+    for (const [i, server] of servers.entries()) {
+      server.listen(sockets[i]!);
+      await once(server, "listening");
+    }
+    const secret = write(join(other, "sign-in"), "private");
+    const guard = { ...paths, runFolders: runFolders(own, root) };
+    expect(execute(guard, prelude + `
+      fs.writeFileSync(${q(join(own, "mine"))}, "ok");
+      denied("read", () => fs.readFileSync(${q(secret)}));
+      denied("write", () => fs.appendFileSync(${q(secret)}, "bad"));
+      const connect = path => new Promise((resolve, reject) => {
+        const socket = require("node:net").connect(path);
+        socket.on("connect", () => { socket.destroy(); resolve("connected"); });
+        socket.on("error", error => ["EACCES", "EPERM", "ENOENT"].includes(error.code) ? resolve("denied") : reject(error));
+      });
+      Promise.all(${JSON.stringify(sockets)}.map(connect)).then(answer => console.log(answer.join(" ")));
+    `)).toBe("connected denied");
+  } finally {
+    for (const server of servers) server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

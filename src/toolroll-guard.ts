@@ -1,0 +1,374 @@
+/** Paths supplied by the supervisor, before changing HOME or TOOLROLL_DB for a child.
+ * Never take one from the command line, checkout metadata or child environment. */
+import { spawnSync } from "node:child_process";
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { configBase, NAMES } from "./names.js";
+import { toolrollPackageRoot } from "./trust-repair.js";
+import { startupFiles, resolvedPath } from "./startup-files.js";
+import { rootOwnedBinary } from "./trusted-path.js";
+
+export const GUARD_REFUSAL = "Protection for Toolroll’s files is unavailable, so nothing started.";
+export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd-", "so-pi-"] as const;
+export type GuardPaths = {
+  runFolders?: { root: string; own: string | null; also?: string[]; alsoOwn?: string[] };
+  keychain?: boolean;
+  /** The agent starting, which may save its own sign-in. */
+  agent?: string | null;
+  /** A terminal the person opened: its agent uses their own sign-in, not a private copy. */
+  personal?: boolean;
+  /** Primary checkout, including when its Git data must not be writable. */
+  primary?: string | null;
+  /** A private clone's separate Git folder. */
+  cloneGit?: string;
+  /** Object store verified by the thread supervisor, never the clone's alternates file. */
+  objects?: string;
+  cache?: string | null;
+  /** Verified sibling checkout names for Git prune. Metadata only. */
+  lookup?: readonly string[];
+  /** Additional private material, e.g. the grader's reference answers. */
+  hidden?: readonly string[];
+  /** Startup settings held in a private clone or a launch folder. */
+  settings?: readonly string[];
+  home?: string;
+  databaseFile: string;
+  evidenceRoot?: string | null;
+  checkout?: string | null;
+  session?: readonly string[];
+  inputs?: readonly string[];
+  readOnly?: string | null;
+  /** The project's Git data, from its trusted binding: a database kept beside a project must not hide it. */
+  git?: string | null;
+};
+
+const fail = (): never => { throw new Error(GUARD_REFUSAL); };
+const within = (path: string, root: string) => path === root || path.startsWith(root + sep);
+const distinct = (paths: string[]) => [...new Set(paths)];
+const parents = (path: string) => {
+  const result: string[] = [];
+  for (let part = dirname(path); part !== dirname(part); part = dirname(part)) result.unshift(part);
+  return result;
+};
+
+// An absent optional name still needs a rule. Only ENOENT is absence. Validate every
+// component, including a dangling symlink above an as-yet nonexistent leaf.
+function checked(path: string, kind: "directory" | "file" | "input" | "reserved" | "fixed"): string {
+  // Darwin gives TMPDIR to services with /var or /tmp. Accept only the
+  // system's fixed aliases, never a link chosen below those roots.
+  const prefix = process.platform === "darwin" && /^\/(?:var|tmp)(?=\/|$)/.exec(path)?.[0];
+  if (prefix) {
+    if (realpathSync.native(prefix) !== "/private" + prefix || lstatSync(prefix).uid !== 0) fail();
+    path = "/private" + path;
+  }
+  if (!isAbsolute(path) || path !== resolve(path) || path === dirname(path) || /[\x00-\x1f\x7f]/.test(path)) fail();
+  for (const part of [...parents(path), path]) {
+    let stat;
+    try { stat = lstatSync(part); }
+    catch (error) {
+      if ((kind === "fixed" || kind === "reserved") && (error as NodeJS.ErrnoException).code === "ENOENT") return path;
+      return fail();
+    }
+    if (stat.isSymbolicLink() || (part !== path && !stat.isDirectory())) fail();
+    if (part === path && (kind === "file" || kind === "input" && !stat.isDirectory())) {
+      if (!stat.isFile() || stat.nlink !== 1) fail();
+    } else if (part === path && kind === "fixed" && stat.isFile()) {
+      if (stat.nlink !== 1) fail();
+    } else if (!stat.isDirectory()) fail();
+  }
+  if (realpathSync.native(path) !== path) fail();
+  return path;
+}
+
+function persistence(home: string, config: string, paths: GuardPaths): string[] {
+  const git = [paths.git, paths.primary && join(paths.primary, ".git"), paths.cloneGit].filter((p): p is string => !!p);
+  const targets = distinct([home, ...(paths.home ? [paths.home] : [])]).flatMap(root => startupFiles(root, config, paths.agent ?? null, paths.personal));
+  targets.push(...(paths.settings ?? []).map(path => checked(path, "fixed")));
+  // A person's dotfiles are often links, so these keep both names. Git's own data is never one.
+  if (targets.some(path => !isAbsolute(path) || path !== resolve(path) || /[\x00-\x1f\x7f]/.test(path))) fail();
+  // Another name for the same file would be a way around its rule. No launch can make one.
+  if (targets.some(path => { const stat = lstatSync(path, { throwIfNoEntry: false }); return stat?.isFile() && stat.nlink !== 1; })) fail();
+  return distinct([...targets, ...git.flatMap(dir => ["config", "config.worktree", "hooks", "modules", "info/attributes", "objects/info/alternates"].map(name => checked(join(dir, name), "fixed")))]);
+}
+
+const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+/** The person's login session, whose service manager would start a program outside the guard. On a server nobody has
+ * signed in to it isn't there, and no launch can make it: cover the folder it would appear in. */
+function loginFolder(): string[] {
+  const all = "/run/user", own = all + "/" + process.getuid!();
+  return exists(own) ? [own] : exists(all) ? [all] : [];
+}
+
+function locations(paths: GuardPaths) {
+  const database = checked(paths.databaseFile, "file");
+  const state = checked(dirname(database), "directory");
+  const home = checked(homedir(), "directory");
+  const config = configBase(process.env, home);
+  const homes = distinct([home, ...(paths.home ? [paths.home] : [])]);
+  const roots = [state, ...homes.flatMap(root => NAMES.flatMap(name => [join(root, "." + name),
+    join(root === home ? join(root, ".config") : resolvedPath(join(root, ".config")), name), join(config, name)]))];
+  // Read once: a sign-in between two looks must not leave the folder neither covered nor left out.
+  const login = process.platform === "linux" ? loginFolder() : [];
+  const freshRun = process.platform === "linux" && login.length === 0 && exists("/run/systemd/system");
+  const services = process.platform === "darwin"
+    ? [join(home, "Library/LaunchAgents")]
+    : [join(home, ".config/systemd/user"), join(config, "systemd/user"), join(home, ".local/share/systemd/user"), ...login];
+  const profiles = join(home, ".local/share/toolroll/browser-profiles");
+  const reserved = [profiles, ...services, ...(paths.hidden ?? []), ...(paths.evidenceRoot == null ? [] : [paths.evidenceRoot])];
+  const hidden = distinct([...roots, ...reserved].map(p => checked(p, "reserved")));
+  const pkg = checked(toolrollPackageRoot() ?? fail(), "directory");
+  // A source checkout can also host the database. In that layout, protect
+  // the program and dependencies without denying the checkout pool beside them.
+  const program = within(state, pkg) ? checked(dirname(fileURLToPath(import.meta.url)), "directory") : pkg;
+  if (program !== pkg) for (const name of ["src", "dist", "node_modules"]) hidden.push(checked(join(pkg, name), "reserved"));
+  const immutable = [checked(realpathSync.native(process.execPath), "file")];
+
+  if (program !== pkg) immutable.push(checked(join(pkg, "package.json"), "file"));
+  const writable = [...(paths.session ?? []), ...(paths.checkout == null ? [] : [paths.checkout]), ...(paths.git == null ? [] : [paths.git])];
+  const work = distinct(writable).map(p => checked(p, "directory"));
+  const inputs = distinct([...(paths.inputs ?? [])]).map(p => checked(p, "input"));
+  // Only a particular workspace or session *below* state may be given back.
+  // A checkout that contains state must never reopen it.
+  const exceptions = distinct([...work, ...inputs]).filter(p => hidden.some(root => within(p, root)));
+  const privateRoots = ["backups", "run-hosts", "runner-processes", ".toolroll-run", "engine-ipc", "tokens", "bridge",
+    ".toolroll-secrets", "staged-upgrades"].map(name => join(state, name));
+  const evidence = [join(state, "evidence"), ...(paths.evidenceRoot ? [checked(paths.evidenceRoot, "reserved")] : [])];
+  for (const path of exceptions) {
+    const externalEvidence = inputs.includes(path) && evidence.some(root => path !== root && within(path, root))
+      && !within(path, state) && lstatSync(path).isFile();
+    if ((!within(path, state) && !externalEvidence) || (dirname(path) === state && inputs.includes(path)) || hidden.some(root => within(root, path)) || within(path, program) ||
+        [...services, ...privateRoots].some(root => within(path, root)) || within(database, path) ||
+        roots.some(root => root !== state && within(root, state) && within(path, root)) ||
+        (work.includes(path) && evidence.some(p => within(path, p)))) fail();
+  }
+  if (paths.readOnly != null) {
+    immutable.push(checked(paths.readOnly, "directory"));
+    if (paths.primary) immutable.push(checked(paths.primary, "directory"));
+    if (paths.git) immutable.push(checked(paths.git, "directory"));
+  }
+  const primary = paths.cloneGit && paths.primary ? checked(paths.primary, "directory") : null;
+  if (primary) immutable.push(primary);
+  const privateFolders = paths.runFolders;
+  const runRoots = distinct([tmpdir(), ...(process.platform === "darwin" ? ["/private/tmp"] : []),
+    ...(privateFolders ? [privateFolders.root, ...privateFolders.also ?? []] : [])].map(p => checked(p, "directory")));
+  const own = distinct([...(privateFolders?.own ? [privateFolders.own] : []), ...privateFolders?.alsoOwn ?? []])
+    .map(path => checked(path, "directory")).filter(path => runRoots.includes(dirname(path)) && RUN_FOLDER_PREFIXES.some(prefix => basename(path).startsWith(prefix)));
+  const fixed = persistence(home, config, paths);
+  // An agent given a private copy never reaches the person's own sign-in or sessions.
+  if (!paths.personal) for (const root of homes) {
+    if (paths.agent === "gemini") hidden.push(checked(join(root, ".gemini"), "reserved"));
+    if (paths.agent === "codex" || paths.agent === "openrouter") hidden.push(checked(join(root, ".codex"), "reserved"));
+  }
+  // These masks have narrowly scoped exceptions of their own. Never let one
+  // reopen another hidden root, including a database kept beside a project.
+  const mask = (root: string, own?: string) => {
+    if (own) {
+      if (own === root || !within(own, root) || hidden.some(p => within(p, own) || within(own, p))) fail();
+      exceptions.push(own);
+    }
+    hidden.push(root);
+  };
+  // Only a Flexible thread borrows a verified object store. Direct Chat can
+  // read the primary project. Its separate write protection remains above.
+  if (primary && paths.objects) {
+    const objects = checked(paths.objects, "directory");
+    mask(primary, objects);
+    immutable.push(objects);
+  }
+  // Compare the same names even when HOME or the launch cache uses /var on macOS.
+  const cache = paths.cache ? checked(paths.cache, "directory") : null;
+  for (const root of distinct(homes.map(dir => {
+    const xdg = process.env["XDG_CACHE_HOME"];
+    const base = process.platform === "darwin" ? join(dir, "Library/Caches") : xdg && isAbsolute(xdg) ? xdg : join(dir, ".cache");
+    return checked(join(base, "toolroll-builds"), "reserved");
+  }))) {
+    const own = cache && within(cache, root) ? cache : undefined;
+    if (own && !/^[a-f0-9]{16}\/checkouts\/[a-f0-9]{16}$/.test(own.slice(root.length + 1))) fail();
+    mask(root, own);
+  }
+  if (work.some(path => within(path, program)) || within(state, program)) fail();
+  const metadata = (paths.lookup ?? []).filter(path => within(path, join(state, "worktrees")))
+    .map(path => checked(path, "input"));
+  return { program, pkg, hidden, exceptions, work, fixed, own, runRoots, metadata, freshRun, keychain: paths.keychain === true, immutable: distinct([...immutable, ...inputs]) };
+}
+
+type Locations = Omit<ReturnType<typeof locations>, "program" | "pkg">;
+const sandbox = "/usr/bin/sandbox-exec";
+const bwrap = "/usr/bin/bwrap";
+
+// Keep these denies last, including when an existing approval imposes additional
+// restrictions. Never emit an allow here that could undo an earlier denial.
+export const SEATBELT_NO_KEYCHAIN = '(deny mach-lookup (with no-report) (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))';
+
+function seatbelt({ hidden, exceptions, immutable, work, fixed, own, runRoots, metadata, keychain }: Locations): string {
+  const subpath = (path: string) => '(subpath ' + JSON.stringify(path) + ')';
+  const rules = [
+    // An app opened through LaunchServices starts outside this profile.
+    "(deny job-creation appleevent-send lsopen)",
+    "(deny signal process-info* (require-not (target same-sandbox)))",
+    "(deny mach-priv-task-port (require-not (target same-sandbox)))",
+    '(deny file-read-data file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (require-not (extension "com.apple.sandbox.pty"))))',
+    "(deny file-ioctl (ioctl-command 2147578994))",
+    '(deny process-exec (literal "/bin/launchctl"))',
+  ];
+  for (const root of hidden) {
+    const except = exceptions.filter(p => within(p, root)).map(p => '(require-not ' + subpath(p) + ')');
+    const filter = except.length ? '(require-all ' + subpath(root) + ' ' + except.join(" ") + ')' : subpath(root);
+    // Git looks up each folder above its checkout. Those names can be looked up, never listed, opened or changed.
+    const above = distinct([...exceptions.flatMap(parents), ...metadata.flatMap(p => [...parents(p), p])]).filter(p => within(p, root));
+    const lookup = above.length ? '(require-all ' + filter + ' ' + above.map(p => '(require-not (literal ' + JSON.stringify(p) + '))').join(" ") + ')' : filter;
+    rules.push('(deny file-read-data file-read-xattr file-write* ' + filter + ')', '(deny file-read-metadata ' + lookup + ')', '(deny network-outbound ' + filter + ')');
+  }
+  for (const root of runRoots) {
+    const except = own.filter(p => dirname(p) === root).map(p => '(require-not ' + subpath(p) + ')');
+    // Between #"…" Seatbelt reads a backslash as itself. A bracketed character needs none.
+    if (/["\\^\]]/.test(root)) fail();
+    const escaped = root.replace(/[.*+?${}()|[]/g, "[$&]");
+    for (const prefix of RUN_FOLDER_PREFIXES) {
+      const regex = '(regex #"^' + escaped + '/' + prefix + '")';
+      const filter = except.length ? '(require-all ' + regex + ' ' + except.join(" ") + ')' : regex;
+      rules.push('(deny file-read* file-write* ' + filter + ')', '(deny network-outbound ' + filter + ')');
+    }
+  }
+  for (const path of [...immutable, ...fixed]) rules.push('(deny file-write* ' + subpath(path) + ')');
+  for (const path of distinct([...hidden, ...immutable, ...exceptions, ...work, ...fixed, ...runRoots, ...own].flatMap(p => [...parents(p), p]))) {
+    rules.push('(deny file-write-unlink file-write-create (literal ' + JSON.stringify(path) + '))');
+  }
+  if (!keychain) rules.push(SEATBELT_NO_KEYCHAIN);
+  return rules.join("\n");
+}
+
+function mounts({ hidden, exceptions, immutable, fixed, runRoots, own, work, freshRun }: Locations): string[] {
+  const args: string[] = [];
+  const roots = hidden.filter(p => !hidden.some(q => q !== p && within(p, q)));
+  // A mount needs something real under it. A link's target is held, and a startup file that isn't there yet can't be:
+  // its stand-in would be left in the person's home, and sealing the home folder would stop every agent.
+  const held = fixed.filter(p => exists(p) ? realpathSync.native(p) === p
+    : basename(dirname(p)) === ".git" && ["hooks", "modules"].includes(basename(p)) && exists(dirname(p)));
+  // Under systemd, a sign-in during the run would make /run/user, and the new mount would reach this one. Without the
+  // folder to cover, give the launch its own /run holding what is there now. First, so private temporary folders below
+  // /run stay on top.
+  if (freshRun) {
+    args.push("--tmpfs", "/run");
+    for (const name of readdirSync("/run")) {
+      const path = join("/run", name), stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat || name === "user") continue;
+      if (stat.isSymbolicLink()) args.push("--symlink", readlinkSync(path), path);
+      else args.push("--bind", path, path);
+    }
+    args.push("--remount-ro", "/run");
+  }
+  // A snapshot of the current private folders misses launches started later. Give each
+  // temporary root a private view and bring back only known trees outside those names.
+  for (const root of [...runRoots].sort((a, b) => a.length - b.length)) {
+    if (roots.some(p => within(root, p))) fail();
+    args.push("--tmpfs", root);
+    const keep = new Set(own.filter(p => dirname(p) === root));
+    for (const path of [...roots, ...immutable, ...held, ...work, ...runRoots]) {
+      if (!within(path, root) || path === root) continue;
+      const name = path.slice(root.length + 1).split("/")[0]!;
+      if (RUN_FOLDER_PREFIXES.some(prefix => name.startsWith(prefix))) {
+        if (!keep.has(join(root, name))) fail();
+      } else if (exists(join(root, name))) keep.add(join(root, name));
+    }
+    for (const p of keep) {
+      checked(p, "fixed");
+      args.push("--bind", p, p);
+    }
+  }
+  // Pin ancestors before any masks. A mount inside a read-only tree must never
+  // re-open it, even when the checkout itself is an exception below state.
+  const pins = distinct([...work, ...[...roots, ...immutable, ...held, ...work].flatMap(parents)]).sort((a, b) => a.length - b.length);
+  for (const p of pins) {
+    checked(p, "reserved");
+    if (exists(p) && !(freshRun && p === "/run") && !runRoots.includes(p) && !runRoots.some(root => within(root, p))) args.push("--bind", p, p);
+  }
+  for (const p of immutable) {
+    if (!roots.some(root => within(p, root))) args.push("--ro-bind", p, p);
+  }
+  for (const root of roots) {
+    args.push("--tmpfs", root);
+    for (const path of exceptions.filter(p => within(p, root))) {
+      args.push(immutable.some(p => within(path, p)) ? "--ro-bind" : "--bind", path, path);
+    }
+    args.push("--remount-ro", root);
+  }
+  const masked = (path: string) => roots.some(root => within(path, root)) && !exceptions.some(p => within(path, p));
+  for (const p of held) {
+    if (masked(p) || immutable.some(root => within(p, root))) continue;
+    if (exists(p)) args.push("--ro-bind", p, p);
+    else args.push("--tmpfs", p, "--remount-ro", p);
+  }
+  return args;
+}
+
+const namespace = ["--new-session", "--die-with-parent", "--unshare-user", "--disable-userns",
+  "--unshare-pid", "--cap-drop", "ALL", "--bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+
+function backend() {
+  if (process.platform === "darwin") return sandbox;
+  if (process.platform !== "linux") return fail();
+  const binary = rootOwnedBinary(bwrap);
+  if (!binary.ok || binary.real !== bwrap) return fail();
+  return bwrap;
+}
+
+// Start a session before exec on macOS. Keep a session leader's own PTY, but never
+// inherit the console's controlling terminal. Linux uses bwrap --new-session.
+const detach = ["-t", "-X", "-e",
+  'syscall(147) != -1 or syscall(310, 0) == $$ or !open(my $t, "<", "/dev/tty") or die "toolroll: inherited terminal"; exec { $ARGV[0] } @ARGV; die "toolroll: guard unavailable";'];
+
+export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
+  try {
+    const binary = backend();
+    const layout = locations(paths);
+    if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
+    if (!guardAvailable()) return fail();
+    const prefix = binary === sandbox ? ["-p", "(version 1)\n(allow default)\n" + seatbelt(layout)]
+      : [...namespace, ...mounts(layout), "--"];
+    const command = binary === sandbox ? ["/usr/bin/perl", ...detach, binary] : [binary];
+    return { file: command[0]!, args: [...command.slice(1), ...prefix, file, ...args], env: {} as Record<string, string> };
+  } catch { return fail(); }
+}
+
+// During the transition, intersect the guard with the stricter terms already
+// signed. Seatbelt cannot be nested. The Linux launcher already has a private
+// process tree, /proc, a seccomp filter and its own mount builder.
+export function guardRestrictions(paths: GuardPaths) {
+  try {
+    const layout = locations(paths);
+    // The earlier wrappers still load their bundled helpers. On macOS only
+    // these entries can be read. Linux also boots its seccomp helper here.
+    if (process.platform === "darwin") {
+      if (!layout.hidden.includes(layout.program)) layout.hidden.push(layout.program);
+      for (const name of ["package.json", "dist/tool-launcher.js", "dist/pi-tools-extension.js",
+        "dist/session-view-pty-bridge.js", "node_modules/@lydell"]) {
+        const path = join(layout.pkg, name);
+        if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+        layout.exceptions.push(checked(path, "input"));
+        layout.immutable.push(path);
+      }
+    } else if (layout.program !== layout.pkg) {
+      const dependencies = join(layout.pkg, "node_modules");
+      layout.hidden = layout.hidden.filter(p => p !== dependencies);
+      layout.immutable.push(dependencies);
+    }
+    layout.immutable.push(layout.program);
+    return { ...layout, rules: seatbelt(layout) };
+  } catch { return fail(); }
+}
+
+let ready = false;
+export function guardAvailable(): boolean {
+  if (ready) return true;
+  try {
+    const binary = backend();
+    const check = ["/bin/sh", "-c", "/bin/cat /dev/null && ! /bin/cat /etc/hosts"];
+    const target = realpathSync.native("/etc/hosts");
+    const args = binary === sandbox
+      ? ["-p", "(version 1)(allow default)" + seatbelt({ hidden: [target], exceptions: [], immutable: [], work: [], fixed: [], own: [], runRoots: [], metadata: [], freshRun: false, keychain: false }), ...check]
+      : [...namespace, "--tmpfs", "/etc", "--", ...check];
+    return ready = spawnSync(binary, args, { env: {}, stdio: "ignore", timeout: 750 }).status === 0;
+  } catch { return false; }
+}

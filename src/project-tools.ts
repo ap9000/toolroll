@@ -20,7 +20,7 @@
  * the agent. A tool connected by signing in gives a run only an access token
  * of its own (oauth-run-token.ts).
  */
-import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
+import { launchStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { toolRefusal } from "./policy.js";
 import { createHash } from "node:crypto";
@@ -40,6 +40,7 @@ import { connectedPeer } from "./computer-use/native.js";
 import { callConsole, consolePeer } from "./computer-use/transport.js";
 import { startToolBroker, type BuiltinTool, type BrokerOptions, type ToolBroker } from "./tool-broker.js";
 import { buildCacheFolder, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type FenceMethod, type LaunchFence, type NetworkFence } from "./agent-fence.js";
+import { GUARD_REFUSAL } from "./toolroll-guard.js";
 import { confined, ContainmentRefusal } from "./exec.js";
 import { poolRootOf } from "./worktree.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -812,8 +813,18 @@ export async function claudeToolArgs(launch: ToolLaunch, options: ToolLaunchOpti
 }
 
 /** Where the tool launcher lives beside this module, built. */
-export function toolLauncherPath(): string {
-  return fileURLToPath(new URL("./tool-launcher.js", import.meta.url));
+export function toolLauncherPath(dir?: string): string {
+  return launchModule("tool-launcher", dir);
+}
+
+// The guard hides the application. Only the two standalone clients go into a launch folder.
+function launchModule(name: "tool-launcher" | "pi-tools-extension", dir?: string): string {
+  const beside = fileURLToPath(new URL(`./${name}.js`, import.meta.url));
+  if (!dir || process.platform === "win32") return beside;
+  const source = existsSync(beside) ? beside : fileURLToPath(new URL(`../dist/${name}.js`, import.meta.url));
+  const path = join(dir, name + ".mjs");
+  writeFileSync(path, readFileSync(source), { flag: "wx", mode: 0o600 });
+  return path;
 }
 
 /** The secret name a launch file gives the broker's token. */
@@ -833,7 +844,7 @@ export async function codexToolArgs(launch: ToolLaunch, options: ToolLaunchOptio
   if (launch.tools.length === 0) return { argv, env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
   const { dir, cleanup } = launchFolder(broker);
-  const launcher = options.launcher ?? toolLauncherPath();
+  const launcher = options.launcher ?? toolLauncherPath(dir);
   const node = options.node ?? process.execPath;
   for (const tool of launch.tools) {
     const file = join(dir, `${tool.spec.name}.json`);
@@ -990,7 +1001,7 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
     launch = limitedTo(launch, reads, Object.fromEntries(launch.tools.map(t => [t.spec.name, reason])));
     options = { ...options, readOnly: reads };
   } else if (computer && computer.reason !== "chat_disabled" && computer.reason !== "unfenced") {
-    launch.skipped.push({ name: "computer-use", reason: computer.reason === "network_open" ? "Computer use needs a list of allowed network hosts." : "Computer use is not connected." });
+    launch.skipped.push({ name: "computer-use", reason: computer.reason === "network_open" ? "Computer use is unavailable because Toolroll can’t restrict network access." : "Computer use is not connected." });
   }
   // A local server with secrets starts only where the build can't read its environment; the rest are left out,
   // saying why, before the broker exists. Every harness gets the same tools, each in its own way (deliverTools); one
@@ -1310,8 +1321,7 @@ export function splitCommandLine(line: string): string[] {
 
 /** What a tool server started outside a build needs of the store: the plane's own records of its state and pools. */
 export type ToolServerStore = Pick<Store, "databaseFile" | "listWorktrees" | "unfencedAgentsAllowed" | "installationFact">;
-/** How a tool server started outside a build runs (toolServerFor): inside `fence`, or with none where there is nothing to
- * fence (a store with no database file) or an instance operator allowed unconfined agents; or not at all. */
+/** toolServerFor requires a protected launch for local programs. */
 export type ToolServer = { fence: LaunchFence | null } | { problem: string };
 
 /**
@@ -1319,14 +1329,16 @@ export type ToolServer = { fence: LaunchFence | null } | { problem: string };
  * button, a flow's "Use a tool" step, a subagent's call. As the broker's servers are fenced: Toolroll's state, every
  * other launch's folder and the checkout pools denied, and nothing a build writes (its project's caches) read, so no
  * byte a build wrote can load into a process that holds the tool's secrets. Required: where this machine can't confine
- * it, it doesn't start unless an instance operator allowed unconfined agents.
+ * it, it does not start.
  */
 export async function toolServerFor(store: ToolServerStore, repo: string, options: { home?: string; available?: () => boolean; untrusted?: readonly string[] } = {}): Promise<ToolServer> {
   const databaseFile = store.databaseFile();
-  if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:") return { fence: null };
+  if (!databaseFile || databaseFile === ":memory:") return { problem: GUARD_REFUSAL };
   const available = options.available ?? (() => macosFenceAvailable() || linuxFenceAvailable());
-  if (!available()) return store.unfencedAgentsAllowed() ? { fence: null }
-    : { problem: "This machine can't confine the tool's server (no macOS sandbox, no working bubblewrap), so it was not started." };
+  if (!available()) {
+    if (process.platform === "win32" && store.unfencedAgentsAllowed()) return { fence: null };
+    return { problem: GUARD_REFUSAL };
+  }
   const home = options.home ?? homedir();
   const poolRoots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];
   const cache = buildCacheFolder(repo, home);
@@ -1335,7 +1347,7 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
   // The storage check, awaited off this thread (protected-storage.ts): the console's Test button never waits on it.
   let storage: ProtectedStorage;
   try {
-    storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
+    storage = await launchStorage(home, process.env, process.platform, undefined, undefined, {
       sandboxEnforced: true,
       databaseFile,
       store,
@@ -1345,7 +1357,7 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
     if (refused === null) throw error;
     return { problem: refused.message };
   }
-  return { fence: fenceFor("tool-server", { databaseFile, worktree: null, home, boundary: null, binding: null, runFolders: runFolders(null), poolRoots, storage, extra: untrusted }) };
+  return { fence: fenceFor("tool-server", { databaseFile, primary: repo, worktree: null, home, boundary: null, binding: null, runFolders: runFolders(null), poolRoots, storage, extra: untrusted }) };
 }
 
 /** Each project's `.mcp.json` as the console last read it off its thread (its background pass): what its pages and the
@@ -1451,7 +1463,7 @@ export async function acpToolArgs(launch: ToolLaunch, options: ToolLaunchOptions
   if (launch.tools.length === 0) return { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
   const broker = await brokerFor(launch, options);
   const { dir, cleanup } = launchFolder(broker);
-  const launcher = options.launcher ?? toolLauncherPath();
+  const launcher = options.launcher ?? toolLauncherPath(dir);
   const node = options.node ?? process.execPath;
   const http: AcpMcpOffer["http"][number][] = [];
   const stdio: AcpMcpOffer["stdio"][number][] = [];
@@ -1491,7 +1503,7 @@ export async function piToolArgs(launch: ToolLaunch, options: ToolLaunchOptions 
   const file = join(dir, PI_TOOLS_FILE);
   writeFileSync(file, JSON.stringify({ version: 1, servers }), { mode: 0o600 });
   return {
-    argv: ["--extension", options.extension ?? piToolsExtensionPath()],
+    argv: ["--extension", options.extension ?? launchModule("pi-tools-extension", dir)],
     env: { [PI_TOOLS_ENV]: file },
     omitEnv: [],
     cleanup,

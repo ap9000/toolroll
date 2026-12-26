@@ -5,7 +5,7 @@
  * ask-once about the background, and what quitting does to the `up` it owns. And the gate in cli.ts: without a
  * terminal, with --json or under a coding agent, nothing here runs and bare `toolroll` behaves exactly as before.
  */
-import { linuxSandboxInstallLine } from "./sandbox-runtime.js";
+import { installLine as linuxSandboxInstallLine } from "./linux-packages.js";
 import { describe, expect, test, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -533,8 +533,7 @@ describe("l1: a Linux computer missing the sandbox's programs (stranger test, Ub
     const { seams, lines, inits, calls } = scripted({ proofs: [NONE], local: ["absent"], problem });
     seams.sandbox = async () => ({ missing: [], problem, repair: ["Fix it with:", "  chmod go-w '/home/someone/.npm-global'"] });
     expect(await runEasyStart("start", bare, seams)).toBe(3);
-    expect(lines).toEqual([`Agents can't run in a sandbox here: ${problem}.`, "Fix it with:", "  chmod go-w '/home/someone/.npm-global'", "Then run toolroll again.",
-      "To start now with a password instead, run `toolroll up`. Agents then run only once the sandbox works, or if an instance operator lets them run without OS confinement (`toolroll config unconfined-agents allow`)."]);
+    expect(lines).toEqual([`Agents can't run in a sandbox here: ${problem}.`, "Fix it with:", "  chmod go-w '/home/someone/.npm-global'", "Then run toolroll again."]);
     expect(inits).toEqual([]);
     expect(calls).toEqual([]);
   });

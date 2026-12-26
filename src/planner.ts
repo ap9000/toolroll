@@ -24,9 +24,9 @@ import { renderStandingDirectionsPrompt } from "./standing-directions.js";
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { unlinkSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { lstatSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { run, runOwnerTag } from "./exec.js";
 import { underStopWatch } from "./task-control.js";
 import { checkoutGit } from "./teardown-git.js";
@@ -938,6 +938,10 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
   const root = request.evidenceRoot ?? evidenceRoot(homedir());
   const mailbox = adoptPlanner?.mailbox ?? mailboxName();
   const planFile = adoptPlanner?.planFile ?? planFileName();
+  // Older hosts and injected runners use the original checkout protocol.
+  // A new planner gets a separate output directory, including on repair.
+  let output = worktree;
+  const outputPath = (name: string) => output === worktree ? name : join(output, name);
   if (!adopting) quarantineMailboxes(worktree, root, request.runId);
   // The "before" of the clean-tree proof (v4 review, finding 4 — shared
   // with the scout): ignored paths the checkout already carried.
@@ -1054,7 +1058,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     }
     const proof = await proveTreeUntouched(git, worktree, {
       ignoredBefore,
-      protocolFiles: [mailbox, planFile],
+      protocolFiles: output === worktree ? [mailbox, planFile] : [],
       marker: LEASE_MARKER,
     });
     if (!proof.ok && proof.reason === "git") {
@@ -1161,7 +1165,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
   try {
     if (stopRequestedFor(store, request.runId, request.shouldStop)) {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return {
         ok: false,
         kind: "failure",
@@ -1298,7 +1302,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           return { ok: true, raw };
         },
       });
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       if (stoppedResult !== null) return stoppedResult;
       if (dirtyProofResult !== null) return dirtyProofResult;
       if (!committee.ok) {
@@ -1326,6 +1330,18 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
       return draftedOutcome(root, request.runId, committee.plan);
     }
+    if (adoptPlanner?.outputDir !== undefined) {
+      const dir = adoptPlanner.outputDir;
+      const stat = lstatSync(dir);
+      if (dirname(dir) !== realpathSync(tmpdir()) || !/^so-cmd-plan-[a-zA-Z0-9]{6}$/.test(basename(dir)) ||
+          realpathSync(dir) !== dir || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 ||
+          basename(mailbox) !== mailbox || basename(planFile) !== planFile) {
+        return { ok: false, kind: "failure", reason: "not-run", message: "The planner’s saved output folder could not be verified." };
+      }
+      output = dir;
+    } else if (!adopting && agent === undefined && process.platform !== "win32") {
+      output = realpathSync(mkdtempSync(join(tmpdir(), "so-cmd-plan-")));
+    }
     const pickedUp = adopting ? null : pickUpInterrupted(store, request.runId);
     if (pickedUp !== null) store.addRunNote(request.runId, "Toolroll", "Planning picked up where it left off before the restart.", clock());
     const invoked = await invokeAgent(
@@ -1338,7 +1354,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
           const landedParents = landedAnsweredParents(store, request.answers ?? []);
-          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, answersInWords(store, taskId, request.answers ?? []), request.source, structured, {
+          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, outputPath(mailbox), outputPath(planFile), answersInWords(store, taskId, request.answers ?? []), request.source, structured, {
             idleTimeoutMs: timeoutMs,
             ...(provider === "claude" ? { maxTurns } : {}),
             ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
@@ -1358,6 +1374,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       },
       {
         cwd: worktree,
+        ...(output === worktree ? {} : { extraWritable: [output] }),
         idleTimeoutMs: timeoutMs,
         omitEnv: AGENT_ENV_DENYLIST,
         skills: projectSkills,
@@ -1385,6 +1402,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             repo: store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? "",
             mailbox,
             planFile,
+            ...(output === worktree ? {} : { outputDir: output }),
           },
         },
         clock,
@@ -1404,7 +1422,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
     const firstProof = await proveAfterInvocation();
     if (firstProof !== null) return firstProof;
-    const payload = plannerPayload(store, taskId, worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
+    const payload = plannerPayload(store, taskId, output, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
     const initialEligible =
       invoked.kind === "ran" &&
       !invoked.outcome.timedOut &&
@@ -1412,11 +1430,11 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       invoked.outcome.code === 0;
     const initialEvidenceProblem = recordPlannerAttempt(payload, request.runId, 1, initialEligible);
     if (initialEvidenceProblem !== null) {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return initialEvidenceProblem;
     }
     if (invoked.kind === "refused") {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return {
         ok: false,
         kind: "failure",
@@ -1440,7 +1458,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       };
     }
     if (result.initFailed) {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return {
         ok: false,
         kind: "failure",
@@ -1450,7 +1468,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       };
     }
     if (result.code !== 0) {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return { ok: false, kind: "failure", reason: "agent", message: `agent exit ${result.code}`, ...saidOf(result) };
     }
     if (result.sessionId !== null) {
@@ -1462,7 +1480,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     }
 
     if (payload.state === "missing") {
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       return {
         ok: false,
         kind: "failure",
@@ -1470,7 +1488,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         message: "the planner ended without a question or a plan — a session that says nothing spent money on silence",
       };
     }
-    cleanup(worktree, [mailbox, planFile]);
+    cleanup(output, [mailbox, planFile]);
     if (payload.state === "decision") {
       try {
         return acceptDecision(payload.decision, null);
@@ -1594,7 +1612,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           { provider, model },
           {
             phase: "repair",
-            brief: plannerRepairBrief(problems, mailbox, planFile, expectedKind, initialAuthority !== null),
+            brief: plannerRepairBrief(problems, outputPath(mailbox), outputPath(planFile), expectedKind, initialAuthority !== null),
             maxTurns: STRUCTURED_REPAIR_MAX_TURNS,
             permissionMode: request.permissionMode ?? "acceptEdits",
             skipPermissions: false,
@@ -1606,6 +1624,8 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           },
           {
             cwd: worktree,
+            readOnlyWorkspace: true,
+            ...(output === worktree ? {} : { extraWritable: [output] }),
             timeoutMs: STRUCTURED_REPAIR_TIMEOUT_MS,
             omitEnv: AGENT_ENV_DENYLIST,
             // The corrected turn resumes the session the skills were named in: the same files, rechecked again.
@@ -1645,7 +1665,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         });
         return repairProof;
       }
-      const observed = plannerPayload(store, taskId, worktree, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null);
+      const observed = plannerPayload(store, taskId, output, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null);
       let corrected: Exclude<PlannerPayload, { state: "missing" }>;
       if (observed.state === "missing") {
         corrected = {
@@ -1678,7 +1698,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         correction + 2,
         turn !== null && !turn.timedOut && !turn.initFailed && turn.code === 0 && sameSession,
       );
-      cleanup(worktree, [mailbox, planFile]);
+      cleanup(output, [mailbox, planFile]);
       if (correctionEvidenceProblem !== null) {
         store.finishRun(correctionRun, { outcome: "failed", reason: "evidence", now: clock() });
         return correctionEvidenceProblem;
@@ -1786,9 +1806,14 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       repairParentRun = correctionRun;
     }
     return malformedOutcome(lastMalformed, lastSaid);
+  } catch (error) {
+    // A detached planner can still be writing. Its next owner takes over cleanup.
+    if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) output = worktree;
+    throw error;
   } finally {
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     liveLog?.close();
+    if (output !== worktree) rmSync(output, { recursive: true, force: true });
   }
 }
 

@@ -1510,6 +1510,7 @@ export type BrowserFlowView = {
   kind: "flow";
   /** v100: signed in with the identity provider, a step-up is that sign-in (confirmed, or a link to confirm), not a password. */
   stepUp?: BrowserStepUp;
+  renewal?: { digest: string; words: string };
   flow: { id: number; name: string; project: string; revision: number; href: string; owner: string };
   /** Opens the lead's chat with a message about this flow started for the person to finish. */
   chatHref: string;

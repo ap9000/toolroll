@@ -1,6 +1,6 @@
 /** Real wrapper handoff for the Direct Chat attack tests; only the CLI is a synthetic stand-in. */
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultCustodyIO, lookupProcessSpawn } from "../src/agent-thread/custody.js";
 import { makeGitRepo } from "../src/agent-thread/_test-kit.js";
@@ -21,9 +21,13 @@ export function attackChatWorld(root: string) {
   const repo = makeGitRepo(root), stateRoot = join(root, "state"), store = openStore(join(stateRoot, "orders.db"));
   const custody = defaultCustodyIO(), seen: ChatTurnSpec[] = [];
   const binaries = new Map<string, string>();
+  const agent = join(root, "agent");
+  mkdirSync(agent);
+  const standIn = join(agent, "chat.mjs");
+  copyFileSync(join(import.meta.dirname, "fixtures", "direct-chat-attack.mjs"), standIn);
   for (const provider of ["claude", "codex"]) {
-    const binary = join(root, provider);
-    writeFileSync(binary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(import.meta.dirname, "fixtures", "direct-chat-attack.mjs"))} ${quote(provider)} "$@"\n`);
+    const binary = join(agent, provider);
+    writeFileSync(binary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(standIn)} ${quote(provider)} "$@"\n`);
     chmodSync(binary, 0o755); binaries.set(provider, binary);
   }
   const home = process.env["HOME"]!;

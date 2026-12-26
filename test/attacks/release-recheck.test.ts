@@ -249,7 +249,6 @@ describe("security review: a partial or identity-removed check never reads as pa
   test("the deploy gates, the run's check, the assignment's checks and release coverage all read it as failed", async () => {
     const { f, b, to, task } = await partial();
     const { deploymentGate } = await import("../../src/deploy-gate.js");
-    // @ts-expect-error plain ESM script without declarations
     const { deploymentCandidate } = await import("../../scripts/deploy-candidate.mjs");
     const installedScope = await import("../../src/scope.js");
     const { assignmentOf } = await import("../../src/assignment.js");

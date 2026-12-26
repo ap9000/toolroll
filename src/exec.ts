@@ -10,6 +10,8 @@
 import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
 import { formatLiveBudgetStatus, type AgentBudgetClock } from "./agent-limits.js";
 import type { EffortLevel } from "./contracts/provider.js";
+import { APPROVE_AGAIN } from "./launch-access.js";
+import { guardCommand, GUARD_REFUSAL, type GuardPaths } from "./toolroll-guard.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
@@ -75,6 +77,7 @@ export type RunOptions = ProcessTreeObserver & {
   fence?: readonly string[];
   /** What the fence gives back beside those paths (agent-fence.ts FenceGrants). */
   fenceGrants?: FenceGrants;
+  guard?: GuardPaths;
   /** `required`: this spawn runs code a build controls, so it runs inside the OS fence or not at all (never unwrapped
    * because no backend applies here). The caller passes the fence it must run in. */
   confinement?: "required";
@@ -322,16 +325,26 @@ export class ContainmentRefusal extends Error {
  * confinement is required and that no sandbox here can wrap is refused (ContainmentRefusal): nothing runs, and nothing
  * falls back to running it unwrapped.
  */
-export function confined(file: string, args: readonly string[], bag: { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined; cwd?: string | undefined; temp?: string | undefined }): { file: string; args: string[]; env: Record<string, string> } {
+export function confined(file: string, args: readonly string[], bag: { fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined; cwd?: string | undefined; temp?: string | undefined }): { file: string; args: string[]; env: Record<string, string> } {
   const fence = bag.fence ?? [];
   // A fence is only ever made by fenceFor (agent-fence.ts), which marks it required: one without the mark was put
   // together some other way, and would run bare wherever no OS fence applies. Nothing runs.
-  if (fence.length > 0 && bag.confinement !== "required") throw new ContainmentRefusal("This process was given a fence that isn't marked required, so it was not started.");
+  if (bag.guard) {
+    if (bag.confinement !== "required" || bag.fence || bag.fenceGrants) throw new ContainmentRefusal(GUARD_REFUSAL);
+    try { return guardCommand(file, args, bag.guard); }
+    catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
+  }
+  if ((fence.length > 0 || bag.fenceGrants?.guard) && bag.confinement !== "required") throw new ContainmentRefusal("This process was given a fence that isn't marked required, so it was not started.");
   if (fence.length > 0 && (macosFenceAvailable() || linuxFenceAvailable())) {
     try { return sandboxedSpawn(file, args, fence, bag.fenceGrants, bag.cwd, bag.temp); }
-    catch (error) { throw new ContainmentRefusal(`The sandbox couldn't be made, so nothing was started: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) {
+      if (error instanceof Error && error.message === APPROVE_AGAIN) throw new ContainmentRefusal(APPROVE_AGAIN);
+      if (bag.fenceGrants?.guard) throw new ContainmentRefusal(GUARD_REFUSAL);
+      throw new ContainmentRefusal(`The sandbox couldn't be made, so nothing was started: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   if (bag.confinement === "required") {
+    if (bag.fenceGrants?.guard) throw new ContainmentRefusal(GUARD_REFUSAL);
     throw new ContainmentRefusal(fence.length === 0
       ? "This process must run inside the agent fence, and it was given none."
       : "This machine can't confine a build (no macOS sandbox, no working bubblewrap), so nothing was started.");
@@ -342,7 +355,11 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
 /** A spawn's environment with what its sandbox needs added (always stripped of lead-token variables). */
 export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> {
   // A fenced launch never gets a chat, vault or lead-token variable (protected-storage.ts), whoever made its environment.
-  if (fenced) return withoutProtectedEnv({ ...(env ?? process.env), ...added });
+  if (fenced) {
+    const child = withoutProtectedEnv({ ...(env ?? process.env), ...added });
+    for (const key of Object.keys(child)) if (/^(?:LD_|DYLD_)/.test(key)) delete child[key];
+    return child;
+  }
   return withoutLeadTokenEnv({ ...(env ?? process.env), ...added });
 }
 
@@ -381,13 +398,13 @@ function spawnContained(
   args: readonly string[],
   spawnOptions: { cwd?: string | undefined; env?: Record<string, string | undefined> | undefined; stdio: ("pipe" | "ignore")[]; detached: boolean },
   label: string,
-  bag: { owner?: string | undefined; beforeSpawn?: RunOptions["beforeSpawn"]; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined },
+  bag: { owner?: string | undefined; beforeSpawn?: RunOptions["beforeSpawn"]; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; guard?: GuardPaths | undefined; confinement?: "required" | undefined },
   contain = true,
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
   const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"] });
   ({ file, args } = sandboxed);
-  spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, (bag.fence?.length ?? 0) > 0) };
+  spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, bag.guard !== undefined || (bag.fence?.length ?? 0) > 0) };
   // The policy refusal comes first: nothing is reserved, recorded or
   // spawned for a spawn that cannot be contained as required.
   const effective = contain ? currentContainment() : null;
@@ -526,7 +543,7 @@ function spawnStream(
     args,
     { cwd: options.cwd, env: childEnv, stdio, detached: options.processGroup === true && process.platform !== "win32" },
     options.owner ?? "stream",
-    { owner: options.owner, beforeSpawn: options.beforeSpawn, onSpawn: options.onSpawn, onSpawnFailed: options.onSpawnFailed, onContainer: options.onContainer, onContainerEmpty: options.onContainerEmpty, onUnknown: options.onUnknown, fence: options.fence, fenceGrants: options.fenceGrants, confinement: options.confinement },
+    { owner: options.owner, beforeSpawn: options.beforeSpawn, onSpawn: options.onSpawn, onSpawnFailed: options.onSpawnFailed, onContainer: options.onContainer, onContainerEmpty: options.onContainerEmpty, onUnknown: options.onUnknown, fence: options.fence, fenceGrants: options.fenceGrants, guard: options.guard, confinement: options.confinement },
     options.processGroup === true,
   );
 }
@@ -885,6 +902,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout, streamStdout: options.streamStdout === true }),
         ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
         ...(options.fence === undefined ? {} : { fence: options.fence }),
+        ...(options.guard === undefined ? {} : { guard: options.guard }),
         ...(options.fenceGrants === undefined ? {} : { fenceGrants: options.fenceGrants }),
         ...(options.confinement === undefined ? {} : { confinement: options.confinement }),
         ...(options.onDescendant === undefined ? {} : { onDescendant: options.onDescendant }),
@@ -928,7 +946,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             encoding: "utf8",
             shell: false,
             windowsHide: true,
-            env: withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0),
+            env: withSandboxEnv(childEnv, wrapped.env, options.guard !== undefined || (options.fence?.length ?? 0) > 0),
           },
           (error, stdout, rawStderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
@@ -1010,7 +1028,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; pipes?: RunOptions["pipes"]; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; pipes?: RunOptions["pipes"]; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; guard?: GuardPaths; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;
@@ -1022,7 +1040,7 @@ function runBufferedGroup(
         args,
         { cwd: bag.cwd, env: bag.childEnv, stdio: [bag.stdin === undefined && !bag.pipes?.stdin ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
         bag.owner ?? "buffered",
-        { owner: bag.owner, beforeSpawn: bag.beforeSpawn, onSpawn: bag.onSpawn, onSpawnFailed: bag.onSpawnFailed, onContainer: bag.onContainer, onContainerEmpty: bag.onContainerEmpty, onUnknown: bag.onUnknown, fence: bag.fence, fenceGrants: bag.fenceGrants, confinement: bag.confinement },
+        { owner: bag.owner, beforeSpawn: bag.beforeSpawn, onSpawn: bag.onSpawn, onSpawnFailed: bag.onSpawnFailed, onContainer: bag.onContainer, onContainerEmpty: bag.onContainerEmpty, onUnknown: bag.onUnknown, fence: bag.fence, fenceGrants: bag.fenceGrants, guard: bag.guard, confinement: bag.confinement },
       );
       child = spawned.child;
       container = spawned.container;

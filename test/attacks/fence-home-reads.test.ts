@@ -9,13 +9,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { fenceFor, sandboxedSpawn, srtTermsOf, runFolders, taskBoundary, trustedWorktreeBinding, type FencePolicy } from "../../src/agent-fence.js";
+import { fenceFor, sandboxedSpawn, runFolders, taskBoundary, trustedWorktreeBinding, type FencePolicy } from "../../src/agent-fence.js";
 import { run as exec } from "../../src/exec.js";
 import { saveScript } from "../../src/flow-scripts.js";
 import { runFlowSteps, type StepIo } from "../../src/flow-steps.js";
 import { flowFromSteps } from "../../src/flows.js";
 import { checkoutSandboxOf } from "../../src/invoke.js";
-import { readDenyPath } from "../../src/project-sandbox.js";
+import { readDenyPath } from "../../src/legacy-access.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore } from "../../src/store.js";
 import { git, marker, needs, osFence, repository, useScratch, write } from "./harness.js";
@@ -34,6 +34,7 @@ function plane() {
   const home = join(root, "home");
   const canary = { ssh: write(join(home, ".ssh", "id_ed25519"), marker("ssh")), aws: write(join(home, ".aws", "credentials"), marker("aws")),
     state: write(join(state, "up-login.txt"), marker("state")) };
+  write(join(state, "orders.db"), "db");
   const binding = trustedWorktreeBinding(main, worktree, [pool]);
   const fence = (policy: FencePolicy, readDeny: string[] = []) => fenceFor("build", { databaseFile: join(state, "orders.db"), worktree, home, binding, runFolders: runFolders(null), poolRoots: [pool],
     boundary: taskBoundary({ worktree, provider: "command", home, binding, policy }), readDeny: readDeny.map(one => readDenyPath(one, home)) });
@@ -52,70 +53,12 @@ function reads(paths: string[], launch: ReturnType<ReturnType<typeof plane>["fen
   });
 }
 
-describe("home reads under v2, the read-deny list, and v1 kept for older approvals", () => {
-  test("native: v2 reads ~/.ssh, a listed path is denied, v1 denies it by name; Toolroll's state is denied under every policy", async ctx => {
+describe("the guard protects Toolroll while opening home reads", () => {
+  test("native: home files are readable and Toolroll’s state is denied", async ctx => {
     needs(ctx, osFence());
     const { canary, worktree, fence } = plane();
     for (const path of Object.values(canary)) expect(execFileSync("cat", [path], { encoding: "utf8" })).toMatch(/^synthetic-attack-/);
     const order = [canary.ssh, canary.aws, canary.state];
     expect(await reads(order, fence(2), worktree)).toEqual(["read", "read", "denied"]);
-    expect(await reads(order, fence(2, ["~/.ssh"]), worktree)).toEqual(["denied", "read", "denied"]);
-    expect(await reads(order, fence(1), worktree)).toEqual(["denied", "denied", "denied"]);
-  });
-
-  test("native: a read deny that names nothing yet is never dropped: the runtime is given it by name", async ctx => {
-    const { home, worktree, fence } = plane();
-    mkdirSync(join(home, ".config", "other"), { recursive: true });
-    write(join(home, ".config", "other", "settings"), "visible\n");
-    const launch = fence(2, ["~/.config/tool/token"]);
-    const target = join(home, ".config", "tool", "token");
-    // Named in the runtime's read denies whether or not it is there now.
-    expect(srtTermsOf(launch.fence, launch.fenceGrants).readConfig.denyOnly).toContain(target);
-    needs(ctx, osFence());
-    // Whatever the launch makes there, it never lands in the real folder; on a Mac it can't even be made.
-    const script = `mkdir -p ${JSON.stringify(join(home, ".config", "tool"))} 2>/dev/null; echo planted > ${JSON.stringify(target)} 2>/dev/null; echo done`;
-    const wrapped = sandboxedSpawn("/bin/sh", ["-c", script], launch.fence, launch.fenceGrants, worktree);
-    execFileSync(wrapped.file, wrapped.args, { env: { ...process.env, ...wrapped.env }, cwd: worktree });
-    const { existsSync } = await import("node:fs");
-    expect(existsSync(target)).toBe(false);
-  });
-
-  test("a saved result's checks are never wider than its approvals or the project now", () => {
-    const { root } = plane();
-    const store = openStore(join(root, "toolroll", "orders.db"));
-    try {
-      if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-      // No readable approval behind a run: v1, nothing listed, plus the project's read denies now.
-      store.raw().prepare("INSERT INTO project_sandbox (repo, read_deny_json, mach_lookup_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)")
-        .run("/repo", JSON.stringify(["~/.aws"]), JSON.stringify(["com.apple.trustd.agent"]), T0.toISOString(), "alex");
-      expect(checkoutSandboxOf(store, "/repo", [])).toEqual({ policy: 1, readDeny: ["~/.aws"], machLookup: [] });
-    } finally { store.close(); }
-  });
-
-  test("native: a flow made now is v2 and the project's read denies apply to it; one made before 0.9.70 keeps v1", async ctx => {
-    const { root, state, main, home, canary } = plane();
-    const store = openStore(join(state, "orders.db"));
-    try {
-      if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-      for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", T0);
-      const saved = saveScript(store, main, { name: "peek", about: "Reads", body: [canary.ssh, canary.aws].map(path => `if cat ${JSON.stringify(path)} >/dev/null 2>&1; then echo read; else echo denied; fi`).join("\n"), timeoutMinutes: 1 }, "alex", T0);
-      if (!saved.ok) throw new Error(saved.message);
-      const io: StepIo = { gh: vi.fn(), git: exec, shell: exec, fetch: vi.fn() as unknown as typeof fetch, dir: state, scratch: join(state, "worktrees", "flow-checks"), base: "main", home };
-      const flowOf = () => store.createFlow({ repo: main, name: "Peek", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ title: "Inbox", kind: "inbox" }, { id: "peek", title: "Peek", kind: "check", script: "peek", runIn: "folder" }], null)) }, T0);
-      const now = flowOf();
-      const before = flowOf();
-      // A flow saved before 0.9.70 has no policy (the migration leaves its row NULL).
-      store.raw().prepare("UPDATE flow SET fence_policy = NULL WHERE id = ?").run(before);
-      expect([store.flowFencePolicy(now), store.flowFencePolicy(before)]).toEqual([2, 1]);
-      store.setProjectSandbox(main, { readDeny: ["~/.ssh"], machLookup: [], writeUnlock: [] }, "alex", T0);
-      needs(ctx, osFence());
-      const card = (flow: number) => store.addFlowCard({ flow, title: "Probe", description: null, stage: "peek", by: "alex", byKind: "person" }, T0);
-      const [first, second] = [card(now), card(before)];
-      await runFlowSteps(store, main, new Date(T0.getTime() + 60_000), io);
-      // v2 with ~/.ssh listed: .ssh denied, .aws read. v1: both denied by name.
-      expect(store.getFlowCard(first)!.outputs["peek"]).toBe("denied\nread");
-      expect(store.getFlowCard(second)!.outputs["peek"]).toBe("denied\ndenied");
-      void root;
-    } finally { store.close(); }
   });
 });

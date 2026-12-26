@@ -466,7 +466,7 @@ type AttemptCommand = (input: { campaign: string; caseId: string; n: number; wor
 export type AttemptDeps = {
   command: AttemptCommand;
   /** The oracle (eval-oracle.ts runOracle by default: a separate process from the installed release). */
-  oracle?: (input: { caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
+  oracle?: (input: { databaseFile: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
   /** Where worlds are made (a folder the plane owns). */
   workRoot: string;
   /** How long the world's processes get to end after its child does, before the attempt is an error. */
@@ -654,7 +654,7 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
       } else {
         const planeState = store.databaseFile();
         try {
-          const graded = await grade(world, worldDir!, one, deps, planeState === null ? [] : [dirname(planeState)]);
+          const graded = await grade(world, worldDir!, one, deps, planeState);
           result = resultOf(graded.outcome, graded.why, collected, wall());
         } catch (error) {
           result = resultOf("error", `the grading failed: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`, collected, wall());
@@ -681,7 +681,7 @@ export async function runEvalAttempt(store: Store, input: { campaign: string; on
 
 /** Grade from what the world's installed code recorded: the built commit's files through the oracle (build), or the
  * question a run parked with (ask). The agent's own words are never read as a verdict. */
-async function grade(world: Store, worldDir: string, one: EvalCase, deps: AttemptDeps, deny: readonly string[]): Promise<{ outcome: EvalOutcome; why: string | null }> {
+async function grade(world: Store, worldDir: string, one: EvalCase, deps: AttemptDeps, databaseFile: string | null): Promise<{ outcome: EvalOutcome; why: string | null }> {
   if ("options" in one.grade) {
     const asked = world.handle.prepare("SELECT d.options FROM decision d JOIN run r ON r.id = d.run WHERE r.role = 'builder' ORDER BY d.id LIMIT 1").get();
     if (asked === undefined) return { outcome: "fail", why: "the build didn't stop to ask" };
@@ -696,7 +696,7 @@ async function grade(world: Store, worldDir: string, one: EvalCase, deps: Attemp
   const inputDir = realpathSync(mkdtempSync(join(worldDir, "graded-")));
   const extracted = extractGraded(join(worldDir, "repo"), String(built["head_revision"]), one.grade.files, inputDir);
   if (!extracted.ok) return { outcome: "fail", why: extracted.why };
-  const verdict = await (deps.oracle ?? runOracle)({ caseDir: one.dir, inputDir, timeoutMs: 60_000, deny });
+  const verdict = await (deps.oracle ?? runOracle)({ databaseFile, caseDir: one.dir, inputDir, timeoutMs: 60_000, deny: databaseFile === null ? [] : [dirname(databaseFile)] });
   return { outcome: verdict.outcome, why: verdict.why };
 }
 

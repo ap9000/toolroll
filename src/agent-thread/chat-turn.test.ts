@@ -1,3 +1,4 @@
+import { APPROVE_AGAIN } from "../launch-access.js";
 /** A Codex, OpenRouter or Pi Direct Chat turn as the host starts it when it launches turns itself (direct-host.ts
  * sendOwnedMessage, chat-turn.ts): inside its fence plan, signed in from a folder of the chat's own with exactly the
  * sign-in it was checked or billed by, a key only in the turn process's environment, a session saved in the person's
@@ -10,15 +11,10 @@ import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
 import { openStore } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
-import { startEgressProxy, type EgressProxy } from "../egress.js";
 import { runChatTurn, chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
 import { DirectChatHost } from "./direct-host.js";
 import type { DirectChatCliFenceFn } from "./fence.js";
 
-vi.mock("../egress.js", async original => {
-  const actual = await original<typeof import("../egress.js")>();
-  return { ...actual, startEgressProxy: vi.fn(actual.startEgressProxy) };
-});
 
 const hex = (c: string) => c.repeat(32);
 const OPENAI_KEY = "sk-proj-test-22222222222222222222222222";
@@ -42,7 +38,7 @@ afterEach(() => { vi.unstubAllEnvs(); cleanTempDirs(dirs); });
 const planned = (root: string): DirectChatCliFenceFn => async () => {
   const temp = mkTempDir(dirs, "so-net-");
   void root;
-  return { plan: { launch: { kind: "build", fence: ["/denied-for-the-test"], fenceGrants: { readOnly: [], readable: [], lookup: [] }, confinement: "required" }, temp, policy: { version: 1, mode: "allowlist", hosts: ["api.openai.com"], loopback: "proxy-only" } as never, socketRoots: [] } };
+  return { plan: { launch: { kind: "build", fence: ["/denied-for-the-test"], fenceGrants: { readOnly: [], readable: [], lookup: [] }, confinement: "required" }, temp, policy: { version: 1, mode: "open", hosts: [], loopback: "any" } as never, socketRoots: [] } };
 };
 
 function world(fence?: DirectChatCliFenceFn) {
@@ -126,7 +122,7 @@ test("Codex on its API key: the key rides the turn process's environment only; w
   } finally { w.host.close(); w.store.close(); }
   const bare = world(async () => ({ unfenced: true }));
   try {
-    expect(await start(bare.host, bare.repo, "codex", "1")).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/outside Toolroll's sandbox on this computer, where its API key isn't handed to it/) });
+    expect(await start(bare.host, bare.repo, "codex", "1")).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/didn’t share the API key or start Codex/) });
     expect(bare.spawned).toHaveLength(0);
   } finally { bare.host.close(); bare.store.close(); }
 });
@@ -145,7 +141,7 @@ test("a chat whose session was saved in the person's own Codex folder starts a f
     if (!moved.ok || !("turn" in moved)) throw new Error("not sent");
     const second = w.spawned[1]!.spec;
     expect(second.sessionId).toBeNull();
-    expect(second.notice).toBe("Codex now keeps this chat's session in a folder of its own inside Toolroll's sandbox. Its earlier session stayed in your own Codex folder, so it starts a new one here with this chat's recent messages.");
+    expect(second.notice).toBe("Codex now keeps this chat's session in a folder of its own. Its earlier session stayed in your own Codex folder, so it starts a new one here with this chat's recent messages.");
     expect(second.prompt).toContain("User: Fix the header\nAssistant: Fixed the header.");
     expect(w.host.getThreadRecord("alex", made.thread.id)?.providerSessionId).toBeNull();
     // A session saved in its own folder resumes, with nothing said.
@@ -256,10 +252,11 @@ test("the production turn reports a sandbox cleanup failure and leaves its owner
     const one = w.spawned[0]!, specPath = one.args.at(-1)!;
     // An empty required fence fails before any agent starts, then takes the real turn's cleanup path.
     writeFileSync(specPath, JSON.stringify({ ...one.spec, fence: { ...one.spec.fence, fence: [] } }));
-    vi.mocked(startEgressProxy).mockResolvedValueOnce({ port: 40123, secret: "synthetic", close: async () => { throw new Error("the proxy kept listening"); } } as unknown as EgressProxy);
     const lines: Record<string, unknown>[] = [];
-    expect(await runChatTurn(specPath, line => lines.push(line))).toBe(1);
-    expect(lines.at(-1)).toMatchObject({ kind: "failed", message: "Toolroll couldn't finish closing this turn's sandbox: the proxy kept listening" });
+    expect(await runChatTurn(specPath, line => lines.push(line), {
+      prepareTools: async () => ({ argv: [], env: {}, omitEnv: [], cleanup() { throw Error("the tool server kept listening"); } }),
+    })).toBe(1);
+    expect(lines.at(-1)).toMatchObject({ kind: "failed", message: "Toolroll couldn't finish closing this turn: the tool server kept listening" });
     expect(existsSync(specPath.replace(/\.chat\.json$/, ".owned.json"))).toBe(true);
   } finally { w.host.close(); w.store.close(); }
 });
@@ -340,5 +337,23 @@ test("an agent recorded while recovery reads the process table is judged against
     expect(w.custody.signaled.at(-1)).toEqual({ targets: [{ pid: agent, start: "s1764028900" }], signal: "SIGKILL" });
     w.host.reconcileRunningTurns();
     expect(w.host.getThread("alex", made.thread.id)?.running).toBe(false);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("an old Direct Chat handoff stops before tool setup and releases its turn", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const one = w.spawned[0]!, path = one.args.at(-1)!;
+    writeFileSync(path, JSON.stringify({ ...one.spec, network: { open: false, hosts: [], loopback: "proxy-only" } }));
+    const lines: Record<string, unknown>[] = [];
+    let prepared = false;
+    expect(await runChatTurn(path, line => lines.push(line), { prepareTools: async () => { prepared = true; return null; } })).toBe(1);
+    if (process.platform !== "win32") {
+      expect(prepared).toBe(false);
+      expect(lines.at(-1)).toEqual({ kind: "failed", message: APPROVE_AGAIN });
+    }
+    expect(existsSync(path.replace(/\.chat\.json$/, ".owned.json"))).toBe(false);
   } finally { w.host.close(); w.store.close(); }
 });

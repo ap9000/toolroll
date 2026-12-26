@@ -13,7 +13,6 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   fenceFor,
   runFolders,
-  srtTermsOf,
   taskBoundary,
   trustedWorktreeBinding,
   writeAllowlist,
@@ -186,11 +185,7 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
     expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(checkout));
     expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(binding.gitdir));
 
-    const terms = srtTermsOf(launch.fence, launch.fenceGrants);
-    expect(terms.writeConfig.denyWithinAllow).toContain(realpathSync(checkout));
-    expect(terms.writeConfig.allowOnly).not.toContain("/");
-    expect(terms.writeConfig.allowOnly).not.toContain(realpathSync(checkout));
-    expect(terms.readConfig.allowWithinDeny).toContain(realpathSync(checkout));
+    expect(launch.fenceGrants.guard?.readOnly).toBe(realpathSync(checkout));
   });
 });
 

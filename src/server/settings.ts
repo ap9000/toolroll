@@ -28,7 +28,7 @@ import { skillTestResult } from "../project-skills.js";
 import { discoverTools,projectToolsOf } from "../project-tools.js";
 import { lookProjectMcp } from "../folder-look.js";
 import { publishingOf } from '../pull-request-flow.js';
-import { approveReviewCheck, listReviewChecks, revokeReviewCheck, type ProjectReviewCheck } from "../review-checks.js";
+import { approveReviewCheck, listReviewChecks, reviewChecksToRenew, revokeReviewCheck, type ProjectReviewCheck } from "../review-checks.js";
 import { labelOf, nameOf } from "../subagent-admin.js";
 import { grantTool } from "../subagent-tools.js";
 import { adapterPolicy } from "./route-policy.js";
@@ -131,7 +131,6 @@ import { leadPlanApprovalSetting, setLeadPlanApproval } from "../lead-plan-appro
 import { autoFinishSetting, setAutoFinish } from "../auto-finish.js";
 import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleSettingsView, flexibleTermsWords, isFlexibleLevel, lowerFlexible, setFlexibleSetting, turnFlexibleOff } from "../agent-thread/guards.js";
 import { entryMovesOnWords, entryWords } from "../fallback.js";
-import { sandboxRuntimeWords } from "../sandbox-runtime.js";
 import { flexibleSignInStatus, recheckFlexibleSignIn, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInCheckWords, tidyFlexibleSignIns } from "../agent-thread/sign-in.js";
 import { passwordFreeOwner } from "../task-outcome-cli.js";
 import { realpathSync } from "node:fs";
@@ -182,11 +181,11 @@ import { checkPolicy,chosenProviders, LEVEL_HINTS as POLICY_LEVEL_HINTS, LEVEL_N
 import { parseProjectConcurrency,saveProjectConcurrency } from "../project-concurrency.js";
 import { MAX_NETWORK_HOSTS, normalizeHost } from "../egress.js";
 import { isWritesMode } from "../writes-mode.js";
-import { isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan } from "../check-access.js";
+import { isCheckAccess, signInHostsMissing, signInsUnavailableWords, checkChangeNeedsOperator } from "../check-access.js";
 import { LOCAL_MODE_CONFINES, localModeOn } from "../local-owner.js";
 import { changeOwnView, policyInForce, setAdvancedPreference, type AdvancedDoor } from "../advanced.js";
 import { advancedShownNow } from "../advanced-view.js";
-import { parseMachLookup, parseReadDeny } from "../project-sandbox.js";
+import { parseMachLookup, parseReadDeny } from "../legacy-access.js";
 import { setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
 import { deleteProject,holdingsWords,PROJECT_RECOVERY_DELETE_MESSAGE } from "../project-delete.js";
 import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, type KnowledgeDraft } from "../project-knowledge.js";
@@ -219,7 +218,6 @@ import { notePlanLimitsViewed } from "../plan-limits-demand.js";
 import { budgetStates,monthNamed,rememberedRepoPaths,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
 import { removeSsoSettings,saveSsoSettings,SSO_CALLBACK,ssoChangeWords } from "../sso-settings.js";
 import type { OidcSettings } from "../oidc.js";
-import { appFolderCheck, appFolderRevision, deepCheckAppFolders, recordAppFolderCheck, storageRefusalOf } from "../protected-storage.js";
 import { lastSweep,saveSweep,storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepRecord } from "../storage-sweep.js";
 import { sweepSchedule, sweepScheduleWords, type SweepSchedule } from "../storage-sweep-schedule.js";
 import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
@@ -531,7 +529,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           },
         };
     const net = "network" in view ? view.network : undefined;
-    const networkRequest = net === undefined
+    const networkRequest = process.platform !== "win32" || net === undefined
       ? null
       : {
           repo: chosen,
@@ -565,7 +563,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       networkRequest,
       canRemove: view.canDelete,
       advancedOn: advancedShownNow(),
-      sandboxEngineWords: sandboxRuntimeWords(),
+      sandboxEngineWords: process.platform === "win32" ? "Windows" : "Toolroll guard",
       fallbackLines,
       flexibleSummary,
       missingSignInHosts:
@@ -756,66 +754,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const lastSweep = lastSweepAt(store);
     return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }
-  // Private app folders are opened only for this POST. A check can outlive its browser session.
-  let checkingAppFolders = false;
-  const appFoldersAvailable = () => (options.platform ?? process.platform) === "darwin" && !store.isDemo() && store.databaseFile() !== null;
   async function checkAppFolders(ctx: HandlerContext): Promise<void> {
+    // A stale settings form can still reach this credential route. Keep its original
+    // operator and session checks, without scanning or updating any app folders.
     const { who, response } = ctx;
-    if (who.via !== "cookie" || who.authority !== "full" || who.role !== "approver" || !appFoldersAvailable()) {
-      return refuse(response, who, 403, "An operator signed in on this Mac can check app folders.", "/settings/storage");
+    if (who.via !== "cookie" || who.authority !== "full" || who.role !== "approver") {
+      return refuse(response, who, 403, "Only an operator can manage storage.", "/settings/storage");
     }
-    const back = sayTo(response, "/settings/storage", "#app-folders");
-    if (checkingAppFolders) return back("problem", "An app folder check is already running. Check back in a moment.");
     const body = readForm(ctx.posted, CONSOLE_FORMS.appFolders);
     const stands = () => store.isInstanceOperator(who.name) && store.accountOf(who.name)?.generation === who.session.generation
       && sessions.holds(who.session) && sessions.savedNow(who.session) && sessionWithinLifetime(who.session, clock().getTime());
     const proved = store.transact(() => {
       if (!stands() || body.getAll("password").length > 1 || !authenticateCredential(who, body.get("password") ?? "").ok) return null;
-      return { revision: appFolderRevision(store) };
+      return true;
     });
-    if (!proved) return back("problem", "Confirm your sign-in to check app folders.");
-    checkingAppFolders = true;
-    try {
-      const result = await deepCheckAppFolders();
-      const saved = store.transact(() => {
-        if (!stands() || !appFoldersAvailable() || appFolderRevision(store) !== proved.revision) return false;
-        recordAppFolderCheck(store, result, who.name, clock());
-        return true;
-      });
-      if (!saved) return back("problem", "Your access or the saved check changed. Review the current result and try again.");
-      return redirect(response, "/settings/storage#app-folders");
-    } catch {
-      return back("problem", "Toolroll couldn't save the check. Previous blocks are unchanged.");
-    } finally { checkingAppFolders = false; }
-  }
-  function appFolderSections(who: Extract<Who, { via: "cookie" }>): SettingsSectionBlock[] {
-    if (!appFoldersAvailable() || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
-    const items: SettingsBlockItem[] = [];
-    const section = { id: "app-folders", title: "App folder protection", items };
-    let check;
-    try { check = appFolderCheck(store); } catch (error) {
-      if (!storageRefusalOf(error)) throw error;
-      items.push({ type: "notice", text: "The saved check is unreadable. Run a complete check to resume sandboxed work." });
-    }
-    if (check === null) items.push({ type: "note", text: "No deep check yet. Private app folders are blocked by default." });
-    else if (check) {
-      items.push({ type: "note", text: `Last checked ${utcWhen(check.checkedAt)}. ${pluralize(check.added.length, "path")} added.` });
-      if (check.status !== "complete") items.push({ type: "notice", text: check.status === "failed"
-        ? "The check failed. Previous blocks are unchanged. Try again."
-        : "Some folders couldn't be checked. Previous blocks are still in place. Try again to update them." });
-      if (check.targets.length) {
-        const added = new Set(check.added);
-        items.push({ type: "disclose", label: `Blocked paths (${check.targets.length})`, items: [{
-          type: "records", records: check.targets.map(path => ({ title: path, mono: true, ...(added.has(path) ? { badge: "Added" } : {}) })),
-        }] });
-      }
-    }
-    items.push({ type: "form", form: {
-      id: "app-folders-form", action: "/settings/storage/deep-check", proof: "app-folders", fields: [],
-      note: "Run once to block paths linked from private app folders until the next complete check. macOS may show privacy prompts.",
-      save: { label: "Deep check app folders", variant: "tinted" },
-    } });
-    return [section];
+    return refuse(response, who, proved ? 410 : 403, proved ? "Toolroll no longer blocks access to other apps’ files." : "Reload Storage to see the current settings.", "/settings/storage");
   }
   // Settings → Storage: what task checkouts use, cleaning up now (the preview behind the password), and when a
   // finished task's clean checkout goes by itself. An instance operator's page.
@@ -824,8 +777,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after storage.", "/settings");
-    const appFolders = appFolderSections(who);
-    const lead = appFolders.length ? "Task folders and app data on this Mac." : "Task folders on this computer, and cleaning them up.";
+    const lead = "Task folders on this computer, and cleaning them up.";
     const measured = lastChecks.known<CheckoutPlan>("storage");
     if (measured === null) {
       return areaScreen(ctx, "Storage", { group: "system", lead, sections: [{
@@ -833,12 +785,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           title: "Task folders not measured yet",
           lead: "Toolroll measures the task folders in the background. Check now measures them at once.",
           items: [{ type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true }, fields: [] } }],
-        }, ...appFolders] }, "settings", appFolders.length > 0);
+        }] }, "settings", false);
     }
     const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store), lowDiskGb: checkoutLowDiskGb(store) };
     const sweep = { last: lastSweep(store), off: storageSweepOff(), schedule: sweepSchedule(store, now) };
     const measuredTime = new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    return areaScreen(ctx, "Storage", { group: "system", lead, sections: [...buildStorageSections(plan, sweep, landedSummary(store), measuredTime), ...appFolders] });
+    return areaScreen(ctx, "Storage", { group: "system", lead, sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime) });
   }
   // Settings → Projects → Pull requests: one project's setup.
   async function pullRequestsPage(ctx: HandlerContext): Promise<void> {
@@ -868,7 +820,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
     const reviewChecks = listReviewChecks(store, repo);
-    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks);
+    const sections = buildChecksSections(repo, canChange, level, full, quick, suggestions, review.on, batch, fast, needsPassword, reviewChecks, reviewChecksToRenew(store, repo));
     if (setup !== null && suggestions.length) {
       const section = sections.find(one => one.id === "quick-check")!;
       section.state = "";
@@ -1398,6 +1350,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // Settings → Project → Network (egress.ts): what the project's builds may reach. An approver for the project changes it
   // with their password typed now; the ledger keeps before → after. New scopes use it; approved ones keep theirs.
   async function projectNetwork(ctx: HandlerContext): Promise<void> {
+    if (process.platform !== "win32") return refuse(ctx.response, ctx.who, 410, "Toolroll no longer uses this setting.", "/settings/project");
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectNetwork);
     const repo = body.get("repo") ?? "";
@@ -1443,7 +1396,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       networkRequest: null,
       canRemove: true,
       advancedOn: advancedShownNow(),
-      sandboxEngineWords: sandboxRuntimeWords(),
+      sandboxEngineWords: process.platform === "win32" ? "Windows" : "Toolroll guard",
       said: null,
       problem: null,
     }, { chrome: chromeFor(repo, "settings"), sensitive: true }));
@@ -1716,7 +1669,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (cleared) store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "quick check removed", outcome: "removed", source: "policy" });
       return back("said", cleared ? "Quick check removed. Quick builds run the full check." : "There was no quick check.");
     }
-    if (act === "review-check-approve") {
+    if (act === "review-check-approve") return back("problem", "Access has changed. Reload Checks before approving this command.");
+    if (act === "review-check-approve-network") {
       const commandId = (body.get("command_id") ?? "").trim();
       const kind = body.get("kind") === "files" ? "files" : "shell";
       const seconds = Number(body.get("timeout") ?? "90");
@@ -3369,6 +3323,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // Settings → Project → Where builds write (writes-mode.ts). An approver for the project changes it with their password
   // typed now; the ledger keeps before → after. New scopes use it; approved ones keep theirs.
   async function projectWrites(ctx: HandlerContext): Promise<void> {
+    if (process.platform !== "win32") return refuse(ctx.response, ctx.who, 410, "Toolroll no longer uses this setting.", "/settings/project");
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectWrites);
     const repo = body.get("repo") ?? "";
@@ -3393,11 +3348,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (who.via !== "cookie" || who.role !== "approver" || store.isDemo() || !store.accountCanAccess(who.name, repo)) return refuse(response, who, 403, "An approver for this project changes how far its checks reach.", "/settings/project");
     const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`, "#check-access");
     const wanted = body.get("level");
+    if (process.platform !== "win32" && wanted === "unsandboxed") return back("problem", "Toolroll no longer uses this setting.");
     if (!isCheckAccess(wanted)) return back("problem", "Choose how far checks reach. Nothing changed.");
     // Not available yet (check-access.ts signInsAvailable): refused before the password, whatever the form sent.
     const unavailable = wanted === "sign-ins" ? signInsUnavailableWords(options.platform ?? process.platform) : null;
     if (unavailable !== null) return back("problem", `${unavailable} Nothing changed.`);
-    const widening = widerThan(wanted, store.projectCheckAccess(repo));
+    const widening = checkChangeNeedsOperator(wanted, store.projectCheckAccess(repo));
     // Easy-start C5: while local mode is on, this installation always confines; said before the password.
     if (wanted === "unsandboxed" && localModeOn(store)) return back("problem", `${LOCAL_MODE_CONFINES} Nothing changed.`);
     // Sign-ins with an open network: a second, explicit yes, said before the password.
@@ -3418,6 +3374,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // read, and the macOS services they may also use. An approver for the project changes it with
   // their password typed now; the ledger keeps before → after. New scopes seal it; approved ones keep theirs.
   async function projectSandbox(ctx: HandlerContext): Promise<void> {
+    if (process.platform !== "win32") return refuse(ctx.response, ctx.who, 410, "Toolroll no longer uses this setting.", "/settings/project");
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectSandbox);
     const repo = body.get("repo") ?? "";
@@ -4991,6 +4948,7 @@ export function buildChecksSections(
   fast: boolean,
   needsPassword: boolean,
   reviewChecks: readonly ProjectReviewCheck[] = [],
+  renew: readonly string[] = [],
 ): SettingsSectionBlock[] {
   const shellWord = (value: string) => /^[A-Za-z0-9_./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
   const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
@@ -5098,9 +5056,10 @@ export function buildChecksSections(
     {
       id: "review-checks",
       title: "Review checks",
-      state: reviewChecks.length === 0 ? " · None yet" : ` · ${reviewChecks.length} approved`,
-      lead: "Offline, read-only test suites the automatic reviewer may run through the broker (max 90s, zero credentials).",
+      state: reviewChecks.length === 0 && !renew.length ? " · None yet" : ` · ${reviewChecks.length} approved`,
+      lead: "Reviewers can run approved commands on a read-only copy of the project.",
       items: [
+        ...(renew.length ? [{ type: "note" as const, text: `To allow network access, approve ${renew.join(", ")} again.` }] : []),
         ...reviewChecks.flatMap((one): SettingsBlockItem[] => [
           {
             type: "code",
@@ -5134,9 +5093,9 @@ export function buildChecksSections(
               id: "review-check-approve-form",
               proof: "checks",
               action: "/settings/checks",
-              hidden: { repo, act: "review-check-approve", kind: "shell" },
+              hidden: { repo, act: "review-check-approve-network", kind: "shell" },
               save: { label: "Approve review check", variant: "tinted" as const },
-              note: "Runs strictly offline on a read-only review checkout with zero credentials.",
+              note: "The command can access the network and files on this computer. Toolroll keeps its own data private.",
               fields: [
                 { kind: "input" as const, id: "rc-id", name: "command_id", label: "Suite ID", value: "quick", required: true, layout: "inline" as const },
                 { kind: "textarea" as const, id: "rc-cmd", name: "command", label: "Command", value: "", rows: 2, required: true, mono: true, layout: "wide" as const },

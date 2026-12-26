@@ -1305,7 +1305,7 @@ describe("checkout Git preflight", () => {
       const before = broker.unwrapped?.() ?? null;
       store.setUnfencedAgentsAllowed(true, "alex", T0);
       expect(broker.unwrapped?.() ?? null).toBe(before);
-      expect(before).toMatch(/can't confine the tool's server/);
+      expect(before).toBe("Protection for Toolroll’s files is unavailable, so nothing started.");
     } finally { store.close(); }
   });
 

@@ -20,7 +20,7 @@ import { flexibleThreadSpawn, stopFlexibleThreadAgent, type FlexibleLauncher } f
 import { flexibleLaunch, relayGrantLive, requireFlexibleStop, unsettledLaunch, watchLaunch } from "../../src/agent-thread/custody.js";
 import { lowerFlexibleThreadLevel, startFlexibleTurn } from "../../src/agent-thread/providers.js";
 import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/agent-thread/relay.js";
-import { admitFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { FLEXIBLE_TERMS_VERSION, flexibleNetworkOf, admitFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
 import { beginFlexibleThreadTurn, closeFlexibleSessions, continueFlexibleThread, flexibleStopPending, openFlexibleSessions, settleFlexibleStops } from "../../src/agent-thread/session.js";
 import { standInSignIn } from "../flexible-sign-in-kit.js";
 import { randomBytes } from "node:crypto";
@@ -181,8 +181,8 @@ describe("attack: a Flexible thread's agent leaving processes behind", () => {
     test("native: the agent gets Full access inside the fence and only the relay's sign-in; lowering stops it, closes its network and interrupts its turn", async ctx => {
       needs(ctx, osFence());
       world.store.saveApprover("alex", "hash-a", NOW);
-      const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: world.store.accountOf("alex")!.generation, starters: "approvers-with-access",
-        passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+      const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo: world.project, signer: "alex", signerGeneration: world.store.accountOf("alex")!.generation, starters: "approvers-with-access",
+        passwordFreeUpTo: "full", max: "full", default: "full", network: flexibleNetworkOf(world.store, world.project), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
       const digest = flexibleDigestOf(terms);
       world.store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
         VALUES (?, ?, ?, ?, ?, 'alex', ?, 'password-now', 'alex', ?)`).run(world.project, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, NOW.toISOString(), NOW.toISOString());
@@ -250,8 +250,8 @@ describe("attack: a Flexible thread's agent leaving processes behind", () => {
     async function replyWorld() {
       world.store.saveApprover("alex", "hash-a", NOW);
       const alex = () => ({ name: "alex", generation: world.store.accountOf("alex")!.generation });
-      const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: alex().generation, starters: "approvers-with-access",
-        passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
+      const terms: FlexibleTerms = { version: FLEXIBLE_TERMS_VERSION, repo: world.project, signer: "alex", signerGeneration: alex().generation, starters: "approvers-with-access",
+        passwordFreeUpTo: "full", max: "full", default: "full", network: flexibleNetworkOf(world.store, world.project), caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
       const digest = flexibleDigestOf(terms);
       world.store.handle.prepare(`INSERT INTO flexible_terms (repo, terms_json, digest, signed_terms_json, signed_digest, signed_by, signed_at, proof, changed_by, changed_at)
         VALUES (?, ?, ?, ?, ?, 'alex', ?, 'password-now', 'alex', ?)`).run(world.project, flexibleTermsJson(terms), digest, flexibleTermsJson(terms), digest, NOW.toISOString(), NOW.toISOString());

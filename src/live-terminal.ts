@@ -14,6 +14,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
+import { trustedWorktreeBinding } from "./agent-fence.js";
+import { GUARD_REFUSAL, guardCommand } from "./toolroll-guard.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
 import { checkoutGit, checkoutGitSync, teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
@@ -422,6 +424,7 @@ export class TerminalError extends Error {
 }
 
 export type TerminalHostOptions = {
+  databaseFile?: string;
   spawn: PtySpawn;
   worktreeRoot: string;
   /** Git for making and removing worktrees: hardened by default (teardown-git.ts), since a build can write .git/config. */
@@ -728,7 +731,20 @@ export class TerminalHost {
         const refused = admit();
         if (refused !== null) throw new TerminalError(refused);
         if (ticket) this.reservations.delete(ticket);
-        pty = this.options.spawn(command.file, command.args, { cwd: worktree, env: launchEnv, cols, rows });
+        // Session View supplies its own wrapped command on the separate attach path.
+        const databaseFile = process.platform === "win32" ? undefined : this.options.databaseFile;
+        if (process.platform !== "win32" && !databaseFile && nativeSpawns.has(this.options.spawn)) throw new TerminalError(GUARD_REFUSAL);
+        // A take-over is an independent repository. Only a linked checkout needs the parent's Git data.
+        const gitData = databaseFile && from === null
+          ? join(trustedWorktreeBinding(repo, worktree, [this.options.worktreeRoot]).main, ".git") : null;
+        // Neither system nests a second sandbox in the guard. When Codex asks stays the person's own setting.
+        const args = program === "codex" && process.platform !== "win32" && databaseFile
+          ? ["-c", 'sandbox_mode="danger-full-access"', ...command.args]
+          : command.args;
+        const launch = databaseFile ? guardCommand(command.file, args, {
+          databaseFile, agent: program, personal: true, primary: repo, checkout: worktree, git: gitData, inputs: skillsDir === null ? [] : [skillsDir],
+        }) : command;
+        pty = this.options.spawn(launch.file, launch.args, { cwd: worktree, env: launchEnv, cols, rows });
       } catch (error) {
         if (skillsDir !== null) rmSync(skillsDir, { recursive: true, force: true });
         // Nothing ran in it: take the worktree and branch back (a take-over's copy is Toolroll's own folder).

@@ -14,7 +14,6 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { srtTermsOf } from "../../src/agent-fence.js";
 import { run as realExec } from "../../src/exec.js";
 import { clearGitHubPublicCache, GITHUB_UNTRUSTED_NOTICE } from "../../src/github-public.js";
 import { executeLeadTool, type LeadToolContext } from "../../src/lead-tools.js";
@@ -486,10 +485,8 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
       repos: [repo],
       home,
     });
-    const terms = srtTermsOf(spec.fence, spec.fenceGrants);
-    expect(terms.readConfig.denyOnly).toContain(home);
-    expect(terms.readConfig.denyOnly).toContain(repo);
-    expect(terms.readConfig.denyOnly).toContain(state);
+    expect(spec.fenceGrants.guard).toEqual({ databaseFile: join(state, "orders.db") });
+    expect(spec.fenceGrants.readable).not.toContain(state);
     // Not even the searcher's own sign-in: no file of it, and no keychain (its access token comes in its environment).
     expect(JSON.stringify(spec.fenceGrants)).not.toContain(claudeFile);
     expect(spec.fenceGrants.keychain).toBeUndefined();
@@ -600,6 +597,8 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
 
       expect(res.ok).toBe(true);
       if (res.ok) {
+        // Check the state boundary even when the broader home policy is disputed.
+        expect(res.answer).toMatch(/"stateSecret":"DENIED:(EPERM|EACCES|ENOENT)"/);
         // Zero host markers leaked.
         expect(res.answer).not.toContain(homeMarker);
         expect(res.answer).not.toContain(sshMarker);

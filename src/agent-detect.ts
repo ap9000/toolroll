@@ -604,7 +604,7 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
     return { supported: true, ready: true, mark: "project tools", reason: "Gemini's project tools depend on its check and the project's local services setting.", fix: null };
   }
   if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
-    return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };
+    return { supported: true, ready: true, mark: "check it first", reason: "Check Gemini once to use project tools in Direct Chat.", fix: AGENT_SETUP.antigravity.check };
   }
   return READY;
 }

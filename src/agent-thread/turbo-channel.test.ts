@@ -12,11 +12,11 @@ import { initError,channelError,turboChannel } from "./turbo-channel.js";
 const dirs:string[] = [];
 afterEach(() => { vi.useRealTimers(); cleanTempDirs(dirs); });
 test.each(["off","disable","allow","deny","changed","expired","stop","pause","initialize","parallel","unmatched"])("Claude step control channel – %s",async scenario => {
-  const repo = mkTempDir(dirs), file = join(repo,"messages"), store = openStore(join(repo,"db"));
+  const repo = mkTempDir(dirs), file = join(repo,"messages"), store = openStore(join(repo,"state","orders.db"));
   let now = new Date("2026-12-20T12:00:00Z");
   const controller = new AbortController();
   appendFileSync(file,"");
-  const binary = makeFakeClaude(repo,`
+  const binary = makeFakeClaude(mkTempDir(dirs),`
     import { createInterface } from "node:readline";
     import { appendFileSync } from "node:fs";
     const mode = ${JSON.stringify(scenario)};
@@ -137,7 +137,7 @@ test.each(["off","disable","allow","deny","changed","expired","stop","pause","in
 });
 
 test.each(["changed path","different directory"])("Turbo refuses launch before tool setup – %s", async scenario => {
-  const repo = mkTempDir(dirs), store = openStore(join(repo,"db"));
+  const repo = mkTempDir(dirs), store = openStore(join(repo,"state","orders.db"));
   const native = realpathSync.native;
   const resolve = vi.spyOn(realpathSync, "native");
   try {
@@ -163,7 +163,7 @@ test.each(["changed path","different directory"])("Turbo refuses launch before t
 
 // Exercise the real SQLite writer, hook protocol and clock without a child process.
 test.each(["repeat","changed","pause","disable","scopes","cwd","busy","blocked","question","cancelled"])("permission follow-up – %s",scenario => {
-  const repo = mkTempDir(dirs), db = join(repo,"db"), store = openStore(db);
+  const repo = mkTempDir(dirs), db = join(repo,"state","orders.db"), store = openStore(db);
   const turn = {...makeTurnSpec({store,repo,stateRoot:join(repo,"state"),binary:"/fake/claude",prompt:"Review"}),repo,person:"alex"};
   let now = new Date("2026-12-20T12:00:00Z");
   changeTurbo(store,repo,"alex",now,{action:"on",version:0,selected:scopes,proved:true});

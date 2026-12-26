@@ -64,9 +64,9 @@ const THREAD_WORDS: Readonly<Record<FlexibleThreadRefusalReason, string>> = Obje
   "base-unknown": "The starting commit couldn't be found in this project's repository, so no thread was started.", "setup-failed": "The thread's repository couldn't be made. Nothing was left behind.",
   "thread-unknown": "There's no such thread.", "thread-not-ready": "This thread's repository isn't ready, so it can't run.",
   "thread-folder-changed": "This thread's folder isn't the one Toolroll made, so it can't run.", "network-required": "A thread can only run through its own network proxy, and it wasn't given one.",
-  containment: "The sandbox couldn't hold this thread, so it didn't run.", "thread-running": "This thread's agent may still be running, so its repository was left as it is.",
+  containment: "Toolroll couldn’t protect its files, so the thread didn’t start.", "thread-running": "This thread's agent may still be running, so its repository was left as it is.",
   "thread-shipping": "This thread's work is being shipped. Let the Ship finish, or cancel it, before removing the thread. Nothing was removed.",
-  "codex-unsupported": "Codex's own sandbox can't keep a Flexible thread away from threads and files made after it starts, so a Codex thread can't run in it.",
+  "codex-unsupported": "Codex can’t protect other threads’ files during a Flexible session. Choose another agent.",
 });
 export const refuseThread = (reason: FlexibleThreadRefusalReason, detail?: string): FlexibleThreadRefusal => ({ ok: false, reason, message: detail === undefined ? THREAD_WORDS[reason] : `${THREAD_WORDS[reason]} (${detail})` });
 const refuse = refuseThread;

@@ -3,6 +3,7 @@
  * the session cap, and a close that takes the whole process group.
  */
 import { describe, test, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
+import { terminalDatabase } from "../test/terminal-database.js";
 import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,15 +104,16 @@ const ownProcesses = (): ProcessTable | null => {
 };
 
 describe.skipIf(process.platform === "win32")("a terminal host", () => {
-  let dir: string, repo: string, host: TerminalHost;
+  let dir: string, repo: string, databaseFile: string, host: TerminalHost;
   const events: string[] = [];
   beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "so-term-")));
+    databaseFile = terminalDatabase(dir);
     repo = join(dir, "repo");
     execFileSync("git", ["init", "-q", "-b", "main", repo]);
     execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
     events.length = 0;
-    host = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "live"), closeGraceMs: 300, processes: ownProcesses,
+    host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live"), closeGraceMs: 300, processes: ownProcesses,
       programs: { shell: { file: "/bin/sh", args: [] }, claude: { file: "/bin/cat", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }), record: (event, one) => events.push(`${event}:${one.program}`) });
   });
@@ -239,7 +241,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("a sustained stream keeps both sides bounded: the program pauses while a page is backed up or attaching, resumes once drained", async () => {
-    const flowHost = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "live-flow"), closeGraceMs: 300, processes: ownProcesses,
+    const flowHost = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-flow"), closeGraceMs: 300, processes: ownProcesses,
       programs: { shell: { file: "/usr/bin/yes", args: ["a sustained stream of output, line after line"] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await flowHost.start(ALEX, repo, "shell");
@@ -274,7 +276,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("a page attaching is never held without bound: past the hold, it is closed plainly", async () => {
-    const loud = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "live-hold"), closeGraceMs: 300, processes: ownProcesses,
+    const loud = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "live-hold"), closeGraceMs: 300, processes: ownProcesses,
       programs: { shell: { file: "/usr/bin/yes", args: ["output while a page attaches"] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await loud.start(ALEX, repo, "shell");
@@ -323,10 +325,10 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   // The release check runs inside the plane's macOS fence, which can't nest a sandbox or observe other processes; CI (Linux, and the tag's macOS jobs) runs these unfenced.
   test.skipIf(INSIDE_FENCE)("a child started during the close is caught too (round 2, finding 3)", async () => {
     // The product's own grace: the job's trap must get to run before the kill, on a loaded machine too.
-    const slow = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "slow"), closeGraceMs: CLOSE_GRACE_MS, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
+    const slow = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "slow"), closeGraceMs: CLOSE_GRACE_MS, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: dir }) });
     try {
       const started = await slow.start(ALEX, repo, "shell");
-      const late = join(dir, "late.txt");
+      const late = join(started.worktree, "late.txt");
       const { seen, viewer } = watcher();
       slow.attach(started.id, viewer);
       // "armed-42" is printed by the job itself once its trap is set: the terminal's echo of the typed line says
@@ -349,7 +351,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const other = bystander();
     let phase: "running" | "observed" | "reused" = "running";
     const real = await import("./live-terminal.js");
-    const host2 = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "reused-pid"), closeGraceMs: 200, programs: { shell: { file: "/bin/sleep", args: ["30"] } }, env: () => ({ PATH: "" }),
+    const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "reused-pid"), closeGraceMs: 200, programs: { shell: { file: "/bin/sleep", args: ["30"] } }, env: () => ({ PATH: "" }),
       processes: () => {
         const table = real.readProcessTable();
         if (table === null || phase === "running") return table;
@@ -372,7 +374,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const other = bystander();
     let ended = false;
     const real = await import("./live-terminal.js");
-    const host2 = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "reused-tty"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", "exit 0"] } }, env: () => ({ PATH: "" }),
+    const host2 = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "reused-tty"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: ["-c", "exit 0"] } }, env: () => ({ PATH: "" }),
       processes: () => {
         const table = real.readProcessTable();
         if (table === null || !ended) return table;
@@ -394,7 +396,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
 
   test("an unreadable process table is uncertain, never clean: the worktree stays and stop says so (round 2, findings 4 and 6)", async () => {
     let readable = true;
-    const blind = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "blind"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: [] } },
+    const blind = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "blind"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "" }), processes: () => readable ? undefined as never : null });
     // The table reads normally until the close, then fails.
     const real = await import("./live-terminal.js");
@@ -408,7 +410,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("typing into a program that doesn't read stops at the cap (round 2, finding 5); what it never read is let go at close, never written to a closed terminal", async () => {
-    const deaf = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "deaf"), closeGraceMs: 200, programs: { shell: { file: "/bin/sleep", args: ["30"] } }, env: () => ({ PATH: "" }) });
+    const deaf = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "deaf"), closeGraceMs: 200, programs: { shell: { file: "/bin/sleep", args: ["30"] } }, env: () => ({ PATH: "" }) });
     // node-pty reports a failed queued write (EIO, EBADF once the terminal closed) with console.error, unhandled.
     const errors: unknown[] = [];
     const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args[0]); });
@@ -452,7 +454,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const calls: string[] = [];
     let paused = true;
     const ledger: TerminalLedger = { reserve: id => { if (paused) throw new Error("Toolroll is updating."); calls.push(`reserve:${id.length}`); }, running: () => { calls.push("running"); }, release: (_id, cleanup) => { calls.push(`release:${cleanup}`); }, forget: () => { calls.push("forget"); } };
-    const led = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "led"), closeGraceMs: 200, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }), ledger });
+    const led = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "led"), closeGraceMs: 200, processes: ownProcesses, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "" }), ledger });
     await expect(led.start(ALEX, repo, "shell")).rejects.toThrow(/updating/);
     expect(execFileSync("git", ["-C", repo, "worktree", "list"]).toString().trim().split("\n")).toHaveLength(1);
     paused = false;
@@ -530,7 +532,7 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("an unreadable list of who works in the worktree is uncertain", async () => {
-    const unsure = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "unsure"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: [] } },
+    const unsure = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "unsure"), closeGraceMs: 200, programs: { shell: { file: "/bin/sh", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "" }), residents: () => null });
     const started = await unsure.start(ALEX, repo, "shell");
     expect(await unsure.stop()).toEqual({ clean: false });
@@ -549,13 +551,13 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   });
 
   test("at most the cap run at once; a missing program or a non-root folder starts nothing", async () => {
-    const small = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "small"), maxSessions: 1, closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: "" }) });
+    const small = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "small"), maxSessions: 1, closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: "" }) });
     try {
       expect(small.startLimit()).toBeNull();
       await small.start(ALEX, repo, "shell");
       expect(small.startLimit()).toBe("running_limit");
       await expect(small.start(ALEX, repo, "shell")).rejects.toThrow(/At most 1/);
-      await expect(new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "x"), env: () => ({ PATH: "" }) }).start(ALEX, repo, "codex")).rejects.toThrow(/isn't installed/);
+      await expect(new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(dir, "x"), env: () => ({ PATH: "" }) }).start(ALEX, repo, "codex")).rejects.toThrow(/isn't installed/);
       execFileSync("mkdir", ["-p", join(repo, "sub")]);
       await expect(host.start(ALEX, join(repo, "sub"), "shell")).rejects.toThrow(/root of a Git project/);
     } finally { await small.stop(); }

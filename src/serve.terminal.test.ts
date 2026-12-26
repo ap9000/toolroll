@@ -4,6 +4,7 @@
  * the program and its output comes back, and a sign-out closes an open socket.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { terminalDatabase } from "../test/terminal-database.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,10 +20,11 @@ import { T0 } from "../test/serve-kit.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const spawn = loadPtySpawn();
-let home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
+let databaseFile: string, home: string, repo: string, store: Store, server: Server, base: string, port: number, token: string, host: TerminalHost;
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "so-term-http-")));
+  databaseFile = terminalDatabase(home);
   repo = join(home, "project");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"]);
@@ -30,8 +32,9 @@ beforeEach(async () => {
   const added = addApprover(store, "alex", T0);
   if (!added.ok) throw new Error("bootstrap failed");
   token = added.token;
-  host = new TerminalHost({ spawn: spawn!, worktreeRoot: join(home, "live"), closeGraceMs: 300,
-    programs: { claude: { file: "/bin/cat", args: [] }, shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: process.env["PATH"] ?? "", HOME: home }) });
+  host = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(home, "live"), closeGraceMs: 300,
+    programs: { claude: { file: "/bin/cat", args: [] }, codex: { file: "/bin/echo", args: ["end"] }, shell: { file: "/bin/sh", args: [] } },
+    env: () => ({ PATH: process.env["PATH"] ?? "", HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }) });
   server = createDecisionServer({ store, evidenceRoot: home, repos: [repo], terminalHost: host } as Parameters<typeof createDecisionServer>[0]);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -57,8 +60,8 @@ const post = async (cookie: string, path: string, fields: Record<string, string>
   const response = await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams(fields), redirect: "manual" });
   return { status: response.status, body: await response.json() as { ok: boolean; id?: string; error?: string } };
 };
-const start = async (cookie: string) => {
-  const started = await post(cookie, "/term/start", { csrf: await csrfOf(cookie), repo, program: "claude", password: token });
+const start = async (cookie: string, program = "claude") => {
+  const started = await post(cookie, "/term/start", { csrf: await csrfOf(cookie), repo, program, password: token });
   expect(started).toMatchObject({ status: 200, body: { ok: true } });
   return started.body.id!;
 };
@@ -88,7 +91,7 @@ const until = async (check: () => boolean, ms = 6000) => {
 
 describe.skipIf(spawn === null || process.platform === "win32")("live terminals over HTTP", () => {
   test("a server whose terminal couldn't be proved stopped still closes, and says so", async () => {
-    const blindHost = new TerminalHost({ spawn: spawn!, worktreeRoot: join(home, "blind"), closeGraceMs: 200, programs: { claude: { file: "/bin/cat", args: [] } },
+    const blindHost = new TerminalHost({ spawn: spawn!, databaseFile, worktreeRoot: join(home, "blind"), closeGraceMs: 200, programs: { claude: { file: "/bin/cat", args: [] } },
       env: () => ({ PATH: process.env["PATH"] ?? "" }), residents: () => null });
     const blind = createDecisionServer({ store, evidenceRoot: home, repos: [repo], terminalHost: blindHost } as Parameters<typeof createDecisionServer>[0]);
     await new Promise<void>(resolve => blind.listen(0, "127.0.0.1", resolve));
@@ -109,6 +112,27 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     const id = await start(cookie);
     const state = await (await fetch(`${base}/term/state`, { headers: { cookie } })).json() as { sessions: Array<{ id: string; program: string }> };
     expect(state.sessions).toEqual([expect.objectContaining({ id, program: "claude" })]);
+  });
+
+  test("terminal journey opens Git beside the database and keeps Codex questions interactive", async () => {
+    const cookie = await login();
+    const id = await start(cookie, "shell");
+    const live = await attach(id, cookie);
+    try {
+      await until(() => live.controls.some(one => one["t"] === "hello"));
+      live.ws.send(JSON.stringify({ t: "in", d: 'git branch --show-current && ! cat "$HOME/terminal.db" && echo guarded-$((6*7))\r' }));
+      await until(() => live.out().includes("guarded-42"));
+      expect(live.out()).toContain(host.get(id)!.branch);
+    } finally {
+      live.ws.close();
+      await host.close(id);
+    }
+    const codex = await start(cookie, "codex");
+    await until(() => host.screenText(codex)?.replace(/\s/g, "").endsWith("end") === true);
+    const args = host.screenText(codex)?.replace(/\n/g, "").trim();
+    expect(args).toBe(process.platform === "darwin"
+      ? '-c sandbox_mode="danger-full-access" end'
+      : "end");
   });
 
   test("every wrong upgrade is refused before it opens", async () => {

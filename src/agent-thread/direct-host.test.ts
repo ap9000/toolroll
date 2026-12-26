@@ -233,7 +233,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     const env = buildSanitizedChildEnv("claude", { PATH: "/usr/bin", HOME: "/home/someone", CLAUDE_CONFIG_DIR: "/home/someone/.claude-alt", CODEX_HOME: "/home/someone/.codex", GH_TOKEN: "ghp_secret", ANTHROPIC_API_KEY: "sk-ant-secret", SAFE_VAR: "dropped" });
     expect(env["GH_TOKEN"] ?? env["ANTHROPIC_API_KEY"] ?? env["SAFE_VAR"] ?? env["CODEX_HOME"]).toBeUndefined();
     expect(env["CLAUDE_CONFIG_DIR"]).toBe("/home/someone/.claude-alt"); expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
-    expect(directChatPostureOf("claude").summary).toBe("Runs commands without asking"); expect(directChatPostureOf("codex").sandboxed).toBe(true);
+    expect(directChatPostureOf("claude").summary).toBe("Runs commands without asking"); expect(directChatPostureOf("codex").sandboxed).toBe(process.platform !== "win32");
     const prompt = buildTurnPrompt({ userPrompt: "Do next", branch: "toolroll/chat-12345678", isFirstTurnForProvider: true, priorTurns: [{ userPrompt: "Hello", assistantText: "Hi there" }] });
     expect(prompt).toContain("isolated local clone on branch toolroll/chat-12345678"); expect(prompt).toContain("may commit on this branch"); expect(prompt).toContain("never push or open a pull request"); expect(prompt).toContain("Ship in Toolroll"); expect(prompt).toContain("Hello");
     expect(prompt).not.toContain("ended early");

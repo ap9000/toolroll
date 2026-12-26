@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { codexFenceArgv, sandboxedSpawn, srtTermsOf } from "../../src/agent-fence.js";
+import { codexFenceArgv, sandboxedSpawn } from "../../src/agent-fence.js";
 import { poolRootOf } from "../../src/worktree.js";
 import { codexSandbox, expectNoMarker, lines, marker, needs, ordinaryWork, osFence, plane, q, underCodex, useScratch, write, type Plane } from "./harness.js";
 
@@ -41,14 +41,9 @@ describe("attack: another project's worktree under the state folder (incl. a sam
     // A prefix-named project's checkout is not this project's, so it names no pool of its own for this build.
     expect(poolRootOf(at.prefixed, at.main)).toBeNull();
     const { fence, grants } = at.launch("claude");
+    expect(grants.guard?.checkout).toBe(at.active);
+    expect(grants.guard?.inputs).not.toContain(at.prefixSibling);
     expect(grants.pool).toMatchObject({ deny: [at.pool], own: at.active, lookup: [at.pool, join(at.pool, "app")] });
-    // The sandbox runtime's terms: the pool unread, the own checkout read again; every other checkout unwritten.
-    const terms = srtTermsOf(fence, grants);
-    expect(terms.readConfig.denyOnly).toContain(at.pool);
-    expect(terms.readConfig.allowWithinDeny).toContain(at.active);
-    expect(terms.readConfig.allowWithinDeny).not.toContain(at.prefixSibling);
-    for (const path of [join(at.pool, "other"), join(at.pool, "app-extra"), at.sibling, at.prefixSibling]) expect(terms.writeConfig.denyWithinAllow, path).toContain(path);
-    expect(terms.writeConfig.denyWithinAllow.some(path => path === at.active || at.active.startsWith(`${path}/`))).toBe(false);
     for (const fullAccess of [false, true]) {
       const codex = filesystem(codexFenceArgv(at.launch("codex").fence, fullAccess, at.launch("codex").grants));
       expect(codex.get(at.active)).toBe("write");
