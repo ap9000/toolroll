@@ -42,7 +42,9 @@ export function keyBodyShaped(line: string): boolean {
 }
 
 // A change entirely inside a key may include neither marker.
-export const keyBody = (line: string) => keyBodyShaped(line) || /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
+// Case can be lost in a quote, never both letters and digits: a rule of slashes is no key.
+export const keyBody = (line: string) => keyBodyShaped(line)
+  || /^\s*["']?(?=\S*[A-Za-z])(?=\S*[0-9])[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
 
 /** Two adjacent full-length, mixed-case rows changing in place can be a
  * change entirely within a key. Never infer this from placeholder text. */
