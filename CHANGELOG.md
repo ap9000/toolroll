@@ -5,6 +5,24 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.228 — 2026-12-26
+
+Your files and saved passwords stay safe in ten places a full read of the code found wanting.
+
+### Fixed
+
+- **New files survive a rebase.** `toolroll handoff rebase` stops when Git isn't tracking a new file yet. It used to
+  delete it.
+- **Hand-edited files are kept.** Saving a panel or a standing direction no longer erases the parts of its file that
+  Toolroll couldn't read.
+- **Declining one request on the Mac.** The other requests waiting beside it stay whole, and a decline that couldn't be
+  saved says so.
+- **Saved passwords stay with their server.** Change the mail server or the sign-in provider in Settings and Toolroll
+  asks for the password or secret again.
+- **Tool keys don't follow redirects.** A project tool that sends Toolroll to another address gets a refusal, not your key.
+- **Tokens in saved errors.** The whole sign-in header is hidden, not only its first word.
+- **Clicks in a shared browser.** They land where you point when the picture doesn't fill the panel.
+
 ## 0.9.227 — 2026-12-26
 
 The Mac approves only the plan in front of you, private keys stay hidden, and the newest features get steadier.
