@@ -371,6 +371,31 @@ describe("Direct Chat through the host", () => {
     } finally { recovered.close(); next.close(); }
   });
 
+  test.each([
+    ["fails", { is_error: true, result: "Interrupted" }],
+    ["finishes", { result: "Done." }],
+  ] as const)("a later Claude round that %s without a bill keeps the reservation, though nobody pressed Stop", async (_how, end) => {
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root, () => "api-key");
+    const owner = "owner";
+    store.setBudget({ scope: "person", key: owner, limitMicrousd: 2_000_000, hardStop: true }, owner, T0);
+    try {
+      const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo,
+        provider: "claude", modelId: "sonnet", prompt: "Review the totals" });
+      if (!made.ok) throw Error(made.error);
+      const emit = (frame: object) => appendFileSync(spawned[0]!.logPath, JSON.stringify(frame) + "\n");
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+      emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000 } });
+      emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+      emit({ type: "stream_event", event: { type: "message_start" } });
+      emit({ type: "assistant", message: { usage: { output_tokens: 1000 } } });
+      emit({ type: "result", ...end });
+      host.drainRunningTurnLogs();
+      expect(store.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(2_000_000);
+      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown" });
+    } finally { host.close(); store.close(); }
+  });
+
   test.each(["partial", "background", "switch", "no session", "result"] as const)("Claude reconnects at the saved message boundary without repeating work (%s)", async ending => {
     const { root, repo, store, file } = world();
     const { host, spawned, custody } = hostOf(store, root, () => "api-key");

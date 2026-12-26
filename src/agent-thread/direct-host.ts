@@ -2335,7 +2335,9 @@ export class DirectChatHost {
           const session = nextSessionId ?? thread.providerSessionId;
           // A drain can contain several totals, including a reset or failure after a higher reading.
           for (const reading of readings.slice(0, -1)) recordDirectChatUsage(this.store, turn.id, reading, this.now(), session, "progress");
-          const missingBill = stopRequested && bg?.sawSubResult && bg.roundUsage?.costUsd == null;
+          // A later round with no bill of its own: the last bill covers only the rounds before it.
+          const missingBill = bg?.sawSubResult && bg.roundUsage?.costUsd == null
+            && (stopRequested || !bg.waitingOnly || (nextStatus === "failed" && !bg.endingForNewMessage));
           const mode = !terminalNow ? "progress" : missingBill || (cumulative && nextStatus !== "completed") ? "interrupted" : "final";
           stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode, bg?.roundUsage);
         }
