@@ -1,3 +1,5 @@
+import { secretScrubber } from "./secret-request.js";
+import { continueSaved } from "./secret-answer.js";
 import { withdrawSteps } from "../turbo.js";
 import { threadUsage } from "./thread-usage.js";
 import { chatPatch, failedTurnPatches, saveTurnDiff } from "./turn-patch.js";
@@ -84,6 +86,7 @@ type DirectAdmission = { stillAllowed?: (phase?: "queued") => boolean };
 const STOPPED_QUEUE = "You stopped the agent before your queued message went out. It goes out with your next message.";
 const ACCESS_CHANGED = { ok: false as const, status: 403, error: "Your access changed. Nothing was sent." };
 type DirectMessageInput = DirectAdmission & {
+  secretReply?: { grant: { name: string; value: string } | undefined; onAdmit: (() => void) | undefined };
   owner: string; threadId: string; requestId: string; prompt: string;
   displayPrompt?: string;
   expectedPredecessor?: string;
@@ -317,11 +320,11 @@ function dropTurnSnapshot(binding: TrustedCloneBinding, turnId: string): void {
   if (!HEX32.test(turnId)) return;
   try { runTrustedCloneGit(binding, ["update-ref", "-d", snapshotRefOf(turnId)]); } catch { /* already gone or untrusted binding */ }
 }
-function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, toTreeSha: string): DirectChatDiffSummary {
+function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, toTreeSha: string, scrub = (text: string) => text): DirectChatDiffSummary {
   if (fromTreeSha === toTreeSha || !existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return { ...EMPTY_DIFF };
   try {
     const files = runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", fromTreeSha, toTreeSha]).split("\n").map(l => l.trim()).filter(Boolean);
-    return files.length === 0 ? { ...EMPTY_DIFF } : formatCloneDiff(files, runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", fromTreeSha, toTreeSha]), true);
+    return files.length === 0 ? { ...EMPTY_DIFF } : formatCloneDiff(files.map(scrub), scrub(runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", fromTreeSha, toTreeSha])), true);
   } catch { return { ...EMPTY_DIFF }; }
 }
 /** `toolroll internal acp-turn --spec <file>` from this build: its own CLI entry (the sources under a test). */
@@ -420,6 +423,8 @@ export class DirectChatHost {
   private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
   private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean; slashCommand?: DirectChatSlashReceipt } | { ok: false; status: number; error: string }>>();
+  private readonly secretScrubbers = new Map<string, (text: string) => string>();
+  private readonly secretAdmissions = new Map<string, NonNullable<DirectAdmission["stillAllowed"]>>();
   private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
   private sessionViewHook: DirectChatSessionViewHook | null = null;
 
@@ -498,13 +503,15 @@ export class DirectChatHost {
     this.sessionViewHook?.onClose?.();
     if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
     for (const turnId of [...this.turnFences.keys()]) this.closeTurnFence(turnId);
+    this.secretScrubbers.clear();
     for (const [turnId, dir] of [...this.turnSkillDirs.entries()]) { this.turnSkillDirs.delete(turnId); try { rmSync(dir, { recursive: true, force: true }); } catch {} }
   }
   private closeTurnFence(turnId: string): void {
     const close = this.turnFences.get(turnId); if (close === undefined) return;
     this.turnFences.delete(turnId);
+    const privateTurn = this.secretScrubbers.has(turnId);
     this.trackCleanup(close().catch((e: unknown) => {
-      const said = `Toolroll couldn't finish closing this turn's sandbox: ${e instanceof Error ? e.message : String(e)}.`;
+      const said = privateTurn ? "Toolroll couldn’t finish closing this turn’s sandbox." : `Toolroll couldn't finish closing this turn's sandbox: ${e instanceof Error ? e.message : String(e)}.`;
       console.warn(`direct chat turn ${turnId}: ${said}`);
       try { this.store.handle.prepare("UPDATE direct_chat_turn SET error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text || char(10) || ? END WHERE id = ?").run(said, said, turnId); } catch {}
     }));
@@ -548,7 +555,12 @@ export class DirectChatHost {
     const binding = this.bindingOf(thread), read = binding === null ? (thread.isLegacy ? null : { ...UNREAD_DIFF }) : this.readDiffFn({ binding, baseSha: thread.baseSha });
     const saved = diffCacheOf(this.qGet("SELECT diff_cache_json FROM direct_chat_thread WHERE id = ?", thread.id)?.["diff_cache_json"]);
     if (read === null) return saved;
-    const diff: DirectChatDiffSummary = read.unread === true ? { ...saved, unread: true } : { changedFiles: read.changedFiles, diffText: read.diffText, dirty: read.dirty };
+    let diff: DirectChatDiffSummary = read.unread === true ? { ...saved, unread: true } : { changedFiles: read.changedFiles, diffText: read.diffText, dirty: read.dirty };
+    if (this.secretScrubbers.size) {
+      const id = this.qGet("SELECT id FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 1", thread.id)?.["id"];
+      const scrub = this.secretScrubbers.get(String(id));
+      if (scrub) diff = { ...diff, changedFiles: diff.changedFiles.map(scrub), diffText: scrub(diff.diffText) };
+    }
     this.qRun("UPDATE direct_chat_thread SET diff_cache_json = ? WHERE id = ?", JSON.stringify(diff), thread.id);
     return diff;
   }
@@ -590,7 +602,7 @@ export class DirectChatHost {
   private captureTurnDiff(thread: DirectChatThreadRow, turnId: string, failed: boolean): DirectChatDiffSummary | null {
     const beforeTree = this.preTurnTreeSha.get(turnId), binding = this.bindingOf(thread), afterTree = beforeTree && binding ? snapshotCloneTree(binding) : null;
     if (!beforeTree || !binding || afterTree === null) return null;
-    const diff = readTreeRangeDiff(binding, beforeTree, afterTree);
+    const diff = readTreeRangeDiff(binding, beforeTree, afterTree, this.secretScrubbers.get(turnId));
     try { const p = this.turnDiffPath(thread.id, turnId); mkdirSync(dirname(p), { recursive: true, mode: 0o700 }); saveTurnDiff(p, diff, failed); } catch {}
     return diff;
   }
@@ -600,7 +612,7 @@ export class DirectChatHost {
     const target = turnId && HEX32.test(turnId) ? turns.find(o => o.id === turnId) : turns.at(-1); if (!target) return null;
     if (target.status === "running") {
       const beforeTree = this.preTurnTreeSha.get(target.id), binding = this.bindingOf(thread), currentTree = beforeTree && binding ? snapshotCloneTree(binding) : null;
-      return binding && beforeTree && currentTree ? readTreeRangeDiff(binding, beforeTree, currentTree) : { ...EMPTY_DIFF };
+      return binding && beforeTree && currentTree ? readTreeRangeDiff(binding, beforeTree, currentTree, this.secretScrubbers.get(target.id)) : { ...EMPTY_DIFF };
     }
     const savedPath = this.turnDiffPath(thread.id, target.id);
     if (existsSync(savedPath)) { try { const d = diffCacheOf(readFileSync(savedPath, "utf8")); return { changedFiles: d.changedFiles, diffText: d.diffText, dirty: d.dirty }; } catch {} }
@@ -906,6 +918,12 @@ export class DirectChatHost {
   async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false; slashCommand?: DirectChatSlashReceipt } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }> {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     let thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
+    if (input.secretReply) {
+      if (!thread || thread.isLegacy || !this.chatTurnCommand || (thread.provider !== "claude" && thread.provider !== "codex")
+        || this.sessionViewHook?.isTerminalDriving(thread.id) || this.sessionViewHook?.isSwitchingToTerminal?.(thread.id)
+        || this.queuedFollowUp(thread.id) || this.queuedSwitchByThread.has(thread.id)) return ACCESS_CHANGED;
+      return this.sendOwnedMessage(input, thread, thread.provider);
+    }
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
       return { ok: false, status: 400, error: "Check the latest reply before sending your message." };
@@ -1203,6 +1221,7 @@ export class DirectChatHost {
       else if (credential?.ok === true && credential.credential.source === "api-key") return failEarly("refused", { ok: false, status: 409, error: `${label} would run outside Toolroll's sandbox on this computer, where its API key isn't handed to it. Switch ${label} to its plan in Settings → Agents. Nothing was started.` });
     }
     let notice: string | null = null;
+    if (input.secretReply?.grant && !plan) return failEarly("refused", ACCESS_CHANGED);
     // Its earlier session is in the person's own folder, which the fence keeps the agent out of: a fresh session here.
     if (homeCreated && thread.providerSessionId !== null) {
       this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
@@ -1253,7 +1272,7 @@ export class DirectChatHost {
     const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
     const endedBackgroundTasks = this.pendingEndedBackground.get(thread.id);
     // A replay agent starts a fresh session every turn, so every turn is its first: the earlier ones ride in the prompt.
-    const replay = directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => !workflowPrompt(t.userPrompt) && (t.assistantText !== "" || t.userPrompt !== ""))
+    const replay = !!input.secretReply || directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => !workflowPrompt(t.userPrompt) && (t.assistantText !== "" || t.userPrompt !== ""))
       // Without a session, never put an interrupted Claude request back in the fresh prompt.
       .filter(t => thread.provider !== "claude" || t.status !== "interrupted");
     const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: replay || !thread.providerSessionId, priorTurns: spoken, cutShort: cutShortBy(priorTurns.at(-1)), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}), ...(endedBackgroundTasks && endedBackgroundTasks.length > 0 ? { endedBackgroundTasks } : {}) });
@@ -1295,12 +1314,14 @@ export class DirectChatHost {
     const source = this.billingSourceFn?.(thread) ?? credential?.source ?? directChatLaunchSource(thread.provider);
     const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, ...(piPin === null ? {} : { pi: piPin }),
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
-    const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
+    const resumedSession = !replay && directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const tAdmit = performance.now();
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
       ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}),
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
+      input.secretReply?.onAdmit?.();
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
+      if (input.secretReply) this.qRun("UPDATE direct_chat_thread SET provider_session_id=NULL WHERE id=?", thread.id);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
       if (input.carry) {
         for (const part of queuedParts(input.carry)) recordCarriedRequest(this.store, thread.id, part.requestId, nextSeq, now);
@@ -1361,7 +1382,7 @@ export class DirectChatHost {
           const problem = piPin === null ? "Pi's sign-in wasn't read" : seedPiHome(owned.home, piPin.snapshot);
           if (problem !== null) throw new Error(`${problem}, so it didn't start`);
         }
-        launched = this.spawnChatTurn({ specPath, ownedPath, thread, turnId, provider: cli, binary, model: launchModel, prompt, cwd: managed.realClone, env: childEnv, capMicrousd: charged.charge?.capMicrousd ?? null, plan: owned.plan, home: owned.home, skills: turnSkills.dir, notice, logPath, stderrPath, turnCommand });
+        launched = this.spawnChatTurn({ grant: input.secretReply?.grant, specPath, ownedPath, thread: input.secretReply ? { ...thread, providerSessionId: null } : thread, turnId, provider: cli, binary, model: launchModel, prompt, cwd: managed.realClone, env: childEnv, capMicrousd: charged.charge?.capMicrousd ?? null, plan: owned.plan, home: owned.home, skills: turnSkills.dir, notice, logPath, stderrPath, turnCommand });
       } else if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
         this.writeAcpTurnSpec(specPath, ownedPath, { thread, turnId, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
         launched = this.spawnTurnFn({ binary: turnCommand.file, args, cwd: managed.realClone, env: acpTurnRunnerEnv(), logPath, stderrPath });
@@ -1369,7 +1390,7 @@ export class DirectChatHost {
     } catch (e) {
       dropTurnSkills();
       emitHostTiming("error", Math.round(performance.now() - tSpawn));
-      const msg = `Could not launch ${thread.provider}: ${e instanceof Error ? e.message : String(e)}`;
+      const msg = input.secretReply ? "The chat couldn’t start. Try again." : `Could not launch ${thread.provider}: ${e instanceof Error ? e.message : String(e)}`;
       // The agent never started: its charge is released, in the same write that fails the turn.
       this.store.transact(() => {
         this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
@@ -1381,6 +1402,8 @@ export class DirectChatHost {
       this.pushOwnerPhone(thread, turnId, "failed", this.now());
       return { ok: false, status: 500, error: msg };
     }
+    if (input.secretReply?.grant) this.secretScrubbers.set(turnId, secretScrubber(input.secretReply.grant.value));
+    if (input.stillAllowed && !input.secretReply && owned?.plan && (cli === "claude" || cli === "codex")) this.secretAdmissions.set(turnId, input.stillAllowed);
     emitHostTiming("ok", Math.round(performance.now() - tSpawn));
     // The queued messages this turn carries leave the queue once it is running (newer ones stay queued); a launch that
     // failed above left them queued, to be held for the next message.
@@ -1401,16 +1424,18 @@ export class DirectChatHost {
    * then starts `toolroll internal chat-turn` on it. A key the turn runs on (OpenRouter's, or an API key its credential
    * named) never goes into the spec: it rides the turn process's own environment, which moves it to the agent's alone.
    */
-  private spawnChatTurn(input: { specPath: string; ownedPath: string; thread: DirectChatThreadRow; turnId: string; provider: ChatTurnProvider; binary: string; model: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv; capMicrousd: number | null; plan: DirectChatAcpFencePlan | null; home: string | null; skills: string | null; notice: string | null; logPath: string; stderrPath: string; turnCommand: { file: string; args: string[] } }): { pid: number; pgid: number; startIdentity: string | null } {
+  private spawnChatTurn(input: { grant: { name: string; value: string } | undefined; specPath: string; ownedPath: string; thread: DirectChatThreadRow; turnId: string; provider: ChatTurnProvider; binary: string; model: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv; capMicrousd: number | null; plan: DirectChatAcpFencePlan | null; home: string | null; skills: string | null; notice: string | null; logPath: string; stderrPath: string; turnCommand: { file: string; args: string[] } }): { pid: number; pgid: number; startIdentity: string | null } {
     const databaseFile = this.store.databaseFile();
     if (databaseFile === null || databaseFile === ":memory:") throw new Error("Direct Chat has no database file for the turn to read its project's tools from");
     const env: Record<string, string> = {}, secrets: Record<string, string> = {};
     const secretNames = new Set([OPENROUTER_ENV_KEY, ...Object.values(PROVIDER_KEY_ENV)]);
     for (const [name, value] of Object.entries(input.env)) if (typeof value === "string") (secretNames.has(name) ? secrets : env)[name] = value;
+    if (input.grant) secrets["TOOLROLL_TURN_VALUE"] = input.grant.value;
     const kind = chatHomeKindOf(input.provider);
     const owned = { temp: input.plan?.temp ?? "", skills: input.skills };
     const spec: ChatTurnSpec = {
-      version: 1, provider: input.provider, binary: input.binary, model: input.model, effort: input.thread.effort, prompt: input.prompt, sessionId: input.thread.providerSessionId,
+      ...(input.grant ? { requestedName: input.grant.name } : {}),
+      version: 1, provider: input.provider, binary: input.binary, model: input.model, effort: input.thread.effort, prompt: input.prompt, sessionId: input.grant ? null : input.thread.providerSessionId,
       capMicrousd: input.capMicrousd, cwd: input.cwd, env, secretEnv: Object.keys(secrets),
       fence: input.plan === null ? null : { fence: input.plan.launch.fence, fenceGrants: input.plan.launch.fenceGrants },
       network: input.plan === null ? null : { open: input.plan.policy.mode === "open", hosts: [...input.plan.policy.hosts], loopback: input.plan.policy.loopback },
@@ -1687,6 +1712,8 @@ export class DirectChatHost {
       this.store.handle.exec("BEGIN IMMEDIATE");
       try {
         for (const t of later) this.qRun("DELETE FROM direct_chat_turn WHERE id = ? AND thread_id = ?", t.id, thread.id);
+        // Rewinding to a superseded request must not reopen it.
+        if (later.length) this.qRun("UPDATE direct_chat_tool_delivery SET tools_json=json_set(tools_json,'$.secret.outcome','Expired') WHERE turn_id=? AND json_type(tools_json,'$.secret')='object' AND json_type(tools_json,'$.secret.outcome') IS NULL", target.id);
         forgetCarriedSince(this.store, thread.id, target.seq + 1);
         // No provider session: the next reply starts fresh and replays the turns that remain (buildTurnPrompt).
         this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
@@ -1899,6 +1926,11 @@ export class DirectChatHost {
         this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held });
       }
     }
+    const admission = this.secretAdmissions.get(turn.id);
+    this.secretAdmissions.delete(turn.id);
+    if (admission && !queuedSwitch && !queuedFollowUp && !switchingToTerminal && settled.status === "completed") {
+      this.trackCleanup(continueSaved({ store: this.store, host: this, thread, turn: turn.id, clock: this.now, allowed: () => admission("queued") }));
+    }
     this.sessionViewHook?.onTurnSettled?.(thread.id, turn.id);
     // The error may already have reached the thread while the process was exiting.
     if (settled.status === "failed" && captured?.diffText) this.touchAndNotify(thread.id, turn.id);
@@ -2047,11 +2079,13 @@ export class DirectChatHost {
     // A background answer is final only if the tasks emptied without another reply starting.
     // A session id supports the person's next message, never a retry of this one.
     const quietEnd = bg?.waitingOnly && bg.tasks.length === 0;
-    if (!wasStop && !endingBg && !quietEnd && !this.sawTerminalByTurn.has(turn.id)) {
+    // A broker request ends the agent without a provider result. Both process groups are gone.
+    const parked = this.qGet("SELECT 1 FROM direct_chat_tool_delivery WHERE turn_id=? AND json_type(tools_json,'$.secret')='object'", turn.id);
+    if (!parked && !wasStop && !endingBg && !quietEnd && !this.sawTerminalByTurn.has(turn.id)) {
       const empty = latest.assistantText.trim() === "" && latest.tools.length === 0;
       const showStderr = thread.provider === "claude" ? empty : latest.assistantText.trim() === "";
       const tail = showStderr && existsSync(latest.stderrPath) ? (() => { try { return readFileSync(latest.stderrPath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-3).join("\n"); } catch { return ""; } })() : "";
-      if (tail !== "") { finalStatus = "failed"; errorText = sanitizeDisplay(tail); }
+      if (tail !== "") { finalStatus = "failed"; errorText = sanitizeDisplay(this.secretScrubbers.get(turn.id)?.(tail) ?? tail); }
       else if (thread.provider === "claude" || empty) {
         finalStatus = "interrupted";
         errorText = thread.provider === "claude" ? CLAUDE_INTERRUPTED : "Turn ended before a response was recorded.";
@@ -2313,7 +2347,7 @@ export class DirectChatHost {
               this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id);
             } else {
               nextStatus = "failed";
-              errorText = sanitizeDisplay(ev.message);
+              errorText = sanitizeDisplay(this.secretScrubbers.get(turn.id)?.(ev.message) ?? ev.message);
             }
             break;
         }
@@ -2362,6 +2396,7 @@ export class DirectChatHost {
   }
   private cleanupTurnState(turnId: string): void {
     this.closeTurnFence(turnId);
+    this.secretScrubbers.delete(turnId);
     const skillDir = this.turnSkillDirs.get(turnId); if (skillDir !== undefined) { this.turnSkillDirs.delete(turnId); try { rmSync(skillDir, { recursive: true, force: true }); } catch {} }
     this.sawTerminalByTurn.delete(turnId); this.resetOnNextTextDelta.delete(turnId); this.runningTimelines.delete(turnId); this.backgroundByTurn.delete(turnId); this.preTurnImages.delete(turnId); this.preTurnTreeSha.delete(turnId);
   }

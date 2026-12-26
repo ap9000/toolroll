@@ -285,6 +285,7 @@ const PATH_TYPE_NAMES = {
   "responses.directChatDetail.thread.sessionView": { rust: "SessionView", swift: "SessionView" },
   "responses.directChatDetail.thread.sessionView.pendingPrompt": { rust: "SessionViewPendingPrompt", swift: "SessionViewPendingPrompt" },
   "responses.directChatDetail.turns[]": { rust: "DirectChatTurn", swift: "DirectChatTurn" },
+  "responses.directChatDetail.turns[].secretCard": { rust: "DirectChatSecretCard", swift: "DirectChatSecretCard" },
   "responses.directChatDetail.turns[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
   "responses.directChatDetail.turns[].tools[]": { rust: "DirectChatTool", swift: "DirectChatTool" },
   "responses.directChatDetail.turns[].artifacts[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },

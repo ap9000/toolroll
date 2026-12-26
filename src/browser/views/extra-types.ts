@@ -1035,6 +1035,7 @@ export type BrowserDirectChatDetailView = {
     statusLabel: string;
     requestId?: string | null;
     userPrompt: string;
+    secretCard?: import("../../contracts/engine-api.js").DirectChatDetail["turns"][number]["secretCard"];
     /** What its agent searched the web for, one line each. */
     searches?: readonly string[];
     tools?: readonly BrowserDirectChatTool[];

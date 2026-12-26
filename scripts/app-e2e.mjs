@@ -18,6 +18,7 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
+import { secretAgent, secretJourney } from "./secret-card-journey.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
@@ -51,7 +52,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 5, about: "Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
+  "direct-chat": { journeys: 6, about: "Secret card, Turbo mode, the Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing; one Claude session as Chat and Terminal" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -6514,7 +6515,11 @@ function readPrompt() {
 const prompt = readPrompt();
 say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
 
-if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
+if (prompt.includes("Check the payment connection") || process.env.PAYMENTS_KEY) {
+  (${secretAgent.toString()})(args, fs, say, session, usage, prompt).catch(() => {
+    say({ type: "result", is_error: true, result: "The payment check failed.", usage });
+  });
+} else if (prompt.includes("Draft the rounding note") || prompt.includes("Check the note without editing")) {
   if (prompt.includes("Draft the rounding note")) {
     const fence = "-".repeat(5);
     fs.writeFileSync("example.txt", "shortTail==\\n" + fence + "END OPENSSH PRIVATE KEY" + fence + "\\n");
@@ -6590,6 +6595,22 @@ if (prompt.includes("Draft the rounding note") || prompt.includes("Check the not
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(join(bin, "claude-stand-in.cjs"))} "$@"\n`);
   chmodSync(join(bin, "claude"), 0o755);
 }
+
+await journey("direct-chat", SCRIPTED, "Secret card", [], async () => {
+  const install = await freshInstall("dc-secret", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    await secretJourney(w, install, async on => {
+      await watchHydration(on);
+      await on.goto(install.link);
+      await on.goto(`${install.base}/welcome`);
+      await waitForClaudeSignIn(on, install, "Claude Code signed in");
+      const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+      if (await use.count()) await Promise.all([on.waitForNavigation(), use.click()]);
+      await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+      await waitForSampleProject(on);
+    });
+  } finally { await install.stop(); }
+});
 
 await journey("direct-chat", SCRIPTED, "Turbo mode asks before a risky step", [], async () => {
   const install = await freshInstall("dc-turbo", { claude: false, laptop: true, agents: liveDirectChatAgents });

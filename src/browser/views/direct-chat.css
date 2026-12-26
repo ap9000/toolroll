@@ -1310,3 +1310,34 @@
   .dc-comments .diff-steer-row button, .dc-pending .k-btn { min-height: 44px; min-width: 44px; }
   .dc-comments .diff-steer textarea { font-size: 16px; }
 }
+
+.dc .dc-secret, .dc .dc-secret-line {
+  max-width: 32rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--tr-text-secondary);
+  font: var(--tr-type-callout);
+}
+.dc .dc-secret { background: var(--tr-surface-window); }
+.dc .dc-secret :is(.k-input, .k-sel) { background-color: var(--tr-surface-cell); }
+.dc .dc-secret-line { margin: 0; }
+.dc .dc-secret-line:focus { outline: none; box-shadow: none; }
+.dc .dc-secret label { color: var(--tr-text-primary); font: var(--tr-type-headline); }
+.dc .dc-secret-name { font: var(--tr-type-mono); }
+.dc .dc-secret > .dc-secret-name { margin-top: calc(-1 * var(--tr-space-xs)); }
+.dc .dc-secret :is(input, select, button) { font: var(--tr-type-callout); }
+.dc-secret-actions, .dc-secret-actions > span:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: var(--tr-space-xs);
+}
+.dc-secret-actions { flex-wrap: wrap; }
+.dc-secret-actions .k-selw { margin-inline-end: auto; max-width: 100%; }
+.dc .dc-secret-actions select { field-sizing: content; width: auto; max-width: 100%; }
+.dc .dc-secret-actions button { white-space: nowrap; padding-inline: var(--tr-space-sm); }
+.dc-secret :focus-visible { outline: 2px solid var(--tr-tint-action); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .dc .dc-secret :is(input, select, button) { min-height: var(--tr-target-touch); }
+  .dc .dc-secret-actions button { font: var(--tr-type-footnote); }
+}

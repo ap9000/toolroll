@@ -1,3 +1,4 @@
+import { SecretCard, type Card } from "./secret-card.js";
 /**
  * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
  * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
@@ -106,6 +107,7 @@ type EngineDetailPayload = {
     usage?: BrowserDirectChatDetailView["usage"];
   };
   turns?: Array<{
+    secretCard?: Card;
     id: string;
     requestId?: string | null;
     userPrompt: string;
@@ -178,6 +180,7 @@ function mergeEngineDetail(
     const searches = tools.filter(one => isWebSearchTool(one.name)).map(one => formatToolStep(one, false)).slice(0, 20);
     return {
       id: t.id,
+      ...(t.secretCard ? { secretCard: t.secretCard } : {}),
       status: t.status,
       statusLabel: STATUS_WORDS[t.status] ?? t.status,
       requestId: t.requestId ?? old?.requestId ?? null,
@@ -599,7 +602,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     const controller = new AbortController();
     refreshAbortRef.current = controller;
     try {
-      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}`, {
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, {
         credentials: "same-origin",
         cache: "no-store",
         headers: { accept: "application/json" },
@@ -1094,7 +1097,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   async function queueFollowUp(promptToSend: string, commentRequest?: string): Promise<string | null> {
     if (commentRequest) {
       try {
-        const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}`, { cache: "no-store", credentials: "same-origin" });
+        const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}?inline=1`, { cache: "no-store", credentials: "same-origin" });
         const latest = res.ok ? await res.json() as EngineDetailPayload & { thread: { id: string } } : null;
         if (latest?.thread?.id !== state.id || !latest.diff || latest.diff.unread || typeof latest.diff.diffText !== "string")
           return "Couldn’t check the latest changes. Try again.";
@@ -1422,7 +1425,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                       </p>
                     )}
 
-                    <UserMessageBubble prompt={turn.userPrompt} attachments={state.attachments ?? []} />
+                    {turn.userPrompt && <UserMessageBubble prompt={turn.userPrompt} attachments={state.attachments ?? []} />}
 
                     {hasAgentContent && (
                       <Message from="assistant" className="lc-msg lc-lead dc-agent-msg" aria-label={turnProviderLabel}>
@@ -1453,7 +1456,8 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
                         )}
                       </Message>
                     )}
-                    {!state.isLegacy && !state.running && !isRunningTurn && (
+                    {turn.secretCard && <SecretCard inline key={turn.secretCard.id} card={turn.secretCard} thread={state.id} turn={turn.id} refresh={() => void refreshDetail()} />}
+                    {!turn.secretCard && !state.isLegacy && !state.running && !isRunningTurn && (
                       <TurnHistoryActions threadId={state.id} turnId={turn.id} csrf={csrf} last={turn.id === state.turns.at(-1)?.id} />
                     )}
                   </div>
