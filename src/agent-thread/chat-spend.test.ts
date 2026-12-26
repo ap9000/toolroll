@@ -336,7 +336,42 @@ describe("Direct Chat through the host", () => {
     } finally { host.close(); store.close(); }
   });
 
-  test.each(["partial", "background", "no session", "result"] as const)("Claude reconnects at the saved message boundary without repeating work (%s)", async ending => {
+  test.each([
+    ["after restart", 1000, 2_000_000],
+    ["before reading either round", 1000, 2_000_000],
+    ["usage without text", 200_000, 3_100_000],
+    ["error without a bill", 200_000, 3_100_000],
+  ] as const)("Stop keeps the reservation or higher usage after a Claude background reply (%s)", async (when, output_tokens, spent) => {
+    const { root, repo, store, file } = world();
+    const { host, spawned, custody } = hostOf(store, root, () => "api-key");
+    const owner = "owner", limitMicrousd = 2_000_000;
+    store.setBudget({ scope: "person", key: owner, limitMicrousd, hardStop: true }, owner, T0);
+    const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo,
+      provider: "claude", modelId: "sonnet", prompt: "Review the totals" });
+    if (!made.ok) throw Error(made.error);
+    const threadId = made.thread.id, log = spawned[0]!.logPath;
+    const emit = (frame: object) => appendFileSync(log, JSON.stringify(frame) + "\n");
+    emit({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "check" }] });
+    emit({ type: "result", result: "Checking.", total_cost_usd: 0.1, usage: { input_tokens: 1000 } });
+    emit({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    if (when !== "usage without text") emit({ type: "stream_event", event: { type: "message_start" } });
+    if (when !== "before reading either round") host.drainRunningTurnLogs();
+    host.close(); store.close();
+    emit({ type: "assistant", message: { usage: { output_tokens } } });
+    const next = openStore(file), recovered = hostOf(next, root, () => "api-key", custody).host;
+    try {
+      if (when !== "before reading either round") recovered.reconcileRunningTurns();
+      if (when === "error without a bill") emit({ type: "result", is_error: true, result: "Interrupted" });
+      expect(recovered.stopThread(owner, threadId)).toMatchObject({ stopped: true });
+      expect(recovered.getThread(owner, threadId)?.turns[0]?.status).toBe("stopped");
+      expect(next.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(spent);
+      expect(charge(next, made.turn.id)).toMatchObject(spent > limitMicrousd ? { state: "settled", cost_basis: "estimated" } : { state: "unknown" });
+      expect(await recovered.sendMessage({ owner, threadId, requestId: hex("2"), prompt: "Continue" }))
+        .toMatchObject({ ok: false, error: expect.stringContaining("budget is used up") });
+    } finally { recovered.close(); next.close(); }
+  });
+
+  test.each(["partial", "background", "switch", "no session", "result"] as const)("Claude reconnects at the saved message boundary without repeating work (%s)", async ending => {
     const { root, repo, store, file } = world();
     const { host, spawned, custody } = hostOf(store, root, () => "api-key");
     const request = { owner: "owner", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo, provider: "claude" as const, modelId: "sonnet", prompt: "Update the header" };
@@ -394,14 +429,17 @@ describe("Direct Chat through the host", () => {
         expect(detail().queuedFollowUp?.held).toBeTruthy();
         expect(charge(next, turn.id)).toMatchObject({ state: "unknown" });
         const queue = join(root, "state", "direct-chat", "queued-follow-ups.json"), pending = readFileSync(queue);
+        if (ending === "switch") {
+          expect(recovered.host.switchModel({ owner: request.owner, threadId, provider: "codex", modelId: "gpt-6-astra" })).toMatchObject({ ok: true, queued: false });
+        }
         const sent = await recovered.host.sendMessage({ owner: request.owner, threadId, requestId: hex("2"), prompt: "Summarize the changes" });
         if (!sent.ok) throw Error(sent.error);
         expect(recovered.spawned).toHaveLength(1);
         const argv = recovered.spawned[0]!.args;
-        if (ending === "no session") expect(argv).not.toContain("--resume");
+        if (ending === "no session" || ending === "switch") expect(argv).not.toContain("--resume");
         else expect(argv.slice(argv.indexOf("--resume"), argv.indexOf("--resume") + 2)).toEqual(["--resume", "saved-session"]);
-        expect(argv.join(" ")).not.toContain(request.prompt);
-        if (ending === "partial") {
+        if (ending !== "switch") expect(argv.join(" ")).not.toContain(request.prompt);
+        if (ending === "partial" || ending === "switch") {
           // Crash after the queued message launched, before either queue file caught up.
           recovered.host.close();
           writeFileSync(queue, pending);

@@ -217,6 +217,25 @@ test("ordinary session and pid instructions start and retry without revealing id
   expect(await call("read", { threadId })).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
 });
 
+test("Direct Chat on a paired phone keeps the interrupted Claude reply after switching agents", async () => {
+  const owner = phone.accountName;
+  const made = await host.createThread({ owner, localGeneration: 1, accountGeneration: who.generation, requestId: "a".repeat(32),
+    repo, provider: "claude", modelId: "sonnet", prompt: "Check the rounding on refund totals" });
+  if (!made.ok) throw Error(made.error);
+  const threadId = made.thread.id;
+  writeDirectChatLogFixture(made.turn.logPath, [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Checking refunds." }] } })]);
+  custody.kill(made.turn.pid!);
+  host.reconcileRunningTurns();
+  const before = await call("read", { threadId });
+  expect(before).toMatchObject({ turns: [{ retryable: false, problem: expect.stringMatching(/safely/) }] });
+  expect(host.switchModel({ owner, threadId, provider: "codex", modelId: "gpt-6-astra" })).toMatchObject({ ok: true, queued: false });
+  const live = { state: "interrupted", problem: expect.stringMatching(/safely/) };
+  expect.soft(await call("list")).toMatchObject({ chats: [{ id: threadId, live }] });
+  expect(await call("read", { threadId, version: before["version"] })).toMatchObject({
+    chat: { live }, turns: [{ agent: "Claude", reply: "Checking refunds.", retryable: false, problem: live.problem }],
+  });
+});
+
 test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {
   await unlock();
   const card = draft();

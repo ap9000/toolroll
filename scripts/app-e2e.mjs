@@ -6458,11 +6458,15 @@ if (prompt.includes("Draft the rounding note") || prompt.includes("Check the not
   const resumed = args.includes("--resume") && args[args.indexOf("--resume") + 1] === session;
   say({ type: "result", session_id: session, is_error: !once || !resumed, result: once && resumed ? "The note appears once." : "Could not verify the original session and edit.", usage });
 } else if (prompt.includes("Run the long audit")) {
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "scan", description: "Find discount rules" }] });
+  say({ type: "result", result: "I started the scan.", total_cost_usd: 0.01, usage });
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  say({ type: "stream_event", event: { type: "message_start" } });
   const readId = "toolu_long_read";
   const bashId = "toolu_long_bash";
   say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
   say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_l2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "# Shop\\n", is_error: false }] } });
-  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }], usage } });
   say({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checked README.md and started the full audit..." } } });
   const stopNow = () => process.exit(143);
   process.on("SIGTERM", stopNow);
@@ -6864,6 +6868,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing s
     await waitFor(secondTurn.locator("[data-stopped-answer]"), "the stopped turn notice", { timeoutMs: 30_000, seen: () => saysNow(on) });
     const stoppedNotice = (await secondTurn.locator("[data-stopped-answer]").innerText()).trim();
     if (!stoppedNotice.includes("You stopped this answer.")) throw new Error(`stopped notice reads: ${stoppedNotice}`);
+    await waitFor(secondTurn.getByText(/started the full audit/), "the second reply kept after Stop");
     await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
 
     // 3. Continue with a follow-up turn after stopping, live without reload.

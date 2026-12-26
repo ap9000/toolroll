@@ -1291,7 +1291,7 @@ export class DirectChatHost {
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
-      if (thread.provider === "claude" && input.carry) {
+      if (input.carry) {
         for (const part of queuedParts(input.carry)) recordCarriedRequest(this.store, thread.id, part.requestId, nextSeq, now);
       }
     });
@@ -1363,7 +1363,7 @@ export class DirectChatHost {
       this.store.transact(() => {
         this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
         this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ?", this.now().toISOString(), turnId);
-        if (thread.provider === "claude" && input.carry) forgetCarriedSince(this.store, thread.id, nextSeq);
+        if (input.carry) forgetCarriedSince(this.store, thread.id, nextSeq);
         endDirectChatCharge(this.store, turnId, "released", "The agent didn't start.", this.now());
       });
       // The agent never started: a failure like any other, told to the owner's phone the same way.
@@ -2040,11 +2040,11 @@ export class DirectChatHost {
       }
     }
     let settledChanges = 0;
-    const settleSubResultUsage = (quietEnd || endingBg || wasStop) && bg?.sawSubResult === true && latest.usage !== null && hasOpenDirectChatCharge(this.store, turn.id);
-    if (settleSubResultUsage) {
+    if ((quietEnd || endingBg || wasStop) && bg?.sawSubResult && latest.usage !== null && hasOpenDirectChatCharge(this.store, turn.id)) {
       this.store.transact(() => {
         settledChanges = Number(this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?").changes);
-        recordDirectChatUsage(this.store, turn.id, latest.usage, this.now(), thread.providerSessionId, "final");
+        // Once Claude starts another reply, the last bill covers only the earlier rounds.
+        recordDirectChatUsage(this.store, turn.id, latest.usage, this.now(), thread.providerSessionId, bg.waitingOnly ? "final" : "interrupted", bg.roundUsage);
         const threadUsageJson = this.recomputeThreadUsageJson(thread);
         if (threadUsageJson !== null) this.qRun("UPDATE direct_chat_thread SET usage_json = ?, updated_at = ? WHERE id = ?", threadUsageJson, stamp, thread.id);
       });
@@ -2099,6 +2099,7 @@ export class DirectChatHost {
             if (bg.waitingOnly) bg.waitingOnly = false;
             break;
           case "usage":
+            bg.waitingOnly = false;
             if (bg.completedUsage !== null) {
               bg.roundUsage = accumulateUsage(bg.roundUsage ?? emptyUsage(window), ev.usage, ev.cumulative === true, window);
               usage = combineBackgroundUsage(bg.completedUsage, bg.roundUsage, window);
@@ -2199,7 +2200,7 @@ export class DirectChatHost {
             break;
           }
           case "plan": case "started": case "text_delta": case "text_replace": case "message_start": case "tool": case "tool_status": case "usage": {
-            if (bg?.waitingOnly && (ev.kind === "message_start" || ev.kind === "text_delta" || ev.kind === "text_replace" || ev.kind === "tool")) {
+            if (bg?.waitingOnly && (ev.kind === "message_start" || ev.kind === "text_delta" || ev.kind === "text_replace" || ev.kind === "tool" || ev.kind === "usage")) {
               bg.waitingOnly = false;
             }
             // A host notice is not a signal from the agent.
@@ -2280,7 +2281,7 @@ export class DirectChatHost {
             break;
           }
           case "completed":
-            if (bg && !stopRequested && bg.tasks.length > 0) {
+            if (bg && bg.tasks.length > 0) {
               // Claude finished an answer while background work is still running: stay open until it reports back.
               bg.waitingOnly = true;
               bg.sawSubResult = true;
@@ -2327,8 +2328,9 @@ export class DirectChatHost {
           const session = nextSessionId ?? thread.providerSessionId;
           // A drain can contain several totals, including a reset or failure after a higher reading.
           for (const reading of readings.slice(0, -1)) recordDirectChatUsage(this.store, turn.id, reading, this.now(), session, "progress");
-          const mode = !terminalNow ? "progress" : cumulative && nextStatus !== "completed" ? "interrupted" : "final";
-          stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode);
+          const missingBill = stopRequested && bg?.sawSubResult && bg.roundUsage?.costUsd == null;
+          const mode = !terminalNow ? "progress" : missingBill || (cumulative && nextStatus !== "completed") ? "interrupted" : "final";
+          stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode, bg?.roundUsage);
         }
         const threadUsageJson = usageUpdated || terminalNow ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
         // A replay agent's session is fresh every turn: its id is never kept (nothing resumes it).

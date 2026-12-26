@@ -253,7 +253,7 @@ function previousSessionTotal(store: Store, threadId: string, session: string, t
 /** Price a cumulative reading against the pinned prices and previous session total. A progress
  * reading never releases room. Return true only when the host should stop a still-running agent. */
 export function recordDirectChatUsage(store: Store, turnId: string, usage: DirectChatUsage | null, now: Date,
-  session: string | null, mode: "progress" | "final" | "interrupted"): boolean {
+  session: string | null, mode: "progress" | "final" | "interrupted", unfinishedRound?: DirectChatUsage | null): boolean {
   const row = store.handle.prepare("SELECT * FROM direct_chat_spend WHERE turn_id = ? AND state = 'reserved'").get(turnId);
   if (!row) return false;
   const agent = String(row["agent"]), cumulative = SESSION_TOTAL_AGENTS.has(agent);
@@ -270,9 +270,19 @@ export function recordDirectChatUsage(store: Store, turnId: string, usage: Direc
   }
   const dollars = total && chatMicrousd(usage?.costUsd);
   const reported = mode === "final" && reportsCost(String(row["ledger_provider"])) ? dollars : null;
-  const priced = tokens && (tokens.tokensIn || tokens.tokensOut) && row["price_in_usd"] !== null
-    ? Math.round(tokens.tokensIn * Number(row["price_in_usd"]) + tokens.tokensOut * Number(row["price_out_usd"])) : null;
+  const price = (counts: NonNullable<typeof tokens>) =>
+    counts.tokensIn * Number(row["price_in_usd"]) + counts.tokensOut * Number(row["price_out_usd"]);
+  let priced = tokens && (tokens.tokensIn || tokens.tokensOut) && row["price_in_usd"] !== null ? Math.round(price(tokens)) : null;
   const reserved = Number(row["reserved_microusd"]), seen = Number(row["settled_microusd"] ?? 0);
+  if (mode === "interrupted" && agent === "claude") {
+    // The last dollar total predates this round. Count its new tokens on top, without pricing earlier tokens twice.
+    const extra = unfinishedRound && row["price_in_usd"] !== null ? Math.ceil(price(chargeableTokens(agent, unfinishedRound))) : 0;
+    priced = Math.max(seen, priced ?? 0, (dollars ?? 0) + extra);
+    if (priced <= reserved) {
+      closeCharge(store, turnId, "unknown", "Stopped before the agent said what it used.", now);
+      return false;
+    }
+  }
   const observed = reported ?? Math.max(seen, cumulative ? dollars ?? 0 : 0, priced ?? 0);
   if (mode === "progress") {
     if (observed > seen) {

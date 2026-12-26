@@ -296,7 +296,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
   }
 
-  function live(last: Record<string, unknown> | undefined, held?: string | null, sv?: SessionViewState, agentLabel = "Claude") {
+  function live(t: DirectChatThreadRow, last: Record<string, unknown> | undefined, held?: string | null, sv?: SessionViewState) {
     const progress = last ? host.progressOf(String(last["id"])) : undefined;
     const running = last?.["status"] === "running";
     if (sv?.pendingPrompt) {
@@ -304,7 +304,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         state: "asking",
         startedAt: last?.["created_at"],
         signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
-        activity: pendingPromptHeadline(sv.pendingPrompt.kind, agentLabel),
+        activity: pendingPromptHeadline(sv.pendingPrompt.kind, directChatProviderLabel(t.provider)),
         steps: undefined,
         problem: null,
       };
@@ -313,7 +313,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
       activity: progress?.activity, steps: running ? progress?.plan.map(step => ({ state: step.state })) : undefined,
-      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), agentLabel),
+      problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? ""), directChatProviderLabel(host.switchedFrom(t.id) ?? t.provider)),
     };
   }
 
@@ -328,7 +328,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const sv = phoneSessionView(p, route, t);
       return {
         ...summary(t),
-        live: live(latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv, directChatProviderLabel(t.provider)),
+        live: live(t, latest.get(t.id), host.queuedFollowUpShown(t.id, t.running)?.held, sv),
         ...(sv ? { sessionView: sv } : {}),
       };
     });
@@ -397,7 +397,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
     const sv = phoneSessionView(p, route, t);
     const queued = host.queuedFollowUpShown(t.id) ?? pendingTerminalQueueFor(t.id, sv);
-    const now = live(last, queued?.held, sv, directChatProviderLabel(t.provider));
+    const now = live(t, last, queued?.held, sv);
     // The list needs only each step's state. Titles are the agent's own words: one plain line, without paths.
     const plan = now.steps && host.progressOf(String(last!["id"]))?.plan;
     const head = { ...summary(t), live: { ...now, steps: plan ? plan.map(step => ({ state: step.state,
