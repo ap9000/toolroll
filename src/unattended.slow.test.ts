@@ -375,8 +375,8 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
   test("missing observation hands one checked build to the lead without an evidence follow-up", async () => {
     const { addApprover, propose, approve } = await import("./scope.js");
     const { presetTerms, modeTermsJson, modeDigestOf } = await import("./modes.js");
-    // In the project's Git folder, which its checks share: on Linux each launch has a temp folder of its own.
-    const log = join(repo, ".git", "gate-count.txt");
+    // Beside the project's Git logs, which its checks can write: on Linux each launch has a temp folder of its own.
+    const log = join(repo, ".git", "logs", "gate-count.txt");
     await writeFile(log, "0");
     await writeFile(join(repo, "value.mjs"), "export const value = 'map';\n");
     await writeFile(join(repo, "gate-count.cjs"), `const fs = require('node:fs'); const log = ${JSON.stringify(log)}; fs.writeFileSync(log, String(Number(fs.readFileSync(log,'utf8'))+1));`);
@@ -452,8 +452,8 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     return (async () => {
       const { addApprover, propose, approve } = await import("./scope.js");
       const { presetTerms, modeTermsJson, modeDigestOf } = await import("./modes.js");
-      // In the project's Git folder, which its checks share: on Linux each launch has a temp folder of its own.
-    const log = join(repo, ".git", "gate-count.txt");
+      // Beside the project's Git logs, which its checks can write: on Linux each launch has a temp folder of its own.
+    const log = join(repo, ".git", "logs", "gate-count.txt");
       await writeFile(log, "0");
       await writeFile(join(repo, "value.txt"), "initial");
       await writeFile(join(repo, "check.cjs"), `const fs = require('node:fs'); const log = ${JSON.stringify(log)};

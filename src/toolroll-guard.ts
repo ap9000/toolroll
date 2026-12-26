@@ -422,7 +422,7 @@ const detach = ["-t", "-X", "-e",
 const RESET_HANGUP = ["/usr/bin/env", "--default-signal=HUP"];
 let hangup: boolean | null = null;
 /** Whether this system's env can do it (coreutils 8.31, 2019). Without it a closed terminal's program ends at once. */
-const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+const resetsHangup = (): boolean => hangup ??= spawnSync(RESET_HANGUP[0]!, [...RESET_HANGUP.slice(1), "true"], { env: {}, stdio: "ignore", timeout: 5_000 }).status === 0;
 
 export function guardCommand(file: string, args: readonly string[], paths: GuardPaths) {
   try {
