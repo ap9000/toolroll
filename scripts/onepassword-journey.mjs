@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fakeOp, idOf } from "../test/fake-op.mjs";
-import { waitFor } from "./e2e-kit.mjs";
+import { until, waitFor } from "./e2e-kit.mjs";
 
 /** Choosing a secret from 1Password on the card, with a stand-in `op`: the picker, the receipt, reuse and a locked vault. */
 export async function onePasswordJourney(w, install, { on, start, verified, quiet }) {
@@ -45,9 +45,17 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
   await waitFor(button("Use 1Password"), "the 1Password choice");
   if (op.calls().length) throw Error("1Password was asked before anyone chose it");
   await picture(card, "1-card");
-  op.mode("slow");
+  const asking = () => { try { return process.kill(op.pid(), 0); } catch { return false; } };
+  op.mode("hang");
   await button("Use 1Password").click();
   await waitFor(card.getByText("Approve in 1Password on this computer"), "what to do while it waits");
+  // Escape gives up on the wait, from the keyboard alone, and the field is still there.
+  await until("1Password to be asked", asking);
+  await on.keyboard.press("Escape");
+  await waitFor(card.locator("input:focus"), "the field again");
+  await until("Escape to stop 1Password", () => !asking());
+  op.mode("slow");
+  await button("Use 1Password").click();
   await op.approve();
   op.mode("ready");
   await waitFor(rows.first(), "the items");
@@ -57,15 +65,22 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
   const search = card.getByRole("searchbox", { name: "Search 1Password" });
   await search.fill("harbor");
   await waitFor(rows, "one match");
+  const asked = op.calls().length;
   await search.press("Enter");
-  if (op.calls().length !== 1) throw Error("Enter in the search chose an item");
+  if (op.calls().length !== asked) throw Error("Enter in the search chose an item");
   op.holds([hidden("live", "Live key"), hidden("test", "Test key")]);
   await search.press("ArrowDown");
   await on.keyboard.press("Enter");
   await waitFor(button("Live key"), "the fields");
+  await button("Back").click();
+  await waitFor(card.locator("input:focus"), "the list again");
+  await rows.first().click();
+  await waitFor(button("Live key"), "the fields again");
   await on.keyboard.press("Enter");
   await waitFor(card.getByText("Harbor rewards · Live key"), "the chosen field");
-  await button("Change").click();
+  await button("Clear").click();
+  await waitFor(card.locator("input[type=password]:focus"), "the field to type in");
+  await button("Use 1Password").click();
   op.holds([hidden("credential", "credential")]);
   await waitFor(rows.first(), "the items again");
   await rows.first().click();
@@ -77,10 +92,23 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
   await picture(line.last(), "4-receipt");
   if (!op.calls().at(-1).endsWith("/" + idOf("item6") + "/add more/credential")) throw Error("Another item was read");
 
-  // A new chat asks first. Locked, it says so and keeps the card.
+  // A new chat asks first. Leaving it ends the wait. Locked, it says so and keeps the card.
   await start("Check the backup provider again");
+  await waitFor(card.getByText("Saved item"), "the saved reference");
+  await picture(card, "5-saved");
+  const chat = on.url();
+  op.mode("hang");
+  await button("Continue").click();
+  await until("1Password to be asked", asking);
+  await on.locator(".dc-back-link").click();
+  await until("leaving the chat to stop 1Password", () => !asking());
+  op.mode("ready");
+  await on.goto(chat);
+  await button("Change").click();
+  await waitFor(rows.first(), "another item to choose");
+  await button("Cancel").click();
+  await waitFor(card.locator("span:focus").getByText("Saved item"), "the saved reference again");
   op.mode("locked");
-  await waitFor(button("Continue"), "the saved reference");
   await button("Continue").click();
   await waitFor(card.getByRole("alert").getByText("1Password is locked"), "why it didn't work");
   op.mode("ready");
@@ -89,12 +117,13 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
 
   await on.goto(install.base + "/settings/integrations");
   const setting = on.locator("#integrations-1password");
-  await waitFor(setting.getByText("Each use asks for approval"), "the service account setting");
-  for (const [width, height] of [[1280, 800], [390, 844]]) {
+  await waitFor(setting.getByText("1Password may ask for approval"), "the service account setting");
+  for (const [width, height] of [[1280, 800], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
     await on.setViewportSize({ width, height });
+    await on.emulateMedia({ colorScheme });
     await setting.scrollIntoViewIfNeeded();
     if (await on.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) throw Error("The 1Password setting overflows");
-    await on.screenshot({ path: join(folder, "5-settings-" + width + ".png"), animations: "disabled" });
+    await on.screenshot({ path: join(folder, "6-settings-" + width + "-" + colorScheme + ".png"), animations: "disabled" });
   }
   const page = await on.content(), private_ = [value, half, ...names, "Live key"];
   if (private_.some(one => page.includes(one))) throw Error("The page still holds a value or an item's name");
