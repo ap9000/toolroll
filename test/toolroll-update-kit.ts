@@ -24,6 +24,18 @@ export function hostGuard(stateDir: string, worktree = join(stateDir, "checkout"
   return { cwd: worktree, fence, fenceGrants, confinement };
 }
 
+/** A run host whose agent can outlive it. On Linux a guarded agent always ends with its host, so there it is one an
+ * older Toolroll started without the guard, which an update still has to adopt. */
+export function outlivingHost(stateDir: string, worktree: string): { spec: ReturnType<typeof hostGuard>; command?: (specPath: string) => { file: string; args: string[] } } {
+  const spec = hostGuard(stateDir, worktree);
+  if (process.platform !== "linux") return { spec };
+  const entry = new URL("../dist/run-host.js", import.meta.url).href;
+  return { spec: { cwd: worktree }, command: specPath => ({ file: process.execPath, args: ["--input-type=module", "-e",
+    `for await (const _ of process.stdin);
+     const { runHostProcess } = await import(${JSON.stringify(entry)});
+     process.exit(await runHostProcess(${JSON.stringify(specPath)}, {}));`] }) };
+}
+
 export const TARBALL = new TextEncoder().encode("the toolroll 0.7.0 package bytes");
 export const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest();
 

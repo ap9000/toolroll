@@ -83,7 +83,7 @@ describe("the thread fence's terms", () => {
       agent: null, cloneGit: join(paths.repo, ".git"), objects: realpathSync(join(world.project, ".git", "objects")),
       settings: [join(paths.home, "settings.json"), ...gw.TOP_PROTECTED.map(({ name }) => join(paths.repo, name))],
       databaseFile: world.databaseFile, checkout: paths.repo, session: [paths.tmp, paths.cache, paths.home],
-      git: null, evidenceRoot: null, inputs: [], readOnly: null, keychain: false, primary: realpathSync(world.project), runFolders: runFolders(null),
+      git: null, evidenceRoot: null, hidden: [], inputs: [], readOnly: null, keychain: false, primary: realpathSync(world.project), runFolders: runFolders(null),
     });
     for (const name of [...PROTECTED_FILES, ...PROTECTED_DIRS].filter(one => !one.startsWith(".git/"))) expect(existsSync(join(paths.repo, name)), name).toBe(true);
   });

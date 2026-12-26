@@ -83,7 +83,7 @@ import { requestTaskStop } from "./task-control.js";
 import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import { durableJson, readWorkerAdoptionMarker, recordWorkerAdoptionDone } from "./update-primitives.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { createRunHostTracker, hostGuard, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { createRunHostTracker, hostGuard, outlivingHost, fixture as updateFixture, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 import { bareLegacy } from "../test/route-fixture.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -2174,8 +2174,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
-        ...hostGuard(stateDir, wtDir),
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2188,7 +2189,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         owner: `r3-b1a-${runId}`,
         processGroup: true,
         timeoutMs: 30_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       const record: RunHostRecord = {
@@ -2619,8 +2620,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now: t0,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
-        ...hostGuard(stateDir, wtDir),
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2633,7 +2635,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         owner: `r4-b1-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, t0, true);
       const record: RunHostRecord = {
@@ -2846,8 +2848,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       });
 
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
-        ...hostGuard(stateDir, wtDir),
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -2860,7 +2863,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         owner: `r4-new-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       const record: RunHostRecord = {
@@ -3066,8 +3069,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       });
 
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
-        ...hostGuard(stateDir, wtDir),
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -3080,7 +3084,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         owner: `r4-stop-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, now, true);
       writeRunHostRecord(stateDir, {
@@ -3224,8 +3228,9 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         now: t0,
       });
       const hostDir = createRunHostDir(stateDir, runId);
+      const older = outlivingHost(stateDir, wtDir);
       const launched = spawnRunHost({
-        ...hostGuard(stateDir, wtDir),
+        ...older.spec,
         v: RUN_HOST_PROTOCOL_VERSION,
         runId,
         runtimeDist: join(stateDir, "dist"),
@@ -3238,7 +3243,7 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         owner: `r5-b1-${runId}`,
         processGroup: true,
         timeoutMs: 35_000,
-      }, { probe });
+      }, { probe, ...(older.command ? { command: older.command } : {}) });
       hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
       store.recordRunProcess(runId, launched.pid, t0, true);
       writeRunHostRecord(stateDir, {
