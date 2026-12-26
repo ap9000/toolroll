@@ -10,7 +10,7 @@ import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore } from "../store.js";
 
-test("app folder checks require a browser operator step-up, run once and discard a result if authority changes", async () => {
+test("stale app folder checks still require a browser operator step-up and never scan or overwrite saved results", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-storage-")));
   const home = join(dir, "home");
   mkdirSync(home);
@@ -40,33 +40,34 @@ test("app folder checks require a browser operator step-up, run once and discard
     const check = vi.spyOn(storage, "deepCheckAppFolders");
     await page();
     expect((await post(alex.token, "wrong")).status).toBe(403);
-    for (const password of ["", "wrong"]) expect((await post(password)).headers.get("location")).toContain("problem=");
+    for (const password of ["", "wrong"]) {
+      const refused = await post(password);
+      expect(refused.status).toBe(403);
+      expect(refused.body).toContain("Reload Storage to see the current settings.");
+    }
     expect(check).not.toHaveBeenCalled();
+    expect(storage.appFolderCheck(store)).toBeNull();
     store.raw().prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify([dir]));
     expect((await post(alex.token)).status).toBe(403);
     store.raw().prepare("UPDATE approver SET projects_json = NULL WHERE name = 'alex'").run();
     expect(check).not.toHaveBeenCalled();
-    expect((await post(alex.token)).status).toBe(303);
-    expect(check).toHaveBeenCalledWith();
-    expect(storage.appFolderCheck(store)).toMatchObject({ targets: [target], added: [target] });
-    expect((await page()).body).toContain(target);
-    expect(check).toHaveBeenCalledTimes(1);
+    const retired = async () => {
+      const answer = await post(alex.token);
+      expect(answer.status).toBe(410);
+      expect(answer.body).toContain("Toolroll no longer blocks access to other apps’ files.");
+      expect(check).not.toHaveBeenCalled();
+    };
+    await retired();
+    expect(storage.appFolderCheck(store)).toBeNull();
+    expect((await page()).body).not.toContain(target);
     const competing = join(dir, "other-session");
-    check.mockImplementationOnce(async () => {
-      expect((await post(alex.token)).headers.get("location")).toContain("problem=");
-      storage.recordAppFolderCheck(store, { status: "complete", targets: [competing] }, "alex", new Date());
-      return { status: "complete", targets: [] };
-    });
-    expect((await post(alex.token)).headers.get("location")).toContain("problem=");
-    expect(check).toHaveBeenCalledTimes(2);
-    expect(storage.appFolderCheck(store)?.targets).toEqual([competing]);
-    check.mockImplementationOnce(async () => {
-      store.raw().prepare("UPDATE approver SET generation = generation + 1 WHERE name = 'alex'").run();
-      return { status: "complete", targets: [] };
-    });
-    expect((await post(alex.token)).headers.get("location")).toContain("problem=");
-    expect(check).toHaveBeenCalledTimes(3);
-    expect(storage.appFolderCheck(store)?.targets).toEqual([competing]);
+    const saved = storage.recordAppFolderCheck(store, { status: "complete", targets: [competing] }, "alex", new Date());
+    await retired();
+    expect(storage.appFolderCheck(store)).toEqual(saved);
+    store.raw().prepare("UPDATE approver SET generation = generation + 1 WHERE name = 'alex'").run();
+    expect((await post(alex.token)).status).toBe(401);
+    expect(check).not.toHaveBeenCalled();
+    expect(storage.appFolderCheck(store)).toEqual(saved);
   } finally {
     vi.restoreAllMocks();
     await closeServer(server);

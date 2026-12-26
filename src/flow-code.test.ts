@@ -28,10 +28,11 @@ const T0 = new Date("2026-09-25T09:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const ok = (): ExecResult => ({ code: 0, stdout: "", stderr: "", timedOut: false, notFound: false });
 
-let dir: string, repo: string, store: Store;
+let root: string, dir: string, repo: string, store: Store;
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-code-")));
-  repo = join(dir, "shop");
+  root = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-code-")));
+  dir = join(root, "state");
+  repo = join(root, "shop");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   writeFileSync(join(repo, "README.md"), "Shop\n");
@@ -41,10 +42,9 @@ beforeEach(() => {
   store = openStore(join(dir, "orders.db"));
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", T0);
   if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-  // Where no OS fence can be made (inside the plane's check, a runner without bubblewrap) an operator allows unconfined agents.
-  if (NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
+  if (process.platform === "win32" && NO_OS_FENCE) store.setUnfencedAgentsAllowed(true, "alex", T0);
 });
-afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const flowOf = (steps: Parameters<typeof flowFromSteps>[0]) => store.createFlow({ repo, name: "Leads", definitionJson: JSON.stringify(flowFromSteps(steps, null)), by: "alex" }, T0);
 const io = (extra: Partial<StepIo> = {}): StepIo => ({ gh: vi.fn<Runner>(async () => ok()), git: exec, shell: exec, fetch: vi.fn() as unknown as typeof fetch, dir, scratch: join(dir, "scratch"), base: "main", ...extra });
@@ -66,7 +66,7 @@ describe("a code step", () => {
       { title: "Send a guide", kind: "notify", message: "Guide for: {{stage.classify}}" },
     ]);
     // Text that would do something if it were ever pasted into a command.
-    const marker = join(dir, "pwned");
+    const marker = join(root, "pwned");
     const title = `Acme wants a demo $(touch ${marker}) \`touch ${marker}\``;
     const card = store.addFlowCard({ flow, title, description: "Reach sam@acme.example", stage: "classify", by: "alex", byKind: "person" }, T0);
     expect(await runFlowSteps(store, repo, at(1), io())).toEqual({ ran: 1, problems: [] });

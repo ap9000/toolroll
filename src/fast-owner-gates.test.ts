@@ -132,45 +132,74 @@ async function makeHarness(mode: "fast" | "secure", extra: { publicUrl?: string;
   };
 }
 
+async function expectRetired(h: Harness, setting: "network" | "sandbox", fields: Record<string, string>, remote?: Parameters<Harness["post"]>[2]) {
+  const read = () => setting === "network"
+    ? h.store.handle.prepare("SELECT * FROM project_network WHERE repo = ?").get(h.repo)
+    : h.store.handle.prepare("SELECT * FROM project_sandbox WHERE repo = ?").get(h.repo);
+  const before = read();
+  for (const password of ["", h.password]) {
+    const answer = await h.post(`/settings/project/${setting}`, { repo: h.repo, ...fields, password }, remote);
+    expect(answer.status).toBe(410);
+    expect(answer.body).toContain("Toolroll no longer uses this setting.");
+    expect(read()).toEqual(before);
+  }
+}
+
 describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates", () => {
   test("project-network, check-access widening, sandbox, review-switch, models, check-agent, lead-config, phone-settings, mode-sign, chat-approval", async () => {
     const fast = await makeHarness("fast");
     const secure = await makeHarness("secure");
     try {
-      // 1. project-network (fast mode defaults to open+any; both changes need a live credential)
-      const deniedNetFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
-      expect(deniedNetFastNarrow.location).toMatch(/password/i);
-      const netFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
-      expect(netFastNarrow.status).toBe(303);
-      expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" });
-      const deniedNetFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" });
-      expect(deniedNetFast.location).toMatch(/password/i);
-      const netFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: fast.password });
-      expect(netFast.status).toBe(303);
-      expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "open", loopback: "any" });
-      const netSec = await secure.post("/settings/project/network", { repo: secure.repo, mode: "open", local: "any", password: "" });
-      expect(netSec.location).toMatch(/Enter your Toolroll password|password/i);
-      expect(secure.store.projectNetwork(secure.repo).mode).toBe("allowlist");
+      if (process.platform === "win32") {
+        // 1. project-network (fast mode defaults to open+any; both changes need a live credential)
+        const deniedNetFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
+        expect(deniedNetFastNarrow.location).toMatch(/password/i);
+        const netFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
+        expect(netFastNarrow.status).toBe(303);
+        expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" });
+        const deniedNetFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" });
+        expect(deniedNetFast.location).toMatch(/password/i);
+        const netFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: fast.password });
+        expect(netFast.status).toBe(303);
+        expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "open", loopback: "any" });
+        const netSec = await secure.post("/settings/project/network", { repo: secure.repo, mode: "open", local: "any", password: "" });
+        expect(netSec.location).toMatch(/Enter your Toolroll password|password/i);
+        expect(secure.store.projectNetwork(secure.repo).mode).toBe("allowlist");
+      } else {
+        await expectRetired(fast, "network", { mode: "allowlist", hosts: "example.com", local: "proxy-only" });
+        for (const h of [fast, secure]) {
+          await expectRetired(h, "network", { mode: "open", local: "any" });
+          expect(h.store.projectNetwork(h.repo)).toEqual({ mode: "open", hosts: [], loopback: "any" });
+        }
+      }
 
       // 2. check-access widening
-      const deniedCheckAccessFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "unsandboxed", password: "" });
+      const level = process.platform === "win32" ? "unsandboxed" : "sign-ins";
+      const deniedCheckAccessFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level, "confirm-open": "yes", password: "" });
       expect(deniedCheckAccessFast.location).toMatch(/password/i);
-      const caFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "unsandboxed", password: fast.password });
+      const caFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level, "confirm-open": "yes", password: fast.password });
       expect(caFast.status).toBe(303);
-      expect(fast.store.projectCheckAccess(fast.repo)).toBe("unsandboxed");
-      const caSec = await secure.post("/settings/project/check-access", { repo: secure.repo, level: "unsandboxed", password: "" });
+      expect(fast.store.projectCheckAccess(fast.repo)).toBe(level);
+      const caSec = await secure.post("/settings/project/check-access", { repo: secure.repo, level, "confirm-open": "yes", password: "" });
       expect(caSec.location).toMatch(/Enter your Toolroll password/i);
       expect(secure.store.projectCheckAccess(secure.repo)).toBe("sandboxed");
 
-      // 3. sandbox
-      const deniedSandboxFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
-      expect(deniedSandboxFast.location).toMatch(/password/i);
-      const sbFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: fast.password });
-      expect(sbFast.status).toBe(303);
-      expect(fast.store.projectSandbox(fast.repo).readDeny).toEqual(["~/.secret-notes"]);
-      const sbSec = await secure.post("/settings/project/sandbox", { repo: secure.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
-      expect(sbSec.location).toMatch(/Enter your Toolroll password/i);
-      expect(secure.store.projectSandbox(secure.repo).readDeny).toEqual([]);
+      if (process.platform === "win32") {
+        // 3. sandbox
+        const deniedSandboxFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
+        expect(deniedSandboxFast.location).toMatch(/password/i);
+        const sbFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: fast.password });
+        expect(sbFast.status).toBe(303);
+        expect(fast.store.projectSandbox(fast.repo).readDeny).toEqual(["~/.secret-notes"]);
+        const sbSec = await secure.post("/settings/project/sandbox", { repo: secure.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
+        expect(sbSec.location).toMatch(/Enter your Toolroll password/i);
+        expect(secure.store.projectSandbox(secure.repo).readDeny).toEqual([]);
+      } else {
+        for (const h of [fast, secure]) {
+          await expectRetired(h, "sandbox", { "read-deny": "~/.secret-notes", mach: "" });
+          expect(h.store.projectSandbox(h.repo)).toEqual({ readDeny: [], machLookup: [] });
+        }
+      }
 
       // 4. review-switch
       const revFast = await fast.post("/settings/checks", { repo: fast.repo, act: "review", on: "0", password: "" });
@@ -352,12 +381,20 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       }
 
       // Public HTTPS arriving via proxy in Fast mode: settings bypass is REFUSED (falls back to password)!
-      const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
-      expect(netNarrow.status).toBe(303);
-      expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
-      const netPublic = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" }, publicHttps);
-      expect(netPublic.location).toMatch(/Enter your Toolroll password|password/i);
-      expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
+      if (process.platform === "win32") {
+        const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
+        expect(netNarrow.status).toBe(303);
+        expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
+        const netPublic = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" }, publicHttps);
+        expect(netPublic.location).toMatch(/Enter your Toolroll password|password/i);
+        expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
+      } else {
+        await expectRetired(fast, "network", { mode: "allowlist", hosts: "example.com", local: "proxy-only" });
+        await expectRetired(fast, "network", { mode: "open", local: "any" }, publicHttps);
+        const share = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "sign-ins", "confirm-open": "yes", password: "" }, publicHttps);
+        expect(share.location).toContain("Enter your Toolroll password to change how far checks reach.");
+        expect(fast.store.projectCheckAccess(fast.repo)).toBe("sandboxed");
+      }
 
       // Terminals & Agent Setup Panes over Tailscale (refused in secure)
       const termSec = await secure.post("/term/agent/sign-in", { agent: "claude", password: "" }, tailnet);
