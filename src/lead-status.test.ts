@@ -164,6 +164,30 @@ describe("lead status commands", () => {
     expect(lines[0]).toBe(`Ready | run #${runId} | checks passed (exit 0) | next: Open result`);
   });
 
+  test.each(["failed", "interrupted"])("wait for ready follows the task across a %s attempt and a gap before retry", async outcome => {
+    const store = openStore(db);
+    try {
+      const ref = create(store, "retry", "running");
+      draft(store, "retry", true);
+      const first = run(store, ref);
+      let retry: number | undefined;
+      const lines: string[] = [];
+      const code = await runOperate("wait", ["--for", "task:retry:ready", "--timeout", "1", "--json"], line => lines.push(line), {
+        databaseFile: db, now: NOW, waitSleep: async () => {
+          if (!store.getRun(first)?.outcome) {
+            store.handle.prepare("UPDATE run SET outcome = ?, finished_at = ? WHERE id = ?").run(outcome, LATER.toISOString(), first);
+            expect(store.setTaskState("retry", "queued", LATER)).toEqual({ ok: true });
+          } else {
+            retry = run(store, ref, { outcome: "built" });
+            expect(store.setTaskState("retry", "done", LATER)).toEqual({ ok: true });
+          }
+        },
+      });
+      expect(code, lines.join("")).toBe(0);
+      expect(JSON.parse(lines.join(""))).toMatchObject({ state: "ready", run: retry, replacedRun: null });
+    } finally { store.close(); }
+  });
+
   test("task wait follows a retry that lands between polls and reports the retry's own outcome", async () => {
     const seed = openStore(db);
     const ref = create(seed, "retried-while-waiting", "running");

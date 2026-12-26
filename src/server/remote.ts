@@ -135,7 +135,9 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     },
   });
   // Remote CLI: one live API token names the person; the shared command boundary decides everything else.
+  const waits = new AbortController();
   const cliEndpoint = (request: IncomingMessage, response: ServerResponse) => handleCliHttp(request, response, {
+    shutdown: waits.signal,
     admit: principal => requestBudget.admit(principal.tokenId, "api"),
     authenticate: tokenPrincipalOf,
     run: async () => options.cliRunner ?? ((await import("../operate.js")) as { runOperateAs?: RunOperateAs }).runOperateAs ?? null,
@@ -233,5 +235,5 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     "edge.connect-pair-confirm": async ({ request, response, url }) => { await devicePair.confirm(request, response, url); },
     "edge.teams": teams,
   });
-  return { registrations };
+  return { registrations, close: () => waits.abort() };
 }

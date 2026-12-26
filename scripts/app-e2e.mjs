@@ -707,6 +707,14 @@ await journey("console", SCRIPTED, "Sessions and API tokens: a read token made i
   const headers = { authorization: `Bearer ${token}` };
   const reads = await fetch(`${base}/ledger?format=json`, { headers, redirect: "manual" });
   if (reads.status !== 200) throw new Error(`a read with the token: ${reads.status}`);
+  // The console serves only the shop. Even an all-projects token cannot inspect its parent.
+  const outside = `thread:project:${w.root}`;
+  for (const argv of [["read", outside], ["wait", "--for", outside + ":idle", "--timeout", "0"]]) {
+    const response = await fetch(`${base}/api/cli`, { method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ argv: [...argv, "--json"] }), redirect: "manual" });
+    const reply = await response.json();
+    if (reply.exitCode !== 1 || JSON.parse(reply.stdout).reason !== "not-found") throw new Error(`Remote ${argv[0]} did not hide an outside thread.`);
+  }
   const writes = await fetch(`${base}/tasks/add`, { method: "POST", headers, body: new URLSearchParams({ title: "from a read token", repo }), redirect: "manual" });
   if (writes.status !== 403) throw new Error(`a read token filed work: ${writes.status}`);
   await page.goto(`${base}/settings/sessions`);
@@ -4366,7 +4374,7 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
   };
   await say("Summarise the refunds, slowly.");
   await until("the first reply to be running", async () => rows("SELECT 1 FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
-  const firstTurn = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
+  const { id: firstTurn, thread } = rows("SELECT id, thread FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0];
   // The composer stays usable while the lead answers; each message is saved and waits, with Remove.
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown waiting", { timeoutMs: 15_000 });
@@ -4390,6 +4398,8 @@ await journey("maya", SCRIPTED, "The lead queue: messages sent while the lead an
     (await waiting.first().innerText()).includes("Check which refunds are overdue."));
   // Nothing joined before the step ended: both still wait, and the running turn is the first one alone.
   if (rows("SELECT 1 FROM lead_queue WHERE status = 'queued'").length !== 2) throw new Error("a waiting message joined before the person was done ordering");
+  const busy = cli(["wait", "--for", `thread:lead:${thread}:idle`, "--timeout", "0", ...auth], { ok: [2] });
+  if (busy.reason !== "timeout" || busy.state !== "running") throw new Error("A waiting message hid the active reply.");
   const sentId = text => rows(`SELECT id FROM lead_message WHERE role = 'operator' AND text = '${text}' ORDER BY id DESC LIMIT 1`)[0].id;
   const [overdueId, questionsId] = [sentId("Check which refunds are overdue."), sentId("Then list the open questions.")];
   writeFileSync(join(w.provider.dir, "release-" + hold), "");

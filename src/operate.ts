@@ -551,6 +551,8 @@ export type OperateOptions = {
   leadSeams?: LeadCliSeams;
   /** Test seam for the short indexed wait loop. */
   waitSleep?: (milliseconds: number) => Promise<void>;
+  /** Ends a remote wait when its client leaves or the console closes. */
+  waitSignal?: AbortSignal;
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
@@ -1695,7 +1697,7 @@ export async function runOperateAs(
       const limitedTo = grant === null ? principal.projects : grant.filter(repo => allows(repo));
       const enrolled = opts.consoleAccess?.managedRepos ?? (() => canvasEnrollment(store));
       return { viewer: { name: principal.account, generation: principal.generation }, limitedTo, enrolled,
-        ...(opts.consoleAccess && { pageRepos: opts.consoleAccess.admissionList }),
+        ...(opts.consoleAccess && { consoleRepos: opts.consoleAccess.admissionList }),
         allows: repo => allows(repo) && (grant === null || repo !== null && grant.includes(repo))
           && (opts.consoleAccess === undefined || opts.consoleAccess.visible(repo)) };
     },
@@ -1726,7 +1728,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "t
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchShutdownWriteMs", "loopRelaunchMs",
-  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "releaseIo", "installBin",
+  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "waitSignal", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
 ] as const;
 type Seam = typeof SEAMS[number];

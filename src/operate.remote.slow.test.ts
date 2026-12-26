@@ -32,6 +32,7 @@ vi.mock("./prompt.js", async importOriginal => {
 });
 
 import { createPage } from "./pages.js";
+import { PersonalQueue } from "./lead-queue.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -261,6 +262,54 @@ describe("runOperateAs", () => {
     expect(out.at(-1)).not.toContain("Private reply");
     expect(await local(passwords[alex.account]!)).toBe(0);
     expect(out.at(-1)).toContain("Private reply");
+  });
+
+  it.each(["disconnect", "shutdown"])("a remote wait ends on %s before another snapshot", async event => {
+    const shutdown = new AbortController();
+    let stopped = false;
+    let readsAfterStop = 0;
+    const server = createServer((request, response) => {
+      void handleCliHttp(request, response, {
+        authenticate: () => samRead, store, shutdown: shutdown.signal,
+        run: async () => (argv, opts) => {
+          setImmediate(() => {
+            stopped = true;
+            if (event === "disconnect") response.emit("close");
+            else shutdown.abort();
+          });
+          return runOperateAs(argv, { ...opts, options: { ...opts.options, now: NOW, clock: () => {
+            if (stopped) readsAfterStop++;
+            return NOW;
+          } } });
+        },
+      });
+    });
+    const argv = ["wait", "--for", "task:" + taskA + ":complete", "--timeout", "1", "--json"];
+    const response = await serverRequest(server, "/api/cli", { authorization: "Bearer so_test", "content-type": "application/json" },
+      { method: "POST", body: JSON.stringify({ argv }) });
+    expect(stopped).toBe(true);
+    expect(readsAfterStop).toBe(0);
+    expect(JSON.parse(response.body)).toMatchObject({ exitCode: 1 });
+  });
+
+  it("an active turn takes precedence over a queued or removed follow-up", async () => {
+    const owner = { approver: alex.account, approverGeneration: alex.generation, ceilingDigest: "private" };
+    const { thread } = store.openLeadThread(owner.approver, owner.ceilingDigest, NOW);
+    const session = store.mintLeadSession({ ...owner, credentialKey: "fixture", ceilingMicrousd: 10, termsDigest: "terms" }, NOW);
+    const turn = store.openLeadTurn({ ...owner, session, thread: thread.id, credentialKey: "fixture",
+      reservedMicrousd: 1, dailyTurns: 10, weeklyCeilingMicrousd: 10, deadlineMs: 1000 }, NOW);
+    if (!turn.ok) throw new Error(turn.reason);
+    expect(store.startLeadTurn(turn.id, NOW).ok).toBe(true);
+    store.appendLeadMessage({ thread: thread.id, turn: turn.id, role: "operator", text: "Summarise refunds" }, NOW);
+    const queue = new PersonalQueue(store);
+    const follow = queue.sendOrQueue({ ...owner, session, thread: thread.id, text: "Include dates", requestId: "follow", context: null }, NOW);
+    if (follow.kind !== "queued") throw new Error(follow.kind);
+    const key = "thread:lead:" + thread.id;
+    expect(await as(alex, ["read", key, "--json"])).toBe(0);
+    expect.soft(last()).toMatchObject({ state: "running" });
+    expect(queue.remove(alex.account, follow.row.message, NOW)).toBe("removed");
+    expect.soft(await as(alex, ["wait", "--for", key + ":idle", "--timeout", "0", "--json"])).toBe(2);
+    expect(last()).toMatchObject({ state: "running", reason: "timeout" });
   });
 
   it("lets a read token run only reads", async () => {

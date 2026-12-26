@@ -2,7 +2,7 @@
  * between reading and parking is seen. No transaction survives a wake, and no signal carries content. */
 import { watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
-import { admitThread, readTimeline, type TimelineItem, type TimelineViewer } from "./chat-v2/timeline.js";
+import { admitThread, readTimeline, type Admission, type TimelineItem, type TimelineViewer } from "./chat-v2/timeline.js";
 import { parseThreadKey } from "./chat-v2/keys.js";
 import { checkedEnvelopeJson } from "./contracts/cli.js";
 import { renderTaskWait, taskWaitSnapshot } from "./lead-status.js";
@@ -18,7 +18,7 @@ export type ConsoleAccess = {
   managedRepos: () => readonly string[];
 };
 export type Reader = {
-  pageRepos?: () => readonly string[] | null;
+  consoleRepos?: () => readonly string[] | null;
   viewer: TimelineViewer | null;
   allows: (repo: string | null) => boolean;
   enrolled: () => readonly string[] | null;
@@ -31,6 +31,7 @@ type Context = {
   json: boolean;
   repoList?: string[];
   waitSleep?: (ms: number) => Promise<void>;
+  waitSignal?: AbortSignal;
 };
 type Answer = { code: number; line: string; data: Record<string, unknown>; reason?: string };
 const failure = (reason: string, line: string, code: number, data = {}): Answer => ({ code, reason, line, data });
@@ -38,12 +39,13 @@ const missing = failure("not-found", "Not found. Check the ID and your project a
 const denied = failure("unauthenticated", "Sign in to Toolroll to read this.", 3);
 
 async function observe(context: Context, timeoutMs: number, check: (expired: boolean) => Answer | null): Promise<Answer> {
-  const { store } = context;
+  const { store, waitSignal } = context;
   const deadline = performance.now() + timeoutMs;
   const watchers: FSWatcher[] = [];
   let wake: (() => void) | undefined;
   const changed = () => wake?.();
   const unhook = store.onCommit(changed);
+  waitSignal?.addEventListener("abort", changed, { once: true });
   try {
     const file = store.databaseFile();
     if (timeoutMs > 0 && file && file !== ":memory:" && !context.waitSleep) {
@@ -60,6 +62,7 @@ async function observe(context: Context, timeoutMs: number, check: (expired: boo
       }
     }
     for (;;) {
+      if (waitSignal?.aborted) return failure("failed", "Wait cancelled.", 1);
       // Read grants and the corresponding result together. A read transaction doesn't acquire the writer.
       store.handle.exec("BEGIN");
       let result;
@@ -76,6 +79,7 @@ async function observe(context: Context, timeoutMs: number, check: (expired: boo
       });
     }
   } finally {
+    waitSignal?.removeEventListener("abort", changed);
     unhook();
     for (const watcher of watchers) watcher.close();
   }
@@ -124,12 +128,21 @@ function messageLine(item: TimelineItem): string {
   return sender + (item.kind === "message" && item.pending ? " (pending)" : "") + " — " + item.text;
 }
 
-function threadState(store: Store, direct: string | undefined, thread: number | null): string {
+function threadState(store: Store, admission: Admission): string {
+  const direct = admission.direct?.id;
   if (direct) {
     const status = store.handle.prepare("SELECT status FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 1").get(direct)?.["status"];
     return status === "completed" ? "answered" : status === "interrupted" ? "stopped" : String(status ?? "idle");
   }
-  if (thread === null) return "idle";
+  const thread = admission.threads.at(-1)?.leadThread;
+  if (thread == null) return "idle";
+  // Binding clears pending. Check the live turn before a later queued or removed message.
+  const live = admission.key.kind === "team"
+    ? store.handle.prepare("SELECT status FROM team_message WHERE conversation=? AND status='running'").get(admission.key.conversation)
+    : store.handle.prepare(`SELECT state AS status FROM mate_turn WHERE approver=? AND thread=? AND state IN ('running','queued')
+        UNION ALL SELECT status FROM lead_queue WHERE approver=? AND thread=? AND status='running' LIMIT 1`)
+      .get(admission.approver, thread, admission.approver, thread);
+  if (live) return String(live["status"]);
   // A reply can land after the next question was queued. It does not make the thread idle.
   const pending = store.handle.prepare(`SELECT COALESCE(q.status, s.status, 'queued') AS status
     FROM lead_message m LEFT JOIN lead_queue q ON q.message=m.id LEFT JOIN team_message s ON s.message=m.id
@@ -185,7 +198,7 @@ export async function runObservation(command: Command, args: readonly string[], 
     };
     if (kind === "page") {
       if (!access.viewer) return denied;
-      const ceiling = access.pageRepos?.();
+      const ceiling = access.consoleRepos?.();
       const projects = store.listProjects().filter(p => (ceiling == null || ceiling.includes(p.path)) && access.allows(p.path)
         && (!flags.has("repo") || flags.get("repo") === p.path));
       if (projects.length > 1) return failure("usage", "Choose one project with --repo <path>.", 2);
@@ -199,10 +212,12 @@ export async function runObservation(command: Command, args: readonly string[], 
     if (kind === "thread") {
       const enrolled = access.enrolled();
       if (!access.viewer || !enrolled) return denied;
-      const facts = { enrolled, limitedTo: access.limitedTo ?? null };
+      // Enrollment alone only fences shared threads. Bound both admission and each decision on every wake.
+      const limitedTo = access.consoleRepos?.()?.filter(access.allows) ?? access.limitedTo ?? null;
+      const facts = { enrolled, limitedTo };
       const admission = admitThread(store, access.viewer, parseThreadKey(id)!, facts);
       if (!admission) return missing;
-      const state = threadState(store, admission.direct?.id, admission.threads.at(-1)?.leadThread ?? null);
+      const state = threadState(store, admission);
       if (command === "wait") return result(state, {}, "", state === wanted || wanted === "idle" && !["queued", "running"].includes(state));
       const cursor = flags.get("cursor");
       const read = readTimeline(store, access.viewer, id, { ...facts, before: typeof cursor === "string" ? cursor : null });
@@ -241,10 +256,10 @@ export async function runObservation(command: Command, args: readonly string[], 
     const snapshot = taskWaitSnapshot(store, id, now, watchedRun);
     if (!snapshot) return missing;
     const { task, outcome, run, replacedRun, phase, check, next } = snapshot;
-    if (watchedRun === undefined && outcome === "Running" && run !== null) watchedRun = run;
     const data = { task, outcome, run, replacedRun, phase, check, next, ...(snapshot.fileOverlap ? { fileOverlap: snapshot.fileOverlap } : {}) };
     const line = renderTaskWait(snapshot);
     if (command === "task wait") {
+      if (watchedRun === undefined && outcome === "Running" && run !== null) watchedRun = run;
       if (snapshot.terminal) return snapshot.exitCode === 0 ? { code: 0, line, data } : failure(snapshot.reason ?? "failed", line, 1, data);
       return expired ? failure("timeout", renderTaskWait(snapshot, "Timed out"), 2, { ...data, outcome: "Timed out" }) : null;
     }

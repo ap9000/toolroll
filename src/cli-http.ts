@@ -44,6 +44,7 @@ export type CliHttpOptions = {
   admit?: ((principal: Principal) => Admission) | undefined;
   canvasRepos?: () => readonly string[] | null;
   consoleAccess?: import("./observe-cli.js").ConsoleAccess;
+  shutdown?: AbortSignal;
   store: Store;
 };
 /** What a missing or unusable token hears: how to get one, and how to save it. */
@@ -152,10 +153,18 @@ export async function handleCliHttp(request: IncomingMessage, response: ServerRe
   // Files stay in memory: runOperateAs reads them by their argument, so nothing is written to disk here.
   const out: string[] = [];
   let exitCode: number;
+  const wait = row.invocation === 'wait' || row.invocation === 'task wait' ? new AbortController() : null;
+  const disconnect = () => wait?.abort();
+  if (wait) {
+    if (response.destroyed) return true;
+    response.once('close', disconnect);
+  }
   try { exitCode = await run([...parsed.argv], { principal, store: options.store, write: line => { out.push(`${line}\n`); }, files: parsed.files, source: 'api',
+    ...(wait && { options: { waitSignal: options.shutdown ? AbortSignal.any([wait.signal, options.shutdown]) : wait.signal } }),
     ...(['read', 'wait', 'task wait'].includes(row.invocation) && options.consoleAccess ? { consoleAccess: options.consoleAccess } : {}),
     ...(parsed.argv[0] === 'canvas' && options.canvasRepos !== undefined ? { canvasRepos: options.canvasRepos } : {}) }); }
   catch { return reject(500, 'command-failed', 'The command stopped unexpectedly on the server. Check its state before running it again.'); }
+  finally { if (wait) response.off('close', disconnect); }
   send(response, 200, { exitCode, stdout: out.join(''), stderr: '' });
   return true;
 }

@@ -2959,6 +2959,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     try { requestBudget.flush(); } catch { /* saved again on the close event when it can be */ }
     flowRooms.close();
     taskRooms.close();
+    remoteHandlers.close();
     liveHandlers.close();
     directChatHandlers.close();
     sharedBrowserManagerRef?.closeAll();
