@@ -24,9 +24,9 @@
  * counts them: scripted, and real turns.
  */
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -74,9 +74,15 @@ export const freePort = () => new Promise(done => { const server = createServer(
 const PROCESSES_FILE = "processes.json";
 const owned = new Map();
 let ownedFile = option("--output", null) === null ? null : join(resolve(option("--output", "")), PROCESSES_FILE);
+function writeProcesses(file, entries) {
+  const temp = file + "." + randomBytes(8).toString("hex");
+  writeFileSync(temp, JSON.stringify(entries, null, 2) + "\n", { flag: "wx" });
+  renameSync(temp, file);
+}
 function saveOwned() {
   if (ownedFile === null) return;
-  try { mkdirSync(dirname(ownedFile), { recursive: true }); writeFileSync(ownedFile, JSON.stringify([...owned].map(([group, label]) => ({ group, label })), null, 2) + "\n"); } catch { /* the exit handler still stops them */ }
+  mkdirSync(dirname(ownedFile), { recursive: true });
+  writeProcesses(ownedFile, [...owned].map(([group, label]) => ({ group, label })));
 }
 export function processesIn(out) { ownedFile = join(out, PROCESSES_FILE); saveOwned(); }
 /** Own a process group (a child spawned detached leads its own). */
@@ -139,19 +145,24 @@ export function spawnOwned(label, command, argv, options = {}) {
   if (child.pid !== undefined) own(child.pid, label);
   return child;
 }
-export const groupAlive = group => { try { process.kill(-group, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+export const groupAlive = group => { try { process.kill(-group, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 const signalGroup = (group, signal) => { try { process.kill(-group, signal); } catch { /* already gone */ } };
-/** Stop process groups: SIGTERM, then SIGKILL whatever is still there after `graceMs`; resolves once every group is gone. */
-export async function stopGroups(groups, { graceMs = 10_000 } = {}) {
-  for (const group of groups) signalGroup(group, "SIGTERM");
+// Recheck groups recovered from disk before each signal. A group id can be reused.
+async function stop(groups, graceMs, ours) {
+  const send = (group, signal) => { if (groupAlive(group) && ours(group)) signalGroup(group, signal); };
+  for (const group of groups) send(group, "SIGTERM");
   for (const [signal, ms] of [["SIGKILL", graceMs], [null, 5_000]]) {
     const deadline = Date.now() + ms;
     while (groups.some(groupAlive) && Date.now() < deadline) await sleep(100);
-    if (signal !== null) for (const group of groups.filter(groupAlive)) signalGroup(group, signal);
+    if (signal !== null) for (const group of groups) send(group, signal);
   }
-  for (const group of groups) owned.delete(group);
+  return groups.filter(groupAlive);
+}
+/** Stop process groups, retaining any survivors for the exit handler and the parallel runner. */
+export async function stopGroups(groups, { graceMs = 10_000 } = {}) {
+  const left = await stop(groups, graceMs, group => owned.has(group));
+  for (const group of groups) if (!left.includes(group)) owned.delete(group);
   saveOwned();
-  const left = groups.filter(groupAlive);
   if (left.length > 0) throw new Error(`process group${left.length === 1 ? "" : "s"} ${left.join(", ")} would not stop`);
 }
 /** Stop every group this run still owns. */
@@ -159,14 +170,39 @@ export const stopOwned = options => stopGroups([...owned.keys()], options);
 process.on("exit", () => { for (const group of owned.keys()) signalGroup(group, "SIGKILL"); });
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(signal, () => process.exit(code));
 /** For a runner: stop the groups a run left behind in <folder>/processes.json (it was killed, or crashed). Returns how many. */
-export async function stopLeftovers(folder) {
-  let listed = [];
-  try { listed = JSON.parse(readFileSync(join(folder, PROCESSES_FILE), "utf8")).map(one => one.group).filter(one => Number.isInteger(one) && one > 1); } catch { return 0; }
-  // A group id can be taken again once its group is gone: only a group still running this checkout's Toolroll is stopped.
-  const ours = group => { try { execFileSync("pgrep", ["-g", String(group), "-f", join(here, "dist/bin.js")], { stdio: "ignore", env: checkedEnv() }); return true; } catch (error) { return error.status !== 1; } };
-  const alive = listed.filter(groupAlive).filter(ours);
-  await stopGroups(alive, { graceMs: 5_000 }).catch(() => undefined);
-  try { writeFileSync(join(folder, PROCESSES_FILE), "[]\n"); } catch { /* a report folder that is gone */ }
+export async function stopLeftovers(folder, keepRecord = false) {
+  const file = join(folder, PROCESSES_FILE);
+  let records;
+  try {
+    if (!lstatSync(file).isFile()) throw new Error("expected a regular file");
+    records = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return 0;
+    throw new Error(`Cannot read ${file}`, { cause: error });
+  }
+  if (!Array.isArray(records) || records.some(row => !Number.isInteger(row?.group) || row.group <= 1 || row.group > 0x7fffffff)) {
+    throw new Error(`Invalid process list in ${file}`);
+  }
+  const alive = [...new Set(records.map(one => one.group))].filter(groupAlive);
+  if (alive.length) {
+    // The parent runner has no journey HOME. Give pgrep its own, and never treat a failed lookup as ownership.
+    const root = mkdtempSync(join(tmpdir(), "so-clean-"));
+    try {
+      const { env } = isolatedEnvironment({ root });
+      const bin = join(here, "dist/bin.js").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ours = group => {
+        try {
+          execFileSync("pgrep", ["-g", String(group), "-f", `(^|[[:space:]])${bin}([[:space:]]|$)`], { stdio: "ignore", env: checkedEnv(env) });
+          return true;
+        } catch { return false; }
+      };
+      const verified = alive.filter(ours);
+      await stop(verified, 5_000, ours);
+      const left = alive.filter(groupAlive);
+      if (left.length) throw new Error(`Could not verify or stop process groups ${left.join(", ")}. See ${file}`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  if (!keepRecord && records.length) writeProcesses(file, []);
   return alive.length;
 }
 
@@ -953,6 +989,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     writeFileSync(join(out, "report.md"), [`# ${title} — ${passed} passed, ${bad} failed, ${skipped} skipped (${report.minutes} min)`, "",
       `Models: ${provider.mode === "scripted" ? `scripted (${modelCalls.scripted} scripted model calls)` : "real"}; coding agent: ${agentProvider} (${agentModel}); real CLI turns: ${modelCalls.real}`, "",
       ...results.map(one => `- ${one.state === "passed" ? "✅" : one.state === "failed" ? "❌" : "⏭️"} ${one.name}${one.mode === undefined ? "" : ` [${one.mode}]`}${one.seconds === undefined ? "" : ` — ${one.seconds} s`}${one.error ? `\n  - ${one.error.split("\n")[0]}` : ""}${one.state === "skipped" ? `\n  - skipped: ${one.because.join(", ")}` : ""}`),
+      ...(unstopped === null ? [] : [`- Cleanup failed. ${unstopped}. See ${PROCESSES_FILE}`]),
       ...catalogued.map(one => `- ❌ ${one}`),
       "", `Workspace: ${root}${flag("--keep") ? "" : " (removed; --keep keeps it)"}`, `Logs and screenshots: ${out}`, ""].join("\n"));
     say(`${passed} passed, ${bad} failed, ${skipped} skipped; model calls: ${modelCalls.scripted} scripted, ${modelCalls.real} real — ${join(out, "report.md")}`);

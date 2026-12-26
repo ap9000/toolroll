@@ -417,7 +417,7 @@ exit 126
   expect(runs()).toHaveLength(1);
 });
 
-test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async () => {
+test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async ({ onTestFinished }) => {
   // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
   // must ask again, or the welcome says "couldn't check" for two minutes. The test says when it stops being busy:
   // a check stopped before it writes its line would leave a count of lines one short.
@@ -430,6 +430,9 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   server = createDecisionServer({ ...options(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
   await expect.poll(() => existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").trim().split("\n").length : 0, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 15_000 }).toBe("unknown");
+  // Drive the real maintenance interval and its age check together. Worker timeouts and IPC stay real.
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+  onTestFinished(() => { vi.useRealTimers(); });
   server.emit("listening");
   await expect.poll(() => passes, { timeout: 15_000 }).toBe(1);
   expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
@@ -437,6 +440,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
   await loadWorkers();
   rmSync(join(dir, "runs"), { force: true });
   writeFileSync(join(dir, "free"), "");
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.poll(() => passes, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 45_000, interval: 500 }).toBe("signed-in");
   expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toHaveLength(1);
 }, 90_000);
