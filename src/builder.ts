@@ -539,19 +539,56 @@ function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
-// Read from a word's start only, so one very long word costs no more than its length.
-const CREDENTIAL_NAME = "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:token|secret|password|passwd|apikey|api_key|authorization|bearer|credential)[A-Za-z0-9_-]*(?:\\\\*[\"'])?\\s*[=:]";
-// A scheme goes with its credential. A credential can look like the next name, so then that name's value goes too.
-// A quoted value runs to the quote that closes it, escaped the same way, or to the end of the line when none does.
-const QUOTED_VALUE = String.raw`(?<escape>\\*)(?<quote>["'])(?:(?!(?<!\\)\k<escape>\k<quote>)[^\n])*(?:\k<escape>\k<quote>\S*)?`;
-const CREDENTIAL_VALUE = new RegExp(`(${CREDENTIAL_NAME}\\s*)(?:(?:bearer|basic|token|digest)[ \\t]+(?:${CREDENTIAL_NAME}\\s*)?)*(?:${QUOTED_VALUE}|\\S+)`, "gi");
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(?:\\*["'])?\s*[=:]\s*/g;
+const NAMED_HERE = new RegExp(NAMED.source, "y");
+const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
+const SCHEME = /(?:bearer|basic|token|digest)[ \t]+/iy;
+
+/** Where a value ends: the first space outside quotes, or the end of the line for a quote nothing closes. */
+function valueEnd(text: string, from: number): number {
+  let quote = "", escape = 0;
+  for (let at = from; at < text.length; at++) {
+    const start = at;
+    while (text[at] === "\\") at++;
+    const one = text[at] ?? "", slashes = at - start;
+    if (one === "\n" || (quote === "" && /\s/.test(one))) return at;
+    if (one !== '"' && one !== "'") continue;
+    if (quote === "") { quote = one; escape = slashes; }
+    // Only the same quote, escaped the same way, closes it.
+    else if (one === quote && slashes === escape) quote = "";
+  }
+  return text.length;
+}
+
+/** Blanks what follows each credential's name. One pass over the text, however long or odd it is. */
+function blankCredentials(text: string): string {
+  let out = "", at = 0;
+  const named = (from: number): number | null => {
+    NAMED.lastIndex = from;
+    for (let one = NAMED.exec(text); one !== null; one = NAMED.exec(text)) if (CREDENTIAL.test(one[1]!)) return NAMED.lastIndex;
+    return null;
+  };
+  for (let value = named(0); value !== null; value = named(at)) {
+    out += text.slice(at, value);
+    at = value;
+    // A scheme goes with its credential, and a credential can look like the next name: then that name's value goes too.
+    for (SCHEME.lastIndex = at; SCHEME.test(text); SCHEME.lastIndex = at) {
+      at = SCHEME.lastIndex;
+      NAMED_HERE.lastIndex = at;
+      const next = NAMED_HERE.exec(text);
+      if (next !== null && CREDENTIAL.test(next[1]!)) at = NAMED_HERE.lastIndex;
+    }
+    at = valueEnd(text, at);
+    if (at > value) out += "[redacted]";
+  }
+  return out + text.slice(at);
+}
 
 /** The same blanking with no length cap, for a log that keeps its length (a flow script's output). */
 export function redactSecretAssignments(text: string): string {
-  return text
-    .replace(CREDENTIAL_VALUE, "$1[redacted]")
-    .replace(/\/\/[^\s/@]+:[^\s/@]+@/g, "//[redacted]@")
-    .replace(/([?&](?:token|key|secret|password|access_token|auth)[^=\s]*=)[^&\s]+/gi, "$1[redacted]");
+  return blankCredentials(text)
+    .replace(/\/\/[^\s/@:]*:[^\s/@]+@/g, "//[redacted]@")
+    .replace(/([?&](?:token|key|secret|password|access_token|auth)[^=?&\s]*=)[^&\s]+/gi, "$1[redacted]");
 }
 
 /**

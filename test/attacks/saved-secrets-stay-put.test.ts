@@ -1,5 +1,5 @@
 /** A saved secret goes only where it was given, and is never left in words that are kept. */
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -95,10 +95,23 @@ test("a kept error blanks the whole sign-in header, not just its first word", ()
     [String.raw`PASSWORD="a \"quoted\" secret" next`, "PASSWORD=[redacted] next"],
     [String.raw`\"token\": \"Bearer a \\\"b\\\" c\" next`, String.raw`\"token\": [redacted] next`],
     [`Authorization: Bearer "abc 123" next`, "Authorization: [redacted] next"],
+    [`{"password":"abc123","token":"four secret words"} next`, `{"password":[redacted] next`],
+    [String.raw`{\"password\":\"abc123\",\"token\":\"four secret words\"} next`, String.raw`{\"password\":[redacted] next`],
+    [`password=abc123,token="four secret words" next`, "password=[redacted] next"],
+    [`PASSWORD='abc'"four secret words" next`, "PASSWORD=[redacted] next"],
     [`SECRET='never closed abc123\nnext line`, "SECRET=[redacted]\nnext line"],
     ["Authorization: Bearer secret_abc123= failed", "Authorization: [redacted]"],
     ["X-Auth-Token: Bearer abc123", "X-Auth-Token: [redacted]"],
     ["ACCESS_TOKEN=Bearer abc123 next", "ACCESS_TOKEN=[redacted] next"],
     ["Authorization: Basic dXNlcjpwYXM= next", "Authorization: [redacted] next"],
   ]) expect(redactSecretAssignments(said!)).toBe(kept);
+});
+
+test("blanking a saved error stays quick however odd the text is", () => {
+  const slash = "\\";
+  for (const text of ["token".repeat(200_000), `token=${slash.repeat(1_000_000)}`, `token="${"x y".repeat(300_000)}"`, `token=${'a"b c"'.repeat(200_000)}`, 'token="'.repeat(150_000), "token=bearer ".repeat(80_000), `token=${"bearer ".repeat(150_000)}`, `token${" ".repeat(1_000_000)}`, "?token".repeat(150_000), `//${"a:".repeat(400_000)}`, "a ".repeat(500_000)]) {
+    const started = performance.now();
+    redactSecretAssignments(text);
+    expect(performance.now() - started, text.slice(0, 20)).toBeLessThan(1_000);
+  }
 });

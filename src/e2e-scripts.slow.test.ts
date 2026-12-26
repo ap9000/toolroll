@@ -356,7 +356,7 @@ describe("a process a journey starts", () => {
   test("a group that survives both signals stays listed until it is gone", async () => {
     const out = mkdtempSync(join(tmpdir(), "so-e2e-owned-"));
     const group = fakePid();
-    const kill = process.kill;
+    const kill = process.kill.bind(process);
     const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => pid === -group || kill(pid, signal));
     vi.useFakeTimers();
     try {
