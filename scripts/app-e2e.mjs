@@ -3433,11 +3433,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
           if (await use.count() || (await saved()).scope.digest !== prior.scope.digest) throw Error("Dismissal failed or changed models");
         } else {
           if (viewport.width === 390) {
-            const enabled = await on.request.post(fixture.base + "/settings/passwordless", {
-              headers: await keyedHeaders(on, { origin: fixture.base }), maxRedirects: 0,
-              form: { csrf: prior.csrf, action: "on", password: OWNER.password },
-            });
-            if (!enabled.headers().location?.includes("said=")) throw Error("Couldn’t set up one-click approvals");
+            // Only the owner's Fast mode lets a signed-in session stand in for the password.
+            const { setOwnerMode } = await import("../dist/owner-mode.js");
+            setOwnerMode(fixture.store, "fast", OWNER.name, new Date());
             await on.reload();
             await untilHydrated(on);
             await Promise.all([on.waitForEvent("load"), use.click()]);
