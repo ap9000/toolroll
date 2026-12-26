@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { closeServer } from "../../test/test-world.js";
 import { serverRequest } from "../../test/server-request.js";
-import { chatControlHref } from "../chat-controls.js";
+import { isChatControl } from "../chat-controls.js";
 import * as storage from "../protected-storage.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
@@ -36,7 +36,7 @@ test("stale app folder checks still require a browser operator step-up and never
     const post = (password: string, proof = csrf) => serverRequest(server, "/settings/storage/deep-check", { ...headers, cookie }, {
       method: "POST", body: new URLSearchParams({ csrf: proof, password, home: "/unexpected", targets: "/unexpected" }).toString(),
     });
-    expect(chatControlHref("appFolders", "")).toBe("/settings/storage#app-folders");
+    expect(isChatControl("appFolders")).toBe(false);
     const check = vi.spyOn(storage, "deepCheckAppFolders");
     await page();
     expect((await post(alex.token, "wrong")).status).toBe(403);
