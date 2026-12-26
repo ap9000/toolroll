@@ -540,8 +540,9 @@ function redactSecretText(text: string): string {
 }
 
 // A value can start on a later line: indented, quoted, or alone there. A sentence on the next line is not one.
-const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[^\S\n]*[=:][^\S\n]*(?:(?:\n[^\S\n]*)*\n(?:[^\S\n]+(?=\S)|(?=\\*["'])|(?=\S+[^\S\n]*(?:\n|$))))?/g;
-const NAMED_HERE = new RegExp(NAMED.source, "y");
+const NAMED = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\*["'])?[^\S\n]*[=:][^\S\n]*(?:(?:\n[^\S\n]*)*\n(?:[^\S\n]+(?=\S)|(?=\\*["'])|(?=(?:(?:bearer|basic|token|digest)[^\S\n]+)?\S+[^\S\n]*(?:\n|$))))?/gi;
+/** A name where a value was expected, bare or in quotes of its own: secrets: { password: x } is about x. */
+const NAMED_HERE = new RegExp(`(?:\\\\*["'](?=[A-Za-z0-9_-]+\\\\*["']))?${NAMED.source.replace("(?<![A-Za-z0-9_-])", "")}`, "iy");
 const CREDENTIAL = /token|secret|password|passwd|apikey|api_key|authorization|bearer|credential/i;
 const SCHEME = /(?:bearer|basic|token|digest)[^\S\n]+/iy;
 
@@ -600,14 +601,16 @@ function blankCredentials(text: string): string {
     const value = NAMED.lastIndex;
     out += text.slice(at, value);
     at = value;
-    // A scheme goes with its credential, and a credential can look like the next name: then that name's value goes too.
-    for (SCHEME.lastIndex = at; SCHEME.test(text); SCHEME.lastIndex = at) {
-      at = SCHEME.lastIndex;
-      NAMED_HERE.lastIndex = at;
+    // A scheme goes with its credential, and a value can start with another name, or look like one: what follows goes too.
+    let ownQuote = one[2] !== undefined;
+    for (let more = true; more;) {
+      more = false;
+      SCHEME.lastIndex = NAMED_HERE.lastIndex = at;
+      if (SCHEME.test(text)) { at = SCHEME.lastIndex; more = true; continue; }
       const next = NAMED_HERE.exec(text);
-      if (next !== null && CREDENTIAL.test(next[1]!)) at = NAMED_HERE.lastIndex;
+      if (next !== null) { at = NAMED_HERE.lastIndex; ownQuote = next[2] !== undefined; more = true; }
     }
-    at = valueEnd(text, one.index, one[2] !== undefined, at);
+    at = valueEnd(text, one.index, ownQuote, at);
     if (at > value) out += "[redacted]";
     NAMED.lastIndex = at;
   }
