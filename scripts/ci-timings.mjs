@@ -22,10 +22,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "dist", "test", "timings.json");
-/** Keep placement independent of reported cores. The short Mac lane overlaps waits for Git and child processes
- * with a fourth worker on each of its three runners. Vitest and the sequencer both read this count. */
+/** Keep the plan independent of the runner's reported core count. Only the short Mac lane uses all three cores. */
 export function planWorkers(lane = "all") {
-  return { linux: 3, darwin: lane === "macos-pr" ? 4 : 2 };
+  return { linux: 3, darwin: lane === "macos-pr" ? 3 : 2 };
 }
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;

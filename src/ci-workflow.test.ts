@@ -1281,7 +1281,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
       // The Linux shards' own reports, downloaded apart from the macOS ones.
       expect(join.steps?.filter(step => step.uses?.startsWith("actions/download-artifact@")).map(step => step.with?.["path"])).toEqual(["${{ runner.temp }}/macos-downloads", "${{ runner.temp }}/linux-downloads"]);
     }
-    expect(planWorkers("macos-pr")).toEqual({ darwin: 4, linux: 3 });
+    expect(planWorkers("macos-pr")).toEqual({ darwin: 3, linux: 3 });
     expect(planWorkers("all")).toEqual({ darwin: 2, linux: 3 });
     expect(readFileSync(join(folder, "../../vitest.config.ts"), "utf8")).toContain('readFileSync(join(import.meta.dirname, ".macos-pr.json")');
     expect(workflow("ci.yml").on["workflow_call"]).toEqual({ inputs: { macos_lane: { type: "string", default: "macos-pr" } } });
